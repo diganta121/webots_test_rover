@@ -13,8 +13,19 @@ from controller import Robot
 # ============================================================================
 abs_dir_path = str(Path(__file__).absolute().parent)
 # This path needs to point to the folder CONTAINING the 'components' folder
-sys.path.append(abs_dir_path + "/../../../") 
+print(abs_dir_path)
+from pathlib import Path
+import sys
 
+CONTROLLER_DIR = Path(__file__).resolve().parent
+SIM_DIR = CONTROLLER_DIR.parents[1]
+
+sys.path.insert(0, str(SIM_DIR))
+
+print("Controller directory:", CONTROLLER_DIR)
+print("Simulation directory:", SIM_DIR)
+print("Components directory:", SIM_DIR / "components")
+print("Components exists:", (SIM_DIR / "components").is_dir())
 # Fallback definitions in case imports fail
 class VehicleSpecification:
     def __init__(self):
