@@ -1,0 +1,14 @@
+# Competition drawing: origin at bottom-left; x right, y up.
+field_width_m: 9.0
+field_height_m: 5.0
+competition_origin: bottom_left
+# Webots world mapping: world_x = origin_x + sign_x * (swap? y:x)
+# world_z = origin_z + sign_z * (swap? x:y)
+webots_origin_x: 0.0
+webots_origin_z: 0.0
+swap_axes: false
+sign_x: 1
+sign_z: -1
+rotation_deg: 0.0
+# Set these after checking known corners in Webots. This is a display/map transform;
+# camera-relative marker navigation itself does not depend on the world axes.

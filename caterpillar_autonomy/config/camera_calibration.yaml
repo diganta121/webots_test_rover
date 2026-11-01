@@ -1,0 +1,5 @@
+# Replace with output from tools/calibrate_camera.py. Values below are placeholders.
+image_width: 640
+image_height: 480
+camera_matrix: [[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]]
+dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]

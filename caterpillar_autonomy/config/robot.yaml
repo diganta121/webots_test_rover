@@ -1,0 +1,78 @@
+# Edit this file to match the ROSbot PROTO/device names and physical hardware.
+mission:
+  # Defaults follow the supplied working sample. Change to 1 if your start marker is ID 1.
+  start_tag_id: 0
+  excavation_tag_id: 2
+  dump_tag_id: 1
+  enable_dump_waypoint: true
+  tag_family: tag36h11
+  tag_size_m: 0.40             # Approximate in the current Webots world; measure black square.
+  target_clearance_m: 1.00    # Robot camera reference point to tag plane/target point.
+  arrival_tolerance_m: 0.10
+  slowdown_distance_m: 1.50
+  marker_loss_timeout_s: 1.0
+  confirm_frames: 3
+  minimum_filter_votes: 2
+  max_pose_disagreement_m: 0.15
+  # Per-tag offsets are measured in tag coordinates: distance along tag normal + in-plane angle.
+  marker_offsets:
+    0: {distance_m: 1.00, angle_deg: 0.0}
+    2: {distance_m: 1.00, angle_deg: 0.0}
+    1: {distance_m: 1.00, angle_deg: 0.0}
+
+camera:
+  index: 0
+  width: 640
+  height: 480
+  fps: 30
+  # Used by Webots automatically from its FOV; USB webcam requires calibration file.
+  calibration_file: config/camera_calibration.yaml
+  # Camera position relative to robot centre, metres. +x right, +z forward.
+  offset_x_m: 0.0
+  offset_z_m: 0.0
+
+webots:
+  camera_device: "camera rgb"
+  motors: ["fl_wheel_joint", "fr_wheel_joint", "rl_wheel_joint", "rr_wheel_joint"]
+  left_encoder: "front left wheel motor sensor"
+  right_encoder: "front right wheel motor sensor"
+  imu: "imu compass"
+  wheel_radius_m: 0.10
+  axle_length_m: 0.40
+  max_wheel_rad_s: 6.28
+
+control:
+  max_linear_fraction: 0.55
+  min_linear_fraction: 0.12
+  kp_bearing: 1.8
+  max_turn_fraction: 0.45
+  search_turn_fraction: 0.22
+  reverse_search: false
+  control_hz: 20
+  stop_on_marker_loss: true
+
+hardware:
+  mode: auto                     # auto | webots | real | sim
+  serial_baud: 115200
+  serial_handshake: "HELLO,1"
+  serial_timeout_s: 0.7
+  discovery_interval_s: 3.0
+  motor_role: ESP32_ROVER
+  mechanism_role: ESP32_MECHANISM
+  # Set to [] to disable Wi-Fi discovery. TCP protocol uses the same newline messages.
+  wifi_devices: []
+  require_motor_controller_for_real_drive: true
+
+optional:
+  use_encoders: true
+  use_imu: true
+  use_flysky: true
+  use_mechanism_esp: true
+  use_obstacle_avoidance: false
+  timed_30cm_fallback: false
+  timed_30cm_seconds: 1.5
+
+obstacles:
+  enabled: false
+  # Placeholder for phase 2; no obstacle detector is allowed to silently block marker navigation.
+  stop_on_uncertain_detection: true
