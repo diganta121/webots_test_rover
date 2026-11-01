@@ -9,8 +9,8 @@ IMPORTABLE EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R20
 WorldInfo {
 }
 Viewpoint {
-  orientation -0.3583631328908316 0.14773225119887998 0.9218194220889355 2.042354662157732
-  position 2.466796511860938 -3.151502451402968 4.358240322158585
+  orientation -0.26222253035297904 0.21026731144397695 0.9418211095072158 1.163231378398785
+  position -0.5275415901782767 -1.5689781554334372 2.062285711973373
 }
 TexturedBackground {
 }
@@ -48,7 +48,7 @@ DEF marker_1 AdvertisingBoard {
   poleThickness 0.1
 }
 DEF marker_2 AdvertisingBoard {
-  translation 5.00145 4.44643 0
+  translation 4.41462 3.8596 7.9595e-09
   rotation 8.23494e-09 -6.31889e-09 1 -2.3561953071795863
   name "advertising board(2)"
   frontTexture [
@@ -61,8 +61,8 @@ DEF marker_2 AdvertisingBoard {
   poleHeight 1
 }
 Robot {
-  translation 0.848248 0.587193 -0.0399895
-  rotation 0.004893448957907978 -0.0038052191896536386 0.9999807870475387 -1.832625307179586
+  translation 1.028170476730137 1.2170851216864527 -0.031692212141856385
+  rotation -0.0002460056612065621 0.0004827854694260219 0.9999998531996919 1.8060298715042946
   children [
     DEF MAIN_BODY Pose {
       translation 0 0 0.023
@@ -735,7 +735,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position 1592.4338667204856
+        position 3822.7729803760244
         axis 0 1 0
         anchor 0.05 0.11 0.043
         dampingConstant 5
@@ -753,7 +753,7 @@ Robot {
       ]
       endPoint Solid {
         translation 0.05 0.11 0.043
-        rotation 0 -1 0 3.495201303129326
+        rotation 0 1 0 2.596313610835829
         children [
           Pose {
             children [
@@ -833,11 +833,13 @@ Robot {
           density -1
           mass 0.5
         }
+        linearVelocity -0.00020905430148261228 -0.0004761852843942993 0.008481303663560027
+        angularVelocity 0.011085158943786868 -0.004869725285385652 2.115819167704736e-06
       }
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position 1823.330916629507
+        position 141.13892865528672
         axis 0 1 0
         anchor 0.05 -0.11 0.043
         dampingConstant 5
@@ -855,7 +857,7 @@ Robot {
       ]
       endPoint Solid {
         translation 0.05 -0.11 0.043
-        rotation 0 1 0 1.2071775474270228
+        rotation 0 1 0 2.9088518973358166
         children [
           Pose {
             rotation 0 0 1 3.141592
@@ -873,11 +875,13 @@ Robot {
           ]
         }
         physics USE WHEEL_PHYSICS
+        linearVelocity -0.00020806073097077093 -0.00047546742067200556 0.009918631718459608
+        angularVelocity 0.011092609975218765 -0.004844281421181704 1.998616144616673e-06
       }
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position 1592.5356969626391
+        position 3822.874915454965
         axis 0 1 0
         anchor -0.055 0.11 0.043
         dampingConstant 5
@@ -895,7 +899,7 @@ Robot {
       ]
       endPoint Solid {
         translation -0.055 0.11 0.043
-        rotation 0 -1 0 3.393371060975843
+        rotation 0 1 0 2.6982486897764706
         children [
           Pose {
             children [
@@ -906,11 +910,13 @@ Robot {
         name "rear left wheel"
         boundingObject USE LEFT_WHEEL_CYLINDER
         physics USE WHEEL_PHYSICS
+        linearVelocity -0.00020973276417716934 -0.0004787013897414525 0.007458546720464029
+        angularVelocity 0.011098236801988045 -0.0048719214926051324 1.9428593252082916e-06
       }
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position 1823.7022809485911
+        position 141.9527156595649
         axis 0 1 0
         anchor -0.055 -0.11 0.043
         dampingConstant 5
@@ -928,7 +934,7 @@ Robot {
       ]
       endPoint Solid {
         translation -0.055 -0.11 0.043
-        rotation 0 1 0 1.5785418665110456
+        rotation 0 1 0 3.722638901613985
         children [
           Pose {
             rotation 0 0 1 3.141592
@@ -940,6 +946,8 @@ Robot {
         name "rear right wheel"
         boundingObject USE RIGHT_WHEEL_CYLINDER
         physics USE WHEEL_PHYSICS
+        linearVelocity -0.00020881473330852998 -0.0004779538165652211 0.008895802031822598
+        angularVelocity 0.011104398567586252 -0.0048494493099708845 2.1771559037177112e-06
       }
     }
     Solid {
@@ -1333,6 +1341,8 @@ Robot {
     mass 0.45
   }
   controller "robot_controller"
+  linearVelocity -0.0005164588263744547 -0.0011793853659502996 0.008672913292476176
+  angularVelocity 0.011095266124294997 -0.0048586325816960384 1.985314634446347e-06
 }
 AdvertisingBoard {
   translation 3.94 1.58 0.83
@@ -1342,8 +1352,8 @@ AdvertisingBoard {
   displayHeight 0.1
 }
 Solid {
-  translation 1.67 1.08 0.04146840022902234
-  rotation 0.04124699722865865 0.25206498306928554 0.9668308691440813 2.3519958955850027e-16
+  translation 1.6700943778423942 1.0799867651947634 0.04146846083995258
+  rotation 0.47438416047975895 0.22865139802387852 -0.8501048208707207 4.465091945461068e-05
   children [
     Shape {
       appearance Appearance {
@@ -1361,12 +1371,12 @@ Solid {
   }
   physics Physics {
   }
-  linearVelocity 5.703699239725236e-17 7.595279368205277e-17 -1.8303800667734262e-09
-  angularVelocity -9.094947017729283e-16 6.736997790910578e-16 3.38496966909848e-18
+  linearVelocity -5.982543074597858e-06 1.2293033165048208e-05 -4.859735386162512e-07
+  angularVelocity -0.0001638785765632088 -7.975322040310399e-05 7.993813278385925e-10
 }
 Solid {
-  translation 2.75 3.37372 0.04146840022902233
-  rotation -1.953796281327273e-17 3.917377696582891e-17 -1 1.047195307179586
+  translation 2.75 3.37372 0.041468400000000016
+  rotation 3.1092086042895666e-17 -5.631859024475941e-17 -1 1.047195307179586
   children [
     Shape {
       appearance Appearance {
@@ -1384,12 +1394,12 @@ Solid {
   }
   physics Physics {
   }
-  linearVelocity 1.0485805624697998e-17 2.5829010866796743e-17 -1.8303800667732439e-09
-  angularVelocity -5.636197524455157e-16 4.153403085368999e-16 1.0901130430991403e-16
+  linearVelocity -4.1213936732488064e-17 -1.7018506699602917e-17 -1.010549668634935e-16
+  angularVelocity -6.2456696007435366e-18 -4.087322991515642e-16 2.2812401050366497e-16
 }
 Solid {
-  translation 4.569371399540896 1.8783417468111283 0.04146840022902231
-  rotation -3.669738775434922e-17 -4.0438160622808115e-17 -1 1.1513899935828482
+  translation 4.569371399540896 1.8783417468111283 0.0414684
+  rotation -5.576290636330383e-17 -4.669015052295268e-18 -1 1.1513899935828482
   children [
     Shape {
       appearance Appearance {
@@ -1407,12 +1417,12 @@ Solid {
   }
   physics Physics {
   }
-  linearVelocity 1.641296815913358e-18 3.2716740525760497e-17 -1.830379965718217e-09
-  angularVelocity -1.094497440079411e-15 1.985757522244821e-17 -6.274473112215428e-17
+  linearVelocity -5.496015973643211e-17 -5.0791032901231205e-17 -1.0105496686369312e-16
+  angularVelocity 9.684223586168229e-18 -1.0731724807066287e-15 -5.667812495132019e-17
 }
 Solid {
-  translation 6.463649002220487 2.583543025964036 0.041468400229022324
-  rotation -3.9782406570624285e-18 3.2061903098371076e-17 -1 0.7853895750344133
+  translation 6.463649002220487 2.583543025964036 0.0414684
+  rotation 7.75809113545516e-17 -2.8669325256703496e-17 -1 0.7853895750344133
   children [
     Shape {
       appearance Appearance {
@@ -1430,6 +1440,6 @@ Solid {
   }
   physics Physics {
   }
-  linearVelocity 2.163416605750311e-17 3.803511049635138e-17 -1.8303800667733543e-09
-  angularVelocity -4.210594687936955e-17 3.3684815375452986e-16 1.2512480821757997e-17
+  linearVelocity -3.8050884207168435e-17 -9.373244818917104e-18 -1.5158245029547312e-16
+  angularVelocity 2.189530067875142e-16 -3.87375637178906e-16 5.726931628557497e-17
 }

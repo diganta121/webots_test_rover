@@ -1,480 +1,1097 @@
 
+/*
+   ============================================================
+   ESP32 ROVER MOTOR CONTROLLER
+   Board: ESP32 DevKit V1, ESP32-WROOM-32
+   IMU_TYPE: 0 (No IMU)
+
+   Receiver: FlySky FS-iA10B, iBUS
+   Motor drivers: Cytron MDD10A (PWM + DIR)
+
+   CONTROL PRIORITY:
+     CH5 > 1500  -> FlySky manual override
+     CH5 <= 1500 -> Laptop autonomous control
+
+   SERIAL PROTOCOL:
+     HELLO,1
+     PING,n
+     DRIVE,n,left,right
+     STOP,n
+     ACTION,n,EXCAVATE
+     ACTION,n,DUMP
+
+   Responses:
+     HELLO_ACK,1,ESP32_ROVER,1
+     PONG,n
+     RC,ch5,left,right
+     ACK,n,ACTION
+     DONE,n,ACTION
+     NACK,n,reason
+
+   Serial: USB Serial, 115200 baud
+   iBUS:   Serial2 RX GPIO13, 115200 baud
+
+   No IMU or I2C initialization.
+   ============================================================
+*/
+
 #include <Arduino.h>
 
-// ============================================================
-// ESP32 DEVKIT V1 - ESP32-WROOM-32
-// FOUR MOTOR RC CONTROLLER
-// FlySky FS-iA10B receiver using iBUS
-// No IMU
-// ============================================================
+#if __has_include(<esp_arduino_version.h>)
+  #include <esp_arduino_version.h>
+#endif
 
-// -------------------- CONFIGURATION -------------------------
+// ============================================================
+// CONFIGURATION
+// ============================================================
 
 #define IMU_TYPE 0
 
-#define IBUS_RX_PIN 13
-#define IBUS_BAUD   115200
+static const uint32_t USB_BAUD = 115200;
+static const uint32_t IBUS_BAUD = 115200;
 
-#define PWM_MAX       255
-#define PWM_FREQUENCY 20000
+// Receiver
+static const int IBUS_RX_PIN = 13;
+static const uint8_t IBUS_CHANNEL_COUNT = 14;
 
-// Receiver channel numbers are zero-indexed here.
-// CH1 = index 0, CH2 = index 1.
-#define CH_STEERING 0
-#define CH_THROTTLE 1
+static const uint8_t CH_STEERING = 0;  // CH1
+static const uint8_t CH_THROTTLE = 1;  // CH2
+static const uint8_t CH_OVERRIDE = 4;  // CH5
 
-#define CHANNEL_CENTER 1500
-#define CHANNEL_MIN    1000
-#define CHANNEL_MAX    2000
+static const int MANUAL_OVERRIDE_THRESHOLD = 1500;
 
-#define DEAD_BAND 30
+// Motor PWM
+static const uint32_t PWM_FREQUENCY = 20000;
+static const uint8_t PWM_RESOLUTION = 8;
+static const int PWM_MAX = 255;
 
-// Stop motors if no valid iBUS frame arrives.
-#define IBUS_TIMEOUT_MS 300
-
-// Set true to invert an individual motor's direction.
-bool invertMotor[4] = {
-  false,  // Front Left
-  false,  // Front Right
-  false,  // Rear Left
-  false   // Rear Right
-};
-
-// -------------------- MOTOR PIN MAP ------------------------
-
-// Motor order:
-// 0 = Front Left
-// 1 = Front Right
-// 2 = Rear Left
-// 3 = Rear Right
-
-const uint8_t motorPWM[4] = {
+// Your exact pin mapping:
+//                 FL  FR  RL  RR
+static const uint8_t MOTOR_PWM_PINS[4] = {
   5, 16, 18, 21
 };
 
-const uint8_t motorDIR[4] = {
+static const uint8_t MOTOR_DIR_PINS[4] = {
   17, 4, 12, 22
 };
 
-// -------------------- MOTOR STATE ---------------------------
+// Change an individual value to true if that motor
+// physically rotates in the opposite direction.
+static const bool MOTOR_INVERT[4] = {
+  false, false, false, false
+};
 
-int leftCommand  = 0;
-int rightCommand = 0;
+// Motor indices
+static const uint8_t MOTOR_FL = 0;
+static const uint8_t MOTOR_FR = 1;
+static const uint8_t MOTOR_RL = 2;
+static const uint8_t MOTOR_RR = 3;
 
-bool motorsStopped = true;
+// iBUS safety
+static const uint32_t IBUS_TIMEOUT_MS = 300;
 
-// -------------------- IBUS STATE ----------------------------
+// Laptop safety
+static const uint32_t HOST_DRIVE_TIMEOUT_MS = 300;
 
-HardwareSerial IBusSerial(2);
+// Serial telemetry
+static const uint32_t RC_TELEMETRY_INTERVAL_MS = 50;
+
+// Mechanism safety timeout
+static const uint32_t MECHANISM_TIMEOUT_MS = 120000;
+
+// Set true only after implementing the three mechanism hooks.
+static const bool MECHANISM_ACTIONS_ENABLED = false;
+
+
+// ============================================================
+// GLOBAL STATE
+// ============================================================
+
+// iBUS
+uint16_t ibusChannels[IBUS_CHANNEL_COUNT] = {0};
 
 uint8_t ibusFrame[32];
-uint8_t ibusIndex = 0;
+uint8_t ibusFrameIndex = 0;
 
-uint16_t channels[14];
+bool receiverValid = false;
+uint32_t lastIbusFrameTime = 0;
 
-bool haveValidFrame = false;
+int receiverCH5 = 1000;
+int receiverLeft = 0;
+int receiverRight = 0;
 
-unsigned long lastValidFrameTime = 0;
-unsigned long lastDebugTime = 0;
+// Host drive
+int hostLeft = 0;
+int hostRight = 0;
 
-// -------------------- USB DEBUG STATE -----------------------
+uint32_t lastHostDriveTime = 0;
+bool hostDriveReceived = false;
 
-char usbBuffer[40];
-uint8_t usbIndex = 0;
+// Motor state
+int currentLeft = 0;
+int currentRight = 0;
+
+// Serial
+String serialInput = "";
+
+// Mechanism
+bool mechanismBusy = false;
+
+uint32_t activeActionSequence = 0;
+String activeActionName = "";
+
+uint32_t mechanismStartTime = 0;
+
+// Last completed action cache
+bool completedActionAvailable = false;
+uint32_t lastCompletedActionSequence = 0;
+String lastCompletedActionName = "";
+
+// Telemetry
+uint32_t lastTelemetryTime = 0;
+
 
 // ============================================================
-// MOTOR INITIALIZATION
+// LEDC PWM COMPATIBILITY
 // ============================================================
 
-void initializeMotors() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+
+void initializePWM() {
 
   for (int i = 0; i < 4; i++) {
 
-    pinMode(motorPWM[i], OUTPUT);
-    pinMode(motorDIR[i], OUTPUT);
+    bool attached = ledcAttach(
+      MOTOR_PWM_PINS[i],
+      PWM_FREQUENCY,
+      PWM_RESOLUTION
+    );
 
-    digitalWrite(motorDIR[i], LOW);
-    analogWrite(motorPWM[i], 0);
+    if (!attached) {
+      Serial.printf(
+        "[PWM] Failed to attach GPIO %u\n",
+        MOTOR_PWM_PINS[i]
+      );
+    }
+
+    ledcWrite(MOTOR_PWM_PINS[i], 0);
   }
-
 }
 
+void writePWM(uint8_t motor, uint8_t duty) {
+
+  ledcWrite(
+    MOTOR_PWM_PINS[motor],
+    duty
+  );
+}
+
+#else
+
+static const uint8_t PWM_CHANNELS[4] = {
+  0, 1, 2, 3
+};
+
+void initializePWM() {
+
+  for (int i = 0; i < 4; i++) {
+
+    ledcSetup(
+      PWM_CHANNELS[i],
+      PWM_FREQUENCY,
+      PWM_RESOLUTION
+    );
+
+    ledcAttachPin(
+      MOTOR_PWM_PINS[i],
+      PWM_CHANNELS[i]
+    );
+
+    ledcWrite(PWM_CHANNELS[i], 0);
+  }
+}
+
+void writePWM(uint8_t motor, uint8_t duty) {
+
+  ledcWrite(
+    PWM_CHANNELS[motor],
+    duty
+  );
+}
+
+#endif
+
+
 // ============================================================
-// SET INDIVIDUAL MOTOR
+// MOTOR CONTROL
 // ============================================================
 
-void setMotor(uint8_t motor, int speed) {
+void stopOneMotor(uint8_t motor) {
 
-  if (motor >= 4) {
-    return;
-  }
-
-  speed = constrain(speed, -PWM_MAX, PWM_MAX);
-
-  if (invertMotor[motor]) {
-    speed = -speed;
-  }
-
-  if (speed == 0) {
-
-    analogWrite(motorPWM[motor], 0);
-
-    return;
-  }
+  writePWM(motor, 0);
 
   digitalWrite(
-    motorDIR[motor],
-    speed > 0 ? HIGH : LOW
+    MOTOR_DIR_PINS[motor],
+    LOW
   );
-
-  analogWrite(
-    motorPWM[motor],
-    abs(speed)
-  );
-
 }
 
-// ============================================================
-// SET FOUR MOTORS USING DIFFERENTIAL DRIVE
-// ============================================================
 
-void driveMotors(int left, int right) {
+void setOneMotor(uint8_t motor, int command) {
 
-  left = constrain(left, -PWM_MAX, PWM_MAX);
-  right = constrain(right, -PWM_MAX, PWM_MAX);
+  command = constrain(command, -PWM_MAX, PWM_MAX);
 
-  leftCommand = left;
-  rightCommand = right;
+  if (MOTOR_INVERT[motor]) {
+    command = -command;
+  }
 
-  // Left side
-  setMotor(0, left);   // Front Left
-  setMotor(2, left);   // Rear Left
+  if (command == 0) {
+    stopOneMotor(motor);
+    return;
+  }
 
-  // Right side
-  setMotor(1, right);  // Front Right
-  setMotor(3, right);  // Rear Right
+  bool direction = command > 0;
 
+  digitalWrite(
+    MOTOR_DIR_PINS[motor],
+    direction ? HIGH : LOW
+  );
+
+  writePWM(
+    motor,
+    (uint8_t)abs(command)
+  );
 }
 
-// ============================================================
-// STOP ALL MOTORS
-// ============================================================
 
 void stopMotors() {
 
   for (int i = 0; i < 4; i++) {
-    analogWrite(motorPWM[i], 0);
+    stopOneMotor(i);
   }
 
-  leftCommand = 0;
-  rightCommand = 0;
-
-  motorsStopped = true;
-
+  currentLeft = 0;
+  currentRight = 0;
 }
 
-// ============================================================
-// CONVERT RECEIVER VALUE TO SIGNED MOTOR COMMAND
-// ============================================================
 
-int channelToCommand(uint16_t value) {
+void driveMotors(int left, int right) {
 
-  int difference = (int)value - CHANNEL_CENTER;
+  left = constrain(left, -255, 255);
+  right = constrain(right, -255, 255);
 
-  if (abs(difference) <= DEAD_BAND) {
-    return 0;
-  }
+  // Left side: front + rear
+  setOneMotor(MOTOR_FL, left);
+  setOneMotor(MOTOR_RL, left);
 
-  if (difference > 0) {
-    difference -= DEAD_BAND;
-  } else {
-    difference += DEAD_BAND;
-  }
+  // Right side: front + rear
+  setOneMotor(MOTOR_FR, right);
+  setOneMotor(MOTOR_RR, right);
 
-  int usableRange = 500 - DEAD_BAND;
-
-  int command = (difference * PWM_MAX) / usableRange;
-
-  return constrain(command, -PWM_MAX, PWM_MAX);
-
+  currentLeft = left;
+  currentRight = right;
 }
 
-// ============================================================
-// APPLY RECEIVER CONTROL
-// ============================================================
-
-void applyReceiverControl() {
-
-  int steering = channelToCommand(
-    channels[CH_STEERING]
-  );
-
-  int throttle = channelToCommand(
-    channels[CH_THROTTLE]
-  );
-
-  // Differential steering mix
-  int left  = throttle + steering;
-  int right = throttle - steering;
-
-  // Normalize if either side exceeds the PWM range.
-  int maximum = max(abs(left), abs(right));
-
-  if (maximum > PWM_MAX) {
-
-    left = (left * PWM_MAX) / maximum;
-    right = (right * PWM_MAX) / maximum;
-
-  }
-
-  driveMotors(left, right);
-
-  motorsStopped = false;
-
-}
 
 // ============================================================
-// VALIDATE IBUS FRAME CHECKSUM
+// iBUS FRAME VALIDATION
 // ============================================================
 
-bool validateIbusFrame() {
+bool validateIBUSFrame(const uint8_t *frame) {
 
-  if (ibusFrame[0] != 0x20 || ibusFrame[1] != 0x40) {
+  if (frame[0] != 0x20 || frame[1] != 0x40) {
     return false;
   }
 
-  uint16_t checksum = 0xFFFF;
+  uint16_t calculatedChecksum = 0xFFFF;
 
   for (int i = 0; i < 30; i++) {
-    checksum -= ibusFrame[i];
+    calculatedChecksum -= frame[i];
   }
 
   uint16_t receivedChecksum =
-    (uint16_t)ibusFrame[30] |
-    ((uint16_t)ibusFrame[31] << 8);
+    (uint16_t)frame[30] |
+    ((uint16_t)frame[31] << 8);
 
-  return checksum == receivedChecksum;
-
+  return calculatedChecksum == receivedChecksum;
 }
 
+
 // ============================================================
-// EXTRACT CHANNEL DATA
+// CHANNEL CONVERSION
 // ============================================================
 
-bool extractIbusChannels() {
+int channelToCommand(uint16_t channelValue) {
 
-  for (int i = 0; i < 14; i++) {
+  int value = constrain(
+    (int)channelValue,
+    1000,
+    2000
+  );
 
-    channels[i] =
-      (uint16_t)ibusFrame[2 + i * 2] |
-      ((uint16_t)ibusFrame[3 + i * 2] << 8);
+  int offset = value - 1500;
 
+  // Deadband around stick center.
+  const int DEAD_BAND = 25;
+
+  if (abs(offset) <= DEAD_BAND) {
+    return 0;
   }
 
-  // Validate the channels used for driving.
-  uint16_t throttle = channels[CH_THROTTLE];
-  uint16_t steering = channels[CH_STEERING];
+  if (offset > 0) {
+    offset -= DEAD_BAND;
+  }
+  else {
+    offset += DEAD_BAND;
+  }
 
+  int result = map(
+    offset,
+    -475,
+    475,
+    -255,
+    255
+  );
+
+  return constrain(result, -255, 255);
+}
+
+
+// ============================================================
+// DIFFERENTIAL DRIVE MIXING
+// ============================================================
+
+void calculateReceiverCommands() {
+
+  int steering = channelToCommand(
+    ibusChannels[CH_STEERING]
+  );
+
+  int throttle = channelToCommand(
+    ibusChannels[CH_THROTTLE]
+  );
+
+  // Positive steering means turn right.
+  int left = throttle + steering;
+  int right = throttle - steering;
+
+  int maximum = max(
+    abs(left),
+    abs(right)
+  );
+
+  // Preserve the ratio while limiting output.
+  if (maximum > 255) {
+
+    left = (left * 255) / maximum;
+    right = (right * 255) / maximum;
+  }
+
+  receiverLeft = constrain(left, -255, 255);
+  receiverRight = constrain(right, -255, 255);
+}
+
+
+// ============================================================
+// ACCEPT VALID iBUS FRAME
+// ============================================================
+
+void acceptIBUSFrame(const uint8_t *frame) {
+
+  for (int i = 0; i < IBUS_CHANNEL_COUNT; i++) {
+
+    uint8_t offset = 2 + (i * 2);
+
+    ibusChannels[i] =
+      (uint16_t)frame[offset] |
+      ((uint16_t)frame[offset + 1] << 8);
+  }
+
+  // Basic sanity check on primary channels.
+  for (int i = 0; i < 5; i++) {
+
+    if (
+      ibusChannels[i] < 750 ||
+      ibusChannels[i] > 2250
+    ) {
+      receiverValid = false;
+      return;
+    }
+  }
+
+  receiverValid = true;
+
+  lastIbusFrameTime = millis();
+
+  receiverCH5 = ibusChannels[CH_OVERRIDE];
+
+  calculateReceiverCommands();
+}
+
+
+// ============================================================
+// NON-BLOCKING iBUS READER
+// ============================================================
+
+void readIBUS() {
+
+  while (Serial2.available() > 0) {
+
+    uint8_t value = Serial2.read();
+
+    if (ibusFrameIndex == 0) {
+
+      if (value == 0x20) {
+        ibusFrame[ibusFrameIndex++] = value;
+      }
+
+      continue;
+    }
+
+    if (ibusFrameIndex == 1) {
+
+      if (value == 0x40) {
+
+        ibusFrame[ibusFrameIndex++] = value;
+
+      }
+      else if (value == 0x20) {
+
+        ibusFrame[0] = 0x20;
+        ibusFrameIndex = 1;
+
+      }
+      else {
+
+        ibusFrameIndex = 0;
+      }
+
+      continue;
+    }
+
+    ibusFrame[ibusFrameIndex++] = value;
+
+    if (ibusFrameIndex >= 32) {
+
+      if (validateIBUSFrame(ibusFrame)) {
+        acceptIBUSFrame(ibusFrame);
+      }
+
+      ibusFrameIndex = 0;
+    }
+  }
+
+  // Receiver failsafe.
   if (
-    throttle < 900 || throttle > 2100 ||
-    steering < 900 || steering > 2100
+    receiverValid &&
+    millis() - lastIbusFrameTime > IBUS_TIMEOUT_MS
   ) {
+
+    receiverValid = false;
+
+    receiverLeft = 0;
+    receiverRight = 0;
+
+    Serial.println("[SAFETY] IBUS_FAILSAFE");
+  }
+}
+
+
+// ============================================================
+// MECHANISM HOOKS
+// ============================================================
+//
+// Replace these functions with your actual actuator logic.
+//
+// They must be NON-BLOCKING.
+// Do not use long delay() calls.
+//
+// start...Action():
+//   Start the actuator sequence and return true.
+//
+// mechanismActionComplete():
+//   Return true only after the physical operation finishes.
+//
+// stopMechanismAction():
+//   Immediately stop the mechanism on timeout/fault.
+// ============================================================
+
+bool startExcavationAction() {
+
+  if (!MECHANISM_ACTIONS_ENABLED) {
     return false;
   }
 
-  return true;
+  // TODO:
+  // Start the real excavation actuator sequence here.
 
+  return false;
 }
 
-// ============================================================
-// PROCESS A COMPLETE IBUS FRAME
-// ============================================================
 
-void processIbusFrame() {
+bool startDumpAction() {
 
-  if (!validateIbusFrame()) {
-    return;
+  if (!MECHANISM_ACTIONS_ENABLED) {
+    return false;
   }
 
-  if (!extractIbusChannels()) {
-    return;
-  }
+  // TODO:
+  // Start the real dumping actuator sequence here.
 
-  lastValidFrameTime = millis();
-
-  haveValidFrame = true;
-
-  applyReceiverControl();
-
+  return false;
 }
 
-// ============================================================
-// NON-BLOCKING IBUS RECEIVER
-// ============================================================
 
-void readIbus() {
+bool mechanismActionComplete() {
 
-  while (IBusSerial.available() > 0) {
+  // TODO:
+  // Return true when the actual actuator sequence finishes.
 
-    uint8_t incoming = IBusSerial.read();
-
-    // First byte: frame length
-    if (ibusIndex == 0) {
-
-      if (incoming == 0x20) {
-
-        ibusFrame[ibusIndex++] = incoming;
-
-      }
-
-      continue;
-    }
-
-    // Second byte: frame type
-    if (ibusIndex == 1) {
-
-      if (incoming == 0x40) {
-
-        ibusFrame[ibusIndex++] = incoming;
-
-      } else if (incoming == 0x20) {
-
-        // Possible new frame start
-        ibusFrame[0] = incoming;
-        ibusIndex = 1;
-
-      } else {
-
-        ibusIndex = 0;
-
-      }
-
-      continue;
-    }
-
-    // Remaining frame bytes
-    ibusFrame[ibusIndex++] = incoming;
-
-    if (ibusIndex >= 32) {
-
-      processIbusFrame();
-
-      ibusIndex = 0;
-
-    }
-
-  }
-
+  return false;
 }
 
+
+void stopMechanismAction() {
+
+  // TODO:
+  // Immediately stop all mechanism actuators.
+}
+
+
 // ============================================================
-// USB SERIAL DIAGNOSTICS
+// SERIAL OUTPUT
 // ============================================================
 
-void processUSBCommand(char *command) {
+void sendLine(const String &message) {
 
-  if (strcmp(command, "IDENT?") == 0) {
+  Serial.println(message);
+}
 
-    Serial.println("ID:MOTOR");
 
+// ============================================================
+// PARSE INTEGER SAFELY
+// ============================================================
+
+bool parseInteger(
+  const String &value,
+  long &result
+) {
+
+  if (value.length() == 0) {
+    return false;
   }
 
-  else if (strcmp(command, "STATUS?") == 0) {
+  char *endPointer = nullptr;
 
-    Serial.print("IBUS:");
+  result = strtol(
+    value.c_str(),
+    &endPointer,
+    10
+  );
 
-    Serial.print(
-      haveValidFrame &&
-      (millis() - lastValidFrameTime < IBUS_TIMEOUT_MS)
-      ? "CONNECTED"
-      : "LOST"
+  return (
+    endPointer != value.c_str() &&
+    *endPointer == '\0'
+  );
+}
+
+
+// ============================================================
+// ACTION START
+// ============================================================
+
+void handleAction(
+  uint32_t sequence,
+  const String &action
+) {
+
+  // Reject actions while receiver is in manual override.
+  if (
+    receiverValid &&
+    receiverCH5 > MANUAL_OVERRIDE_THRESHOLD
+  ) {
+
+    sendLine(
+      "NACK," + String(sequence) +
+      ",MANUAL_OVERRIDE_ACTIVE"
     );
 
-    Serial.print(" LEFT:");
-    Serial.print(leftCommand);
-
-    Serial.print(" RIGHT:");
-    Serial.println(rightCommand);
-
+    return;
   }
 
+  if (!receiverValid) {
+
+    sendLine(
+      "NACK," + String(sequence) +
+      ",RC_FAILSAFE"
+    );
+
+    return;
+  }
+
+  // Duplicate of the currently running action.
+  if (
+    mechanismBusy &&
+    sequence == activeActionSequence &&
+    action == activeActionName
+  ) {
+
+    sendLine(
+      "ACK," + String(sequence) + "," + action
+    );
+
+    return;
+  }
+
+  // Duplicate of the last completed action.
+  if (
+    completedActionAvailable &&
+    sequence == lastCompletedActionSequence &&
+    action == lastCompletedActionName
+  ) {
+
+    sendLine(
+      "ACK," + String(sequence) + "," + action
+    );
+
+    sendLine(
+      "DONE," + String(sequence) + "," + action
+    );
+
+    return;
+  }
+
+  // Do not overlap mechanism operations.
+  if (mechanismBusy) {
+
+    sendLine(
+      "NACK," + String(sequence) +
+      ",BUSY"
+    );
+
+    return;
+  }
+
+  if (!MECHANISM_ACTIONS_ENABLED) {
+
+    sendLine(
+      "NACK," + String(sequence) +
+      ",ACTUATOR_NOT_CONFIGURED"
+    );
+
+    return;
+  }
+
+  bool started = false;
+
+  if (action == "EXCAVATE") {
+
+    started = startExcavationAction();
+
+  }
+  else if (action == "DUMP") {
+
+    started = startDumpAction();
+
+  }
+  else {
+
+    sendLine(
+      "NACK," + String(sequence) +
+      ",UNKNOWN_ACTION"
+    );
+
+    return;
+  }
+
+  if (!started) {
+
+    sendLine(
+      "NACK," + String(sequence) +
+      ",ACTUATOR_NOT_READY"
+    );
+
+    return;
+  }
+
+  activeActionSequence = sequence;
+  activeActionName = action;
+
+  mechanismBusy = true;
+  mechanismStartTime = millis();
+
+  stopMotors();
+
+  sendLine(
+    "ACK," + String(sequence) + "," + action
+  );
 }
 
+
 // ============================================================
-// NON-BLOCKING USB COMMAND READER
+// ACTION UPDATE
 // ============================================================
 
-void readUSBCommands() {
+void updateMechanismAction() {
+
+  if (!mechanismBusy) {
+    return;
+  }
+
+  // Stop drive motors throughout mechanism operation.
+  stopMotors();
+
+  // Mechanism timeout.
+  if (
+    millis() - mechanismStartTime >
+    MECHANISM_TIMEOUT_MS
+  ) {
+
+    stopMechanismAction();
+
+    sendLine(
+      "NACK," +
+      String(activeActionSequence) +
+      ",MECHANISM_TIMEOUT"
+    );
+
+    mechanismBusy = false;
+    activeActionName = "";
+
+    return;
+  }
+
+  if (mechanismActionComplete()) {
+
+    // Cache the completed operation before clearing it.
+    lastCompletedActionSequence =
+      activeActionSequence;
+
+    lastCompletedActionName =
+      activeActionName;
+
+    completedActionAvailable = true;
+
+    sendLine(
+      "DONE," +
+      String(activeActionSequence) +
+      "," +
+      activeActionName
+    );
+
+    mechanismBusy = false;
+    activeActionName = "";
+  }
+}
+
+
+// ============================================================
+// SERIAL COMMAND HANDLER
+// ============================================================
+
+void processSerialCommand(String line) {
+
+  line.trim();
+
+  if (line.length() == 0) {
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // HELLO
+  // ----------------------------------------------------------
+
+  if (line == "HELLO,1") {
+
+    sendLine("HELLO_ACK,1,ESP32_ROVER,1");
+
+    return;
+  }
+
+  // Backward compatibility with previous Python discovery.
+  if (line == "IDENT?") {
+
+    sendLine("ID:MOTOR");
+
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // PING
+  // ----------------------------------------------------------
+
+  if (line.startsWith("PING,")) {
+
+    String sequence = line.substring(5);
+
+    if (sequence.length() > 0) {
+      sendLine("PONG," + sequence);
+    }
+
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // DRIVE,sequence,left,right
+  // ----------------------------------------------------------
+
+  if (line.startsWith("DRIVE,")) {
+
+    int first = line.indexOf(',');
+    int second = line.indexOf(',', first + 1);
+    int third = line.indexOf(',', second + 1);
+
+    if (
+      first < 0 ||
+      second < 0 ||
+      third < 0
+    ) {
+      return;
+    }
+
+    String sequenceText =
+      line.substring(first + 1, second);
+
+    String leftText =
+      line.substring(second + 1, third);
+
+    String rightText =
+      line.substring(third + 1);
+
+    long sequence;
+    long left;
+    long right;
+
+    if (
+      !parseInteger(sequenceText, sequence) ||
+      !parseInteger(leftText, left) ||
+      !parseInteger(rightText, right)
+    ) {
+      return;
+    }
+
+    if (
+      left < -255 || left > 255 ||
+      right < -255 || right > 255
+    ) {
+      return;
+    }
+
+    // Do not accept laptop drive while mechanism is active.
+    if (mechanismBusy) {
+      return;
+    }
+
+    // Manual override always wins.
+    if (
+      receiverValid &&
+      receiverCH5 > MANUAL_OVERRIDE_THRESHOLD
+    ) {
+      return;
+    }
+
+    hostLeft = (int)left;
+    hostRight = (int)right;
+
+    lastHostDriveTime = millis();
+    hostDriveReceived = true;
+
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // STOP,sequence
+  // ----------------------------------------------------------
+
+  if (line.startsWith("STOP,")) {
+
+    if (
+      !receiverValid ||
+      receiverCH5 <= MANUAL_OVERRIDE_THRESHOLD
+    ) {
+
+      hostLeft = 0;
+      hostRight = 0;
+
+      lastHostDriveTime = millis();
+      hostDriveReceived = true;
+
+      stopMotors();
+    }
+
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // ACTION,sequence,EXCAVATE / DUMP
+  // ----------------------------------------------------------
+
+  if (line.startsWith("ACTION,")) {
+
+    int first = line.indexOf(',');
+    int second = line.indexOf(',', first + 1);
+
+    if (first < 0 || second < 0) {
+      return;
+    }
+
+    String sequenceText =
+      line.substring(first + 1, second);
+
+    String action =
+      line.substring(second + 1);
+
+    action.trim();
+
+    long sequence;
+
+    if (
+      !parseInteger(sequenceText, sequence) ||
+      sequence < 0 ||
+      sequence > 0xFFFFFFFF
+    ) {
+      return;
+    }
+
+    handleAction(
+      (uint32_t)sequence,
+      action
+    );
+
+    return;
+  }
+}
+
+
+// ============================================================
+// NON-BLOCKING USB SERIAL READER
+// ============================================================
+
+void readHostSerial() {
 
   while (Serial.available() > 0) {
 
-    char c = Serial.read();
+    char c = (char)Serial.read();
 
     if (c == '\n') {
 
-      usbBuffer[usbIndex] = '\0';
+      processSerialCommand(serialInput);
 
-      processUSBCommand(usbBuffer);
-
-      usbIndex = 0;
-
+      serialInput = "";
     }
-
     else if (c != '\r') {
 
-      if (usbIndex < sizeof(usbBuffer) - 1) {
-
-        usbBuffer[usbIndex++] = c;
-
-      } else {
-
-        usbIndex = 0;
-
+      if (serialInput.length() < 120) {
+        serialInput += c;
       }
-
+      else {
+        // Discard malformed/oversized command.
+        serialInput = "";
+      }
     }
-
   }
-
 }
 
+
 // ============================================================
-// DEBUG OUTPUT
+// SEND RECEIVER TELEMETRY TO PYTHON
 // ============================================================
 
-void printDebug() {
+void sendReceiverTelemetry() {
 
-  if (millis() - lastDebugTime < 500) {
+  if (
+    millis() - lastTelemetryTime <
+    RC_TELEMETRY_INTERVAL_MS
+  ) {
     return;
   }
 
-  lastDebugTime = millis();
+  lastTelemetryTime = millis();
 
-  bool receiverConnected =
-    haveValidFrame &&
-    (millis() - lastValidFrameTime < IBUS_TIMEOUT_MS);
+  if (!receiverValid) {
 
-  Serial.print("IBUS:");
+    sendLine("RC,0,0,0");
 
-  Serial.print(receiverConnected ? "OK" : "LOST");
+    return;
+  }
 
-  Serial.print(" CH1:");
-  Serial.print(channels[CH_STEERING]);
-
-  Serial.print(" CH2:");
-  Serial.print(channels[CH_THROTTLE]);
-
-  Serial.print(" LEFT:");
-  Serial.print(leftCommand);
-
-  Serial.print(" RIGHT:");
-  Serial.print(rightCommand);
-
-  Serial.print(" | IMU:DISABLED");
-
-  Serial.println();
-
+  sendLine(
+    "RC," +
+    String(receiverCH5) + "," +
+    String(receiverLeft) + "," +
+    String(receiverRight)
+  );
 }
+
+
+// ============================================================
+// DRIVE SOURCE SELECTOR
+// ============================================================
+
+void updateDriveSource() {
+
+  // No drive while excavation/dump mechanism is active.
+  if (mechanismBusy) {
+
+    stopMotors();
+
+    return;
+  }
+
+  // Never drive without fresh receiver frames.
+  if (!receiverValid) {
+
+    stopMotors();
+
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // MANUAL MODE
+  // ----------------------------------------------------------
+
+  if (
+    receiverCH5 > MANUAL_OVERRIDE_THRESHOLD
+  ) {
+
+    driveMotors(
+      receiverLeft,
+      receiverRight
+    );
+
+    return;
+  }
+
+  // ----------------------------------------------------------
+  // AUTONOMOUS MODE
+  // ----------------------------------------------------------
+
+  if (!hostDriveReceived) {
+
+    stopMotors();
+
+    return;
+  }
+
+  if (
+    millis() - lastHostDriveTime >
+    HOST_DRIVE_TIMEOUT_MS
+  ) {
+
+    hostLeft = 0;
+    hostRight = 0;
+
+    stopMotors();
+
+    return;
+  }
+
+  driveMotors(
+    hostLeft,
+    hostRight
+  );
+}
+
 
 // ============================================================
 // SETUP
@@ -482,38 +1099,72 @@ void printDebug() {
 
 void setup() {
 
-  Serial.begin(115200);
+  // Configure motor directions before enabling PWM.
+  for (int i = 0; i < 4; i++) {
 
-  delay(300);
+    pinMode(
+      MOTOR_DIR_PINS[i],
+      OUTPUT
+    );
 
-  Serial.println();
-  Serial.println("==============================");
-  Serial.println("ESP32 FOUR MOTOR CONTROLLER");
-  Serial.println("BOARD: ESP32-WROOM-32");
-  Serial.println("IMU: DISABLED");
-  Serial.println("RECEIVER: FLYSKY IBUS");
-  Serial.println("==============================");
+    digitalWrite(
+      MOTOR_DIR_PINS[i],
+      LOW
+    );
+  }
 
-  // Initialize motor outputs first.
-  initializeMotors();
+  initializePWM();
 
   stopMotors();
 
-  Serial.println("MOTOR GPIO INITIALIZATION OK");
+  // USB serial connection to Python.
+  Serial.begin(USB_BAUD);
 
-  // Start UART2 for receiver input.
-  IBusSerial.begin(
+  // iBUS receiver: RX only on GPIO13.
+  Serial2.begin(
     IBUS_BAUD,
     SERIAL_8N1,
     IBUS_RX_PIN,
     -1
   );
 
-  Serial.println("IBUS UART INITIALIZED");
+  serialInput.reserve(128);
 
-  Serial.println("WAITING FOR RECEIVER...");
+  Serial.println();
+  Serial.println("================================");
+  Serial.println("ESP32 ROVER CONTROLLER");
+  Serial.println("================================");
 
+  Serial.println("BOARD=ESP32_WROOM_32");
+  Serial.println("IMU_TYPE=0");
+  Serial.println("IBUS_RX=GPIO13");
+  Serial.println("IBUS_BAUD=115200");
+
+  Serial.println("MOTOR_FL=PWM5_DIR17");
+  Serial.println("MOTOR_FR=PWM16_DIR4");
+  Serial.println("MOTOR_RL=PWM18_DIR12");
+  Serial.println("MOTOR_RR=PWM21_DIR22");
+
+  Serial.println("PWM_FREQ=20000");
+  Serial.println("PWM_RESOLUTION=8");
+
+  Serial.println("CONTROL_CH5_THRESHOLD=1500");
+  Serial.println("HOST_TIMEOUT_MS=300");
+  Serial.println("IBUS_TIMEOUT_MS=300");
+
+  if (MECHANISM_ACTIONS_ENABLED) {
+    Serial.println("MECHANISM_ACTIONS=ENABLED");
+  }
+  else {
+    Serial.println("MECHANISM_ACTIONS=NOT_CONFIGURED");
+  }
+
+  Serial.println("IMU_DISABLED");
+  Serial.println("MOTOR_CONTROLLER_READY");
+
+  Serial.println("Waiting for iBUS receiver...");
 }
+
 
 // ============================================================
 // MAIN LOOP
@@ -521,30 +1172,21 @@ void setup() {
 
 void loop() {
 
-  // Read receiver frames
-  readIbus();
+  // 1. Read receiver.
+  readIBUS();
 
-  // Read USB diagnostic commands
-  readUSBCommands();
+  // 2. Read Python commands.
+  readHostSerial();
 
-  // Receiver failsafe
-  bool receiverTimedOut =
-    !haveValidFrame ||
-    (millis() - lastValidFrameTime > IBUS_TIMEOUT_MS);
+  // 3. Update mechanism state.
+  updateMechanismAction();
 
-  if (receiverTimedOut) {
+  // 4. Select manual or autonomous drive.
+  updateDriveSource();
 
-    if (!motorsStopped) {
+  // 5. Send receiver telemetry to Python.
+  sendReceiverTelemetry();
 
-      stopMotors();
-
-      Serial.println("FAILSAFE: IBUS SIGNAL LOST");
-
-    }
-
-  }
-
-  // Debug information
-  printDebug();
-
+  // No delay().
+  // Keep this loop non-blocking for watchdog stability.
 }
