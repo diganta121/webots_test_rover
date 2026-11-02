@@ -45,7 +45,7 @@ def main():
         raise RuntimeError('All four drive motors are required for Webots driving; fix motor device names.')
 
     encoders = []
-    if cfg.get('optional', {}).get('use_encoders', True):
+    if wc.get('use_encoders', True):
         for name in (wc.get('left_encoder'), wc.get('right_encoder')):
             sensor = optional_device(robot, name)
             if sensor:
@@ -53,7 +53,7 @@ def main():
             else:
                 print(f'[CAPABILITY][MISSING] encoder: {name}')
             encoders.append(sensor)
-    imu = optional_device(robot, wc.get('imu')) if cfg.get('optional', {}).get('use_imu', True) else None
+    imu = optional_device(robot, wc.get('imu')) if wc.get('use_imu', True) else None
     if imu:
         try: imu.enable(timestep)
         except Exception: imu = None
@@ -81,6 +81,14 @@ def main():
         frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 4))
         detections = vision.detect(frame)
         left, right, status = nav.update(detections)
+        if status.get('state') == 'EXCAVATION_READY':
+            print('[SIM] Mechanism ESP not attached to Webots controller; skipping physical excavation sequence.')
+            nav.release_excavation_waypoint()
+            left, right, status = nav.update(detections)
+        if status.get('state') == 'DUMP_READY':
+            print('[SIM] Mechanism ESP not attached to Webots controller; skipping physical dump sequence.')
+            nav.release_dump_waypoint()
+            left, right, status = nav.update(detections)
         drive(left, right)
         if seq % 10 == 0:
             print('[NAV]', status, 'motors=', round(left, 2), round(right, 2),

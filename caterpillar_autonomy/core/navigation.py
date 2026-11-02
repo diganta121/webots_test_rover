@@ -24,6 +24,9 @@ class MarkerNavigator:
         self.target_x = self.target_z = 0.0
         self.last_tag_id = None
         self.finished = False
+        self.hold_at_excavation = bool(cfg.get('mechanism', {}).get('enabled', True))
+        self.awaiting_mechanism = False
+        self.awaiting_dump = False
 
     @property
     def active_id(self):
@@ -45,6 +48,12 @@ class MarkerNavigator:
             self.state = 'MANUAL'
             return 0.0, 0.0, {'state': self.state, 'active_id': self.active_id}
         if self.state == 'MANUAL': self.state = 'SEARCH'
+        if self.awaiting_mechanism:
+            self.state = 'EXCAVATION_READY'
+            return 0.0, 0.0, self.status(0, 0, 0)
+        if self.awaiting_dump:
+            self.state = 'DUMP_READY'
+            return 0.0, 0.0, self.status(0, 0, 0)
         if self.finished:
             self.state = 'FINISHED'
             return 0.0, 0.0, self.status(0, 0, 0)
@@ -66,12 +75,19 @@ class MarkerNavigator:
             dist = math.hypot(self.target_x, self.target_z)
             bearing = math.atan2(self.target_x, max(1e-6, self.target_z))
             if dist <= self.arrive:
-                self.index += 1
-                if self.index >= len(self.ids):
-                    self.finished = True
-                    self.state = 'FINISHED'
+                if self.active_id == int(self.ids[1]) and self.hold_at_excavation:
+                    self.awaiting_mechanism = True
+                    self.state = 'EXCAVATION_READY'
+                elif self.active_id == int(self.ids[-1]) and self.hold_at_excavation and len(self.ids) > 2:
+                    self.awaiting_dump = True
+                    self.state = 'DUMP_READY'
                 else:
-                    self.state = 'SEARCH'
+                    self.index += 1
+                    if self.index >= len(self.ids):
+                        self.finished = True
+                        self.state = 'FINISHED'
+                    else:
+                        self.state = 'SEARCH'
                 left = right = 0.0
             else:
                 # Normalized differential drive output. Reduce speed while turning/near target.
@@ -86,6 +102,32 @@ class MarkerNavigator:
         dist = math.hypot(self.target_x, self.target_z)
         bearing = math.atan2(self.target_x, max(1e-6, self.target_z))
         return left, right, self.status(dist, bearing, det['votes'] if det else 0)
+
+    def release_excavation_waypoint(self):
+        """Continue mission after mechanism completion or an explicit skip."""
+        if not self.awaiting_mechanism:
+            return
+        self.awaiting_mechanism = False
+        self.awaiting_dump = False
+        self.index += 1
+        if self.index >= len(self.ids):
+            self.finished = True
+            self.state = 'FINISHED'
+        else:
+            self.state = 'SEARCH'
+            self.last_seen = 0.0
+
+    def release_dump_waypoint(self):
+        if not self.awaiting_dump:
+            return
+        self.awaiting_dump = False
+        self.index += 1
+        if self.index >= len(self.ids):
+            self.finished = True
+            self.state = 'FINISHED'
+        else:
+            self.state = 'SEARCH'
+            self.last_seen = 0.0
 
     def status(self, dist, bearing, votes):
         return {'state': self.state, 'active_id': self.active_id, 'distance_m': float(dist),

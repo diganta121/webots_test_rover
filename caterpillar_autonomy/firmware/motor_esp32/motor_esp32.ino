@@ -1,3 +1,4 @@
+
 /*
   ESP32-WROOM-32 motor controller for Caterpillar autonomy.
   Pins retained from the supplied sketch:
@@ -13,29 +14,185 @@
 #if __has_include(<esp_arduino_version.h>)
 #include <esp_arduino_version.h>
 #endif
-static const int RX_IBUS=13, PWM_PIN[4]={5,16,18,21}, DIR_PIN[4]={17,4,12,22};
-static const bool INV[4]={false,false,false,false};
-static const int CH_STEER=0, CH_THROTTLE=1, CH5=4, OVERRIDE=1500;
-static const uint32_t BAUD=115200, IBUS_TIMEOUT=300, HOST_TIMEOUT=300;
-static const int PWM_MAX=255; static const uint32_t PWM_HZ=20000; static const uint8_t PWM_BITS=8;
-uint8_t frame[32]; int fi=0; uint16_t ch[14]={0}; bool rcValid=false; uint32_t lastRC=0,lastHost=0,lastTelem=0;
-int hostL=0,hostR=0,rcL=0,rcR=0,rc5=0; bool hostSeen=false; String input;
+// Exact user pin mapping: FL, FR, RL, RR.
+static const int RX_IBUS = 13, PWM_PIN[4] = { 5, 16, 18, 21 }, DIR_PIN[4] = { 17, 4, 12, 22 };
+// Encoder hardware is not installed yet. Keep false until encoder wiring/CPR are defined.
+static const bool USE_ENCODERS = false;
+// Physical drive geometry is also mirrored in config/robot.yaml.
+static const float WHEEL_DIAMETER_M = 0.160f;
+static const float MAX_WHEEL_RPM = 50.0f;
+static const bool INV[4] = { false, false, false, false };
+static const int CH_STEER = 0, CH_THROTTLE = 1, CH5 = 4, OVERRIDE = 1500;
+static const uint32_t BAUD = 115200, IBUS_TIMEOUT = 300, HOST_TIMEOUT = 300;
+static const int PWM_MAX = 255;
+static const uint32_t PWM_HZ = 20000;
+static const uint8_t PWM_BITS = 8;
+uint8_t frame[32];
+int fi = 0;
+uint16_t ch[14] = { 0 };
+bool rcValid = false;
+uint32_t lastRC = 0, lastHost = 0, lastTelem = 0;
+int hostL = 0, hostR = 0, rcL = 0, rcR = 0, rc5 = 0;
+bool hostSeen = false;
+String input;
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-void pwmBegin(){for(int i=0;i<4;i++){ledcAttach(PWM_PIN[i],PWM_HZ,PWM_BITS);ledcWrite(PWM_PIN[i],0);}}
-void pwmWriteMotor(int i,int v){ledcWrite(PWM_PIN[i],v);}
+void pwmBegin() {
+  for (int i = 0; i < 4; i++) {
+    ledcAttach(PWM_PIN[i], PWM_HZ, PWM_BITS);
+    ledcWrite(PWM_PIN[i], 0);
+  }
+}
+void pwmWriteMotor(int i, int v) {
+  ledcWrite(PWM_PIN[i], v);
+}
 #else
-const int PWM_CH[4]={0,1,2,3};
-void pwmBegin(){for(int i=0;i<4;i++){ledcSetup(PWM_CH[i],PWM_HZ,PWM_BITS);ledcAttachPin(PWM_PIN[i],PWM_CH[i]);ledcWrite(PWM_CH[i],0);}}
-void pwmWriteMotor(int i,int v){ledcWrite(PWM_CH[i],v);}
+const int PWM_CH[4] = { 0, 1, 2, 3 };
+void pwmBegin() {
+  for (int i = 0; i < 4; i++) {
+    ledcSetup(PWM_CH[i], PWM_HZ, PWM_BITS);
+    ledcAttachPin(PWM_PIN[i], PWM_CH[i]);
+    ledcWrite(PWM_CH[i], 0);
+  }
+}
+void pwmWriteMotor(int i, int v) {
+  ledcWrite(PWM_CH[i], v);
+}
 #endif
-void oneMotor(int i,int v){v=constrain(v,-255,255);if(INV[i])v=-v;digitalWrite(DIR_PIN[i],v>0?HIGH:LOW);pwmWriteMotor(i,abs(v));}
-void stopAll(){for(int i=0;i<4;i++){pwmWriteMotor(i,0);digitalWrite(DIR_PIN[i],LOW);}}
-void drive(int l,int r){l=constrain(l,-255,255);r=constrain(r,-255,255);oneMotor(0,l);oneMotor(2,l);oneMotor(1,r);oneMotor(3,r);}
-int channelCmd(uint16_t v){int x=constrain((int)v,1000,2000)-1500;if(abs(x)<=25)return 0;x += x>0?-25:25;return constrain(map(x,-475,475,-255,255),-255,255);}
-bool validFrame(){if(frame[0]!=0x20||frame[1]!=0x40)return false;uint16_t sum=0xFFFF;for(int i=0;i<30;i++)sum-=frame[i];return sum==((uint16_t)frame[30]|((uint16_t)frame[31]<<8));}
-void acceptFrame(){for(int i=0;i<14;i++)ch[i]=(uint16_t)frame[2+2*i]|((uint16_t)frame[3+2*i]<<8);for(int i=0;i<5;i++)if(ch[i]<750||ch[i]>2250)return;rcValid=true;lastRC=millis();rc5=ch[CH5];int s=channelCmd(ch[CH_STEER]),t=channelCmd(ch[CH_THROTTLE]);rcL=constrain(t+s,-255,255);rcR=constrain(t-s,-255,255);int mx=max(abs(rcL),abs(rcR));if(mx>255){rcL=rcL*255/mx;rcR=rcR*255/mx;}}
-void readIBUS(){while(Serial2.available()){uint8_t b=Serial2.read();if(fi==0){if(b==0x20)frame[fi++]=b;continue;}if(fi==1){if(b==0x40)frame[fi++]=b;else fi=(b==0x20)?1:0;continue;}frame[fi++]=b;if(fi==32){if(validFrame())acceptFrame();fi=0;}}if(rcValid&&millis()-lastRC>IBUS_TIMEOUT){rcValid=false;rc5=0;rcL=rcR=0;}}
-void parseLine(String s){s.trim();if(s=="HELLO,1"){Serial.println("HELLO_ACK,1,ESP32_ROVER,1");return;}if(s.startsWith("PING,")){Serial.println("PONG,"+s.substring(5));return;}if(s.startsWith("DRIVE,")){long q,l,r;int a=s.indexOf(','),b=s.indexOf(',',a+1),c=s.indexOf(',',b+1);if(a<0||b<0||c<0)return;if(sscanf(s.c_str()+a+1,"%ld,%ld,%ld",&q,&l,&r)==3&&l>=-255&&l<=255&&r>=-255&&r<=255){hostL=l;hostR=r;hostSeen=true;lastHost=millis();}return;}if(s.startsWith("STOP,")){hostL=hostR=0;hostSeen=true;lastHost=millis();stopAll();return;}}
-void readUSB(){while(Serial.available()){char c=Serial.read();if(c=='\n'){parseLine(input);input="";}else if(c!='\r'&&input.length()<120)input+=c;else if(input.length()>=120)input="";}}
-void setup(){for(int i=0;i<4;i++){pinMode(DIR_PIN[i],OUTPUT);digitalWrite(DIR_PIN[i],LOW);}pwmBegin();stopAll();Serial.begin(BAUD);Serial2.begin(BAUD,SERIAL_8N1,RX_IBUS,-1);input.reserve(128);}
-void loop(){readIBUS();readUSB();bool manual=rcValid&&rc5>OVERRIDE;if(manual)drive(rcL,rcR);else if(!hostSeen||millis()-lastHost>HOST_TIMEOUT)stopAll();else drive(hostL,hostR);if(millis()-lastTelem>=50){lastTelem=millis();Serial.printf("RC,%d,%d,%d\n",rcValid?rc5:0,rcValid?rcL:0,rcValid?rcR:0);}}
+void oneMotor(int i, int v) {
+  v = constrain(v, -255, 255);
+  if (INV[i]) v = -v;
+  digitalWrite(DIR_PIN[i], v > 0 ? HIGH : LOW);
+  pwmWriteMotor(i, abs(v));
+}
+void stopAll() {
+  for (int i = 0; i < 4; i++) {
+    pwmWriteMotor(i, 0);
+    digitalWrite(DIR_PIN[i], LOW);
+  }
+}
+void drive(int l, int r) {
+  l = constrain(l, -255, 255);
+  r = constrain(r, -255, 255);
+  oneMotor(0, l);
+  oneMotor(2, l);
+  oneMotor(1, r);
+  oneMotor(3, r);
+}
+int channelCmd(uint16_t v) {
+  int x = constrain((int)v, 1000, 2000) - 1500;
+  if (abs(x) <= 25) return 0;
+  x += x > 0 ? -25 : 25;
+  return constrain(map(x, -475, 475, -255, 255), -255, 255);
+}
+bool validFrame() {
+  if (frame[0] != 0x20 || frame[1] != 0x40) return false;
+  uint16_t sum = 0xFFFF;
+  for (int i = 0; i < 30; i++) sum -= frame[i];
+  return sum == ((uint16_t)frame[30] | ((uint16_t)frame[31] << 8));
+}
+void acceptFrame() {
+  for (int i = 0; i < 14; i++) ch[i] = (uint16_t)frame[2 + 2 * i] | ((uint16_t)frame[3 + 2 * i] << 8);
+  for (int i = 0; i < 5; i++)
+    if (ch[i] < 750 || ch[i] > 2250) return;
+  rcValid = true;
+  lastRC = millis();
+  rc5 = ch[CH5];
+  int s = channelCmd(ch[CH_STEER]), t = channelCmd(ch[CH_THROTTLE]);
+  rcL = constrain(t + s, -255, 255);
+  rcR = constrain(t - s, -255, 255);
+  int mx = max(abs(rcL), abs(rcR));
+  if (mx > 255) {
+    rcL = rcL * 255 / mx;
+    rcR = rcR * 255 / mx;
+  }
+}
+void readIBUS() {
+  while (Serial2.available()) {
+    uint8_t b = Serial2.read();
+    if (fi == 0) {
+      if (b == 0x20) frame[fi++] = b;
+      continue;
+    }
+    if (fi == 1) {
+      if (b == 0x40) frame[fi++] = b;
+      else fi = (b == 0x20) ? 1 : 0;
+      continue;
+    }
+    frame[fi++] = b;
+    if (fi == 32) {
+      if (validFrame()) acceptFrame();
+      fi = 0;
+    }
+  }
+  if (rcValid && millis() - lastRC > IBUS_TIMEOUT) {
+    rcValid = false;
+    rc5 = 0;
+    rcL = rcR = 0;
+  }
+}
+void parseLine(String s) {
+  s.trim();
+  if (s == "HELLO,1") {
+    Serial.println("HELLO_ACK,1,ESP32_ROVER,1");
+    return;
+  }
+  if (s.startsWith("PING,")) {
+    Serial.println("PONG," + s.substring(5));
+    return;
+  }
+  if (s.startsWith("DRIVE,")) {
+    long q, l, r;
+    int a = s.indexOf(','), b = s.indexOf(',', a + 1), c = s.indexOf(',', b + 1);
+    if (a < 0 || b < 0 || c < 0) return;
+    if (sscanf(s.c_str() + a + 1, "%ld,%ld,%ld", &q, &l, &r) == 3 && l >= -255 && l <= 255 && r >= -255 && r <= 255) {
+      hostL = l;
+      hostR = r;
+      hostSeen = true;
+      lastHost = millis();
+    }
+    return;
+  }
+  if (s.startsWith("STOP,")) {
+    hostL = hostR = 0;
+    hostSeen = true;
+    lastHost = millis();
+    stopAll();
+    return;
+  }
+}
+void readUSB() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n') {
+      parseLine(input);
+      input = "";
+    } else if (c != '\r' && input.length() < 120) input += c;
+    else if (input.length() >= 120) input = "";
+  }
+}
+void setup() {
+  (void)USE_ENCODERS;
+  (void)WHEEL_DIAMETER_M;
+  (void)MAX_WHEEL_RPM;
+  for (int i = 0; i < 4; i++) {
+    pinMode(DIR_PIN[i], OUTPUT);
+    digitalWrite(DIR_PIN[i], LOW);
+  }
+  pwmBegin();
+  stopAll();
+  Serial.begin(BAUD);
+  Serial2.begin(BAUD, SERIAL_8N1, RX_IBUS, -1);
+  input.reserve(128);
+}
+void loop() {
+  readIBUS();
+  readUSB();
+  bool manual = rcValid && rc5 > OVERRIDE;
+  if (manual) drive(rcL, rcR);
+  else if (!hostSeen || millis() - lastHost > HOST_TIMEOUT) stopAll();
+  else drive(hostL, hostR);
+  if (millis() - lastTelem >= 50) {
+    lastTelem = millis();
+    Serial.printf("RC,%d,%d,%d\n", rcValid ? rc5 : 0, rcValid ? rcL : 0, rcValid ? rcR : 0);
+  }
+}

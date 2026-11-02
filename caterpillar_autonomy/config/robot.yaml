@@ -11,9 +11,11 @@ mission:
   arrival_tolerance_m: 0.10
   slowdown_distance_m: 1.50
   marker_loss_timeout_s: 1.0
-  confirm_frames: 3
-  minimum_filter_votes: 2
-  max_pose_disagreement_m: 0.15
+  confirm_frames: 1
+  minimum_filter_votes: 1
+  max_pose_disagreement_m: 0.25
+  average_frames: 5
+  dropout_hold_frames: 2
   # Per-tag offsets are measured in tag coordinates: distance along tag normal + in-plane angle.
   marker_offsets:
     0: {distance_m: 1.00, angle_deg: 0.0}
@@ -37,9 +39,11 @@ webots:
   left_encoder: "front left wheel motor sensor"
   right_encoder: "front right wheel motor sensor"
   imu: "imu compass"
-  wheel_radius_m: 0.10
-  axle_length_m: 0.40
-  max_wheel_rad_s: 6.28
+  wheel_radius_m: 0.04       # Actual ROSbot wheel radius from supplied .wbt
+  axle_length_m: 0.22       # Approx. left/right wheel centre spacing from supplied .wbt
+  max_wheel_rad_s: 26.0      # ROSbot Webots RotationalMotor maxVelocity
+  use_encoders: true
+  use_imu: true
 
 control:
   max_linear_fraction: 0.55
@@ -57,6 +61,7 @@ hardware:
   serial_handshake: "HELLO,1"
   serial_timeout_s: 0.7
   discovery_interval_s: 3.0
+  initial_discovery_wait_s: 6.0
   motor_role: ESP32_ROVER
   mechanism_role: ESP32_MECHANISM
   # Set to [] to disable Wi-Fi discovery. TCP protocol uses the same newline messages.
@@ -64,15 +69,43 @@ hardware:
   require_motor_controller_for_real_drive: true
 
 optional:
-  use_encoders: true
-  use_imu: true
+  use_encoders: false       # Physical ESP32 encoders not installed yet
+  use_imu: false            # Optional; marker bearing works without IMU
   use_flysky: true
   use_mechanism_esp: true
   use_obstacle_avoidance: false
-  timed_30cm_fallback: false
-  timed_30cm_seconds: 1.5
+  timed_30cm_fallback: true
+  timed_30cm_seconds: 2.7   # Recomputed from wheel geometry/RPM in mission sequence
 
 obstacles:
   enabled: false
   # Placeholder for phase 2; no obstacle detector is allowed to silently block marker navigation.
   stop_on_uncertain_detection: true
+
+
+# Physical drivetrain: independent from the ROSbot simulation geometry.
+physical_drive:
+  encoder_enabled: false
+  wheel_diameter_m: 0.160
+  max_wheel_rpm: 50.0
+  axle_track_m: 0.22           # Measure actual robot; used only when encoder odometry is added.
+  open_loop_speed_fraction: 0.35
+  open_loop_rpm_calibration: 0.75  # Tune under load; PWM-to-RPM is not perfectly linear.
+  excavation_advance_m: 0.30
+  max_command_fraction: 0.45
+
+mechanism:
+  enabled: true
+  arm_down_action: ARM_DOWN
+  arm_up_action: ARM_UP
+  dump_action: DUMP
+  action_timeout_s: 15.0
+  # Servo pin/angle values are provisional in firmware and MUST be checked against wiring.
+  arm_servo_pin: 25
+  dump_servo_pin: 26
+
+
+dashboard:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765

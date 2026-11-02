@@ -1,5 +1,8 @@
 numpy>=1.24
-opencv-python>=4.8
+opencv-contrib-python>=4.8
 pupil-apriltags>=1.0.4.post10
 PyYAML>=6.0
 pyserial>=3.5
+Flask>=3.0
+reportlab>=4.0
+Pillow>=10.0

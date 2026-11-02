@@ -11,4 +11,4 @@ globalOptionalRendering: CameraFrustums
 consoles: Console:All:All
 consoles: Console:All:All
 renderingDevicePerspectives: rosbot:camera depth;0;0.752083;0;0
-renderingDevicePerspectives: rosbot:camera rgb;1;0.358469;0.755111;0.756854
+renderingDevicePerspectives: rosbot:camera rgb;1;0.214665;0.755111;0.756854

@@ -1,14 +1,20 @@
-# Competition drawing: origin at bottom-left; x right, y up.
+# Competition drawing -> supplied Webots world transform.
+# Supplied world uses Z-UP: the floor lies in the WORLD X/Y plane.
+# RectangleArena center=(4.29, 2.22), size=(9, 5), so bounds are:
+# X=[-0.21, 8.79], Y=[-0.28, 4.72].
+# The drawing's positive Y is assumed to point toward the top edge; the supplied
+# world's Y sign is reversed relative to that drawing. Verify with a known corner.
 field_width_m: 9.0
 field_height_m: 5.0
 competition_origin: bottom_left
-# Webots world mapping: world_x = origin_x + sign_x * (swap? y:x)
-# world_z = origin_z + sign_z * (swap? x:y)
-webots_origin_x: 0.0
-webots_origin_z: 0.0
+
+webots_ground_plane: xy
+webots_origin_x: -0.21
+webots_origin_y: 4.72
 swap_axes: false
 sign_x: 1
-sign_z: -1
+sign_y: -1
 rotation_deg: 0.0
-# Set these after checking known corners in Webots. This is a display/map transform;
-# camera-relative marker navigation itself does not depend on the world axes.
+
+# Set rotation_deg / swap_axes / signs here if your world is rotated or mirrored.
+# Camera-relative tag navigation does not depend on this global field transform.
