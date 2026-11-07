@@ -1,29 +1,35 @@
 # Edit this file to match the ROSbot PROTO/device names and physical hardware.
 mission:
-  # Defaults follow the supplied working sample. Change to 1 if your start marker is ID 1.
+  # TEST MISSION ORDER: marker 0 -> marker 1 -> marker 2.
   start_tag_id: 0
-  excavation_tag_id: 2
-  dump_tag_id: 1
+  excavation_tag_id: 1
+  dump_tag_id: 2
   enable_dump_waypoint: true
   tag_family: tag36h11
   tag_size_m: 0.40             # Approximate in the current Webots world; measure black square.
   target_clearance_m: 1.00    # Robot camera reference point to tag plane/target point.
   arrival_tolerance_m: 0.10
   slowdown_distance_m: 1.50
-  marker_loss_timeout_s: 1.0
+  marker_loss_timeout_s: 0.30
+  search_sweep_seconds: 15.0
+  webots_search_sweep_seconds: 27.0
+  close_marker_reverse_range_m: 0.72
+  close_marker_reverse_seconds: 0.65
+  side_marker_bearing_deg: 22.0
+  enable_temporary_map: true
   confirm_frames: 1
   minimum_filter_votes: 1
   max_pose_disagreement_m: 0.25
-  average_frames: 5
-  dropout_hold_frames: 2
+  average_frames: 1
+  dropout_hold_frames: 1
   # Per-tag offsets are measured in tag coordinates: distance along tag normal + in-plane angle.
   marker_offsets:
     0: {distance_m: 1.00, angle_deg: 0.0}
-    2: {distance_m: 1.00, angle_deg: 0.0}
     1: {distance_m: 1.00, angle_deg: 0.0}
+    2: {distance_m: 1.00, angle_deg: 0.0}
 
 camera:
-  index: 0
+  index: 1
   width: 640
   height: 480
   fps: 30
@@ -46,11 +52,14 @@ webots:
   use_imu: true
 
 control:
-  max_linear_fraction: 0.55
-  min_linear_fraction: 0.12
-  kp_bearing: 1.8
-  max_turn_fraction: 0.45
-  search_turn_fraction: 0.22
+  max_linear_fraction: 0.20
+  min_linear_fraction: 0.045
+  kp_bearing: 1.2
+  max_turn_fraction: 0.18
+  search_turn_fraction: 0.025
+  backoff_fraction: 0.075
+  odometry_full_scale_mps: 0.42
+  odometry_track_width_m: 0.22
   reverse_search: false
   control_hz: 20
   stop_on_marker_loss: true
@@ -62,6 +71,13 @@ hardware:
   serial_timeout_s: 0.7
   discovery_interval_s: 3.0
   initial_discovery_wait_s: 6.0
+  motor_backend: esp32          # esp32 | smartelex10d | none
+  smartelex_port: COM23          # Set to the actual SmartElex USB COM port
+  smartelex_baud: 115200        # SmartElex manual supports 9600 or 115200
+  smartelex_invert_left: false
+  smartelex_invert_right: false
+  smartelex_deadband: 0.025
+  discover_mechanism_esp: true
   motor_role: ESP32_ROVER
   mechanism_role: ESP32_MECHANISM
   # Set to [] to disable Wi-Fi discovery. TCP protocol uses the same newline messages.

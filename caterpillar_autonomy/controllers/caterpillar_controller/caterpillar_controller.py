@@ -61,10 +61,21 @@ def main():
 
     m = cfg['mission']
     vision = AprilTagVision(m['tag_family'], m['tag_size_m'], cam_params,
-        m['minimum_filter_votes'], m['max_pose_disagreement_m'], m['confirm_frames'])
-    nav = MarkerNavigator(cfg)
+        m.get('minimum_filter_votes', 1), m.get('max_pose_disagreement_m', 0.25),
+        m.get('confirm_frames', 1), m.get('average_frames', 1),
+        m.get('dropout_hold_frames', 1))
+    nav_cfg = dict(cfg)
+    nav_cfg['control'] = dict(cfg['control'])
+    nav_cfg['control']['odometry_full_scale_mps'] = float(wc.get('wheel_radius_m', 0.04)) * float(wc.get('max_wheel_rad_s', 26.0))
+    nav_cfg['control']['odometry_track_width_m'] = float(wc.get('axle_length_m', 0.22))
+    # The Webots ROSbot turns more slowly than the physical 50 RPM drivetrain at the
+    # same normalized command; lengthen its one-sweep search interval accordingly.
+    nav_cfg['mission'] = dict(cfg['mission'])
+    nav_cfg['mission']['search_sweep_seconds'] = float(cfg['mission'].get('webots_search_sweep_seconds', 27.0))
+    nav = MarkerNavigator(nav_cfg)
     max_w = float(wc.get('max_wheel_rad_s', 6.28))
     seq = 0
+    last_left_pos = last_right_pos = None
 
     def drive(left, right):
         left = float(np.clip(left, -1, 1)) * max_w
@@ -80,18 +91,36 @@ def main():
             drive(0, 0); continue
         frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 4))
         detections = vision.detect(frame)
-        left, right, status = nav.update(detections)
+        odom_delta = None
+        if len(encoders) == 2 and all(encoders):
+            try:
+                lp, rp = encoders[0].getValue(), encoders[1].getValue()
+                if np.isfinite(lp) and np.isfinite(rp):
+                    if last_left_pos is not None and last_right_pos is not None:
+                        radius = float(wc.get('wheel_radius_m', 0.04))
+                        odom_delta = ((lp - last_left_pos) * radius, (rp - last_right_pos) * radius)
+                    last_left_pos, last_right_pos = lp, rp
+            except Exception:
+                odom_delta = None
+        left, right, status = nav.update(detections, odom_delta=odom_delta)
         if status.get('state') == 'EXCAVATION_READY':
             print('[SIM] Mechanism ESP not attached to Webots controller; skipping physical excavation sequence.')
             nav.release_excavation_waypoint()
             left, right, status = nav.update(detections)
+        if status.get('state') == 'TARGET_NOT_FOUND':
+            drive(0, 0)
+            # Deliberately remain stopped. Call nav.retry_search() from a UI/console
+            # command after correcting the marker ID/view, rather than spin forever.
         if status.get('state') == 'DUMP_READY':
             print('[SIM] Mechanism ESP not attached to Webots controller; skipping physical dump sequence.')
             nav.release_dump_waypoint()
             left, right, status = nav.update(detections)
         drive(left, right)
         if seq % 10 == 0:
-            print('[NAV]', status, 'motors=', round(left, 2), round(right, 2),
+            print('[VISION] visible_ids=', vision.last_seen_ids,
+                  'active_id=', nav.active_id,
+                  'fresh_target=', bool(detections.get(nav.active_id) and detections[nav.active_id].get('fresh', True)))
+            print('[NAV]', status, 'motors=', round(left, 3), round(right, 3),
                   'encoders=', 'available' if len(encoders)==2 and all(encoders) else 'missing')
         seq += 1
 

@@ -1,4 +1,3 @@
-
 /*
   ESP32-WROOM-32 motor controller for Caterpillar autonomy.
   Pins retained from the supplied sketch:
@@ -132,33 +131,65 @@ void readIBUS() {
 }
 void parseLine(String s) {
   s.trim();
+
   if (s == "HELLO,1") {
     Serial.println("HELLO_ACK,1,ESP32_ROVER,1");
     return;
   }
+
   if (s.startsWith("PING,")) {
     Serial.println("PONG," + s.substring(5));
     return;
   }
+
   if (s.startsWith("DRIVE,")) {
     long q, l, r;
-    int a = s.indexOf(','), b = s.indexOf(',', a + 1), c = s.indexOf(',', b + 1);
-    if (a < 0 || b < 0 || c < 0) return;
-    if (sscanf(s.c_str() + a + 1, "%ld,%ld,%ld", &q, &l, &r) == 3 && l >= -255 && l <= 255 && r >= -255 && r <= 255) {
+
+    int a = s.indexOf(',');
+    int b = s.indexOf(',', a + 1);
+    int c = s.indexOf(',', b + 1);
+
+    if (a < 0 || b < 0 || c < 0) {
+      Serial.println("ERR,DRIVE_FORMAT");
+      return;
+    }
+
+    if (sscanf(s.c_str() + a + 1, "%ld,%ld,%ld",
+               &q, &l, &r) == 3) {
+
+      if (l < -255 || l > 255 || r < -255 || r > 255) {
+        Serial.println("ERR,DRIVE_RANGE");
+        return;
+      }
+
       hostL = l;
       hostR = r;
       hostSeen = true;
       lastHost = millis();
+
+      Serial.printf("ACK,DRIVE,%ld,%ld,%ld\n", q, l, r);
+    } else {
+      Serial.println("ERR,DRIVE_PARSE");
     }
+
     return;
   }
+
   if (s.startsWith("STOP,")) {
-    hostL = hostR = 0;
+    String seq = s.substring(5);
+
+    hostL = 0;
+    hostR = 0;
     hostSeen = true;
     lastHost = millis();
+
     stopAll();
+
+    Serial.println("ACK,STOP," + seq);
     return;
   }
+
+  Serial.println("ERR,UNKNOWN_COMMAND");
 }
 void readUSB() {
   while (Serial.available()) {

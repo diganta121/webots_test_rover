@@ -38,7 +38,7 @@ img{width:100%;min-height:220px;object-fit:contain;background:#080b10;border-rad
 <div class="metric"><div class="label">EXCAVATION</div><div class="value" id="exc">—</div></div>
 <div class="metric"><div class="label">DUMP</div><div class="value" id="dump">—</div></div>
 </div></section>
-<section class="card wide"><h2>Detected markers</h2><div id="detections" class="muted">Waiting for detections…</div></section>
+<section class="card wide"><h2>Detected markers</h2><div id="detections" class="muted">Waiting for detections…</div><h2 style="margin-top:14px">Temporary landmark map</h2><pre id="map" class="muted" style="white-space:pre-wrap">No landmarks mapped</pre></section>
 </main><script>
 const E=id=>document.getElementById(id);
 function hardwareRow(n,v){return `<div class="row"><span>${n}</span><span class="pill ${v?'ok':'bad'}">${v?'ONLINE':'MISSING'}</span></div>`}
@@ -50,8 +50,9 @@ E('bearing').textContent=s.bearing_deg==null?'—':Number(s.bearing_deg).toFixed
 E('votes').textContent=(s.filter_votes??0)+' / '+(s.filter_passes??5);
 E('left').textContent=s.left_command==null?'—':Number(s.left_command).toFixed(2);
 E('right').textContent=s.right_command==null?'—':Number(s.right_command).toFixed(2);
-let h=s.hardware||{};E('hardware').innerHTML=hardwareRow('Motor ESP32',h.motor)+hardwareRow('Mechanism ESP32',h.mechanism)+hardwareRow('USB camera',h.camera)+hardwareRow('FlySky receiver',h.flysky)+hardwareRow('Encoders',h.encoders)+hardwareRow('IMU',h.imu);
+let h=s.hardware||{};E('hardware').innerHTML=hardwareRow('Motor controller ('+(h.motor_backend||'unknown')+')',h.motor)+hardwareRow('Mechanism ESP32',h.mechanism)+hardwareRow('USB camera',h.camera)+hardwareRow('FlySky receiver',h.flysky)+hardwareRow('Encoders',h.encoders)+hardwareRow('IMU',h.imu);
 let d=s.detections||{};E('detections').innerHTML=Object.entries(d).map(([id,x])=>`<div class="row"><span>Tag ${id} ${x.held?'· held pose':''}</span><span>${Number(x.distance_m||0).toFixed(2)} m · ${x.votes} passes · ${x.average_frames} frame avg</span></div>`).join('')||'No markers currently detected';
+E('map').textContent=JSON.stringify(s.landmark_map||{},null,2);
 }catch(e){E('link').textContent='OFFLINE';E('link').className='pill bad'}}
 setInterval(tick,350);tick();
 </script></body></html>"""

@@ -164,3 +164,92 @@ Five passes run on every frame: grayscale, CLAHE, adaptive threshold, sharpen an
 ## Browser dashboard
 
 Run `python main_real.py --camera 0`, then open `http://127.0.0.1:8765`. The dashboard displays camera feed, mission state, marker ID/range/bearing, detection votes, motor/mechanism ESP32 presence, FlySky, encoder/IMU capability flags and motor/mechanism status. Disable with `dashboard.enabled: false`.
+
+## November 2026: Webots search / moving-camera fix
+
+The earlier controller averaged camera-relative XYZ poses across five different frames. That is invalid while the robot moves: each frame has a different camera origin. The updated detector now selects the highest-decision-margin pose among same-frame filter passes and does not average pose across moving frames. It still tests grayscale, CLAHE, sharpened, brightened and adaptive-threshold images.
+
+The previous SEARCH output was `(+0.22, -0.22)` normalized wheel commands, which is an aggressive continuous spin. Search is now a slow bounded sweep (`search_turn_fraction: 0.045`, `search_sweep_seconds: 14`). If the requested ID is not acquired during one sweep, it stops in `TARGET_NOT_FOUND` rather than rotating forever. Driving is reduced to 0.20 maximum normalized speed to reduce motion blur and overshoot.
+
+The controller prints `[VISION] visible_ids=[...] active_id=...`. Interpret it as follows:
+- `visible_ids=[]`: the camera image/detector cannot decode any tag. Check family, tag size, lighting, camera focus, resolution and whether the marker is actually in frame.
+- `visible_ids=[0]` but `active_id=2`: camera sees the start marker, not the excavation marker; the next marker is not in view yet.
+- `visible_ids=[0, 2]` but active ID is not accepted: inspect pose estimation / tag-size configuration.
+- `visible_ids=[2]` and `active_id=2` but state does not become DRIVE: inspect detection pose validity and the controller log.
+
+Set `mission.tag_size_m` to the measured black-square edge length in metres. In the supplied Webots world it was estimated as 0.40 m, but verify the actual rendered marker outer black square. The detector family must match the actual marker family (`tag36h11`).
+
+After a full sweep without a match, fix the ID/view and call `nav.retry_search()` from a future dashboard control or temporarily add a key binding. Do not automatically keep spinning: a robot that cannot see its required waypoint should stop safely.
+
+---
+
+# Test build: SmartElex 10D + ESP32 + marker map
+
+This test build runs the laptop webcam/autonomy process against one of three drive backends:
+
+- `esp32`: existing ESP32 motor controller (`HELLO,1` / `DRIVE,...` protocol), auto-discovered by role.
+- `smartelex10d`: SmartElex 10D connected directly to the laptop USB serial port.
+- `none`: vision/navigation-only test; no drive commands are sent.
+
+## Mission order and marker standoff
+
+The configured test sequence is **AprilTag ID 0 → ID 1 → ID 2**. Each marker has a waypoint offset configured under `mission.marker_offsets`. `distance_m` is the distance along the marker's local +Z normal to the robot's target point. For the requested X-distance from marker 0, change:
+
+```yaml
+mission:
+  marker_offsets:
+    0: {distance_m: 1.00, angle_deg: 0.0}
+```
+
+For example, set `distance_m: 1.25` to target a point 1.25 m from marker 0. The same independent setting exists for IDs 1 and 2. `arrival_tolerance_m` controls how close the robot must get to that offset waypoint.
+
+## SmartElex 10D serial mode
+
+The supplied SmartElex serial instructions describe a character protocol, not the ESP32 newline protocol. The adapter sends one complete update frame:
+
+```text
+* <M1 direction> <M1 speed digit> <M2 direction> <M2 speed digit> #
+```
+
+There are no spaces in the actual byte stream. Example `*150150#` means motor 1 forward at digit 5 and motor 2 forward at digit 5. Direction `1` means forward, `0` reverse; speed is a single digit 0–9. Every frame starts with `*` and ends with `#`.
+
+**SmartElex cannot be safely auto-identified using the supplied protocol.** Its port is explicitly configured and is never probed with an ESP32 handshake. Set `hardware.motor_backend: smartelex10d`, `hardware.smartelex_port: COM7` (replace COM7), and baud 9600 or 115200. Or use CLI overrides:
+
+```powershell
+python main_real.py --camera 0 --motor-backend smartelex10d --motor-port COM7
+```
+
+For the normal ESP32 motor controller:
+
+```powershell
+python main_real.py --camera 0 --motor-backend esp32
+```
+
+For camera-only testing:
+
+```powershell
+python main_real.py --camera 0 --motor-backend none
+```
+
+SmartElex speed digits are mapped from the normalized motor command (0.0–1.0 to 0–9); the configured 0.45 command cap therefore limits the test build to about 4/9 of the board's digit range. The SmartElex manual supplied here documents no identity handshake, telemetry, RC channel reporting, or command watchdog. Consequently SmartElex mode assumes no FlySky receiver telemetry and selects autonomy. CH5 manual override remains available through the normal ESP32 motor-controller backend. A physical motor power cut-off is required during SmartElex testing; do not rely on USB disconnection as an emergency stop.
+
+## Safe SmartElex bench test
+
+Raise the wheels clear of the ground, keep a physical power cut-off reachable, then:
+
+```powershell
+python tools/test_smartelex10d.py --port COM7 --baud 115200
+```
+
+The test sends zero speed on opening and requires typing `RUN` before a low-speed forward pulse. It then sends zero speed. An optional low-speed reverse pulse requires typing `REVERSE`.
+
+## Navigation and temporary map
+
+- Fresh detections steer toward the target point and proportionally centre the marker in the camera.
+- Search rotates slowly. If a marker drifts out of frame to one side, the last bearing biases the search back toward that side rather than choosing an unrelated direction.
+- If the marker was getting closer and disappears at very short range, the rover briefly reverses before searching again.
+- A local temporary map stores each seen marker's estimated world X/Z position and waypoint position, including markers that are visible before they become the active target. It is updated using camera pose plus dead reckoning. Webots wheel encoders are used when available; the laptop/physical test falls back to command-based dead reckoning.
+- Without physical encoders/IMU this map is only a short-term estimate: wheel slip, motor deadband, floor friction and SmartElex speed quantization cause drift. A fresh AprilTag observation re-anchors the map.
+- The robot does not blindly drive toward a stale mapped marker when it is not visible; it uses the map to bias search direction and stops if a complete slow search sweep fails.
+
+The dashboard shows the current target, commands, detections and temporary landmark map at `http://127.0.0.1:8765`.

@@ -31,8 +31,15 @@ def main():
     ap.add_argument('--config', default='config/robot.yaml')
     ap.add_argument('--camera', type=int, default=None)
     ap.add_argument('--headless', action='store_true')
+    ap.add_argument('--motor-backend', choices=['esp32','smartelex10d','none'], default=None,
+                    help='Select normal ESP32 serial, SmartElex 10D serial, or vision-only test.')
+    ap.add_argument('--motor-port', default=None, help='Explicit SmartElex COM port, e.g. COM7.')
     args = ap.parse_args()
     cfg = load_config(args.config)
+    if args.motor_backend:
+        cfg.setdefault('hardware', {})['motor_backend'] = args.motor_backend
+    if args.motor_port:
+        cfg.setdefault('hardware', {})['smartelex_port'] = args.motor_port
     index = args.camera if args.camera is not None else int(cfg['camera'].get('index',0))
     cap = cv2.VideoCapture(index)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(cfg['camera'].get('width',640)))
@@ -58,13 +65,20 @@ def main():
     dump_started=False
     print('[BOOT] Laptop autonomy ready.')
     print('[DRIVE] Physical wheel dia=160 mm, max=50 RPM, encoders disabled.')
-    print('[BOOT] Discovering ESP32_ROVER and ESP32_MECHANISM independently...')
+    print('[BOOT] Motor backend:', cfg.get('hardware', {}).get('motor_backend', 'esp32'))
+    if cfg.get('hardware', {}).get('motor_backend') == 'smartelex10d':
+        print('[BOOT] SmartElex has no documented handshake/feedback; using configured COM port.')
+    else:
+        print('[BOOT] Discovering ESP32_ROVER and ESP32_MECHANISM independently...')
     devices.start_discovery()
     # Give both boards a chance to identify before the rover is allowed to navigate.
     discovery_deadline = time.monotonic() + float(cfg['hardware'].get('initial_discovery_wait_s', 6.0))
-    while time.monotonic() < discovery_deadline and (devices.motor is None or devices.mechanism is None):
+    backend = cfg.get('hardware', {}).get('motor_backend', 'esp32')
+    while time.monotonic() < discovery_deadline and (
+            (backend in ('esp32', 'auto') and devices.motor is None) or
+            (cfg.get('hardware', {}).get('discover_mechanism_esp', True) and devices.mechanism is None)):
         time.sleep(0.05)
-    print('[DEVICES] startup result: motor=', bool(devices.motor), 'mechanism=', bool(devices.mechanism))
+    print('[DEVICES] startup result: motor=', bool(devices.motor), 'backend=', backend, 'mechanism=', bool(devices.mechanism))
     seq=0
     try:
         while True:
@@ -137,6 +151,9 @@ def main():
             else:
                 left=right=0.0
 
+            if seq % 25 == 0:
+                print('[VISION] visible_ids=', vision.last_seen_ids, 'active_id=', nav.active_id)
+                print('[NAV]', status, 'motor_backend=', backend, 'motor_online=', bool(devices.motor))
             if not args.headless:
                 overlay=frame.copy()
                 for tag_id,d in detections.items():
@@ -175,11 +192,12 @@ def main():
                     'filter_votes':status.get('filter_votes',0),'filter_passes':5,
                     'left_command':float(left),'right_command':float(right),
                     'excavation_state':excavation.state,'dump_state':dump_sequence.state,
-                    'hardware':{'motor':bool(devices.motor),'mechanism':bool(devices.mechanism),
+                    'hardware':{'motor':bool(devices.motor),'motor_backend':backend,'mechanism':bool(devices.mechanism),
                         'camera':bool(cap.isOpened()),'flysky':rc_mode!='NO_RECEIVER',
                         'encoders':bool(cfg.get('optional',{}).get('use_encoders',False)),
                         'imu':bool(cfg.get('optional',{}).get('use_imu',False))},
-                    'detections':dets
+                    'detections':dets,'landmark_map':status.get('landmark_map',{}),
+                    'robot_pose_estimate':status.get('robot_pose_estimate',{})
                 },overlay if not args.headless else frame)
             seq=(seq+1)%1000000
     finally:
