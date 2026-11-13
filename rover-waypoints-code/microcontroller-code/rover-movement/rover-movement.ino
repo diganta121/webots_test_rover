@@ -68,11 +68,11 @@ static const int PWM_MAX = 255;
 // Your exact pin mapping:
 //                 FL  FR  RL  RR
 static const uint8_t MOTOR_PWM_PINS[4] = {
-  5, 16, 18, 21
+  5, 4, 18, 21
 };
 
 static const uint8_t MOTOR_DIR_PINS[4] = {
-  17, 4, 12, 22
+  17, 16, 12, 22
 };
 
 // Change an individual value to true if that motor
