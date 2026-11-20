@@ -1,43 +1,186 @@
-# Edit this file to match the ROSbot PROTO/device names and physical hardware.
+# Competition profile. New sensors/planners are deliberately OFF until their stage is passed.
 mission:
-  # TEST MISSION ORDER: marker 0 -> marker 1 -> marker 2.
+  enabled: true
+  # Preserve the archived starter build's printed/test order: ID0 start, ID2 excavation, ID1 dump.
+  # Change only after confirming the arena's actual marker IDs and their physical meaning.
   start_tag_id: 0
-  excavation_tag_id: 1
-  dump_tag_id: 2
-  enable_dump_waypoint: true
+  excavation_tag_id: 2
+  dump_tag_id: 1
+  cycles: 3
+  cycle_waypoints:
+    - {tag_id: 0, role: START, standoff_m: 1.00, offset_deg: 0.0}
+    - {tag_id: 2, role: EXCAVATE, standoff_m: 1.00, offset_deg: 0.0}
+    - {tag_id: 0, role: RETURN, standoff_m: 1.00, offset_deg: 0.0}
+    - {tag_id: 1, role: DUMP, standoff_m: 1.00, offset_deg: 0.0}
   tag_family: tag36h11
-  tag_size_m: 0.40             # Approximate in the current Webots world; measure black square.
-  target_clearance_m: 1.00    # Robot camera reference point to tag plane/target point.
-  arrival_tolerance_m: 0.10
+  tag_size_m: 0.190                 # Physical A4 tag: measure black square at 100% print size.
+  arrival_tolerance_m: 0.15
   slowdown_distance_m: 1.50
-  marker_loss_timeout_s: 0.30
-  search_sweep_seconds: 15.0
-  webots_search_sweep_seconds: 27.0
-  close_marker_reverse_range_m: 0.72
-  close_marker_reverse_seconds: 0.65
-  side_marker_bearing_deg: 22.0
-  enable_temporary_map: true
-  confirm_frames: 1
-  minimum_filter_votes: 1
-  max_pose_disagreement_m: 0.25
-  average_frames: 1
-  dropout_hold_frames: 1
-  # Per-tag offsets are measured in tag coordinates: distance along tag normal + in-plane angle.
+  marker_loss_timeout_s: 0.50
+  search_step_deg: 35.0             # Approx. half a 60-70 deg webcam FOV.
+  search_sector_deg: 175.0
+  search_settle_s: 0.35
+  search_yaw_rate_deg_s: 18.0       # Must be calibrated on the real rover/sand.
+  search_timeout_s: 45.0
   marker_offsets:
     0: {distance_m: 1.00, angle_deg: 0.0}
     1: {distance_m: 1.00, angle_deg: 0.0}
     2: {distance_m: 1.00, angle_deg: 0.0}
+  vision:
+    fallback_on_miss: true
+    dropout_hold_frames: 0
+    min_decision_margin: 0.0
 
 camera:
-  index: 1
+  index: 0
   width: 640
   height: 480
   fps: 30
-  # Used by Webots automatically from its FOV; USB webcam requires calibration file.
   calibration_file: config/camera_calibration.yaml
-  # Camera position relative to robot centre, metres. +x right, +z forward.
   offset_x_m: 0.0
   offset_z_m: 0.0
+
+control:
+  max_linear_fraction: 0.12
+  min_linear_fraction: 0.025
+  kp_bearing: 0.90
+  max_turn_fraction: 0.10
+  search_turn_fraction: 0.025
+  control_hz: 20
+
+physical_drive:
+  wheel_diameter_m: 0.160
+  max_wheel_rpm: 50.0
+  track_width_m: null             # Measure left/right tire contact-centre spacing before estimator use.
+  motor_response_calibration: 0.75 # Starting placeholder; measure command vs ground speed on sand.
+  max_command_fraction: 0.12
+  encoder_enabled: false
+  wheel_radius_loaded_m: null
+
+safety:
+  allow_physical_motion: false    # Set true only after Stage 0; also requires CLI --arm and CH5=AUTO.
+  allow_webots_motion: true
+  max_command_fraction: 0.12
+  host_watchdog_s: 0.35
+  require_imu_for_motion: false
+  require_lidar_for_motion: false
+  imu_stale_s: 0.35
+  lidar_stale_s: 0.60
+  allow_reverse_without_rear_sensor: false
+  physical_estop_required: true
+
+hardware:
+  motor_backend: esp32             # esp32 | none
+  serial_baud: 115200
+  serial_timeout_s: 0.8
+  discovery_interval_s: 2.0
+  motor_role: ESP32_ROVER
+  mechanism_role: ESP32_MECHANISM
+  mechanism_transport: separate   # separate | integrated
+  ch5:
+    stop_max: 1300
+    auto_min: 1700
+  ibus_timeout_ms: 300
+  host_timeout_ms: 350
+
+sensors:
+  imu:
+    enabled: false                 # Stage 2
+    source: lidar_esp32
+    quaternion_order: wxyz
+    quaternion_yaw_offset_deg: 0.0
+    require_calibration: false
+    use_magnetometer_heading: false
+  encoders:
+    enabled: false                 # Stage 3; no physical pin/CPR data supplied
+    max_increment_m: 0.20
+  lidar:
+    enabled: false                 # Stage 5; raw point record grammar not yet supplied
+    port: null                     # Explicit COM port only; no blind probing
+    baud: 115200
+    max_line_bytes: 4096
+    point_parser: null             # Supply only after matching the actual raw records
+    range_min_m: 0.08
+    range_max_m: 8.0
+    front_sector_deg: 70.0
+    braking_margin_m: 0.25
+
+estimation:
+  enabled: false                   # Stage 4 after camera and IMU bring-up
+  filter: ekf                      # ekf | ukf, both use only [x,y,yaw]
+  initial_pose: [0.0, 0.0, 0.0]
+  process_noise: [0.02, 0.02, 0.04]
+  imu_yaw_variance: 0.03
+  command_noise_scale: 3.0
+  encoder_noise_scale: 1.0
+  slip:
+    enabled: false
+    prior_scale: 0.75
+    yaw_residual_threshold_rad: 0.20
+    degraded_noise_scale: 3.0
+
+mapping:
+  binary_grid:
+    enabled: false
+    path: maps/arena_grid.npz
+    resolution_m: 0.10
+    width: 400
+    height: 400
+    origin_xy: [-20.0, -20.0]
+    obstacle_inflation_m: 0.35
+    unknown_is_blocked: true
+  ndt:
+    enabled: false
+    cell_size_m: 0.50
+    min_points_per_cell: 5
+  loop_closure:
+    enabled: false                  # Known AprilTag landmarks first; no pose graph by default.
+    min_revisit_s: 20.0
+    position_gate_m: 0.60
+    yaw_gate_deg: 30.0
+
+planning:
+  astar:
+    enabled: false
+    turn_cost: 0.08
+  potential_field:
+    enabled: false
+    repulsion_radius_m: 1.0
+  spline:
+    enabled: false                 # Fit only after a successful recorded loop and map validation.
+    samples_per_segment: 12
+    smoothing_iterations: 2
+  route_recording:
+    enabled: false
+    path: logs/route_first_loop.csv
+
+lidar:
+  enabled: false                   # Alias kept for adapter; sensors.lidar is authoritative.
+  port: null
+  baud: 115200
+
+mechanism:
+  enabled: false                   # Servo pins/angles and mechanical endpoints are unverified.
+  transport: separate              # separate | integrated
+  action_timeout_s: 15.0
+  max_drive_step_s: 4.0
+  sequences:
+    EXCAVATE:
+      - {type: servo, servo: ARM, angle_deg: 115, slew_deg_s: 22, dwell_ms: 700}
+      - {type: drive, direction: forward, duration_s: 0.50, speed_fraction: 0.04}
+      - {type: servo, servo: ARM, angle_deg: 75, slew_deg_s: 10, dwell_ms: 350}
+      - {type: wait, duration_s: 0.30}
+      - {type: servo, servo: ARM, angle_deg: 35, slew_deg_s: 12, dwell_ms: 700}
+    DUMP:
+      - {type: servo, servo: DUMP, angle_deg: 120, slew_deg_s: 25, dwell_ms: 800}
+      - {type: servo, servo: DUMP, angle_deg: 20, slew_deg_s: 25, dwell_ms: 500}
+      # Reverse/forward clearing pulses can be added after rear sensing and sand tests.
+
+dashboard:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765
+  camera_stream: true
 
 webots:
   camera_device: "camera rgb"
@@ -45,83 +188,9 @@ webots:
   left_encoder: "front left wheel motor sensor"
   right_encoder: "front right wheel motor sensor"
   imu: "imu compass"
-  wheel_radius_m: 0.04       # Actual ROSbot wheel radius from supplied .wbt
-  axle_length_m: 0.22       # Approx. left/right wheel centre spacing from supplied .wbt
-  max_wheel_rad_s: 26.0      # ROSbot Webots RotationalMotor maxVelocity
+  wheel_radius_m: 0.04
+  axle_length_m: 0.22
+  max_wheel_rad_s: 26.0
+  tag_size_m: 0.40                  # Simulation estimate; measure rendered black square.
   use_encoders: true
-  use_imu: true
-
-control:
-  max_linear_fraction: 0.20
-  min_linear_fraction: 0.045
-  kp_bearing: 1.2
-  max_turn_fraction: 0.18
-  search_turn_fraction: 0.025
-  backoff_fraction: 0.075
-  odometry_full_scale_mps: 0.42
-  odometry_track_width_m: 0.22
-  reverse_search: false
-  control_hz: 20
-  stop_on_marker_loss: true
-
-hardware:
-  mode: auto                     # auto | webots | real | sim
-  serial_baud: 115200
-  serial_handshake: "HELLO,1"
-  serial_timeout_s: 0.7
-  discovery_interval_s: 3.0
-  initial_discovery_wait_s: 6.0
-  motor_backend: esp32          # esp32 | smartelex10d | none
-  smartelex_port: COM23          # Set to the actual SmartElex USB COM port
-  smartelex_baud: 115200        # SmartElex manual supports 9600 or 115200
-  smartelex_invert_left: false
-  smartelex_invert_right: false
-  smartelex_deadband: 0.025
-  discover_mechanism_esp: true
-  motor_role: ESP32_ROVER
-  mechanism_role: ESP32_MECHANISM
-  # Set to [] to disable Wi-Fi discovery. TCP protocol uses the same newline messages.
-  wifi_devices: []
-  require_motor_controller_for_real_drive: true
-
-optional:
-  use_encoders: false       # Physical ESP32 encoders not installed yet
-  use_imu: false            # Optional; marker bearing works without IMU
-  use_flysky: true
-  use_mechanism_esp: true
-  use_obstacle_avoidance: false
-  timed_30cm_fallback: true
-  timed_30cm_seconds: 2.7   # Recomputed from wheel geometry/RPM in mission sequence
-
-obstacles:
-  enabled: false
-  # Placeholder for phase 2; no obstacle detector is allowed to silently block marker navigation.
-  stop_on_uncertain_detection: true
-
-
-# Physical drivetrain: independent from the ROSbot simulation geometry.
-physical_drive:
-  encoder_enabled: false
-  wheel_diameter_m: 0.160
-  max_wheel_rpm: 50.0
-  axle_track_m: 0.22           # Measure actual robot; used only when encoder odometry is added.
-  open_loop_speed_fraction: 0.35
-  open_loop_rpm_calibration: 0.75  # Tune under load; PWM-to-RPM is not perfectly linear.
-  excavation_advance_m: 0.30
-  max_command_fraction: 0.45
-
-mechanism:
-  enabled: true
-  arm_down_action: ARM_DOWN
-  arm_up_action: ARM_UP
-  dump_action: DUMP
-  action_timeout_s: 15.0
-  # Servo pin/angle values are provisional in firmware and MUST be checked against wiring.
-  arm_servo_pin: 25
-  dump_servo_pin: 26
-
-
-dashboard:
-  enabled: true
-  host: 127.0.0.1
-  port: 8765
+  use_imu: false

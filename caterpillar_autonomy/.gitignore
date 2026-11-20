@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 logs/*
+.pytest_cache/
+maps/*
+!maps/.gitkeep
+!logs/.gitkeep

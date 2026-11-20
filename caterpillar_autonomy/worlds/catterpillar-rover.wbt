@@ -3,14 +3,16 @@
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackground.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/floors/protos/RectangleArena.proto"
-IMPORTABLE EXTERNPROTO "../protos/Rosbot.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/advertising_board/protos/AdvertisingBoard.proto"
+IMPORTABLE EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/appearances/protos/Cardboard.proto"
+IMPORTABLE EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/school_furniture/protos/Blackboard.proto"
+IMPORTABLE EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/factory/containers/protos/CardboardBox.proto"
 
 WorldInfo {
 }
 Viewpoint {
-  orientation -0.2098780720503413 0.4303075394039878 0.8779445406200308 1.0928390118770663
-  position -0.8398211338267054 -4.785135770116994 4.209682871306727
+  orientation 0.6430396727317409 -0.6537280393422739 -0.39892308766322576 5.431413934895839
+  position -8.169640522094424 -0.1548135489539857 5.093715867676678
 }
 TexturedBackground {
 }
@@ -22,8 +24,8 @@ RectangleArena {
   floorTileSize 1 1
 }
 Robot {
-  translation 0.68478 0.542401 -0.000524843
-  rotation 1.4633657148798694e-05 8.140263883666236e-06 -0.999999999859796 1.9927700756197888
+  translation 1.05925 0.830421 -0.000512349
+  rotation 1.0132599998687297e-05 1.2507399998379636e-05 0.9999999998704476 2.82412
   children [
     DEF MAIN_BODY Pose {
       translation 0 0 0.023
@@ -696,7 +698,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position 3391.971695612765
+        position 3397.6490922959956
         axis 0 1 0
         anchor 0.05 0.11 0.043
         dampingConstant 5
@@ -714,7 +716,7 @@ Robot {
       ]
       endPoint Solid {
         translation 0.05 0.11 0.043
-        rotation 0 -1 0 0.9483702642117366
+        rotation 0 0.9999999999999999 0 4.7290264190189175
         children [
           Pose {
             children [
@@ -798,7 +800,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position -2718.167177756897
+        position -2699.1564777068647
         axis 0 1 0
         anchor 0.05 -0.11 0.043
         dampingConstant 5
@@ -816,7 +818,7 @@ Robot {
       ]
       endPoint Solid {
         translation 0.05 -0.11 0.043
-        rotation 0 -1 0 3.8311250553158596
+        rotation 0 1 0 2.6132043803574505
         children [
           Pose {
             rotation 0 0 1 3.141592
@@ -838,7 +840,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position 3391.9253783579834
+        position 3397.602786182486
         axis 0 1 0
         anchor -0.055 0.11 0.043
         dampingConstant 5
@@ -856,7 +858,7 @@ Robot {
       ]
       endPoint Solid {
         translation -0.055 0.11 0.043
-        rotation 0 -1 0 0.994687518993307
+        rotation 0 1 0 4.682720305509245
         children [
           Pose {
             children [
@@ -871,7 +873,7 @@ Robot {
     }
     HingeJoint {
       jointParameters HingeJointParameters {
-        position -2718.158460891713
+        position -2699.1477479222135
         axis 0 1 0
         anchor -0.055 -0.11 0.043
         dampingConstant 5
@@ -889,7 +891,7 @@ Robot {
       ]
       endPoint Solid {
         translation -0.055 -0.11 0.043
-        rotation 0 -1 0 3.822408190131463
+        rotation 0 0.9999999999999999 0 2.6219341650086734
         children [
           Pose {
             rotation 0 0 1 3.141592
@@ -1322,12 +1324,59 @@ DEF marker_1 AdvertisingBoard {
   poleHeight 1
   poleThickness 0.1
 }
+DEF box Group {
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColorMap ImageTexture {
+          url [
+            "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/shapes/aprilTags/marker 0.png"
+          ]
+        }
+        roughness 1
+        metalness 0
+      }
+      geometry IndexedFaceSet {
+        coord Coordinate {
+          point [
+            -0.1 -0.09999963267948968 -0.09999999999932538
+            -0.1 0.10000036732051033 -0.09999999999932538
+            -0.1 -0.10000036732051033 0.09999999999932538
+            -0.1 0.09999963267948968 0.09999999999932538
+            0.1 -0.09999963267948968 -0.09999999999932538
+            0.1 0.10000036732051033 -0.09999999999932538
+            0.1 -0.10000036732051033 0.09999999999932538
+            0.1 0.09999963267948968 0.09999999999932538
+          ]
+        }
+        texCoord TextureCoordinate {
+          point [
+            0 0
+            1 0
+            0 1
+            1 1
+            0.0001 0.0001
+            0.9999 0.0001
+            0.0001 0.9999
+            0.9999 0.9999
+          ]
+        }
+        coordIndex [
+          1, 0, 2, 3, -1, 4, 5, 7, 6, -1, 5, 1, 3, 7, -1, 0, 4, 6, 2, -1, 7, 3, 2, 6, -1, 4, 0, 1, 5, -1
+        ]
+        texCoordIndex [
+          1, 0, 2, 3, -1, 0, 1, 3, 2, -1, 1, 5, 7, 3, -1, 0, 4, 6, 2, -1, 7, 3, 2, 6, -1, 0, 4, 5, 1, -1
+        ]
+      }
+    }
+  ]
+}
 DEF marker_2 AdvertisingBoard {
   translation 4.64064 4.14946 0
   rotation 0 0 1 -2.3561953071795863
   name "advertising board(2)"
   frontTexture [
-    "../aprilTags/marker 2.png"
+    "../aprilTags/marker 1.png"
   ]
   displayWidth 0.4
   displayHeight 0.4

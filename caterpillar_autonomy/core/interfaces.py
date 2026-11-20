@@ -1,0 +1,13 @@
+"""Hardware/simulation boundary. Algorithm modules must not import platform APIs."""
+from abc import ABC, abstractmethod
+from .types import SensorFrame, DriveCommand
+
+class RobotIO(ABC):
+    @abstractmethod
+    def read_frame(self) -> SensorFrame: ...
+    @abstractmethod
+    def write_drive(self, command: DriveCommand) -> bool: ...
+    @abstractmethod
+    def health(self) -> dict: ...
+    @abstractmethod
+    def close(self): ...

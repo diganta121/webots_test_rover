@@ -1,23 +1,13 @@
-# ESP32 integration — two-controller layout
+# ESP32 integration — v2 firmware
 
-## Hardware split
+## Controller options
 
-**ESP32 #1 — drivetrain**
-- Four Cytron MDD10A PWM/DIR channels.
-- Optional wheel encoders (disabled for now).
-- FlySky FS-iA10B iBUS receiver on GPIO13.
-- Accepts laptop differential-drive commands.
-- Enforces CH5 > 1500 manual priority locally.
+- **Separate layout:** motor ESP32 plus mechanism ESP32.
+- **Integrated layout:** motor sketch can optionally advertise and execute the mechanism servo protocol from the same ESP32. It is compiled off by default.
 
-**ESP32 #2 — mechanisms**
-- One arm/lift servo (bulldozer-style 1-DOF).
-- One dump servo.
-- Does not control chassis motors.
-- Receives ARM_DOWN, ARM_UP and DUMP commands from laptop.
+The laptop runs Python navigation/mission logic. ESP32 handles PWM, receiver mode priority, watchdog, and servo movement. The ESP32 does not run EKF/SLAM/path planning.
 
-The laptop is the mission coordinator. For excavation it sends ARM_DOWN to ESP32 #2, waits for DONE, moves the chassis 0.30 m through ESP32 #1, stops, sends ARM_UP and waits for DONE. For dumping, it sends DUMP to ESP32 #2 and waits for completion.
-
-## Drivetrain pin map
+## Motor pins (retained mapping)
 
 | Wheel | PWM | DIR |
 |---|---:|---:|
@@ -25,88 +15,105 @@ The laptop is the mission coordinator. For excavation it sends ARM_DOWN to ESP32
 | Front right | GPIO 16 | GPIO 4 |
 | Rear left | GPIO 18 | GPIO 12 |
 | Rear right | GPIO 21 | GPIO 22 |
-| FlySky iBUS RX | GPIO 13 | — |
+| iBUS RX | — | GPIO 13 |
 
-The included motor firmware uses this exact mapping.
+**GPIO12 warning:** GPIO12 is an ESP32 strapping pin. A high level during reset can select an incompatible flash voltage and prevent boot. Confirm driver input bias during reset. If uncertain, move rear-left DIR to a non-strapping GPIO and update both firmware and wiring. GPIO4 is not the relevant strap concern here. GPIO5 also has strapping behavior; confirm startup levels.
 
-## Encoder switch and open-loop travel estimate
+PWM is 20 kHz, 8-bit. `USE_ENCODERS` remains false because no physical encoder pin/CPR contract is available. Do not enable encoders by editing a boolean alone.
 
-`USE_ENCODERS` in `firmware/motor_esp32/motor_esp32.ino` is `false`.
-`physical_drive.encoder_enabled` in `config/robot.yaml` is also `false`.
+## CH5 mode switch (v2)
 
-No encoder pins, CPR, quadrature mode or wheel-side encoder scale have been assumed. When encoders are installed, define those details before enabling closed-loop odometry.
+The new firmware defines a three-position CH5 mode switch:
 
-For now the 30 cm excavation advance is timed using:
+| CH5 pulse | Mode | Result |
+|---|---|---|
+| `<=1300` | STOP | All motor outputs zero |
+| `1301..1699` | MANUAL | CH1 steering and CH2 throttle drive locally |
+| `>=1700` | AUTO | Laptop DRIVE accepted while host watchdog is healthy |
+| iBUS invalid/lost | FAILSAFE_STOP | Outputs zero; never fall through to autonomy |
 
-- Wheel diameter: 0.160 m
-- Maximum wheel speed: 50 RPM
-- Wheel circumference: pi * 0.160 = 0.50265 m
-- Estimated maximum linear speed: 0.50265 * 50 / 60 = 0.4189 m/s
+These are example thresholds. Read actual channel values from your transmitter, confirm each detent, then set `CH5_STOP_MAX` / `CH5_AUTO_MIN` in the sketch and `hardware.ch5.stop_max` / `auto_min` in `config/robot.yaml`. Firmware and config must match. Do not assume transmitter channel values.
 
-At the configured command fraction 0.35 and load calibration 0.75:
-- Estimated speed = 0.4189 * 0.35 * 0.75 = 0.10996 m/s
-- 0.30 m travel time = 0.30 / 0.10996 = about 2.73 s
+CH6 is reported in telemetry but is not assigned a dangerous automatic action. CH7 rising edge in CH5 STOP starts a 4-motor test: front-right, rear-right, front-left, rear-left, 2 s each; low PWM is configurable. Hold wheels off the ground and re-arm CH7 by returning it low.
 
-This is an approximation. PWM duty is not guaranteed to map linearly to RPM, and floor friction, battery voltage, load, tyre compression and motor mismatch affect travel. Calibrate `open_loop_rpm_calibration` on the actual field at low speed. Do not treat timed travel as precision positioning.
+## Host protocol
 
-## Motor ESP32 protocol
+Laptop to motor board:
 
-Laptop sends:
-- `HELLO,1`
-- `DRIVE,seq,left_pwm,right_pwm` where each PWM is -255..255
-- `STOP,seq`
-- `PING,seq`
+```text
+HELLO,1\n
+PING,seq\n
+DRIVE,seq,left_pwm,right_pwm\n    # signed -255..255
+STOP,seq\n
+```
 
-Motor ESP32 replies:
-- `HELLO_ACK,1,ESP32_ROVER,1`
-- `RC,ch5,left_pwm,right_pwm`
+Motor board replies:
 
-When a receiver is present and CH5 > 1500, the motor ESP32 drives from FlySky locally. When CH5 <= 1500, laptop commands are accepted. When no valid receiver frames are present, laptop autonomy is accepted. If laptop drive commands stop arriving for 300 ms, motors stop.
+```text
+HELLO_ACK,1,ESP32_ROVER,2\n
+PONG,seq\n
+RC,mode,ch5,steer,throttle,rc_left,rc_right,ch6,ch7\n
+```
 
-The laptop never sends autonomous drive commands while it sees manual override.
+`mode` is `STOP`, `MANUAL`, `AUTO`, or `FAILSAFE_STOP`. The Python runtime accepts v2 telemetry only. Archived firmware v1's `RC,ch5,left,right` message is marked unsafe because its CH5 interpretation differs and no receiver-loss stop is guaranteed.
 
-## Mechanism ESP32 protocol
+The host watchdog is 350 ms by default. The Python loop refreshes commands at camera rate. Test unplugging/closing the host while wheels are raised and measure actual stop latency. The physical emergency stop remains mandatory.
 
-Laptop sends:
-- `HELLO,1`
-- `ACTION,seq,ARM_DOWN`
-- `ACTION,seq,ARM_UP`
-- `ACTION,seq,DUMP`
-- `CANCEL,seq`
+## Mechanism protocol
 
-ESP32 replies:
-- `HELLO_ACK,1,ESP32_MECHANISM,1`
-- `ACK,seq,action`
-- `DONE,seq,action`
-- `NACK,seq,reason`
+Laptop to mechanism board:
 
-The mechanism firmware uses `ESP32Servo`. It currently has provisional pins GPIO25/GPIO26 and provisional angle settings. Confirm these against the actual wiring and mechanical endpoints before powering servos. Use an external regulated 5–6 V supply rated for the servos, with common ground to the ESP32. Do not power high-torque servos from the ESP32 board regulator.
+```text
+HELLO,1\n
+ACTION,seq,ARM_DOWN\n
+ACTION,seq,ARM_UP\n
+ACTION,seq,DUMP\n
+SERVO,seq,ARM|DUMP,angle_deg,slew_deg_s,dwell_ms\n
+CANCEL,seq\n
+```
 
-`DUMP` moves the dump servo to its open angle, waits, then returns it to its stowed angle. `ARM_DOWN` and `ARM_UP` command the arm servo and report completion after the configured settling time. For production, add physical limit switches or position feedback; elapsed time alone cannot prove a servo linkage reached its endpoint.
+Replies:
 
-## Automatic discovery
+```text
+HELLO_ACK,1,ESP32_MECHANISM,2
+ACK,seq,name
+DONE,seq,name
+NACK,seq,reason
+ERR,seq,reason
+```
 
-Both boards respond to the same `HELLO,1`, but with different role strings:
-- Motor board: `HELLO_ACK,1,ESP32_ROVER,1`
-- Mechanism board: `HELLO_ACK,1,ESP32_MECHANISM,1`
+`SERVO` is used for configurable target angle, slew and dwell. The Python sequencer combines servo steps with bounded chassis drive/wait steps. It stops before each servo operation and continually refreshes the motor watchdog during a drive pulse.
 
-The laptop probes each serial port and registers the board only if the role matches. An absent mechanism board disables arm/dump actions; it does not prevent marker navigation. An absent motor board inhibits physical driving. The Webots backend remains separate.
+## Servo warnings
 
-## Manual override
+- `GPIO25` arm / `GPIO26` dump are placeholders inherited from the previous sketch; confirm wiring.
+- Servo angular values in the YAML example are placeholders and must be calibrated against mechanical hard stops.
+- `MECHANISM_ENABLED` is false by default in the separate mechanism firmware. Set true only after confirming pins, endpoints and electrical supply.
+- For integrated mode, set `INTEGRATED_MECHANISM 1` and `MECH_ENABLED true` in the motor firmware after hardware verification. Keep the mechanism power supply independent and regulated, with common ground.
+- No physical feedback is currently read. `DONE` means the servo reached its commanded angle according to the timed software model, not that the linkage was mechanically verified. Add limit/position feedback for a production system.
 
-- Fresh iBUS CH5 > 1500: MANUAL.
-- Fresh iBUS CH5 <= 1500: AUTONOMOUS.
-- No valid iBUS frames: AUTONOMOUS, provided laptop commands are fresh.
-- RC signal loss while the receiver was previously valid causes the ESP32 to leave manual mode; host autonomy can resume only with fresh host commands. The host-side RC telemetry timeout also prevents stale manual state.
+## Integrated vs separate discovery
 
-A manual override during an arm sequence cancels the mechanism transaction and stops host drive. Inspect the mechanism before restarting the mission.
+A separate mechanism board announces `ESP32_MECHANISM`. An integrated motor board with `INTEGRATED_MECHANISM=1` announces both `ESP32_ROVER` and `ESP32_MECHANISM` on the same serial port. Python's `DeviceManager` allows both roles to share one serial handle and routes telemetry/action replies once.
 
-## Physical versus Webots wheel geometry
+## Bring-up
 
-The supplied `.wbt` ROSbot model has 0.04 m wheel radius (80 mm diameter) and a left/right wheel centre spacing around 0.22 m. Those values are used only by the Webots controller.
+1. Flash v2 motor firmware; keep wheels raised and motor power isolated during initial protocol test.
+2. Open a serial monitor at 115200 only for inspection. Close it before running Python; a COM port cannot normally be shared by Arduino Serial Monitor and Python.
+3. Confirm `HELLO_ACK,...,ESP32_ROVER,2` and fresh `RC` telemetry.
+4. Confirm STOP/MANUAL/AUTO CH5 states using measured transmitter channel values.
+5. Confirm iBUS loss and host loss both stop the outputs.
+6. Test each wheel at low PWM, confirm direction, then calibrate command-to-speed on the real surface.
+7. Flash mechanism firmware separately (or enable integrated option) only after servo wiring/supply/endpoints are checked.
 
-The real robot's wheel is 160 mm diameter and 50 RPM maximum. Those values are used only by the laptop/physical drivetrain configuration. Do not reuse the ROSbot simulation wheel radius for physical timed movement.
+## LiDAR + IMU stream
 
-## Wi-Fi status
+The LiDAR ESP32 original point records remain unchanged. IMU helper `firmware/lidar_imu_esp32/IMURecordEmitter.h` emits:
 
-This revision implements USB serial discovery/handshake. The message protocol is transport-neutral in design, but Wi-Fi/TCP connection code and ESP32 Wi-Fi server configuration are not enabled yet because SSID, password, IP/addressing and network topology have not been supplied. Do not assume the current firmware accepts Wi-Fi commands; use USB serial for this revision.
+```text
+IMU,timestamp_us,qw,qx,qy,qz,sys,gyro,accel,mag
+```
+
+The four final fields are BNO055 calibration levels, not motion vectors. The helper uses the same MCU's `micros()` and emits at 50 Hz. Merge it into the same LiDAR ESP32 sketch that emits the point records; call `imuRecordBegin()` in setup and `imuRecordService()` in the main loop. Validate the BNO055 operating mode and quaternion frame. `IMUPLUS` is suggested to avoid magnetometer-based heading; verify actual heading stability with motors energized.
+
+The original LiDAR record syntax was not included in the files supplied for this build. Python stores/forwards non-IMU raw lines; it deliberately does not decode them as points until the actual grammar is supplied and configured. Measure the UART load from a captured log before increasing output rate.
