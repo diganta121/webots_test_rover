@@ -1,0 +1,5 @@
+# written by the dashboard; one block per profile. Delete a line to go back to robot.yaml defaults.
+hardware:
+  features:
+    camera: false
+    lidar: true

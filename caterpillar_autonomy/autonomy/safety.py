@@ -1,0 +1,98 @@
+"""Safety supervisor.  It sits between the planner/mission and the motors and outranks both.
+
+Rules (in order): e-stop / manual takeover / dead link -> zero.  Speed and slew limits.  If LiDAR is required
+and stale -> zero.  Required clear distance = v * (scan_age + processing + command delay) + stopping distance
++ margin; v is reduced to the largest value that fits the measured clearance, else zero.
+"""
+import math
+
+import numpy as np
+
+from .lidar_proc import circle_clearance, corridor_clearance
+from .mathutil import clamp, slew
+from .types import DriveCommand
+
+
+class SafetySupervisor:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.sc = cfg["safety"]
+        self.rb = cfg["robot"]
+        self.lc = cfg["lidar"]
+        self.v_prev = 0.0
+        self.w_prev = 0.0
+        self.scan = None
+        self.info = {"limit": "", "clearance": None, "blocked": False}
+
+    @property
+    def use_lidar(self):
+        return bool(self.cfg["features"]["lidar"])
+
+    def stop_distance(self, v):
+        tab = self.sc.get("stop_distance_table")
+        if tab:
+            xs = sorted(float(k) for k in tab)
+            ys = [float(tab[k]) if k in tab else float(tab[str(k)]) for k in xs]
+            return float(np.interp(v, xs, ys))
+        return v * v / (2.0 * self.sc["decel_mps2"])
+
+    def required_clear(self, v, scan_age):
+        return v * (scan_age + self.sc["processing_delay_s"] + self.sc["cmd_delay_s"]) + self.stop_distance(v) + self.sc["margin_m"]
+
+    def set_scan(self, scan):
+        self.scan = scan
+
+    def _zero(self, why):
+        self.v_prev = self.w_prev = 0.0
+        self.info.update(limit=why, blocked=False)
+        return DriveCommand(v=0.0, w=0.0, reason=why)
+
+    def filter(self, t, dt, cmd, frame):
+        info = self.info
+        info.update(limit="", clearance=None, blocked=False)
+        if frame.estop:
+            return self._zero("estop")
+        if frame.manual:
+            return self._zero("manual")
+        if not frame.link_ok:
+            return self._zero("link lost")
+        v = clamp(cmd.v, -self.rb["v_max_mps"], self.rb["v_max_mps"])
+        w = clamp(cmd.w, -self.rb["w_max_rad_s"], self.rb["w_max_rad_s"])
+        if self.use_lidar and self.lc["required"]:
+            if self.scan is None or t - self.scan.t > self.lc["max_scan_age_s"]:
+                out = self._zero("lidar stale")
+                out.mech_action, out.mech_seq = cmd.mech_action, cmd.mech_seq
+                return out
+            pts, age = self.scan.xy, t - self.scan.t
+            if abs(v) > 1e-3:
+                direction = 1 if v > 0 else -1
+                rear_ok = direction > 0 or self.lc["rear_coverage"] or cmd.retrace
+                half_len = self.rb["length_m"] / 2.0
+                hw = self.rb["width_m"] / 2.0 + self.sc["margin_m"]
+                clear = corridor_clearance(pts, direction, hw, 6.0, self.lc["stop_min_points"], start=half_len)   # from the leading edge
+                info["clearance"] = clear
+                if direction < 0 and not rear_ok:
+                    v, info["limit"], info["blocked"] = 0.0, "no rear coverage", True
+                elif direction < 0 and cmd.retrace and not self.lc["rear_coverage"]:
+                    pass                                       # retrace-only reverse (review item 8)
+                else:
+                    a = abs(v)
+                    while a > 0.0 and self.required_clear(a, age) > clear:
+                        a -= 0.01
+                    if a < 0.02:
+                        v, info["limit"], info["blocked"] = 0.0, "obstacle ahead" if direction > 0 else "obstacle behind", True
+                    elif a < abs(v) - 1e-6:
+                        v, info["limit"] = math.copysign(a, v), "speed reduced for clearance"
+                        info["blocked"] = a < 0.5 * abs(cmd.v)
+            elif abs(w) > 1e-3:
+                rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + 0.5 * self.sc["margin_m"]
+                if circle_clearance(pts, rad):
+                    w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+        # slew limits (a stop request from the planner is also honoured promptly)
+        # trapezoid: separate (steep) rates for speeding up and slowing down
+        v = slew(self.v_prev, v, self.sc["accel_mps2"] if abs(v) > abs(self.v_prev) else self.sc["decel_ramp_mps2"], dt)
+        w = slew(self.w_prev, w, self.sc["alpha_rad_s2"] if abs(w) > abs(self.w_prev) else self.sc["alpha_decel_rad_s2"], dt)
+        self.v_prev, self.w_prev = v, w
+        pwm = cmd.pwm_override if (abs(v) < 1e-3 and abs(w) > 1e-3) else None      # raw pivot PWM only for pure turns
+        return DriveCommand(v=v, w=w, mech_action=cmd.mech_action, mech_seq=cmd.mech_seq, reason=info["limit"] or cmd.reason,
+                            pwm_override=pwm, retrace=cmd.retrace)

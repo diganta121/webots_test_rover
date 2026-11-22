@@ -1,127 +1,249 @@
-# Edit this file to match the ROSbot PROTO/device names and physical hardware.
-mission:
-  # TEST MISSION ORDER: marker 0 -> marker 1 -> marker 2.
-  start_tag_id: 0
-  excavation_tag_id: 1
-  dump_tag_id: 2
-  enable_dump_waypoint: true
-  tag_family: tag36h11
-  tag_size_m: 0.40             # Approximate in the current Webots world; measure black square.
-  target_clearance_m: 1.00    # Robot camera reference point to tag plane/target point.
-  arrival_tolerance_m: 0.10
-  slowdown_distance_m: 1.50
-  marker_loss_timeout_s: 0.30
-  search_sweep_seconds: 15.0
-  webots_search_sweep_seconds: 27.0
-  close_marker_reverse_range_m: 0.72
-  close_marker_reverse_seconds: 0.65
-  side_marker_bearing_deg: 22.0
-  enable_temporary_map: true
-  confirm_frames: 1
-  minimum_filter_votes: 1
-  max_pose_disagreement_m: 0.25
-  average_frames: 1
-  dropout_hold_frames: 1
-  # Per-tag offsets are measured in tag coordinates: distance along tag normal + in-plane angle.
-  marker_offsets:
-    0: {distance_m: 1.00, angle_deg: 0.0}
-    1: {distance_m: 1.00, angle_deg: 0.0}
-    2: {distance_m: 1.00, angle_deg: 0.0}
+# Caterpillar autonomy: single configuration file.
+# Order of precedence: this file -> profiles.<profile> overlay -> command-line overrides.
+# Values marked CALIBRATE are placeholders you must measure on the real rover.
 
+stage: 1            # 0 bench only | 1 camera | 2 +IMU | 3 +encoders | 4 +pose filter | 5 +LiDAR | 6 +mechanism & cycles
+                    # (the Webots profile overrides this to 6 so every simulated device is on)
+profile: hardware   # hardware (real rover, default) | webots
+features: {}        # optional per-feature override on top of the stage, e.g. {encoders: false}
+
+# ---------------------------------------------------------------- mission
+mission:
+  mode: auto                   # auto = 'tour' below stage 6, 'cycle' at stage 6 | tour | cycle
+  tour: [0, 1, 2]              # tour mode: drive to the standoff of each tag in this order, stop, next
+  tour_loop: false
+  tour_pause_s: 1.0
+  roles: {start: 0, excavation: 2, dump: 1}   # starter default 0=start 2=excavation 1=dump. CONFIRM against the rulebook.
+  cycles_total: 3              # used only when the mechanism stage (6) is enabled; earlier stages run 1 cycle
+  # Standoff point per marker, in the marker's own frame:
+  #   distance_m = along the tag outward normal; lateral_m = toward the viewer's left when facing the tag.
+  offsets:
+    0: {distance_m: 1.0, lateral_m: 0.0}
+    1: {distance_m: 1.0, lateral_m: 0.0}
+    2: {distance_m: 1.0, lateral_m: 0.0}
+  arrival_tol_m: 0.12
+  heading_tol_deg: 6.0
+  excavate:
+    advance_m: 0.30            # chassis advance into the sand
+    speed_mps: 0.08
+    retreat: true              # reverse the same distance afterwards (retrace; see allow_retrace_reverse)
+    allow_retrace_reverse: true   # reverse without rear LiDAR evidence because we just drove that path (review item 8)
+    settle_s: 0.5
+    action_timeout_s: 15.0
+  dump:
+    settle_s: 0.5
+    action_timeout_s: 15.0
+
+# ---------------------------------------------------------------- vision
 camera:
-  index: 1
   width: 640
   height: 480
-  fps: 30
-  # Used by Webots automatically from its FOV; USB webcam requires calibration file.
-  calibration_file: config/camera_calibration.yaml
-  # Camera position relative to robot centre, metres. +x right, +z forward.
-  offset_x_m: 0.0
-  offset_z_m: 0.0
+  hfov_rad: 1.04               # used when no calibration file is present (Webots camera rgb)
+  calibration_file: null       # e.g. config/camera_calibration.yaml from tools/calibrate_camera.py
+  x_m: 0.0                     # camera position in the robot frame (forward)
+  y_m: 0.011                   # left
+  z_m: 0.199                   # height above ground
+  rotate_180: false            # camera mounted upside down? (live toggle in the dashboard)
+  pitch_deg: 0.0               # positive = tilted DOWN. Tilt UP (negative) if tags sit high above the camera.
+vision:
+  backend: auto                # auto | pupil_apriltags | aruco
+  family: tag36h11
+  tag_size_m: 0.40             # outer black square. MEASURE the printed tag (review item 10)
+  min_decision_margin: 25.0    # pupil_apriltags only
+  max_pose_err: 5.0e-3         # pupil_apriltags only (object-space error)
+  max_reproj_px: 2.5           # aruco backend only
+  max_range_m: 7.0
+  fallback_passes: [clahe, sharpen, bright]   # only tried when the first pass misses the wanted tag
 
-webots:
-  camera_device: "camera rgb"
-  motors: ["fl_wheel_joint", "fr_wheel_joint", "rl_wheel_joint", "rr_wheel_joint"]
-  left_encoder: "front left wheel motor sensor"
-  right_encoder: "front right wheel motor sensor"
-  imu: "imu compass"
-  wheel_radius_m: 0.04       # Actual ROSbot wheel radius from supplied .wbt
-  axle_length_m: 0.22       # Approx. left/right wheel centre spacing from supplied .wbt
-  max_wheel_rad_s: 26.0      # ROSbot Webots RotationalMotor maxVelocity
-  use_encoders: true
-  use_imu: true
+# World map of the tags. Generate with: python tools/world_to_markers.py worlds/catterpillar-rover.wbt
+# center_z (tag centre height) is used ONLY by the kinematic simulator (autonomy/sim) - Webots and the real rover ignore it.
+# It is unknown for the Webots boards (the AdvertisingBoard proto was not supplied). 0.45 = visible from a low camera.
+markers:
+  0: {x: 0.0444, y: 0.1282, normal_yaw: 0.52360, center_z: 0.450, size_m: 0.400}
+  1: {x: 8.5908, y: 1.2156, normal_yaw: 3.14159, center_z: 0.450, size_m: 0.400}
+  2: {x: 4.6406, y: 4.1495, normal_yaw: -2.35620, center_z: 0.450, size_m: 0.400}
+start_pose: {x: 0.6848, y: 0.5424, yaw: -1.99277}
 
-control:
-  max_linear_fraction: 0.20
-  min_linear_fraction: 0.045
-  kp_bearing: 1.2
-  max_turn_fraction: 0.18
-  search_turn_fraction: 0.025
-  backoff_fraction: 0.075
-  odometry_full_scale_mps: 0.42
-  odometry_track_width_m: 0.22
-  reverse_search: false
-  control_hz: 20
-  stop_on_marker_loss: true
+# ---------------------------------------------------------------- search / approach
+search:
+  step_fov_fraction: 0.55      # step = fraction of the horizontal FOV (about 33 deg for a 60 deg camera)
+  dwell_s: 0.6                 # stand still, let exposure/IMU settle, then look
+  turn_style: pivot            # pivot | arc  (test a pivot on real sand before banning it: review item 7)
+  turn_rate_rad_s: 0.35        # commanded turn rate. CALIBRATE actual deg/s for open-loop (stage 1) turns
+  arc_speed_mps: 0.05
+  turn_pwm: null               # HARDWARE: raw PWM (0-255) used for search turns. Raise this if the rover will not turn.
+                               # null = derive from turn_rate_rad_s via the PWM mapping. Live slider in the dashboard.
+  max_sweep_deg: 360.0         # one full look-around
+  heading_tol_deg: 3.0
+  recover_step_m: 0.6          # after a failed look-around, move this far (toward the expected tag if known) and look again
+  max_recoveries: 12           # 0 = never give up
+  hint_max_age_s: 600.0        # a remembered tag sighting is used as a search hint while it is newer than this ...
+  hint_max_std_m: 1.5          # ... and the dead-reckoned position uncertainty is below this
+  hint_leg_m: 2.0              # with a hint: drive up to this far toward the expected standoff before looking again
+  turn_timeout_factor: 2.5
+approach:
+  k_v: 0.7
+  k_w: 1.4
+  v_max_mps: 0.30
+  v_min_mps: 0.05
+  decel_mps2: 0.25             # braking profile used to plan the slow-down towards the standoff (trapezoid)
+  w_min_rad_s: 0.12            # smallest turn rate that moves a loaded skid-steer (CALIBRATE with pwm_min)
+  w_turn_max_rad_s: 0.6
+  turn_only_deg: 35.0          # bearing above this: turn without driving
+  keep_in_view_frac: 0.7       # steer to keep the tag within this fraction of the half-FOV
+  hold_s: 0.8                  # keep steering on the propagated estimate through detection flicker
+  max_blind_s: 20.0            # dead-reckoned final approach after the tag leaves the field of view
+  max_blind_dist_m: 3.0        # only commit blind when the standoff was this close at last sight
+  lost_search_s: 1.5
 
-hardware:
-  mode: auto                     # auto | webots | real | sim
-  serial_baud: 115200
-  serial_handshake: "HELLO,1"
-  serial_timeout_s: 0.7
-  discovery_interval_s: 3.0
-  initial_discovery_wait_s: 6.0
-  motor_backend: esp32          # esp32 | smartelex10d | none
-  smartelex_port: COM23          # Set to the actual SmartElex USB COM port
-  smartelex_baud: 115200        # SmartElex manual supports 9600 or 115200
-  smartelex_invert_left: false
-  smartelex_invert_right: false
-  smartelex_deadband: 0.025
-  discover_mechanism_esp: true
-  motor_role: ESP32_ROVER
-  mechanism_role: ESP32_MECHANISM
-  # Set to [] to disable Wi-Fi discovery. TCP protocol uses the same newline messages.
-  wifi_devices: []
-  require_motor_controller_for_real_drive: true
+# ---------------------------------------------------------------- sensors / estimation
+imu:
+  yaw_sign: 1.0                # +1 if yaw increases counter-clockwise (turn the rover by hand to verify)
+  mount_yaw_deg: 0.0
+  min_gyro_cal: 3              # BNO055-style calibration flags (0..3); mag is not required (IMU-only mode)
+  min_sys_cal: 0
+  max_age_s: 0.3
+  offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
+  offset_max_range_m: 4.0
+encoders:
+  counts_per_rev: null         # CALIBRATE; hardware has no encoders yet (USE_ENCODERS=false in firmware)
+  max_jump_rad: 1.0            # per step; larger is an impossible jump
+  stall_cmd_mps: 0.04
+  stall_time_s: 1.0
+  slip_window_s: 2.0
+  slip_yaw_tol_rad: 0.12
+ekf:
+  q_ds_rel: 0.08               # distance noise per metre travelled (command model uses 3x)
+  q_ds_floor: 0.002
+  q_th_rel: 0.10               # heading noise per radian turned
+  q_th_floor: 0.0005
+  imu_yaw_sigma: 0.025
+  tag_sigma_pos0: 0.03         # tag position noise = sigma0 + k * range
+  tag_sigma_pos_k: 0.03
+  tag_sigma_yaw0: 0.03
+  tag_sigma_yaw_k: 0.015
+  gate_chi2: 16.3              # 3 dof, p=0.999
+  trusted_pos_std_m: 0.35
+  tag_max_range_m: 6.0
+  goto_arrive_m: 0.25
+  tag_max_view_angle_deg: 70.0
+cmd_model:                     # command-model dead reckoning (not odometry). CALIBRATE gains on the real floor
+  v_gain: 0.85
+  w_gain: 0.80
 
-optional:
-  use_encoders: false       # Physical ESP32 encoders not installed yet
-  use_imu: false            # Optional; marker bearing works without IMU
-  use_flysky: true
-  use_mechanism_esp: true
-  use_obstacle_avoidance: false
-  timed_30cm_fallback: true
-  timed_30cm_seconds: 2.7   # Recomputed from wheel geometry/RPM in mission sequence
+# ---------------------------------------------------------------- LiDAR / mapping
+lidar:
+  x_m: 0.02
+  y_m: 0.0
+  yaw_deg: 0.0                 # mounting rotation of the sensor 0-degree axis relative to the robot front (CCW +)
+  mirror: false                # true if the sensor's angles increase clockwise (flips left/right)
+  min_range_m: 0.20
+  max_range_m: 12.0
+  required: true               # when the LiDAR stage is on, a stale scan stops the rover
+  max_scan_age_s: 0.5
+  rear_coverage: true          # false if the sensor cannot see behind the rover
+  self_mask_m: 0.0             # ignore returns closer than this to the robot origin box (see robot.length/width)
+  grid_res_m: 0.05
+  grid_origin: [-0.5, -0.5]
+  grid_size_m: [9.5, 5.5]
+  grid_max_ray_m: 6.0
+  hit_logodds: 0.9
+  free_logodds: -0.35
+  occ_thresh: 0.6              # one solid hit marks a cell (free-space beams clear stale hits)
+  avoid_stuck_s: 3.0           # no progress this long while avoiding: inflate obstacles a bit more and replan
+  avoid_extra_step_m: 0.08
+  avoid_extra_max_m: 0.40
+  stop_min_points: 2
+  avoid_trigger_s: 0.8
+  avoid_clear_s: 1.0
+  avoid_timeout_s: 12.0
+safety:
+  cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
+  processing_delay_s: 0.05
+  margin_m: 0.12
+  decel_mps2: 0.4              # CALIBRATE: measure real stopping distance on sand first (review stage 5 rule)
+  stop_distance_table: null    # optional {speed_mps: stop_distance_m} measured on sand; overrides decel_mps2
+  accel_mps2: 0.6              # steep trapezoidal ramp up
+  decel_ramp_mps2: 1.2         # steep ramp down (faster than up)
+  alpha_rad_s2: 2.5
+  alpha_decel_rad_s2: 4.0
+  link_timeout_s: 0.5
 
-obstacles:
-  enabled: false
-  # Placeholder for phase 2; no obstacle detector is allowed to silently block marker navigation.
-  stop_on_uncertain_detection: true
-
-
-# Physical drivetrain: independent from the ROSbot simulation geometry.
-physical_drive:
-  encoder_enabled: false
-  wheel_diameter_m: 0.160
-  max_wheel_rpm: 50.0
-  axle_track_m: 0.22           # Measure actual robot; used only when encoder odometry is added.
-  open_loop_speed_fraction: 0.35
-  open_loop_rpm_calibration: 0.75  # Tune under load; PWM-to-RPM is not perfectly linear.
-  excavation_advance_m: 0.30
-  max_command_fraction: 0.45
-
-mechanism:
-  enabled: true
-  arm_down_action: ARM_DOWN
-  arm_up_action: ARM_UP
-  dump_action: DUMP
-  action_timeout_s: 15.0
-  # Servo pin/angle values are provisional in firmware and MUST be checked against wiring.
-  arm_servo_pin: 25
-  dump_servo_pin: 26
-
-
+# ---------------------------------------------------------------- dashboard
 dashboard:
   enabled: true
-  host: 127.0.0.1
+  host: 127.0.0.1              # this computer only. Use 0.0.0.0 to reach it from a phone on the same Wi-Fi (no password: trusted network only)
   port: 8765
+  jpeg_quality: 70
+  video_fps: 8
+
+# ---------------------------------------------------------------- mechanism
+mechanism:
+  enabled_in_stage: 6
+  sim_arm_s: 1.5               # simulated durations (Webots has no servo devices)
+  sim_dump_s: 2.0
+
+# ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
+sim:
+  arena: {cx: 4.29, cy: 2.22, w: 9.0, h: 5.0}
+  obstacles: []                # [{x: 3.0, y: 2.0, r: 0.15}]
+  pole_radius_m: 0.07          # marker poles are LiDAR-visible (the board itself is above the scan plane)
+  wheel_gain_sigma: 0.04       # per-run multiplicative wheel slip bias
+  turn_slip: 0.88              # skid-steer yaw loss on sand (encoders do not see it)
+  motor_lag_s: 0.2
+  camera_hz: 12.0
+  lidar_hz: 7.0
+  imu_noise_rad: 0.003
+  imu_drift_rad_s: 0.0004
+
+# ---------------------------------------------------------------- profiles
+profiles:
+  webots:
+    stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
+    robot:                     # taken from the world file: wheel cylinder r=0.043, wheels at y=+-0.11, body 0.20 x 0.15
+      wheel_radius_m: 0.043
+      track_width_m: 0.22
+      length_m: 0.24
+      width_m: 0.20
+      v_max_mps: 0.35
+      w_max_rad_s: 1.2
+      max_wheel_rad_s: 26.0
+    webots:
+      control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
+      imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
+  hardware:
+    robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
+      wheel_radius_m: 0.080
+      track_width_m: 0.40      # CALIBRATE: effective skid-steer track on sand
+      length_m: 0.50           # CALIBRATE
+      width_m: 0.45            # CALIBRATE
+      v_max_mps: 0.15
+      w_max_rad_s: 0.5
+    camera: {width: 640, height: 480, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35}
+    hardware:
+      full_pwm_speed_mps: 0.30 # CALIBRATE: loaded rim speed at PWM 255
+      pwm_min: 70              # CALIBRATE: smallest PWM that moves the rover on this floor
+      pwm_max: 255
+      cmd_hz: 20               # firmware stops after 300 ms without DRIVE
+      deadman_s: 0.25
+      # --- left/right fixes without touching firmware (all live-switchable in the dashboard) ---
+      swap_sides: false        # swap which physical side receives the "left" and "right" command
+      invert_left: false       # reverse the direction of the left side
+      invert_right: false      # reverse the direction of the right side
+      invert_turn: false       # reverse steering only (turn left command becomes turn right)
+      # --- wheel-level trapezoid (PWM per second) on top of the core's velocity ramps ---
+      ramp_up_pwm_s: 700
+      ramp_down_pwm_s: 1400
+      motor_port: auto         # auto = scan serial ports for HELLO,1 -> HELLO_ACK,1,ESP32_ROVER,1
+      mechanism_port: auto
+      # LiDAR ESP32 (Delta2C-PRO_D_V001 sketch): COM port at 921600, or tcp://HOST:8888 over Wi-Fi.
+      # NOTE: the sketch's own comment says USB 921600 baud; its point lines are ~36 bytes, so check bandwidth in the self-test.
+      lidar_port: COM21         # auto = listen on every port for 'SCAN,' / 'P,' lines | COM7 | /dev/ttyUSB1 | tcp://192.168.4.1:8888
+      imu_port: null           # optional separate IMU ESP32 emitting IMU,... lines. null = IMU lines are taken from the LiDAR port if present
+      motor_baud: 115200
+      lidar_baud: 921600
+      imu_baud: 115200
+      mechanism_baud: 115200
+      camera_index: 0
+    lidar: {min_range_m: 0.15, max_range_m: 4.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0}   # max 4.09 m is capped in the Delta2C sketch; mirror=true assumes angles run clockwise - verify in the self-test
+    safety: {cmd_delay_s: 0.25}

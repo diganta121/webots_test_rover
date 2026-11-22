@@ -1,0 +1,248 @@
+"""Zero-dependency web dashboard (standard library + OpenCV). Open http://127.0.0.1:8765 (port in config dashboard.port)."""
+import json
+import math
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cv2
+import numpy as np
+
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+def _default(o):
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    return str(o)
+
+
+def render_camera(app):
+    core = app.core
+    img = core.last_image
+    if img is None:
+        out = np.full((360, 480, 3), 30, np.uint8)
+        cv2.putText(out, "no camera image", (110, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 180, 180), 2)
+        return out
+    if img.ndim == 2:
+        out = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    elif img.shape[2] == 4:
+        out = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    else:
+        out = img.copy()
+    h, w = out.shape[:2]
+    cv2.line(out, (w // 2, 0), (w // 2, h), (90, 90, 90), 1)
+    tgt = core.nav.target
+    for t in core.status.get("tags", []):
+        u, v = int(t["px"][0]), int(t["px"][1])
+        col = (0, 255, 0) if t["id"] == tgt else (0, 200, 255)
+        cv2.circle(out, (u, v), 14, col, 2)
+        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg", (max(u - 40, 2), max(v - 22, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+    st = core.status
+    cv2.putText(out, f"{st.get('mission', '')}  {st.get('nav', '')}", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
+    if out.shape[1] > 520:
+        out = cv2.resize(out, (520, int(520 * h / w)))
+    return out
+
+
+def render_lidar(app, size=420, rng=None):
+    core, cfg = app.core, app.cfg
+    rng = rng or min(cfg["lidar"]["max_range_m"], 5.0)
+    img = np.full((size, size, 3), 22, np.uint8)
+    c = size // 2
+    sc = (size / 2 - 10) / rng
+    for r in range(1, int(rng) + 1):
+        cv2.circle(img, (c, c), int(r * sc), (55, 55, 55), 1)
+        cv2.putText(img, f"{r}m", (c + 3, c - int(r * sc) + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (110, 110, 110), 1)
+    cv2.line(img, (c, 0), (c, size), (45, 45, 45), 1)
+    cv2.line(img, (0, c), (size, c), (45, 45, 45), 1)
+
+    def px(x, y):                      # robot x forward -> up, y left -> left
+        return int(c - y * sc), int(c - x * sc)
+    rb = cfg["robot"]
+    hl, hw = rb["length_m"] / 2, rb["width_m"] / 2
+    cv2.rectangle(img, px(hl, hw), px(-hl, -hw), (200, 160, 60), 2)
+    cv2.arrowedLine(img, px(0, 0), px(hl + 0.25, 0), (200, 160, 60), 2, tipLength=0.3)
+    scan = core.last_scan
+    if scan is not None and len(scan.xy):
+        pts = scan.xy
+        for x, y in pts[:: max(1, len(pts) // 800)]:
+            u, v = px(x, y)
+            if 0 <= u < size and 0 <= v < size:
+                img[v, u] = (60, 230, 90)
+                if u + 1 < size:
+                    img[v, u + 1] = (60, 230, 90)
+    tr = core.nav.tr
+    if tr.valid:
+        cv2.drawMarker(img, px(*tr.S), (0, 140, 255), cv2.MARKER_CROSS, 16, 2)
+        cv2.circle(img, px(*tr.tag), 6, (0, 255, 255), -1)
+    cv2.putText(img, "robot view (forward = up)", (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
+    return img
+
+
+def render_map(app, w=560, h=360):
+    core, cfg = app.core, app.cfg
+    img = np.full((h, w, 3), 22, np.uint8)
+    mk = cfg["markers"]
+    xs = [m["x"] for m in mk.values()] + [cfg["start_pose"]["x"]]
+    ys = [m["y"] for m in mk.values()] + [cfg["start_pose"]["y"]]
+    if cfg["profile"] == "webots" or True:
+        a = cfg["sim"]["arena"]
+        xs += [a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2]
+        ys += [a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2]
+    x0, x1, y0, y1 = min(xs) - 0.5, max(xs) + 0.5, min(ys) - 0.5, max(ys) + 0.5
+    sc = min((w - 20) / (x1 - x0), (h - 20) / (y1 - y0))
+
+    def px(x, y):
+        return int(10 + (x - x0) * sc), int(h - 10 - (y - y0) * sc)
+    g = core.grid
+    if g is not None and g.scans:
+        occ = (g.L > g.thresh).astype(np.uint8)
+        ys_, xs_ = np.nonzero(occ)
+        for iy, ix in zip(ys_[::2], xs_[::2]):
+            wx, wy = g.cell_to_world(ix, iy)
+            cv2.circle(img, px(wx, wy), 1, (80, 80, 200), -1)
+    if cfg["profile"] == "webots":
+        a = cfg["sim"]["arena"]
+        cv2.rectangle(img, px(a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2), px(a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2), (70, 70, 70), 1)
+    tgt = core.nav.target
+    for mid, m in mk.items():
+        n = (math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]))
+        t = (-n[1], n[0])
+        col = (0, 255, 0) if mid == tgt else (0, 190, 255)
+        cv2.line(img, px(m["x"] - t[0] * 0.2, m["y"] - t[1] * 0.2), px(m["x"] + t[0] * 0.2, m["y"] + t[1] * 0.2), col, 3)
+        cv2.arrowedLine(img, px(m["x"], m["y"]), px(m["x"] + n[0] * 0.6, m["y"] + n[1] * 0.6), col, 1, tipLength=0.3)
+        cv2.putText(img, str(mid), px(m["x"] + 0.1, m["y"] + 0.1), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
+    for i in range(1, len(core.trail)):
+        cv2.line(img, px(*core.trail[i - 1]), px(*core.trail[i]), (120, 90, 40), 1)
+    e = core.ekf
+    if e.initialised:
+        p = px(e.x[0], e.x[1])
+        cv2.circle(img, p, 6, (255, 200, 80), 2)
+        cv2.arrowedLine(img, p, px(e.x[0] + 0.5 * math.cos(e.x[2]), e.x[1] + 0.5 * math.sin(e.x[2])), (255, 200, 80), 2, tipLength=0.35)
+        cv2.circle(img, p, max(3, int(e.pos_std * sc)), (120, 100, 50), 1)
+    tr = core.status.get("truth")
+    if tr:
+        p = px(tr[0], tr[1])
+        cv2.drawMarker(img, p, (255, 255, 255), cv2.MARKER_TILTED_CROSS, 10, 1)
+    cv2.putText(img, "world map (cyan = estimated pose, white x = simulator truth)", (8, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (160, 160, 160), 1)
+    return img
+
+
+class Handler(BaseHTTPRequestHandler):
+    app = None
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, default=_default).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _png(self, img):
+        ok, buf = cv2.imencode(".png", img)
+        self._send(200, buf.tobytes(), "image/png")
+
+    def do_GET(self):
+        app = self.app
+        path = self.path.split("?")[0]
+        try:
+            if path in ("/", "/index.html"):
+                with open(os.path.join(WEB, "index.html"), "rb") as f:
+                    self._send(200, f.read(), "text/html; charset=utf-8")
+            elif path == "/api/state":
+                self._send(200, app.snapshot())
+            elif path == "/lidar.png":
+                self._png(render_lidar(app))
+            elif path == "/map.png":
+                self._png(render_map(app))
+            elif path == "/frame.jpg":
+                ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
+                self._send(200, buf.tobytes(), "image/jpeg")
+            elif path == "/video":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                period = 1.0 / max(app.cfg["dashboard"]["video_fps"], 1)
+                while True:
+                    ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(buf)).encode() + b"\r\n\r\n" + buf.tobytes() + b"\r\n")
+                    time.sleep(period)
+            else:
+                self._send(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            try:
+                self._send(500, {"error": repr(e)})
+            except Exception:
+                pass
+
+    def do_POST(self):
+        app = self.app
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            path = self.path
+            if path == "/api/cmd":
+                ok = app.command(body["name"], body.get("arg"))
+                if body["name"] == "estop":
+                    app.raw_pwm = None
+                    app.selftest.cancel()
+                self._send(200, {"ok": ok})
+            elif path == "/api/param":
+                v = app.set_param(body["path"], body["value"], persist=body.get("persist", True))
+                self._send(200, {"ok": True, "value": v})
+            elif path == "/api/selftest":
+                st, a = app.selftest, body.get("action")
+                if a == "run":
+                    r = st.run(body.get("step", "all"))
+                elif a == "skip":
+                    r = st.skip(body["step"]) or True
+                elif a == "disable":
+                    r = st.disable(body["step"]) or True
+                elif a == "answer":
+                    st.answer(body.get("value"))
+                    r = True
+                elif a == "cancel":
+                    st.cancel()
+                    r = True
+                elif a == "save":
+                    r = st.save()
+                else:
+                    r = False
+                self._send(200, {"ok": r})
+            else:
+                self._send(404, {"error": "not found"})
+        except Exception as e:
+            self._send(500, {"error": repr(e)})
+
+
+class Dashboard:
+    def __init__(self, app, host, port):
+        self.app, self.host, self.port = app, host, port
+        Handler.app = app
+        self.httpd = None
+
+    def start(self):
+        self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True, name="dashboard").start()
+
+    def stop(self):
+        if self.httpd:
+            self.httpd.shutdown()

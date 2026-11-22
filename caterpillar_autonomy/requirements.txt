@@ -1,8 +1,6 @@
-numpy>=1.24
-opencv-contrib-python>=4.8
-pupil-apriltags>=1.0.4.post10
-PyYAML>=6.0
-pyserial>=3.5
-Flask>=3.0
-reportlab>=4.0
-Pillow>=10.0
+numpy
+opencv-python
+pyyaml
+pyserial
+# optional, faster/more accurate tag decoding (falls back to OpenCV's AprilTag support if missing):
+# pupil-apriltags
