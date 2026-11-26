@@ -238,7 +238,7 @@ profiles:
       mechanism_port: auto
       # LiDAR ESP32 (Delta2C-PRO_D_V001 sketch): COM port at 921600, or tcp://HOST:8888 over Wi-Fi.
       # NOTE: the sketch's own comment says USB 921600 baud; its point lines are ~36 bytes, so check bandwidth in the self-test.
-      lidar_port: COM21         # auto = listen on every port for 'SCAN,' / 'P,' lines | COM7 | /dev/ttyUSB1 | tcp://192.168.4.1:8888
+      lidar_port: auto         # auto = listen on every port for 'SCAN,' / 'P,' lines | COM7 | /dev/ttyUSB1 | tcp://192.168.4.1:8888
       imu_port: null           # optional separate IMU ESP32 emitting IMU,... lines. null = IMU lines are taken from the LiDAR port if present
       motor_baud: 115200
       lidar_baud: 921600
