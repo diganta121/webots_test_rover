@@ -5,175 +5,186 @@
 <style>
 :root{--bg:#0f1318;--card:#171d25;--line:#26303c;--tx:#e6ebf1;--mut:#8c99a8;--ok:#3ecf8e;--warn:#f5b83d;--bad:#ff5c5c;--acc:#4da3ff;--r:12px}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
-header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:#0c1015ee;backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 14px;background:#0c1015f2;backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
 header h1{font-size:16px;margin:0 8px 0 0}
 .chip{padding:3px 10px;border-radius:99px;background:#222b36;color:var(--mut);font-size:12px;white-space:nowrap}
 .chip.ok{background:#12372a;color:var(--ok)}.chip.warn{background:#3d3010;color:var(--warn)}.chip.bad{background:#47191b;color:var(--bad)}.chip.acc{background:#143056;color:var(--acc)}
-button{border:1px solid var(--line);background:#222b36;color:var(--tx);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+button{border:1px solid var(--line);background:#222b36;color:var(--tx);border-radius:8px;padding:6px 11px;font:inherit;cursor:pointer}
 button:hover{background:#2b3745}button:active{transform:translateY(1px)}
 button.go{background:#14513a;border-color:#1c7a57}button.stop{background:#5b2224;border-color:#8a3336}button.estop{background:#c62b2f;border-color:#ff6064;font-weight:700}
-button.acc{background:#17427a;border-color:#2c6cc0}button:disabled{opacity:.45;cursor:default}
-select,input[type=text],input[type=number]{background:#10151b;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;padding:12px;max-width:1700px;margin:auto}
+button.acc{background:#17427a;border-color:#2c6cc0}button.sel{background:#2c6cc0;border-color:#4da3ff}button:disabled{opacity:.45;cursor:default}
+select,input[type=text],input[type=number]{background:#10151b;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:5px 7px;font:inherit;max-width:100%}
+nav{display:flex;gap:4px;padding:6px 14px 0;border-bottom:1px solid var(--line);overflow-x:auto;background:#0c1015}
+nav button{border-radius:8px 8px 0 0;border-bottom:none;background:transparent;color:var(--mut)}nav button.on{background:var(--card);color:var(--tx);border-color:var(--line)}
+.tab{display:none;padding:12px;max-width:1750px;margin:auto}.tab.on{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+.wide{grid-column:1/-1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px;min-width:0}
-.card h2{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);display:flex;justify-content:space-between;align-items:center}
-.card img{width:100%;border-radius:8px;background:#000;display:block}
+.card h2{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.card img,.card canvas{width:100%;border-radius:8px;background:#000;display:block}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px}.kv b{color:var(--mut);font-weight:500}.kv span{text-align:right;word-break:break-word}
-.big{font-size:22px;font-weight:700}
 .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
-.pad{display:grid;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;margin:8px 0}.pad button{height:48px;font-size:18px}
+.pad{display:grid;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;margin:8px 0}.pad button{height:46px;font-size:18px}
 .sl{margin:8px 0}.sl label{display:flex;justify-content:space-between;font-size:13px}.sl small{color:var(--mut);display:block}
 input[type=range]{width:100%;accent-color:var(--acc)}
 .grp{margin:12px 0 2px;color:var(--acc);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
-.tg{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)}
+.tg{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);gap:8px}
 .sw{position:relative;width:42px;height:22px;background:#33404f;border-radius:99px;cursor:pointer;flex:none}.sw::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}.sw.on{background:var(--ok)}.sw.on::after{left:23px}
-#log{font:12px ui-monospace,Consolas,monospace;max-height:210px;overflow:auto;color:#b8c4d2}
 .banner{display:none;margin:10px 12px 0;padding:10px 14px;border-radius:10px;background:#47191b;border:1px solid #8a3336}
 .modal{position:fixed;inset:0;background:#000a;display:none;align-items:flex-start;justify-content:center;padding:24px 10px;overflow:auto;z-index:20}
-.modal.open{display:flex}.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(900px,100%);padding:16px}
-.step{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.modal.open{display:flex}.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(920px,100%);padding:16px}
+.step{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .step .t{font-weight:600}.step .d{color:var(--mut);font-size:12px}.step .m{font-size:13px;margin-top:3px}
 .badge{padding:3px 8px;border-radius:6px;font-size:12px;text-align:center;background:#222b36;color:var(--mut)}
-.badge.pass{background:#12372a;color:var(--ok)}.badge.warn{background:#3d3010;color:var(--warn)}.badge.fail{background:#47191b;color:var(--bad)}.badge.running,.badge.waiting{background:#143056;color:var(--acc)}
+.badge.pass,.badge.done,.badge.ok{background:#12372a;color:var(--ok)}.badge.warn,.badge.skipped{background:#3d3010;color:var(--warn)}.badge.fail,.badge.error{background:#47191b;color:var(--bad)}.badge.running,.badge.waiting{background:#143056;color:var(--acc)}
 .prompt{background:#14263d;border:1px solid #2c6cc0;border-radius:10px;padding:12px;margin:10px 0}
-@media(max-width:560px){.step{grid-template-columns:1fr}}
+table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t td{border-bottom:1px solid var(--line);padding:3px 6px;text-align:right}table.t th{color:var(--mut);font-weight:500}table.t td:first-child,table.t th:first-child{text-align:left}
+.bar{height:14px;background:#1d2631;border-radius:4px;position:relative;overflow:hidden}.bar i{position:absolute;top:0;bottom:0;background:var(--acc)}.bar i.neg{background:var(--warn)}
+#log{font:12px ui-monospace,Consolas,monospace;height:70vh;overflow:auto;background:#0b0f14;border-radius:8px;padding:6px}
+#log div{white-space:pre-wrap;border-bottom:1px solid #151c24;padding:1px 0}.lv-WARN{color:var(--warn)}.lv-ERROR{color:var(--bad)}.lv-DEBUG{color:#667}.lv-INFO{color:#cdd6e0}
+.legend span{display:inline-flex;align-items:center;gap:4px;margin-right:10px;font-size:12px}.legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.sig{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px}.sig label{display:block;font-size:12px;white-space:nowrap}
+.two{display:grid;grid-template-columns:3fr 1fr;gap:12px}@media(max-width:900px){.two{grid-template-columns:1fr}.step{grid-template-columns:1fr}}
+.small{font-size:12px;color:var(--mut)}
+.fld{display:inline-flex;align-items:center;gap:4px;margin-right:6px}
 </style></head><body>
 <header>
   <h1>Caterpillar rover</h1>
-  <span id="cMission" class="chip">-</span><span id="cNav" class="chip">-</span><span id="cLink" class="chip">-</span><span id="cMan" class="chip" style="display:none">MANUAL (RC)</span>
+  <span id="cMission" class="chip">-</span><span id="cNav" class="chip">-</span><span id="cLink" class="chip">-</span><span id="cMan" class="chip warn" style="display:none">MANUAL (RC)</span>
   <span style="flex:1"></span>
-  <select id="stage" title="Stage: enables sensors cumulatively"></select>
+  <select id="stage" title="Stage: turns sensors on cumulatively"></select>
   <button class="go" onclick="cmd('start')">Start</button>
   <button class="stop" onclick="cmd('stop')">Stop</button>
   <button onclick="cmd('retry')">Retry</button>
   <button class="estop" onclick="cmd('estop')">E-STOP</button>
   <button onclick="cmd('clear_estop')">Clear</button>
-  <button class="acc" onclick="openST()">Self-test / Calibrate</button>
+  <button class="acc" onclick="openST()">Self-test</button>
 </header>
+<nav id="tabs"></nav>
 <div id="banner" class="banner"></div>
-<main>
-  <section class="card"><h2>Camera <span id="camNote" class="chip"></span></h2><img id="vid" alt="camera"></section>
-  <section class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></section>
-  <section class="card"><h2>World map</h2><img id="map" alt="map"></section>
 
-  <section class="card"><h2>Status</h2>
-    <div class="kv" id="kv"></div></section>
-
-  <section class="card"><h2>Drive &amp; quick fixes</h2>
-    <div class="row" style="color:var(--mut)">Hold a button to drive (goes through the safety filter). Wheels off the ground for first tests.</div>
+<section class="tab on" id="tab-dash"><div class="grid">
+  <div class="card"><h2>Camera <span id="camNote" class="chip"></span></h2><img id="vid" alt="camera"></div>
+  <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>
+  <div class="card" style="grid-column:span 2;min-width:340px"><h2>World map <span class="small">cyan = estimate, white x = truth (sim), orange + = target</span></h2><canvas id="mapDash" height="330"></canvas></div>
+  <div class="card"><h2>Status</h2><div class="kv" id="kv"></div></div>
+  <div class="card"><h2>Drive &amp; quick fixes</h2>
+    <div class="small">Hold a button to drive (goes through the safety filter). Wheels off the ground for first tests.</div>
     <div class="pad">
       <span></span><button data-v="0.12" data-w="0">&#9650;</button><span></span>
       <button data-v="0" data-w="0.5">&#10226;</button><button class="stop" data-v="0" data-w="0">&#9632;</button><button data-v="0" data-w="-0.5">&#10227;</button>
-      <span></span><button data-v="-0.1" data-w="0">&#9660;</button><span></span>
-    </div>
-    <div class="grp">Left / right fixes (live, no restart)</div><div id="toggles"></div>
+      <span></span><button data-v="-0.1" data-w="0">&#9660;</button><span></span></div>
+    <div class="grp">Motion / camera / LiDAR inversion (live)</div><div id="toggles"></div>
     <div class="grp">Mission</div>
-    <div class="row"><label>Mode</label><select id="mode"><option>auto</option><option>tour</option><option>cycle</option></select>
-      <label>Tag order</label><input id="tour" type="text" size="10" placeholder="0,1,2"><button onclick="setTour()">Set</button></div>
-    <div class="grp">Sensors on / off (rebuilds the controller)</div><div id="features"></div>
-  </section>
+    <div class="row"><label class="small">Mode</label><select id="mode"><option>auto</option><option>tour</option><option>cycle</option></select>
+      <label class="small">Tour order</label><input id="tour" type="text" size="14" placeholder="0,1,2 or p:dump"><button onclick="setTour()">Set</button></div>
+    <div class="row" id="roles"></div>
+    <div class="grp">Sensors on / off (rebuilds the controller)</div><div id="features"></div></div>
+  <div class="card"><h2>Tuning <span class="chip ok">saved automatically</span></h2><div id="params"></div></div>
+  <div class="card"><h2>Recent events <button onclick="showTab('log')">Full log</button></h2><div id="logTail" class="small" style="font-family:ui-monospace,Consolas,monospace;max-height:340px;overflow:auto"></div></div>
+</div></section>
 
-  <section class="card"><h2>Tuning <span class="chip ok">saved automatically</span></h2><div id="params"></div></section>
+<section class="tab" id="tab-setup"><div class="two">
+  <div class="card"><h2>Arena setup <span class="small">drag tags (square + arrow tip), the start pose, task points and obstacles; edits save instantly</span></h2>
+    <div class="row" id="toolbar"></div>
+    <canvas id="mapSetup" height="520" style="cursor:crosshair"></canvas>
+    <div class="row legend small"><label><input type="checkbox" data-layer="grid" checked> LiDAR map</label><label><input type="checkbox" data-layer="scan" checked> scan</label>
+      <label><input type="checkbox" data-layer="trail" checked> trail</label><label><input type="checkbox" data-layer="slam"> SLAM keyframes</label>
+      <label><input type="checkbox" data-layer="crumbs"> breadcrumbs</label><label><input type="checkbox" data-layer="learned" checked> learned obstacles</label><label><input type="checkbox" data-layer="sigma" checked> uncertainty</label></div></div>
+  <div>
+    <div class="card"><h2>Selected</h2><div id="selBox" class="small">Click an item on the map.</div></div>
+    <div class="card" style="margin-top:12px"><h2>Match the real arena</h2>
+      <div class="tg"><span>Flip horizontal (left &harr; right)</span><div class="sw" id="flipH"></div></div>
+      <div class="tg"><span>Flip vertical (top &harr; bottom)</span><div class="sw" id="flipV"></div></div>
+      <div class="small" style="margin:6px 0">The map is the arena seen from above. The default layout is the rulebook drawing (start zone top-left, x right, y down, metres).</div>
+      <div class="row"><button onclick="world({op:'apply_start'})">Reset the pose estimate to the start pose</button></div>
+      <div class="row"><button onclick="if(confirm('Reset all setup edits to the factory layout?'))world({op:'reset_layout'})">Reset layout</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Capture a tag position</h2>
+      <div class="small">Put the rover on the start pose, turn it so the tag is in view, then capture: the tag's position is measured by the camera.</div>
+      <div class="row"><select id="capId"></select><select id="capUse"><option value="start">rover is on the start pose</option><option value="ekf">use the current estimate</option></select><button class="acc" onclick="world({op:'capture_marker',id:+$('capId').value,use:$('capUse').value})">Capture</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Task points</h2><div class="small">Drive targets without a tag (need stage 4+). Use them as <b>p:name</b> in the tour or roles.</div>
+      <div class="row"><input id="newTask" type="text" size="12" placeholder="name"><button onclick="addTask()">Add at arena centre</button></div></div>
+  </div>
+</div></section>
 
-  <section class="card"><h2>Hardware health</h2><div class="kv" id="hw"></div><div id="problems" style="margin-top:8px;color:var(--warn)"></div></section>
-  <section class="card"><h2>Events</h2><div id="log"></div></section>
-</main>
+<section class="tab" id="tab-sens"><div class="grid">
+  <div class="card"><h2>Attitude (IMU) <span class="small">drag to rotate the view</span></h2><canvas id="att" height="260"></canvas>
+    <div class="kv" id="attKv" style="margin-top:6px"></div><div class="grp">BNO055 calibration (0-3, magnetometer off)</div><div id="calBars"></div>
+    <div class="row"><button onclick="cmd('sensor','IMU_CAL?')">Ask status</button><button onclick="cmd('sensor','IMU_SAVE')">Save calibration on the board</button><button onclick="cmd('sensor','IMU_REINIT')">Re-detect IMU</button></div></div>
+  <div class="card"><h2>Wheels (4 encoders)</h2><div id="wheelBars"></div><div class="kv" id="wheelKv" style="margin-top:8px"></div><div class="small" id="wheelNote"></div></div>
+  <div class="card"><h2>Odometry: % difference vs best source <span class="small" id="odoRef"></span></h2><div id="odoBars"></div><div class="kv" id="odoKv" style="margin-top:8px"></div></div>
+  <div class="card"><h2>Excavation / sand collection</h2><div class="kv" id="collKv"></div>
+    <div class="row"><input id="kg" type="number" step="0.1" placeholder="weighed kg"><button onclick="cmd('collect_kg',$('kg').value)">Calibrate last pass</button></div>
+    <div class="small">Rough index from the speed deficit under load and the pitch change after lifting. Enter the real mass of a pass to scale it to kg.</div></div>
+  <div class="card wide"><h2>Live graphs <span><select id="win"><option value="30">30 s</option><option value="120" selected>2 min</option><option value="600">10 min</option></select>
+      <button id="gPause">Pause</button><label class="small"><input type="checkbox" id="sep" checked> separate scales</label><a href="/api/series.csv"><button>CSV</button></a></span></h2>
+    <div class="two"><div><canvas id="chart" height="360"></canvas><div class="legend" id="chartLegend"></div></div>
+      <div><div class="row" id="presets"></div><input id="sigFilter" type="text" placeholder="filter signals" style="width:100%"><div class="sig" id="sigList"></div></div></div></div>
+</div></section>
+
+<section class="tab" id="tab-vis"><div class="grid">
+  <div class="card"><h2>Camera + tags + YOLO boxes</h2><img id="vid2" alt="camera"></div>
+  <div class="card"><h2>Depth camera</h2><img id="depthImg" alt="depth"><div class="kv" id="depthKv" style="margin-top:6px"></div>
+    <div class="row"><button onclick="stPost('run','depth_floor');openST()">Floor calibration</button></div></div>
+  <div class="card"><h2>YOLO (rocks / craters)</h2><div class="kv" id="yoloKv"></div>
+    <div class="row"><label class="small">model</label><input type="text" id="yoloModel" size="26" placeholder="models/rocks_craters.pt"><button onclick="setParamText('yolo.model',$('yoloModel').value)">Set</button></div>
+    <div class="sl"><label><span>Confidence</span><b id="v_yolo.conf"></b></label><input type="range" id="r_yolo.conf" min="0.1" max="0.95" step="0.05"></div>
+    <div class="row"><button onclick="stPost('run','yolo_cal');openST()">Ground-projection calibration</button></div>
+    <div class="small">Detections become rock / crater landmarks on the map; the planner avoids them and the safety corridor slows for them. Craters are invisible to the 2D LiDAR.</div></div>
+  <div class="card"><h2>SLAM</h2><div class="kv" id="slamKv"></div></div>
+  <div class="card"><h2>Visual odometry</h2><div class="kv" id="voKv"></div><div class="small">Turn it on in "Sensors on / off". Tilt the camera down so it sees the floor and calibrate camera height and pitch.</div></div>
+  <div class="card"><h2>Learned obstacles</h2><div id="learned" class="small"></div></div>
+</div></section>
+
+<section class="tab" id="tab-tools"><div class="grid">
+  <div class="card"><h2>Pattern test <span class="chip" id="patState"></span></h2>
+    <div class="small">Drives a pattern and compares how far each odometry source drifts (command model, encoders, IMU, visual odometry, filter, SLAM; truth in simulation). Needs free floor.</div>
+    <div class="row"><select id="patName"></select><span class="fld"><label class="small">size m</label><input id="patSize" type="number" step="0.1" value="1.0" style="width:64px"></span>
+      <span class="fld"><label class="small">speed</label><input id="patSpeed" type="number" step="0.02" value="0.12" style="width:64px"></span><span class="fld"><label class="small">turn rad/s</label><input id="patTurn" type="number" step="0.1" value="0.5" style="width:64px"></span>
+      <button class="go" onclick="patStart()">Run</button><button onclick="post('/api/pattern',{action:'cancel'})">Cancel</button></div>
+    <div class="bar"><i id="patBar" style="left:0;width:0"></i></div>
+    <canvas id="patCv" height="300" style="margin-top:8px"></canvas><div class="legend" id="patLegend"></div><div id="patTable"></div>
+    <div class="row"><span class="small">Real end offset from the start, tape-measured (forward m, left m, deg):</span><input id="mx" type="number" step="0.01" style="width:70px"><input id="my" type="number" step="0.01" style="width:70px"><input id="mt" type="number" step="1" style="width:70px"><button onclick="patMeasured()">Add</button></div></div>
+  <div class="card" style="grid-column:span 2"><h2>Auto-tuner <span><button class="stop" onclick="post('/api/tune',{action:'cancel'})">Cancel</button><button onclick="post('/api/tune',{action:'apply'})">Apply (live)</button><button class="go" onclick="post('/api/tune',{action:'save'})">Save</button></span></h2>
+    <div class="small">Measures instead of guessing: sweep speed vs how reliably a marker is seen, minimum PWM, turn PID, acceleration vs slip, approach trials. Results are pending until Apply / Save. Edit the value lists to change the ranges tried.</div>
+    <div id="tunePrompt"></div><div id="tuneList"></div><div id="tunePending" class="small"></div></div>
+  <div class="card"><h2>Persistent memory</h2><div id="memTable"></div>
+    <div class="row"><button class="go" onclick="cmd('memory','save')">Save now</button><button onclick="cmd('memory','load')">Load</button><button onclick="cmd('memory','resume_pose')">Resume last pose</button></div>
+    <div class="row"><button onclick="if(confirm('Forget the LiDAR map?'))cmd('memory','clear_map')">Clear map</button><button onclick="if(confirm('Forget learned obstacles?'))cmd('memory','clear_obstacles')">Clear obstacles</button>
+      <button class="stop" onclick="if(confirm('Delete ALL saved memory including the setup edits?'))cmd('memory','clear_all')">Clear all</button></div>
+    <div class="small">The map, learned rocks/craters, the last pose and the setup edits are saved in data/ (every 15 s and on exit) and loaded at start when the arena and flips match.</div></div>
+</div></section>
+
+<section class="tab" id="tab-conn"><div class="grid">
+  <div class="card wide" id="connNote" style="display:none"></div>
+  <div class="card"><h2>Motor ESP32 <span id="cMotor" class="chip"></span></h2>
+    <div class="row"><select id="motorPort"></select><button onclick="conn('motor',$('motorPort').value)">Connect</button><button onclick="conn('disconnect','motor')">Disconnect</button></div>
+    <div class="small">auto = try every serial port with HELLO,1 and wait for HELLO_ACK,1,ESP32_ROVER,1</div><div class="kv" id="motorKv"></div></div>
+  <div class="card"><h2>LiDAR + IMU ESP32 <span id="cSensor" class="chip"></span></h2>
+    <div class="row"><select id="sensorPort"></select><input type="text" id="sensorTcp" size="22" placeholder="or tcp://192.168.4.1:8888"><button onclick="conn('sensor',$('sensorTcp').value||$('sensorPort').value)">Connect</button><button onclick="conn('disconnect','sensor')">Disconnect</button></div>
+    <div class="row"><label class="small">baud</label><input id="sensorBaud" type="number" style="width:100px"><button onclick="post('/api/param',{path:'hardware.lidar_baud',value:+$('sensorBaud').value})">Set</button></div>
+    <div class="kv" id="sensorKv"></div></div>
+  <div class="card"><h2>Camera <span id="cCam" class="chip"></span></h2>
+    <div class="row"><select id="camSource"><option value="webcam">webcam</option><option value="realsense">Intel RealSense</option></select>
+      <label class="small">index</label><select id="camIndex"></select><button onclick="post('/api/cmd',{name:'connect',arg:{kind:'camera',source:$('camSource').value,index:+$('camIndex').value}})">Connect</button><button onclick="probeCams()">Find cameras</button></div>
+    <div class="small" id="camProbe"></div></div>
+  <div class="card"><h2>Mechanism ESP32 <span id="cMech" class="chip"></span></h2>
+    <div class="row"><select id="mechPort"></select><button onclick="conn('mechanism',$('mechPort').value)">Connect</button><button onclick="conn('disconnect','mechanism')">Disconnect</button></div></div>
+  <div class="card"><h2>Status</h2><div id="connMsg" class="small"></div><div class="row"><button onclick="loadPorts()">Refresh port list</button></div><div id="portList" class="small"></div><div id="hwProblems" style="color:var(--warn)"></div></div>
+</div></section>
+
+<section class="tab" id="tab-log"><div class="card"><h2>Event log <span id="logCount" class="small"></span></h2>
+  <div class="row"><select id="lvl"><option>DEBUG</option><option selected>INFO</option><option>WARN</option><option>ERROR</option></select>
+    <input id="logQ" type="text" placeholder="search text" size="22"><span id="catBox"></span>
+    <label class="small"><input type="checkbox" id="logScroll" checked> follow</label><button onclick="logEvents=[];renderLog()">Clear view</button><a href="/api/log/download"><button>Download</button></a></div>
+  <div id="log"></div></div></section>
 
 <div class="modal" id="st"><div class="panel">
-  <div class="row"><h2 style="margin:0;flex:1;font-size:18px;text-transform:none;letter-spacing:0;color:var(--tx)">Self-test and calibration</h2>
+  <div class="row"><h2 style="margin:0;flex:1;font-size:18px">Self-test and calibration</h2>
     <button class="go" onclick="stPost('run','all')">Run all</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
-  <div style="color:var(--mut);margin-bottom:6px">Every step can be run on its own, skipped, or disabled (turns that sensor off). Fixes are applied live; press <b>Save fixes</b> to keep them.</div>
+  <div class="small" style="margin-bottom:6px">Every step can be run on its own, skipped, or disabled (turns that sensor off). Fixes apply live; press <b>Save fixes</b> to keep them.</div>
   <div id="prompt"></div><div id="steps"></div>
   <div class="row" style="margin-top:12px"><span id="fixes" style="flex:1;color:var(--mut)"></span><button class="go" id="saveBtn" onclick="stPost('save')">Save fixes</button></div>
 </div></div>
-
-<script>
-const $=id=>document.getElementById(id);let S={},dragging=null,built=false;
-const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json()).catch(()=>({}));
-const cmd=(name,arg)=>post('/api/cmd',{name,arg});
-const stPost=(action,step,value)=>post('/api/selftest',{action,step,value});
-const fmt=(v,d=2)=>v==null?'-':(typeof v==='number'?v.toFixed(d):v);
-function chip(el,txt,cls){el.textContent=txt;el.className='chip '+(cls||'')}
-function openST(){$('st').classList.add('open')}function closeST(){$('st').classList.remove('open')}
-function setTour(){cmd('set_tour',$('tour').value)}
-$('mode').onchange=e=>cmd('set_mode',e.target.value);
-$('stage').onchange=e=>cmd('set_stage',parseInt(e.target.value));
-// hold-to-drive
-let drv=null;document.querySelectorAll('.pad button').forEach(b=>{
-  const go=()=>{const v=+b.dataset.v,w=+b.dataset.w;if(!v&&!w){cmd('drive',{v:0,w:0,sec:0.05});return}cmd('drive',{v,w,sec:0.35});drv=setInterval(()=>cmd('drive',{v,w,sec:0.35}),200)};
-  const end=()=>{if(drv){clearInterval(drv);drv=null;cmd('drive',{v:0,w:0,sec:0.05})}};
-  b.addEventListener('mousedown',go);b.addEventListener('touchstart',e=>{e.preventDefault();go()});
-  ['mouseup','mouseleave','touchend','touchcancel'].forEach(ev=>b.addEventListener(ev,end));});
-function buildOnce(s){
-  if(built)return;built=true;
-  $('stage').innerHTML=s.stage_names.map((n,i)=>`<option value="${i}">${n}</option>`).join('');
-  $('vid').src='/video';
-  const groups={};s.params.forEach(p=>(groups[p.group]=groups[p.group]||[]).push(p));
-  $('params').innerHTML=Object.entries(groups).map(([g,ps])=>`<div class="grp">${g}</div>`+ps.map(p=>`
-    <div class="sl"><label><span>${p.label}</span><b id="v_${p.path}">${p.value}</b></label>
-    <input type="range" id="r_${p.path}" min="${p.min}" max="${p.max}" step="${p.step}" value="${p.value}">${p.hint?`<small>${p.hint}</small>`:''}</div>`).join('')).join('');
-  s.params.forEach(p=>{const r=$('r_'+p.path);
-    r.oninput=()=>{dragging=p.path;$('v_'+p.path).textContent=r.value};
-    r.onchange=()=>{post('/api/param',{path:p.path,value:parseFloat(r.value)});dragging=null}});
-}
-function refreshImgs(){const t=Date.now();$('lid').src='/lidar.png?'+t;$('map').src='/map.png?'+t}
-setInterval(refreshImgs,500);refreshImgs();
-function render(s){
-  buildOnce(s);
-  const m=s.mission||'-';chip($('cMission'),'Mission: '+m+(s.target!=null?'  tag '+s.target:''),m==='FAULT'?'bad':m==='GOTO'?'acc':m==='DONE'?'ok':'');
-  chip($('cNav'),'Nav: '+(s.nav||'-'));
-  const link=s.link;chip($('cLink'),link?'motor link ok':'motor link DOWN',link?'ok':'bad');
-  $('cMan').style.display=s.manual?'':'none';$('cMan').className='chip warn';
-  $('stage').value=s.stage;
-  const bn=$('banner');
-  if(s.estop){bn.style.display='block';bn.textContent='EMERGENCY STOP active. Press Clear, then Start.'}
-  else if(m==='FAULT'){bn.style.display='block';bn.textContent='Mission stopped: '+(s.reason||'fault')+'.  Fix it, then press Retry (keeps position memory) or Start.'}
-  else if(s.health&&s.health.problems&&s.health.problems.length){bn.style.display='block';bn.style.background='#3d3010';bn.style.borderColor='#8a6a1c';bn.textContent=s.health.problems.join(' | ')}
-  else bn.style.display='none';
-  const p=s.pose,c=s.cmd||{},sf=s.safety||{},l=s.lidar||{},ni=s.nav_info||{};
-  const rows=[['Stage',s.stage_names[s.stage]],['Mode',s.mission_mode+'  step '+(s.step+1)+'/'+s.steps],['Reason / limit',s.reason||'-'],
-    ['Distance to standoff',ni.d!=null?ni.d+' m':'-'],['Bearing to standoff',ni.beta!=null?ni.beta+' deg':'-'],['Target source',ni.src||'-'],
-    ['Command',`v ${fmt(c.v)} m/s  w ${fmt(c.w)} rad/s`+(c.pwm?`  pivot PWM ${c.pwm}`:'')],
-    ['Pose (estimate)',p?`${fmt(p.x)}, ${fmt(p.y)}  yaw ${fmt(p.yaw*57.2958,0)} deg  +-${fmt(p.std)} m ${p.trusted?'(trusted)':''}`:'not localised'],
-    ['Tags in view',(s.tags||[]).map(t=>`ID${t.id}@${t.range}m`).join(', ')||'none'],
-    ['IMU',s.imu&&s.imu.ok?`ok  yaw ${fmt((s.imu.world??s.imu.raw)*57.2958,0)} deg`:'-'],
-    ['Encoders',s.enc?`${s.enc.state} ${s.enc.reason||''}`:'off'],['Odometry source',s.odo||'-'],
-    ['LiDAR',l.pts?`${l.pts} pts  front ${fmt(l.front)} m  age ${fmt(l.age)} s`:'-'],['Safety',sf.limit||'clear'],
-    ['Mechanism',s.mech?`${s.mech.state} ${s.mech.action||''} ${s.mech.result||''}`:'-'],
-    ['Vision',`${s.vision_backend||'-'} / pass ${s.vision_pass||'-'}`],['Loop',`${s.loop_hz||s.fps||'-'} Hz`]];
-  $('kv').innerHTML=rows.map(r=>`<b>${r[0]}</b><span>${r[1]}</span>`).join('');
-  $('camNote').textContent=(s.tags||[]).length?'tag seen':'no tag';$('camNote').className='chip '+((s.tags||[]).length?'ok':'');
-  // toggles
-  $('toggles').innerHTML=s.toggles.map(t=>`<div class="tg"><span>${t.label}</span><div class="sw ${t.value?'on':''}" onclick="post('/api/param',{path:'${t.path}',value:${!t.value}})"></div></div>`).join('');
-  $('features').innerHTML=s.feature_names.map(f=>`<div class="tg"><span>${f}</span><div class="sw ${s.features[f]?'on':''}" onclick="cmd('feature',{name:'${f}',on:${!s.features[f]}})"></div></div>`).join('');
-  if(document.activeElement!==$('tour'))$('tour').value=(s.tour||[]).join(',');
-  if(document.activeElement!==$('mode'))$('mode').value=s.mission_cfg_mode;
-  s.params.forEach(q=>{if(dragging!==q.path){const r=$('r_'+q.path);if(r&&document.activeElement!==r){r.value=q.value;$('v_'+q.path).textContent=q.value}}});
-  // hardware
-  const h=s.health||{},mo=h.motor||{},li=h.lidar||{},ca=h.camera||{};
-  const hw=[['Motor ESP32',mo.connected?(mo.link_ok?'<i style="color:var(--ok)">ok</i>':'<i style="color:var(--bad)">silent</i>'):'not connected'],
-    ['RC CH5 / manual',mo.ch5!=null?`${mo.ch5}  ${mo.manual?'MANUAL':'auto'}  ${mo.rc_valid?'':'(no receiver)'}`:'-'],['PWM sent L/R',mo.sent_pwm?mo.sent_pwm.join(' / '):'-'],
-    ['Motor acks / errors',`${mo.acks||0} / ${mo.errs||0} ${mo.last_err||''}`],
-    ['LiDAR',li.connected?`${fmt(li.scan_hz,1)} scans/s, ${li.pts_last||0} pts`:'not connected'],['LiDAR link',li.link_load!=null?`${Math.round(li.link_load*100)}% of ${li.link_capacity_bps} B/s`:(li.bytes_per_s?li.bytes_per_s+' B/s':'-')],
-    ['IMU rate',li.imu_hz?li.imu_hz+' Hz':'no IMU lines'],['Camera',ca.connected?(ca.ok?'ok':'no frames'):'off'],['Mechanism',(h.mechanism||{}).connected?'connected':'-']];
-  $('hw').innerHTML=hw.map(r=>`<b>${r[0]}</b><span>${r[1]}</span>`).join('');
-  $('problems').textContent=(h.problems||[]).join(' | ');
-  $('log').innerHTML=(s.log||[]).slice().reverse().map(e=>`${e[0]}s  ${e[1]}`).join('<br>');
-  renderST(s.selftest);
-}
-function renderST(t){
-  if(!t)return;
-  $('steps').innerHTML=t.steps.map(x=>`<div class="step"><span class="badge ${x.status}">${x.status}</span>
-    <div><div class="t">${x.title}</div><div class="d">${x.desc}</div><div class="m">${x.msg||''}</div></div>
-    <div class="row"><button onclick="stPost('run','${x.id}')" ${t.busy?'disabled':''}>Run</button><button onclick="stPost('skip','${x.id}')">Skip</button>${x.feature?`<button onclick="stPost('disable','${x.id}')">Disable ${x.feature}</button>`:''}</div></div>`).join('');
-  const pr=t.prompt;
-  if(pr){const id='pa';if(!$('prompt').dataset.k||$('prompt').dataset.k!==pr.text){$('prompt').dataset.k=pr.text;
-    $('prompt').innerHTML=`<div class="prompt"><div style="margin-bottom:8px">${pr.text}</div>${pr.number?'<input id="pnum" type="number" step="0.01" placeholder="metres"> ':''}${pr.options.map((o,i)=>`<button class="acc" onclick="answer(${i})">${o}</button>`).join(' ')}</div>`;window._opts=pr.options}}
-  else{$('prompt').innerHTML='';$('prompt').dataset.k=''}
-  const fx=Object.entries(t.fixes||{});$('fixes').textContent=fx.length?'Pending fixes: '+fx.map(([k,v])=>k+' = '+v).join(',  '):'No pending fixes';
-  $('saveBtn').disabled=!fx.length;
-}
-function answer(i){const n=$('pnum');const o=window._opts[i];stPost('answer',null,(o==='Submit'&&n&&n.value)?n.value:o)}
-async function tick(){try{const r=await fetch('/api/state');S=await r.json();render(S)}catch(e){chip($('cLink'),'dashboard offline','bad')}setTimeout(tick,300)}
-tick();
-</script></body></html>
+<script src="/app.js"></script>
+</body></html>

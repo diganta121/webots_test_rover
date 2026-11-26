@@ -14,11 +14,13 @@ from .mathutil import Pose2D, clamp, wrap
 IDLE, DWELL, TURN, RMOVE, VISUAL, BLIND, MAP, ALIGN, AVOID, ARRIVED, NOT_FOUND, NO_PATH = (
     "IDLE", "SEARCH_DWELL", "SEARCH_TURN", "RECOVER_MOVE", "VISUAL", "BLIND", "MAP", "ALIGN", "AVOID",
     "ARRIVED", "NOT_FOUND", "NO_PATH")
+AIM, SWEEP, RETRACE = "SEARCH_AIM", "SEARCH_SWEEP", "RETRACE"
 
 
 def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
-             blocked=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False)
+             blocked=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
+             retrace=None)
     d.update(kw)
     return SimpleNamespace(**d)
 
@@ -61,6 +63,14 @@ class TargetTracker:
         self.valid, self.src, self.age = True, "map", 0.0
         self.last_bearing = math.atan2(tag[1], tag[0])
 
+    def set_point(self, pose, x, y, yaw):
+        """Map point target (no tag): S is the point itself, the final heading error is (yaw - pose.yaw)."""
+        S = pose.to_robot((x, y))
+        self.S, self.tag = S, S
+        self.nh = wrap(wrap(yaw - pose.yaw) - math.pi)
+        self.valid, self.src, self.age = True, "point", 0.0
+        self.last_bearing = math.atan2(S[1], S[0])
+
     def propagate(self, ds, dth, dt):
         if not self.valid:
             return
@@ -93,13 +103,17 @@ class Navigator:
         self.hardware = cfg["profile"] == "hardware"
         self.mode = IDLE
         self.target = None
+        self.kind = "tag"
+        self.point = None
+        self.offset = {"distance_m": 1.0}
         self.pwm_override = None
         self.info = {}
         self.reset()
 
     @property
     def tol(self):
-        return self.cfg["mission"]["arrival_tol_m"]
+        m = self.cfg["mission"]
+        return m.get("point_arrival_tol_m", 0.2) if self.kind == "point" else m["arrival_tol_m"]
 
     @property
     def htol(self):
@@ -113,7 +127,13 @@ class Navigator:
         self.search = None
         self.recoveries = 0
         self.creep = 0.0
+        self.seen_once = False        # target seen at least once on this leg (enables retracing)
+        self.retraced = False
+        self.ki_state = 0.0
         self.blocked_t = 0.0
+        self.block_t = 0.0
+        self.backoff = 0.0
+        self.backoff_t0 = 0.0
         self.avoid_t = 0.0
         self.stuck_t = 0.0
         self.prog_ds = 0.0
@@ -121,16 +141,23 @@ class Navigator:
         self.replan_t = 0.0
         self.arrived_by = ""
 
-    def begin(self, target_id, offset, keep_hint=True):
+    def begin(self, target, offset, keep_hint=True, point=None):
+        """target = tag id (int), or a name like 'p:dump' together with point=(x, y, yaw) in the world frame."""
         bearing = self.tr.last_bearing if keep_hint else 0.0
         self.reset()
         self.tr.last_bearing = bearing
-        self.target, self.offset = target_id, offset
+        self.target, self.offset, self.point = target, offset, point
+        self.kind = "point" if point is not None else "tag"
         self.mode = DWELL
+        self.log(f"new target {target}", "INFO", "nav")
 
     def retry(self):
         self.search = None
-        self.begin(self.target, self.offset, keep_hint=True)
+        self.begin(self.target, self.offset, keep_hint=True, point=self.point)
+
+    @staticmethod
+    def log(*a, **k):                 # replaced by the core's event logger
+        pass
 
     # ------------------------------------------------------------------ main step
     def step(self, c):
@@ -142,8 +169,14 @@ class Navigator:
         if self.mode in (NOT_FOUND, NO_PATH):
             return 0.0, 0.0
 
-        if c.obs is not None:
+        if self.kind == "point":
+            if c.map_ok and c.pose is not None:
+                tr.set_point(c.pose, *self.point)
+            else:
+                tr.valid = False                      # no trusted pose: look around for ANY tag to relocalise
+        elif c.obs is not None:
             tr.set_vision(c.obs, self.offset)
+            self.seen_once = True
         elif c.map_ok and c.pose is not None and c.marker is not None:
             tr.set_map(c.pose, c.marker, self.offset)
         else:
@@ -151,11 +184,13 @@ class Navigator:
 
         blind_ok = tr.valid and tr.src == "vision" and tr.age < self.a["max_blind_s"] and tr.dist_at_sight < self.a["max_blind_dist_m"]
         hold_ok = tr.valid and tr.age < self.a["hold_s"]
-        usable = tr.valid and (tr.src == "map" or hold_ok or blind_ok)
+        usable = tr.valid and (tr.src in ("map", "point") or hold_ok or blind_ok)
         if tr.valid and not usable:
             tr.valid = False        # we lost it for good: search, keeping last_bearing as a hint
 
         if usable:
+            if self.search is not None:
+                self.log(f"search: target {self.target} found again ({tr.src})", "INFO", "search")
             self.search = None
             self.recoveries = 0
             self.creep = 0.0
@@ -196,7 +231,7 @@ class Navigator:
                 w = math.copysign(a["w_min_rad_s"], e)
             return 0.0, w
 
-        self.mode = VISUAL if fresh else (MAP if tr.src == "map" else BLIND)
+        self.mode = VISUAL if fresh else (MAP if tr.src in ("map", "point") else BLIND)
         half = c.fov / 2.0
         beta_c = beta
         if fresh:      # keep the tag in view while steering to the standoff point
@@ -214,7 +249,9 @@ class Navigator:
         v_brake = math.sqrt(2.0 * a["decel_mps2"] * max(d - 0.5 * self.tol, 0.0))
         v = clamp(min(a["v_max_mps"], v_brake), a["v_min_mps"], a["v_max_mps"]) * max(0.0, math.cos(beta_c)) ** 2
         v = max(v, a["v_min_mps"] * 0.8) if abs(beta_c) < turn_only else v
-        w = clamp(a["k_w"] * beta_c, -a["w_turn_max_rad_s"], a["w_turn_max_rad_s"])
+        self.ki_state = clamp(self.ki_state + a.get("ki_w", 0.0) * beta_c * c.dt, -0.3, 0.3)
+        w = a["k_w"] * beta_c - a.get("kd_w", 0.0) * c.wz + self.ki_state          # PID; D acts on the measured yaw rate
+        w = clamp(w, -a["w_turn_max_rad_s"], a["w_turn_max_rad_s"])
         if abs(beta_c) > math.radians(2.0) and abs(w) < a["w_min_rad_s"] * 0.7:
             w = math.copysign(a["w_min_rad_s"] * 0.7, beta_c)
         return v, w
@@ -233,6 +270,10 @@ class Navigator:
         return True
 
     def _avoid(self, c):
+        if c.pose is None or c.grid is None:              # lost the trusted pose: give the decision back to the approach logic
+            self.mode = VISUAL
+            c.grid is not None and c.grid.set_extra(0.0)
+            return 0.0, 0.0
         self.avoid_t += c.dt
         self.replan_t += c.dt
         lc = self.cfg["lidar"]
@@ -245,28 +286,51 @@ class Navigator:
                 self.replan_t = 9.9
                 c.grid.set_extra(min(c.grid.extra + lc["avoid_extra_step_m"], lc["avoid_extra_max_m"]))
             self.stuck_t, self.prog_ds, self.prog_dth = 0.0, 0.0, 0.0
+        # blocked by the safety corridor for a while (e.g. a rock at the front corner): back off a little, then replan
+        if self.backoff > 0.0:
+            self.backoff -= abs(c.ds)
+            if self.backoff <= 0.0 or self.avoid_t - self.backoff_t0 > 6.0:
+                self.backoff, self.replan_t = 0.0, 9.9
+            return -0.08, 0.0
+        self.block_t = self.block_t + c.dt if c.blocked else 0.0
+        if self.block_t > lc.get("avoid_backoff_after_s", 1.5):
+            self.block_t, self.backoff, self.backoff_t0 = 0.0, lc.get("avoid_backoff_m", 0.25), self.avoid_t
+            c.grid.set_extra(min(c.grid.extra + lc["avoid_extra_step_m"], lc["avoid_extra_max_m"]))
+            self.log("avoid: blocked at close range, backing off and replanning", "INFO", "nav")
+            return -0.08, 0.0
         if self.replan_t > 1.0:
             self.replan_t = 0.0
             if not self._plan_avoid(c):
                 self.mode = AVOID
-        v, w, done = self.follower.step(c.pose, self.a["v_max_mps"])
+        v, w, done = self.follower.step(c.pose, self.a["v_max_mps"], c.grid)
         if done or self.avoid_t > lc["avoid_timeout_s"] * 4:
             self.mode = VISUAL
             self.blocked_t = 0.0
             c.grid.set_extra(0.0)
         return v, w
 
-    # ------------------------------------------------------------------ search / recovery
+    # ------------------------------------------------------------------ search / recovery (v2)
+    # Strategy, in order (TUNE: change it in _new_search):
+    #   1. RETRACE: the tag was seen on this leg and is now lost -> drive back along our own breadcrumbs to where it was seen
+    #   2. AIM + SWEEP: the map / memory says where the tag should be -> turn so the likely sector is swept FIRST, then sweep
+    #      continuously in ONE direction (no +x/-x oscillation, which is slow and can skip the tag between looks)
+    #   3. full one-direction sweep (no hint)
+    #   4. after a full 360 with nothing: RECOVER = move (toward the expected standoff if known, else outward) and repeat
     def _hint(self, c):
-        """(bearing, distance) toward the target tag if a recent sighting of ANY known tag tells us where it is."""
+        """(bearing, distance) toward the target tag if a remembered pose + the map say where it is."""
         if c.hint_pose is not None and c.marker is not None:
             p = c.hint_pose.to_robot((c.marker["x"], c.marker["y"]))
             return math.atan2(p[1], p[0]), math.hypot(*p)
         return None
 
     def _hint_standoff(self, c):
-        """(bearing, distance) to the standoff point S computed from the map and the remembered pose, with creep."""
-        if c.hint_pose is None or c.marker is None:
+        """(bearing, distance) to the standoff point (or task point) from the remembered pose, with creep."""
+        if c.hint_pose is None:
+            return None
+        if self.kind == "point":
+            p = c.hint_pose.to_robot(self.point[:2])
+            return math.atan2(p[1], p[0]), math.hypot(*p)
+        if c.marker is None:
             return None
         m, D = c.marker, self.offset["distance_m"] + self.creep
         n = (math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]))
@@ -275,64 +339,114 @@ class Navigator:
         p = c.hint_pose.to_robot(Sw)
         return math.atan2(p[1], p[0]), math.hypot(*p)
 
-    def _new_sweep(self, c):
-        """Build the list of turns for one look-around. TUNE: change the search pattern here."""
-        step = self.s["step_fov_fraction"] * c.fov
-        n = int(math.ceil(math.radians(self.s["max_sweep_deg"]) / step))
-        h = self._hint(c)
-        if h is not None:
-            # aim at where the tag should be, zig-zag +-1 and +-2 steps around it, then finish the circle one way
-            plan, prev = [], 0.0
-            if abs(h[0]) > 0.5 * step:
-                plan.append(h[0])
-            for k, sgn in ((1, 1), (1, -1), (2, 1), (2, -1)):
-                plan.append(sgn * k * step - prev)
-                prev = sgn * k * step
-            if self.recoveries % 3 == 2:                       # every third attempt do the full circle, otherwise a short look
-                plan += [step] * max(n - 5, 0)
-            else:
-                plan = plan[: 3 if abs(h[0]) > 0.5 * step else 2]
+    def _turn_cmd(self, remaining, rate):
+        """Turn toward `remaining` radians at `rate`, slowing for the last part."""
+        return math.copysign(min(rate, max(abs(remaining) * 2.0, self.a["w_min_rad_s"])), remaining)
+
+    def _sweep_rate(self, c):
+        """Never sweep so fast that a tag crossing the view is seen in fewer than min_frames_in_view camera frames."""
+        sc = self.s
+        lim = 0.7 * c.fov * max(c.cam_fps, 3.0) / max(sc["min_frames_in_view"], 1)
+        return min(sc["sweep_rate_rad_s"], lim)
+
+    def _new_search(self, c):
+        sc = self.s
+        h = self._hint(c) if self.kind == "tag" else None
+        st = dict(state=DWELL, t0=c.t, turned=0.0, goal=0.0, dir=1.0, sweep_turned=0.0, moved=0.0, move_len=0.0, turn_t=0.0, aim_t=0.0)
+        path = c.retrace if (self.seen_once and not self.retraced and sc.get("retrace", True) and c.retrace) else None
+        if path and len(path) >= 2:
+            self.retraced = True
+            self.follower.set_path(path)
+            st["state"] = RETRACE
+            self.log(f"search: target {self.target} lost; retracing {len(path)} breadcrumbs to where it was last seen", "INFO", "search")
+        elif sc["mode"] == "continuous" and h is not None:
+            W = clamp(0.25 + 0.05 * min(h[1], 6.0), 0.5 * c.fov, 1.6)        # start this far before the expected bearing
+            d = 1.0 if h[0] >= 0 else -1.0
+            st.update(state=AIM, goal=wrap(h[0] - d * W), dir=d)
+            self.log(f"search: map says tag {self.target} is at {math.degrees(h[0]):+.0f} deg, {h[1]:.1f} m; aiming, then sweeping "
+                     f"{'CCW' if d > 0 else 'CW'}", "INFO", "search")
         else:
-            sgn = 1.0 if self.tr.last_bearing >= 0 else -1.0     # look first toward where it was last seen
-            plan = [sgn * step] * n
-        self.search = dict(state="DWELL", t0=c.t, plan=plan, i=0, goal=0.0, turned=0.0, turn_t=0.0,
-                           after="", moved=0.0, move_len=0.0)
+            d = 1.0 if self.tr.last_bearing >= 0 else -1.0
+            st.update(state=SWEEP if sc["mode"] == "continuous" else TURN, dir=d)
+            self.log(f"search: no hint for {self.target}; {sc['mode']} sweep {'CCW' if d > 0 else 'CW'} (last seen side)", "INFO", "search")
+        self.search = st
 
     def _search(self, c):
         sc = self.s
         if self.search is None:
-            self._new_sweep(c)
+            self._new_search(c)
         s = self.search
-        if s["state"] == "DWELL":
-            self.mode = DWELL
-            if c.t - s["t0"] < sc["dwell_s"]:
+        st = s["state"]
+        if st == RETRACE:
+            self.mode = RETRACE
+            pose = c.hint_pose or c.pose
+            if pose is None:
+                s.update(state=DWELL, t0=c.t)
                 return 0.0, 0.0
-            if s["i"] >= len(s["plan"]):
+            v, w, done = self.follower.step(pose, 0.2)
+            if done or c.blocked:
+                s.update(state=DWELL, t0=c.t)
+                self.log("search: retrace finished, looking around", "INFO", "search")
+                return 0.0, 0.0
+            return v, w
+        if st == AIM:
+            self.mode = AIM
+            s["turned"] += c.dth
+            s["aim_t"] += c.dt
+            rem = s["goal"] - s["turned"]
+            if abs(rem) < math.radians(sc["heading_tol_deg"]) or s["aim_t"] > 12.0:
+                s.update(state=DWELL, t0=c.t)
+                return 0.0, 0.0
+            self.pwm_override = self._turn_pwm()
+            return 0.0, self._turn_cmd(rem, sc["aim_rate_rad_s"])
+        if st == DWELL:
+            self.mode = DWELL
+            look = sc["look_s"] if sc["mode"] == "continuous" else sc["dwell_s"]
+            if c.t - s["t0"] < look:
+                return 0.0, 0.0
+            s.update(state=SWEEP if sc["mode"] == "continuous" else TURN, goal=0.0, turned=0.0, turn_t=0.0)
+            st = s["state"]
+        if st == SWEEP:
+            self.mode = SWEEP
+            s["sweep_turned"] += abs(c.dth)
+            if s["sweep_turned"] >= math.radians(sc["max_sweep_deg"]):
                 return self._recover(c)
-            s.update(goal=s["plan"][s["i"]], turned=0.0, turn_t=0.0, state="TURN", after="")
-            s["i"] += 1
-        if s["state"] == "TURN":
+            self.pwm_override = self._turn_pwm()
+            return (sc["arc_speed_mps"] if sc["turn_style"] == "arc" else 0.0), s["dir"] * self._sweep_rate(c)
+        if st == TURN:                                   # stepped mode: one direction, short dwells, no oscillation
+            self.mode = TURN
+            if s["goal"] == 0.0:
+                s.update(goal=s["dir"] * sc["step_fov_fraction"] * c.fov, turned=0.0, turn_t=0.0)
+            s["turned"] += c.dth
+            s["turn_t"] += c.dt
+            s["sweep_turned"] += abs(c.dth)
+            rem = s["goal"] - s["turned"]
+            if s["sweep_turned"] >= math.radians(sc["max_sweep_deg"]):
+                return self._recover(c)
+            timeout = abs(s["goal"]) / max(sc["turn_rate_rad_s"], 0.05) * sc["turn_timeout_factor"] + 2.0
+            if abs(rem) < math.radians(sc["heading_tol_deg"]) or s["turn_t"] > timeout:
+                s.update(state=DWELL, t0=c.t, goal=0.0)
+                return 0.0, 0.0
+            self.pwm_override = self._turn_pwm()
+            return (sc["arc_speed_mps"] if sc["turn_style"] == "arc" else 0.0), self._turn_cmd(rem, sc["turn_rate_rad_s"])
+        if st == "MOVE_TURN":
             self.mode = TURN
             s["turned"] += c.dth
             s["turn_t"] += c.dt
-            remaining = s["goal"] - s["turned"]
-            limit = abs(s["goal"]) / max(sc["turn_rate_rad_s"], 0.05) * sc["turn_timeout_factor"] + 2.0
-            if abs(remaining) < math.radians(sc["heading_tol_deg"]) or s["turn_t"] > limit:
-                if s["after"] == "MOVE" and s["move_len"] > 0.05:
-                    s.update(state="MOVE", moved=0.0)
-                elif s["after"] == "MOVE":
-                    self._new_sweep(c)
+            rem = s["goal"] - s["turned"]
+            if abs(rem) < math.radians(sc["heading_tol_deg"]) or s["turn_t"] > 14.0:
+                if s["move_len"] > 0.05:
+                    s.update(state=RMOVE, moved=0.0)
                 else:
-                    s.update(state="DWELL", t0=c.t)
+                    s.update(state=DWELL, t0=c.t, sweep_turned=0.0)
                 return 0.0, 0.0
             self.pwm_override = self._turn_pwm()
-            w = math.copysign(min(sc["turn_rate_rad_s"], max(abs(remaining) * 2.0, self.a["w_min_rad_s"])), remaining)
-            return (sc["arc_speed_mps"] if sc["turn_style"] == "arc" else 0.0), w
-        if s["state"] == "MOVE":
+            return 0.0, self._turn_cmd(rem, sc["aim_rate_rad_s"])
+        if st == RMOVE:
             self.mode = RMOVE
             s["moved"] += c.ds
             if s["moved"] >= s["move_len"] or c.blocked:
-                self._new_sweep(c)
+                s.update(state=DWELL, t0=c.t, sweep_turned=0.0)
                 return 0.0, 0.0
             return 0.10, 0.0
         return 0.0, 0.0
@@ -343,20 +457,18 @@ class Navigator:
         self.recoveries += 1
         if sc["max_recoveries"] and self.recoveries > sc["max_recoveries"]:
             self.mode = NOT_FOUND
+            self.log(f"search: target {self.target} not found after {sc['max_recoveries']} recoveries", "ERROR", "search")
             return 0.0, 0.0
         length = sc["recover_step_m"] * min(1.0 + 0.3 * self.recoveries, 2.5)
         h = self._hint_standoff(c)
-        if h is not None:
-            length = sc["hint_leg_m"]
-        if h is not None and h[1] < 0.3:
-            # we are already at the expected standoff and still see nothing: the tag is probably too close or
-            # too high/low for the camera, so back off along the tag normal a little more each time
-            self.creep += sc["recover_step_m"]
+        if h is not None and h[1] < 0.3 and self.kind == "tag":
+            self.creep += sc["recover_step_m"]               # at the expected standoff and still nothing: back off along the normal
             h = self._hint_standoff(c)
         if h is not None:
-            bearing, length = h[0], min(length, h[1])
+            bearing, length = h[0], min(sc["hint_leg_m"], h[1])
         else:
-            bearing = math.radians(90.0)                       # no idea where it is: square spiral outward
-        self.search.update(state="TURN", goal=bearing if abs(bearing) > math.radians(5) else 0.0, turned=0.0,
-                           turn_t=0.0, after="MOVE", move_len=length)
+            bearing = math.radians(90.0 if self.recoveries % 2 else -90.0)     # no idea: zig-zag outward
+        self.log(f"search: recovery {self.recoveries}: turn {math.degrees(bearing):+.0f} deg, move {length:.1f} m, look again", "INFO", "search")
+        self.search.update(state="MOVE_TURN", goal=bearing if abs(bearing) > math.radians(5) else 0.0, turned=0.0, turn_t=0.0, move_len=length)
+        self.mode = TURN
         return 0.0, 0.0

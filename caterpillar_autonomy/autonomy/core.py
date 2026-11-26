@@ -1,5 +1,10 @@
 """AutonomyCore: one shared core used by the Webots controller, the real rover and the kinematic simulator.
-Call step(frame) at your control rate; it returns a DriveCommand (m/s, rad/s + optional mechanism action)."""
+Call step(frame) at your control rate; it returns a DriveCommand (m/s, rad/s + optional mechanism action).
+
+Per step:  IMU (attitude, velocity, slip) -> odometry choice (encoders > IMU > command model) -> pose filter predict
+           -> tags (fix + IMU re-zero) -> visual odometry -> LiDAR (landmarks, scan matching, keyframes, loop closure, map)
+           -> depth camera (obstacles, craters) -> YOLO results -> navigator / mission -> safety + ramps -> telemetry
+"""
 import math
 import time
 
@@ -7,15 +12,24 @@ import numpy as np
 
 from . import navigator as nv
 from .config import ROOT
+from .depth import DepthProcessor
 from .ekf import PoseEKF, tag_fix
 from .encoders import FAULT, EncoderHealth, EncoderOdometry
 from .imu import ImuHeading
+from .imu_motion import ImuMotion
 from .lidar_proc import OccupancyGrid, corridor_clearance, filter_scan
 from .mathutil import Pose2D, clamp, wrap
+from .memory import WorldMemory
+from .metrics import CollectionMetric, OdomCompare, WheelMetrics
 from .mission import Mission
 from .safety import SafetySupervisor
+from .slam import Slam, detect_circles
 from .types import DriveCommand, SensorFrame
 from .vision import CameraModel, TagDetector
+from .vo import GroundVO
+from .yolo import ObstacleMap, YoloManager
+
+TRACKS = ["cmd", "enc", "imu", "vo", "ekf", "slam", "truth"]
 
 
 class AutonomyCore:
@@ -23,96 +37,400 @@ class AutonomyCore:
         self.cfg = cfg
         self.f = cfg["features"]
         self.logger = logger
+        self.events = []
+        self.t_prev = None
         self.cam = camera or CameraModel.from_config(cfg, ROOT)
         self.detector = TagDetector(cfg, self.cam) if self.f["camera"] else None
         self.imu = ImuHeading(cfg)
-        self.odo = EncoderOdometry(cfg)
-        self.health = EncoderHealth(cfg)
+        self.motion = ImuMotion(cfg, self.imu.mount)
+        self.odo, self.health = EncoderOdometry(cfg), EncoderHealth(cfg)
+        self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = PoseEKF(cfg)
-        self.grid = OccupancyGrid(cfg) if self.f["lidar"] else None
+        self.grid = self._fresh_grid() if self.f["lidar"] else None
+        self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.f["lidar"]) else None
+        self.depth = DepthProcessor(cfg) if self.f["depth"] else None
+        self.obstacles = ObstacleMap(cfg)
+        self._load_obstacle_prior()
+        self.yolo = YoloManager(cfg, self.cam, self._event) if self.f["yolo"] else None
+        if self.yolo:
+            self.yolo.map = self.obstacles
+        self.vo = GroundVO(cfg, self.cam) if (self.f["vo"] and self.f["camera"]) else None
         self.safety = SafetySupervisor(cfg)
         self.nav = nv.Navigator(cfg)
+        self.nav.log = self._event
         self.mission = Mission(cfg, self.nav)
-        self.t_prev = None
+        self.mission.log = self._event
         self.v_prev = self.w_prev = 0.0
         self.stall_t = 0.0
         self.obs_all = []
         self.last_image = None
         self.last_scan = None
-        self.last_pose_world = None
+        self.last_depth = None
         self.dist_total = 0.0
         self.status = {}
         self.fps_t, self.fps_n, self.fps = time.time(), 0, 0.0
-        self.override = None          # dashboard "manual drive" (v, w, expires_t)
+        self.cam_fps, self._cam_t = 10.0, None
+        self.override = None          # dashboard / tuner drive: (v, w, expires_t[, pwm_override])
         self.estop = False
-        self._prev_state = None
-        self.events = []
+        self._prev_state = "STOPPED"
+        self._prev_nav = None
         self.trail = []
+        self.crumbs = []              # breadcrumb trail (world x, y) for retracing
+        self.sightings = {}           # tag id -> dict(pose, crumb_seq, t)
+        self._crumb_base = 0
+        self._last_ekf = None
+        self._last_yolo_t = -1e9
+        self._scan_n = 0
+        self._kf_since_opt = 0
+        self._last_event_key = {}
+        self.slam_last = {}
+        self.depth_stats = {}
+        sp = cfg["start_pose"]
+        if cfg["world"]["use_start_pose"] and "sigma_m" in sp:
+            self.ekf.init_pose(sp["x"], sp["y"], sp["yaw"], sp["sigma_m"], sp["sigma_yaw"], 0.0)
+            self._event(f"pose filter started at the layout start pose ({sp['x']:.2f}, {sp['y']:.2f}, {math.degrees(sp['yaw']):.0f} deg) "
+                        f"+-{sp['sigma_m']:.2f} m", "INFO", "ekf")
+        self.reset_tracks()
+        self.memory = WorldMemory(cfg)
+        if cfg["memory"]["load_map"]:
+            for line in self.memory.load(self):
+                self._event(line, "INFO", "memory")
+        if cfg["memory"]["resume_pose"]:
+            d = self.memory.load_pose()
+            if d:
+                self.ekf.init_pose(d["x"], d["y"], d["yaw"], max(d["std"], 0.2), 0.15, 0.0)
+                self._event(f"resumed the last pose ({d['x']:.2f}, {d['y']:.2f}) from {int(time.time() - d['wall'])} s ago", "INFO", "memory")
+        if self.grid is not None:
+            self._refresh_blind()
+        feats = ", ".join(k for k, v in self.f.items() if v)
+        self._event(f"core built: stage {cfg['stage']} ({cfg['profile']}), features: {feats}", "INFO", "core")
+
+    # ------------------------------------------------------------------ helpers
+    def _fresh_grid(self):
+        g = OccupancyGrid(self.cfg)
+        if self.cfg["slam"]["use_prior_map"]:
+            g.set_prior(self.cfg, rocks=True, poles=True)
+        return g
+
+    def _load_obstacle_prior(self):
+        use = self.cfg["yolo"]["use_layout_prior"]
+        self.obstacles.load_prior([dict(o, kind="rock") for o in self.cfg["sim"]["obstacles"]] if use else [],
+                                  [dict(o, kind="crater") for o in self.cfg["sim"]["craters"]] if use else [])
+
+    def _refresh_blind(self):
+        discs = [(o["x"], o["y"], o["r"] + 0.04) for o in self.obstacles.confirmed()
+                 if o["kind"] == "crater" and self.cfg["yolo"]["avoid_craters"]]
+        self.grid.set_blind(discs)
+
+    def _event(self, msg, level="INFO", cat="core", **data):
+        self.events.append(msg)
+        self.events = self.events[-60:]
+        if self.logger:
+            self.logger.event(self.t_prev or 0.0, msg, level, cat, **data)
+
+    log = _event
+
+    def _event_once(self, key, msg, level="WARN", cat="core", every=5.0):
+        """Rate-limited event (same key at most every `every` seconds)."""
+        t = self.t_prev or 0.0
+        if t - self._last_event_key.get(key, -1e9) >= every:
+            self._last_event_key[key] = t
+            self._event(msg, level, cat)
+
+    def set_imu_mount(self, R):
+        self.imu.mount.set(R)
 
     # ------------------------------------------------------------------ operator API
     def start(self, t=None):
         self.estop = False
         self.mission.start(self.t_prev or 0.0 if t is None else t)
-        self._event("mission start")
+        self._event("mission start", "INFO", "mission")
 
     def stop(self):
         self.mission.stop()
-        self._event("mission stop")
+        self._event("mission stop", "INFO", "mission")
 
     def retry(self):
         self.mission.retry(self.t_prev or 0.0)
-        self._event("retry")
+        self._event("retry", "INFO", "mission")
 
     def emergency(self, on=True):
         self.estop = on
         if on:
             self.mission.stop()
-        self._event("EMERGENCY STOP" if on else "emergency cleared")
+        self._event("EMERGENCY STOP" if on else "emergency cleared", "WARN", "safety")
 
-    def _event(self, msg):
-        self.events.append(msg)
-        self.events = self.events[-60:]
-        if self.logger:
-            self.logger.event(self.t_prev or 0.0, msg)
+    def reset_tracks(self, pose=None):
+        p = np.array(pose if pose is not None else (self.ekf.x if self.ekf.initialised else (0, 0, 0)), float)
+        self.tracks = {k: p.copy() for k in TRACKS}
+        self.track_dist = {k: 0.0 for k in TRACKS}
+        self.track_seen = {k: False for k in TRACKS}
+        self._last_ekf = p.copy()
+        if self.vo:
+            self.vo.reset_pose(p)
+
+    def _set_track(self, name, pose):
+        """Absolute-pose sources (filter, SLAM, VO, truth): keep the path length too."""
+        p = np.asarray(pose, float)
+        if self.track_seen.get(name):
+            self.track_dist[name] += float(math.hypot(*(p[:2] - self.tracks[name][:2])))
+        self.tracks[name] = p.copy()
+        self.track_seen[name] = True
+
+    def _track(self, name, ds, dth):
+        p = self.tracks[name]
+        c, s = math.cos(p[2] + dth / 2), math.sin(p[2] + dth / 2)
+        p[0] += ds * c
+        p[1] += ds * s
+        p[2] = wrap(p[2] + dth)
+        self.track_dist[name] += abs(ds)
+        self.track_seen[name] = True
 
     # ------------------------------------------------------------------ odometry
-    def _odometry(self, frame, dt):
+    def _odometry(self, frame, dt, t):
+        f, cm = self.f, self.cfg["cmd_model"]
         T = self.cfg["robot"]["track_width_m"]
         cvl, cvr = self.v_prev - self.w_prev * T / 2, self.v_prev + self.w_prev * T / 2
-        enc_ok = False
-        if self.f["encoders"] and frame.wheel_pos is not None:
-            enc_ok = self.odo.update(frame.wheel_pos, dt)
-        cm = self.cfg["cmd_model"]
+        wp = frame.wheel_pos
+        if frame.wheels is not None:
+            w4 = frame.wheels
+            wp = ((w4[0] + w4[2]) / 2, (w4[1] + w4[3]) / 2)
+        enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
-            dyaw_imu = self.imu.delta if self.f["imu"] and self.imu.fresh(frame.t) else None
-            self.health.update(frame.t, dt, cvl, cvr, self.odo, dyaw_imu)
-        if enc_ok and self.health.state != FAULT:
+            dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
+            was = self.health.state
+            self.health.update(t, dt, cvl, cvr, self.odo, dyaw_imu)
+            if self.health.state != was:
+                self._event(f"encoders {self.health.state}: {self.health.reason or 'ok'}", "WARN" if self.health.state != "OK" else "INFO", "enc")
+        enc_good = enc_ok and self.health.state != FAULT
+        ds_cmd, dth_cmd = self.v_prev * cm["v_gain"] * dt, self.w_prev * cm["w_gain"] * dt
+        sample = frame.imu if f["imu"] else None
+        v_ref = (self.odo.ds / dt) if enc_good else ds_cmd / dt
+        self.motion.update(t, dt, sample, self.v_prev, self.w_prev, v_ref, enc_good)
+        for lvl, cat, msg in self.motion.events:
+            self._event(msg, lvl, cat)
+        vo = self.vo.last if self.vo else None
+        if vo and vo["ok"] and vo.get("_fresh"):
+            self.motion.observe_speed(vo["speed"], self.cfg["vo"]["speed_tau_s"])
+        # which source drives the pose prediction
+        if enc_good:
             ds, dth_enc, src, scale = self.odo.ds, self.odo.dth, "enc", 1.0 / max(self.health.trust, 0.2)
+        elif f["imu"] and self.motion.valid:
+            ds, dth_enc, src, scale = self.motion.ds, dth_cmd, "imu", 1.5
         else:
-            ds, dth_enc, src, scale = self.v_prev * cm["v_gain"] * dt, self.w_prev * cm["w_gain"] * dt, "cmd", 3.0
-        if self.f["imu"] and self.imu.fresh(frame.t):
+            ds, dth_enc, src, scale = ds_cmd, dth_cmd, "cmd", 3.0
+        if f["imu"] and self.imu.fresh(t):
             dth = self.imu.delta
+        elif f["imu"] and self.motion.valid:
+            dth = self.motion.wz * dt
         else:
             dth = dth_enc
-        return ds, dth, src, scale
+        if self.vo and self.cfg["vo"]["use_for_odometry"] and vo and vo["ok"] and vo.get("_fresh"):
+            ds, src, scale = vo["dx"], "vo", 1.0
+            vo["_fresh"] = False
+        # per-source dead-reckoning tracks (pattern test / graphs)
+        self._track("cmd", ds_cmd, dth_cmd)
+        if enc_ok:
+            self._track("enc", self.odo.ds, self.odo.dth)
+        if self.motion.valid:
+            self._track("imu", self.motion.ds, self.imu.delta if self.imu.fresh(t) else self.motion.wz * dt)
+        self.wheelm.update(frame.wheels, dt, self.motion.v if self.motion.valid else ds / dt,
+                           self.motion.wz if self.motion.valid else (self.odo.dth / dt if enc_ok else self.w_prev))
+        return ds, dth, src, scale, ds_cmd, enc_ok
 
     # ------------------------------------------------------------------ vision / localisation
+    def _orient(self, img):
+        import cv2
+        c = self.cfg["camera"]
+        if c.get("rotate_180"):
+            img = cv2.rotate(img, cv2.ROTATE_180)
+        if c.get("flip_h"):
+            img = cv2.flip(img, 1)
+        if c.get("flip_v"):
+            img = cv2.flip(img, 0)
+        return img
+
     def _vision(self, frame, want):
         t = frame.t
-        self.last_image = frame.image
-        obs = self.detector.observe(frame.image, t, want_id=want)
+        img = self._orient(frame.image)
+        self.last_image = img
+        if self._cam_t is not None and t - self._cam_t > 1e-3:
+            self.cam_fps += 0.2 * (1.0 / (t - self._cam_t) - self.cam_fps)
+        self._cam_t = t
+        before = {o.id for o in self.obs_all}
+        obs = self.detector.observe(img, t, want_id=want)
         self.obs_all = obs
+        for o in obs:
+            if o.id not in before:
+                self._event(f"tag {o.id} seen at {o.range_m:.2f} m, bearing {math.degrees(o.bearing):+.0f} deg", "INFO", "vision",
+                            pass_=self.detector.last_pass, q=round(o.quality, 1))
+        for i in before - {o.id for o in obs}:
+            self._event(f"tag {i} left the view", "DEBUG", "vision")
         ec = self.cfg["ekf"]
         for o in obs:
             m = self.cfg["markers"].get(o.id)
             if m is None:
+                self._event_once(f"unk{o.id}", f"tag {o.id} is not in the map (add it in the Setup tab)", "WARN", "vision", 30.0)
                 continue
             if o.range_m > ec["tag_max_range_m"] or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
                 continue
             fx, fy, fyaw = tag_fix(o, m)
             if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"]:
-                self.imu.zero_world(fyaw, weight=1.0 if self.imu.offset is None else None)
-            self.ekf.update_tag((fx, fy, fyaw), o.range_m, t)
+                self.imu.zero_world(fyaw, weight=1.0 if self.imu.offset is None else None, t=t)
+            re0, pre = self.ekf.reinits, self.ekf.x.copy()
+            used = self.ekf.update_tag((fx, fy, fyaw), o.range_m, t, extra=m.get("sigma_m", 0.05))
+            if self.ekf.reinits != re0:
+                self._event(f"pose re-initialised from tag {o.id}: the start pose was wrong or the rover was moved", "WARN", "ekf",
+                            jump=round(math.hypot(*(self.ekf.x[:2] - pre[:2])), 2))
+            elif not used:
+                self._event(f"tag {o.id} fix rejected by the gate (disagrees with the pose estimate by "
+                            f"{math.hypot(fx - pre[0], fy - pre[1]):.2f} m)", "DEBUG", "ekf")
+            if used:
+                self.sightings[o.id] = dict(pose=self.ekf.x.copy(), crumb_seq=self._crumb_base + len(self.crumbs), t=t)
+                if self.slam:
+                    sp, sy = self.ekf.tag_sigmas(o.range_m)
+                    self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
+        if self.vo:
+            r = self.vo.update(img, t)
+            r["_fresh"] = True
+            if not r["ok"] and r["reason"] != "first frame":
+                self._event_once("vofail", f"visual odometry: {r['reason']}", "DEBUG", "vision", 5.0)
+        if self.vo:
+            self._set_track("vo", self.vo.pose)
+        if self.yolo and t - self._last_yolo_t >= self.cfg["yolo"]["every_s"] and self.ekf.initialised:
+            self._last_yolo_t = t
+            self.yolo.submit(img, t, tuple(self.ekf.x), frame.aux.get("detect"))
+
+    # ------------------------------------------------------------------ lidar / SLAM
+    def _lidar(self, frame, t):
+        scan = filter_scan(frame.lidar, self.cfg)
+        self.last_scan = scan
+        if not self.f["lidar"]:
+            return                                   # still shown on the dashboard, not used for control
+        self.safety.set_scan(scan)
+        if self.grid is None or not self.ekf.initialised:
+            return
+        lc, sc = self.cfg["lidar"], self.cfg["slam"]
+        lxy = (lc["x_m"], lc["y_m"])
+        self._scan_n += 1
+        if self.slam is not None:
+            if sc["landmarks"] and self.ekf.pos_std < 0.8:                    # (a) rocks / poles as landmarks
+                self._landmark_update(scan.xy)
+            if self._scan_n % max(sc["match_every_scans"], 1) == 0 and self.ekf.pos_std < 1.0:   # (b) scan-to-map match
+                sp = max(self.ekf.pos_std / math.sqrt(2), 0.03)
+                sy = math.sqrt(max(self.ekf.P[2, 2], 1e-4))
+                r = self.slam.match_scan(t, self.ekf.x, sp, sy, scan.xy, self.grid, lxy)
+                self.slam_last = dict(self.slam.last)
+                if r is not None:
+                    pre = self.ekf.x.copy()
+                    if self.ekf.update_pose(r["z"], r["sig"]):
+                        self._set_track("slam", r["z"])
+                        if self.slam.stats["accepted"] % 5 == 0:
+                            self.slam.add_prior_now(r["z"], r["sig"], pre)
+                    else:
+                        self._event_once("slamgate", "scan match disagrees with the filter (gated out)", "DEBUG", "slam", 3.0)
+            if self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy):           # (c) keyframes, loops, optimisation
+                self._kf_since_opt += 1
+                loop = self.slam.find_loop()
+                if loop is not None:
+                    self.ekf.apply_correction(loop["T"], loop["sigma"])
+                    self._event(f"LOOP CLOSURE keyframe {loop['k']} <-> {loop['j']}, score {loop['score']:.2f}", "INFO", "slam",
+                                dx=float(loop["T"][0]), dy=float(loop["T"][1]), dyaw_deg=math.degrees(loop["T"][2]))
+                    if sc["rebuild_after_loop"]:
+                        self.slam.rebuild_async(self._fresh_grid)
+                elif self._kf_since_opt >= sc["optimise_every_kf"]:
+                    self._kf_since_opt = 0
+                    T = self.slam.optimize_all()
+                    if T is not None and (abs(T[0]) > 0.01 or abs(T[1]) > 0.01 or abs(T[2]) > 0.01):
+                        self.ekf.apply_correction(T, 0.01)
+                        self._event(f"pose graph optimised: correction ({T[0]:+.3f}, {T[1]:+.3f}, {math.degrees(T[2]):+.2f} deg)", "DEBUG", "slam")
+            g2 = self.slam.take_rebuilt()
+            if g2 is not None:
+                g2.prior, g2.blind, g2.prior_version = self.grid.prior, self.grid.blind, self.grid.prior_version
+                self.grid = g2
+        self.grid.integrate(Pose2D(*self.ekf.x), scan.xy)
+
+    def _landmark_update(self, xy):
+        circles = detect_circles(xy)
+        if not circles:
+            return
+        sc = self.cfg["slam"]
+        lms = [(m["x"], m["y"], m.get("sigma_m", 0.05)) for m in self.cfg["markers"].values()]
+        lms += [(o["x"], o["y"], 0.08) for o in self.obstacles.confirmed() if o["kind"] == "rock"]
+        pose = self.ekf.x
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        used = 0
+        for (cx, cy, r, n) in circles[:8]:
+            wx, wy = pose[0] + c * cx - s * cy, pose[1] + s * cx + c * cy
+            best, bd = None, 1e9
+            for lm in lms:
+                d = math.hypot(lm[0] - wx, lm[1] - wy)
+                if d < bd:
+                    best, bd = lm, d
+            if best is not None and bd < sc["landmark_gate_m"]:
+                if self.ekf.update_landmark((best[0], best[1]), (cx, cy), math.hypot(sc["landmark_sigma_m"], best[2])):
+                    used += 1
+        self.slam_last["landmarks"] = used
+
+    # ------------------------------------------------------------------ depth / yolo
+    def _depth(self, frame, t):
+        res = self.depth.process(frame.depth, t)
+        self.last_depth = frame.depth
+        dc = self.cfg["depth"]
+        if dc["use_for_safety"]:
+            self.safety.set_extra("depth", t, res.obstacles)
+            self.safety.set_extra("crater", t, res.craters)
+        if dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles):
+            self.grid.integrate(Pose2D(*self.ekf.x), res.obstacles, free=False)
+        if len(res.craters) and self.ekf.initialised and self.ekf.pos_std < 0.6:
+            pose = Pose2D(*self.ekf.x)
+            new = 0
+            for p in res.craters[:: max(1, len(res.craters) // 12)]:
+                wx, wy = pose.to_world((float(p[0]), float(p[1])))
+                new += self.obstacles.observe("crater", wx, wy, 0.15, 0.8, t, "depth")
+            if new:
+                self._event(f"depth camera: {new} new crater cell(s) ahead", "INFO", "depth")
+                if self.grid is not None:
+                    self._refresh_blind()
+        self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters),
+                                floor=res.floor_residual)
+
+    def _yolo_poll(self, t):
+        p = self.yolo.poll()
+        if p is None:
+            return
+        new = self.yolo.integrate(p, self.cam.hfov)
+        for kind, x, y in new:
+            self._event(f"new {kind} candidate at ({x:.2f}, {y:.2f})", "INFO", "yolo")
+        yc = self.cfg["yolo"]
+        pts = self.yolo.footprint_points([d for d in p["disc"] if d["conf"] >= yc["conf"] and (d["kind"] != "crater" or yc["avoid_craters"])])
+        self.safety.set_extra("yolo", t, pts)
+        if new and self.grid is not None:
+            self._refresh_blind()
+
+    # ------------------------------------------------------------------ breadcrumbs
+    def _crumb(self):
+        x, y = float(self.ekf.x[0]), float(self.ekf.x[1])
+        if not self.crumbs or math.hypot(x - self.crumbs[-1][0], y - self.crumbs[-1][1]) >= 0.2:
+            self.crumbs.append((x, y))
+            if len(self.crumbs) > 600:
+                del self.crumbs[:100]
+                self._crumb_base += 100
+
+    def _retrace_path(self, target):
+        sg = self.sightings.get(target)
+        if sg is None or not self.crumbs:
+            return None
+        i = max(sg["crumb_seq"] - self._crumb_base - 1, 0)
+        if i >= len(self.crumbs):
+            return None
+        path = self.crumbs[i:][::-1] + [(float(sg["pose"][0]), float(sg["pose"][1]))]
+        out = [path[0]]
+        for p in path[1:]:
+            if math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) >= 0.15:
+                out.append(p)
+        L = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(out[:-1], out[1:]))
+        return out if (len(out) >= 2 and L > 0.4) else None
 
     # ------------------------------------------------------------------ main step
     def step(self, frame: SensorFrame) -> DriveCommand:
@@ -125,7 +443,8 @@ class AutonomyCore:
         try:
             cmd = self._step(frame, t, dt)
         except Exception as e:                       # any bug must stop the rover, not freeze it moving
-            self._event(f"core exception: {e!r}")
+            import traceback
+            self._event(f"core exception: {e!r}", "ERROR", "core", trace=traceback.format_exc()[-800:])
             self.mission.fault(f"core exception: {e!r}", t)
             self.v_prev = self.w_prev = 0.0
             self.safety.v_prev = self.safety.w_prev = 0.0
@@ -135,50 +454,64 @@ class AutonomyCore:
 
     def _step(self, frame, t, dt):
         f = self.f
-        # ---- sensors
         if f["imu"]:
-            self.imu.update(frame.imu_yaw, frame.imu_ok, t)
-        ds, dth, osrc, noise = self._odometry(frame, dt)
+            self.imu.update_frame(frame)
+            if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.cfg["world"]["use_start_pose"]:
+                self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
+                self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
+                            "INFO", "imu")
+        ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
         self.dist_total += abs(ds)
         if self.ekf.initialised:
             self.ekf.predict(ds, dth, noise)
             if f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
-                self.ekf.update_yaw(self.imu.world_yaw)
-        want = self.nav.target if (self.mission.running and self.mission.state == "GOTO") else None
+                self.ekf.update_yaw(self.imu.world_yaw, sigma=self.imu.drift_sigma(t))
+            self._crumb()
+            self._set_track("ekf", self.ekf.x)
+        if frame.truth is not None:
+            self._set_track("truth", frame.truth)
+        want = self.nav.target if (self.mission.running and self.mission.state == "GOTO" and self.nav.kind == "tag") else None
         active_obs = None
         if f["camera"] and frame.image is not None and frame.image_new:
             self._vision(frame, want)
             active_obs = next((o for o in self.obs_all if o.id == want), None) if want is not None else None
-        if frame.lidar is not None and frame.lidar_new and f["lidar"]:
-            scan = filter_scan(frame.lidar, self.cfg)
-            self.last_scan = scan
-            self.safety.set_scan(scan)
-            if self.ekf.initialised and self.grid is not None:
-                self.grid.integrate(Pose2D(*self.ekf.x), scan.xy)
-        elif frame.lidar is not None and frame.lidar_new:
-            self.last_scan = filter_scan(frame.lidar, self.cfg)      # still shown on the dashboard, not used for control
-
+        if frame.lidar is not None and frame.lidar_new:
+            self._lidar(frame, t)
+        if self.depth is not None and frame.depth is not None and frame.depth_new:
+            self._depth(frame, t)
+        if self.yolo is not None:
+            self._yolo_poll(t)
+        if self.ekf.initialised:
+            self.compare.update(t, cmd=ds_cmd, enc=self.odo.ds if enc_ok else None, imu=self.motion.ds if self.motion.valid else None,
+                                vo=(math.hypot(self.vo.last["dx"], self.vo.last["dy"]) if self.vo and self.vo.last["ok"] else None),
+                                ekf=(math.hypot(*(self.ekf.x[:2] - self._last_ekf[:2])) if self._last_ekf is not None else None))
+            self._last_ekf = self.ekf.x.copy()
         # ---- planning context
         pose_trusted = Pose2D(*self.ekf.x) if (f["ekf"] and self.ekf.trusted) else None
         hint = None
-        if self.ekf.initialised and (t - self.ekf.last_tag_t) < self.cfg["search"]["hint_max_age_s"] and self.ekf.pos_std < self.cfg["search"]["hint_max_std_m"]:
+        sc = self.cfg["search"]
+        if self.ekf.initialised and (t - self.ekf.last_tag_t) < sc["hint_max_age_s"] and self.ekf.pos_std < sc["hint_max_std_m"]:
             hint = Pose2D(*self.ekf.x)
-        marker = self.cfg["markers"].get(self.nav.target) if self.nav.target is not None else None
+        marker = self.cfg["markers"].get(self.nav.target) if (self.nav.target is not None and self.nav.kind == "tag") else None
+        retrace = self._retrace_path(self.nav.target) if (self.nav.seen_once and not self.nav.retraced and sc.get("retrace", True)) else None
+        wz = self.motion.wz if self.motion.valid else (self.imu.delta / dt if f["imu"] else 0.0)
         c = nv.make_ctx(t=t, dt=dt, obs=active_obs, ds=ds, dth=dth, pose=pose_trusted, hint_pose=hint, marker=marker,
                         blocked=self.safety.info.get("blocked", False), grid=self.grid,
-                        map_ok=bool(f["ekf"] and pose_trusted is not None and marker is not None and self.cfg["mission"].get("use_map", True)),
+                        map_ok=bool(f["ekf"] and pose_trusted is not None and (marker is not None or self.nav.kind == "point")
+                                    and self.cfg["mission"].get("use_map", True)),
                         avoid_ok=bool(f["lidar"] and pose_trusted is not None and self.grid is not None),
-                        fov=self.cam.hfov, imu=bool(f["imu"]))
+                        fov=self.cam.hfov, imu=bool(f["imu"]), wz=wz, cam_fps=self.cam_fps, retrace=retrace)
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
         elif self.override is not None and t < self.override[2]:
-            raw = DriveCommand(self.override[0], self.override[1], reason="manual drive (dashboard)")
+            raw = DriveCommand(self.override[0], self.override[1], reason="manual drive (dashboard)",
+                               pwm_override=(self.override[3] if len(self.override) > 3 else None))
         elif not f["motion"]:
             raw = DriveCommand(reason="stage 0: motion disabled")
         else:
             raw = self.mission.step(c, frame.mech, frame.manual, t)
-        # stall watchdog (stage 3+): wheel commanded but not turning
+        self._collect(dt)
         if f["encoders"] and self.health.state == FAULT and abs(self.v_prev) + abs(self.w_prev) > 0.02:
             self.stall_t += dt
             if self.stall_t > 3.0 and self.mission.running:
@@ -186,19 +519,42 @@ class AutonomyCore:
         else:
             self.stall_t = 0.0
         # ---- safety (outranks everything) and trapezoidal ramps
+        self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
+        self.safety.hold = "tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else ""
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
         out = self.safety.filter(t, dt, raw, frame)
+        lim = self.safety.info.get("limit", "")
+        if lim and lim not in ("estop",):
+            self._event_once("safe:" + lim, f"safety: {lim}" + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
+                             "INFO", "safety", 3.0)
         self.v_prev, self.w_prev = out.v, out.w
         self._publish(frame, t, out, raw, osrc)
         return out
+
+    def _collect(self, dt):
+        st = self.mission.state
+        if st == "EXC_ADVANCE":
+            if not self.collect.active:
+                self.collect.begin(self.imu.pitch)
+            self.collect.update(dt, self.v_prev * self.cfg["cmd_model"]["v_gain"], self.motion.v if self.motion.valid else self.v_prev * 0.85, self.motion.vib)
+        elif self.collect.active and st in ("EXC_RETREAT", "SETTLE", "GOTO", "DUMP"):
+            rec = self.collect.finish(self.imu.pitch)
+            if rec:
+                self._event(f"excavation pass: collection index {rec['index']} (~{rec['est_kg']} kg est), speed deficit "
+                            f"{rec['resistance']:.2f}, pitch shift {rec['pitch_shift_deg']:.1f} deg", "INFO", "mission", **rec)
 
     # ------------------------------------------------------------------ telemetry
     def _publish(self, frame, t, out, raw, osrc):
         ms = self.mission.state
         if ms != self._prev_state:
-            self._event(f"mission {self._prev_state} -> {ms}" + (f" ({self.mission.reason})" if self.mission.reason else ""))
+            self._event(f"mission {self._prev_state} -> {ms}" + (f" ({self.mission.reason})" if self.mission.reason else ""),
+                        "WARN" if ms == "FAULT" else "INFO", "mission")
             self._prev_state = ms
+        nm = self.nav.mode
+        if nm != self._prev_nav:
+            self._event(f"nav {self._prev_nav} -> {nm}", "DEBUG", "nav", **({k: v for k, v in self.nav.info.items() if v is not None}))
+            self._prev_nav = nm
         e = self.ekf
         if e.initialised and (not self.trail or math.hypot(e.x[0] - self.trail[-1][0], e.x[1] - self.trail[-1][1]) > 0.08):
             self.trail = (self.trail + [(float(e.x[0]), float(e.x[1]))])[-600:]
@@ -206,6 +562,12 @@ class AutonomyCore:
         fwd = None
         if self.last_scan is not None:
             fwd = corridor_clearance(self.last_scan.xy, 1, self.cfg["robot"]["width_m"] / 2 + 0.05, 6.0, 2, start=self.cfg["robot"]["length_m"] / 2)
+        mo, im = self.motion, self.imu
+        sl = None
+        if self.slam:
+            st_ = self.slam.stats
+            sl = dict(self.slam_last, nodes=len(self.slam.nodes), loops=st_["loops"], matches=st_["matches"],
+                      n_accepted=st_["accepted"], n_rejected=st_["rejected"], optimisations=st_["optimisations"])
         self.status = dict(
             t=round(t, 2), stage=self.cfg["stage"], profile=self.cfg["profile"], features=dict(self.f),
             mission=ms, mission_mode=self.mission.mode, step=self.mission.idx, steps=len(self.mission.plan),
@@ -214,14 +576,29 @@ class AutonomyCore:
                        px=[round(o.center_px[0]), round(o.center_px[1])], q=round(o.quality, 1)) for o in self.obs_all],
             cmd=dict(v=round(out.v, 3), w=round(out.w, 3), want_v=round(raw.v, 3), want_w=round(raw.w, 3), pwm=raw.pwm_override),
             odo=osrc, dist_total=round(self.dist_total, 2),
-            pose=dict(x=round(e.x[0], 3), y=round(e.x[1], 3), yaw=round(e.x[2], 3), std=round(e.pos_std, 3) if e.initialised else None,
-                      trusted=bool(e.trusted), n_tag=e.accepted, rejected=e.rejected) if e.initialised else None,
-            truth=frame.truth, imu=dict(ok=self.imu.fresh(t), raw=self.imu.raw, offset=self.imu.offset, world=self.imu.world_yaw),
+            pose=dict(x=round(e.x[0], 3), y=round(e.x[1], 3), yaw=round(e.x[2], 3), std=round(e.pos_std, 3),
+                      trusted=bool(e.trusted), n_tag=e.accepted, rejected=e.rejected, reinits=e.reinits) if e.initialised else None,
+            truth=frame.truth,
+            imu=dict(ok=im.fresh(t), raw=im.raw, offset=im.offset, world=im.world_yaw, roll=round(math.degrees(im.roll), 1), pitch=round(math.degrees(im.pitch), 1),
+                     a_f=round(mo.a_f, 3), a_l=round(mo.a_l, 3), wz=round(mo.wz, 3), v=round(mo.v, 3), vib=round(mo.vib, 3), slip_ratio=round(mo.slip_ratio, 2),
+                     turn_ratio=round(mo.turn_ratio, 2), slip=mo.slip, stalled=mo.stalled, tilt=mo.tilt_warn, bump=mo.bump, scale=round(mo.speed_scale, 2),
+                     cal=list(im.sample.cal) if im.sample else None, drift_sigma=round(im.drift_sigma(t), 3), valid=mo.valid) if self.f["imu"] else None,
             enc=dict(state=self.health.state, reason=self.health.reason, trust=round(self.health.trust, 2)) if self.f["encoders"] else None,
-            lidar=dict(age=scan_age, front=fwd, pts=0 if self.last_scan is None else len(self.last_scan.xy)),
-            safety=dict(limit=self.safety.info["limit"], clearance=self.safety.info["clearance"], blocked=self.safety.info["blocked"]),
+            wheels=self.wheelm.as_dict() if self.wheelm.valid else None,
+            odom_pct=dict(ref=self.compare.ref, **{k: round(v, 1) for k, v in self.compare.pct.items()}),
+            odom_dist={k: round(v, 2) for k, v in self.compare.dist.items()},
+            lidar=dict(age=round(scan_age, 2) if scan_age is not None else None, front=fwd, pts=0 if self.last_scan is None else len(self.last_scan.xy)),
+            slam=sl,
+            depth=self.depth_stats if self.depth else None,
+            yolo=(dict(backend=self.yolo.kind, fps=round(self.yolo.fps, 1), n=len(self.yolo.last["disc"]), ms=round(self.yolo.last["ms"], 0),
+                       error=self.yolo.error, landmarks=len([o for o in self.obstacles.confirmed() if o["src"] != "layout"])) if self.yolo else None),
+            vo=(dict(ok=self.vo.last["ok"], inl=self.vo.last["inliers"], speed=round(self.vo.last["speed"], 3), reason=self.vo.last["reason"],
+                     total=round(self.vo.total, 2)) if self.vo else None),
+            safety=dict(limit=self.safety.info["limit"], clearance=self.safety.info["clearance"], blocked=self.safety.info["blocked"],
+                        scale=round(self.safety.scale, 2)),
             mech=dict(state=frame.mech.state, seq=frame.mech.seq, action=frame.mech.action, result=frame.mech.result),
-            manual=frame.manual, link=frame.link_ok, estop=self.estop, fps=round(self.fps, 1),
+            collect=(self.collect.history[-1] if self.collect.history else None),
+            manual=frame.manual, link=frame.link_ok, estop=self.estop, fps=round(self.fps, 1), cam_fps=round(self.cam_fps, 1),
             vision_backend=self.detector.backend if self.detector else None, vision_pass=self.detector.last_pass if self.detector else None,
             events=self.events[-12:])
         if self.logger:

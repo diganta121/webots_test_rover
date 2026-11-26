@@ -1,0 +1,201 @@
+"""Tools that run on top of the App: pattern test, auto-tuner, self-test calibration steps, dashboard HTTP API.
+Each test runs the full App on the simulator in a background thread (faster than real time).
+python -m unittest tests.test_tools -v"""
+import json
+import math
+import os
+import socket
+import sys
+import time
+import unittest
+
+from tests import IsolatedTest
+import urllib.request
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
+from autonomy.sim.kinsim import rot_zyx
+from tests.apprun import SimApp
+from tests.harness import front_of_cfg
+
+
+class PatternTests(IsolatedTest):
+    def test_square_pattern_compares_sources_against_truth(self):
+        sa = SimApp(stage=3, speed=40).start()
+        try:
+            sa.wait_sim(1.0)
+            self.assertTrue(sa.app.pattern.start("square", size=0.8, speed=0.15, turn=0.6))
+            sa.wait_thread(lambda: sa.app.pattern.thread, 120)
+            r = sa.app.pattern.state["result"]
+            self.assertIsNotNone(r, sa.app.pattern.state)
+            src = r["sources"]
+            for k in ("cmd", "enc", "imu", "ekf", "truth"):
+                self.assertIn(k, src)
+            self.assertTrue(r["has_truth"])
+            self.assertGreater(src["truth"]["path_m"], 2.5)
+            self.assertLess(src["ekf"]["err_vs_truth_m"], src["cmd"]["err_vs_truth_m"] + 0.05)   # fusion no worse than the command model
+            r2 = sa.app.pattern.set_measured(0.05, -0.02, 3.0)
+            self.assertIn("err_vs_measured_m", r2["sources"]["ekf"])
+        finally:
+            sa.stop()
+
+    def test_segments(self):
+        from autonomy.pattern import segments
+        seg = segments("out_and_back", 1.0, 0.1, 0.5)
+        self.assertAlmostEqual(sum(v * t for v, w, t in seg), 2.0)
+        self.assertAlmostEqual(sum(w * t for v, w, t in seg), 2 * math.pi)
+
+
+class AutoTuneTests(IsolatedTest):
+    def test_turn_sweep_finds_a_reliable_rate(self):
+        st = front_of_cfg(0, 2.5)
+        sa = SimApp(stage=2, speed=40, start=st, overrides={"mission": {"tour": [0]}}).start()
+        try:
+            t = sa.app.tuner
+            t.auto_answer = "Ready"
+            t.settings["turn_sweep"].update(rates=[0.4, 0.9, 2.5], revs=1)
+            sa.wait_sim(0.5)
+            t.run(["turn_sweep"])
+            sa.wait_thread(lambda: t.thread, 150)
+            r = t.results["turn_sweep"]
+            self.assertEqual(r["status"], "done", r["msg"])
+            self.assertIn("search.sweep_rate_rad_s", t.pending)
+            rates = [row["setting"] for row in r["table"]]
+            self.assertIn(0.4, rates)
+            self.assertLessEqual(t.pending["search.sweep_rate_rad_s"], 0.9 * 0.9 * 2.5 + 1e-6)
+            n = t.apply()
+            self.assertGreater(n, 0)
+            self.assertAlmostEqual(sa.app.cfg["search"]["sweep_rate_rad_s"], t.pending["search.sweep_rate_rad_s"])
+        finally:
+            sa.stop()
+
+    def test_heading_pid_grid(self):
+        sa = SimApp(stage=2, speed=40).start()
+        try:
+            t = sa.app.tuner
+            t.auto_answer = "Ready"
+            t.settings["heading_pid"].update(kp=[0.6, 1.8], kd=[0.0, 0.3])
+            sa.wait_sim(0.5)
+            t.run(["heading_pid"])
+            sa.wait_thread(lambda: t.thread, 150)
+            r = t.results["heading_pid"]
+            self.assertEqual(r["status"], "done", r["msg"])
+            self.assertEqual(len(r["table"]), 4)
+            self.assertIn("approach.k_w", t.pending)
+        finally:
+            sa.stop()
+
+
+class SelfTestCalibrationTests(IsolatedTest):
+    def _run_step(self, sa, sid, answers=None):
+        stt = sa.app.selftest
+        stt.auto_answer = answers or (lambda text, opts: opts[0])
+        stt.run(sid)
+        sa.wait_thread(lambda: stt.worker, 120)
+        return stt.step(sid)
+
+    def test_imu_mount_calibration_on_a_rotated_imu(self):
+        sa = SimApp(stage=2, speed=25, overrides={"sim": {"imu_mount_deg": [90, 0, 180]}}).start()
+        try:
+            sa.wait_sim(1.0)
+            s = self._run_step(sa, "imu_mount")
+            self.assertEqual(s["status"], "pass", s["msg"])
+            R = np.array(sa.app.selftest.fixes["imu.mount_matrix"])
+            R_true = rot_zyx(math.radians(90), 0, math.radians(180))
+            err = math.degrees(math.acos(max(-1, min(1, (np.trace(R @ R_true.T) - 1) / 2))))
+            self.assertLess(err, 8.0)
+            roll, pitch, _ = sa.core.imu.mount.attitude(sa.sim.imu_sample().q)     # applied live: attitude is level again
+            self.assertLess(abs(math.degrees(roll)), 4)
+            self.assertLess(abs(math.degrees(pitch)), 4)
+        finally:
+            sa.stop()
+
+    def test_gyro_scale_and_drift(self):
+        sa = SimApp(stage=2, speed=25).start()
+        try:
+            sa.wait_sim(1.0)
+            s = self._run_step(sa, "gyro_scale")
+            self.assertEqual(s["status"], "pass", s["msg"])
+            self.assertAlmostEqual(sa.app.selftest.fixes["imu.gyro_scale"], 1.0)
+            s = self._run_step(sa, "imu_drift")
+            self.assertIn(s["status"], ("pass", "warn"), s["msg"])
+            self.assertIn("imu.yaw_drift_deg_per_min", sa.app.selftest.fixes)
+        finally:
+            sa.stop()
+
+    def test_depth_floor_and_cam_lidar(self):
+        st = front_of_cfg(1, 2.0)
+        sa = SimApp(stage=5, speed=25, start=st, overrides={"depth": {"enabled": True, "pitch_deg": 6.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0}}).start()
+        try:
+            sa.wait_sim(1.5)
+            sa.app.cfg["depth"]["pitch_deg"] = 0.0                       # processor believes the wrong pitch; the sim keeps rendering at 6
+            s = self._run_step(sa, "depth_floor")
+            self.assertEqual(s["status"], "pass", s["msg"])
+        finally:
+            sa.stop()
+
+    def test_cam_lidar_alignment_detects_a_rotated_lidar(self):
+        st = front_of_cfg(1, 2.0)
+        sa = SimApp(stage=5, speed=25, start=st, overrides={"lidar": {"yaw_deg": 4.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0}}).start()
+        try:
+            sa.wait_sim(1.5)
+            s = self._run_step(sa, "cam_lidar")
+            self.assertIn(s["status"], ("pass", "warn"), s["msg"])
+            self.assertAlmostEqual(s["data"]["bearing_diff_deg"], -4.0, delta=1.5)
+        finally:
+            sa.stop()
+
+
+class DashboardTests(IsolatedTest):
+    def test_http_api(self):
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            port = so.getsockname()[1]
+        sa = SimApp(stage=5, speed=10, overrides={"dashboard": {"enabled": True, "port": port}})
+        sa.app.cfg["dashboard"]["enabled"] = True
+        sa.app.start_dashboard()
+        sa.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def get(p):
+            with urllib.request.urlopen(base + p, timeout=10) as r:
+                return r.read()
+
+        def post(p, body):
+            req = urllib.request.Request(base + p, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read())
+        try:
+            sa.wait_sim(2.0)
+            self.assertIn(b"Caterpillar rover", get("/"))
+            self.assertIn(b"function render", get("/app.js"))
+            st = json.loads(get("/api/state"))
+            for k in ("mission", "params", "toggles", "selftest", "pattern", "tuner", "memory", "flips", "imu", "slam"):
+                self.assertIn(k, st)
+            w = json.loads(get("/api/world"))
+            self.assertEqual((w["W"], w["H"]), (9.0, 5.0))
+            self.assertIn("robot", w)
+            names = json.loads(get("/api/series/names"))
+            self.assertIn("cmd.v", names)
+            ser = json.loads(get("/api/series?names=cmd.v,imu.roll"))
+            self.assertEqual(len(ser["t"]), len(ser["cmd.v"]))
+            lg = json.loads(get("/api/log?level=DEBUG"))
+            self.assertTrue(lg["events"])
+            self.assertIn(b"t,", get("/api/series.csv")[:10])
+            self.assertTrue(get("/lidar.png").startswith(b"\x89PNG"))
+            self.assertTrue(get("/depth.jpg").startswith(b"\xff\xd8"))
+            self.assertTrue(post("/api/cmd", {"name": "world", "arg": {"op": "add_obstacle", "kind": "rock", "x": 4.0, "y": 2.0}})["ok"])
+            self.assertTrue(post("/api/param", {"path": "search.sweep_rate_rad_s", "value": 0.5, "persist": False})["ok"])
+            self.assertAlmostEqual(sa.app.cfg["search"]["sweep_rate_rad_s"], 0.5)
+            self.assertTrue(post("/api/pattern", {"action": "cancel"})["ok"])
+            self.assertTrue(post("/api/tune", {"action": "setting", "exp": "turn_sweep", "key": "revs", "value": 2})["ok"])
+            self.assertFalse(json.loads(get("/api/ports"))["hardware"])
+        finally:
+            sa.app.dashboard.stop()
+            sa.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

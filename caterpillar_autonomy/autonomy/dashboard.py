@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 import cv2
 import numpy as np
@@ -43,6 +44,12 @@ def render_camera(app):
         col = (0, 255, 0) if t["id"] == tgt else (0, 200, 255)
         cv2.circle(out, (u, v), 14, col, 2)
         cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg", (max(u - 40, 2), max(v - 22, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+    if core.yolo is not None and core.t_prev is not None and core.t_prev - core.yolo.last.get("t", -9) < 1.5:
+        for d in core.yolo.last.get("dets", []):                     # YOLO boxes: rocks grey-blue, craters orange
+            x1, y1, x2, y2 = (int(v) for v in d.box)
+            col = (200, 170, 120) if d.kind == "rock" else (40, 140, 255)
+            cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
+            cv2.putText(out, f"{d.kind} {d.conf:.2f}", (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
     st = core.status
     cv2.putText(out, f"{st.get('mission', '')}  {st.get('nav', '')}", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
     if out.shape[1] > 520:
@@ -164,6 +171,58 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
+            elif path == "/app.js":
+                with open(os.path.join(WEB, "app.js"), "rb") as f:
+                    self._send(200, f.read(), "application/javascript; charset=utf-8")
+            elif path == "/api/world":
+                with app.lock:
+                    w = app.world_json()
+                self._send(200, w)
+            elif path == "/api/series/names":
+                self._send(200, app.series.names())
+            elif path == "/api/series":
+                q = parse_qs(urlparse(self.path).query)
+                names = [n for n in q.get("names", [""])[0].split(",") if n]
+                since = float(q["since"][0]) if "since" in q else None
+                self._send(200, app.series.get(names, since, int(q.get("max", ["800"])[0])))
+            elif path == "/api/series.csv":
+                body = app.series.to_csv().encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv")
+                self.send_header("Content-Disposition", "attachment; filename=signals.csv")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/api/log":
+                q = parse_qs(urlparse(self.path).query)
+                cats = [c for c in q.get("cat", [""])[0].split(",") if c]
+                lg = app.logger
+                ev = lg.query(int(q.get("since", ["0"])[0]), q.get("level", ["INFO"])[0], cats or None, q.get("q", [""])[0], int(q.get("limit", ["800"])[0]))
+                self._send(200, dict(events=ev, cats=lg.categories(), counts=dict(lg.counts), last=lg.next_id - 1))
+            elif path == "/api/log/download":
+                body = "\n".join(json.dumps(e, default=_default) for e in list(app.logger.events)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Content-Disposition", "attachment; filename=events.jsonl")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/api/ports":
+                q = parse_qs(urlparse(self.path).query)
+                io = app.io
+                out = dict(serial=io.list_ports() if hasattr(io, "list_ports") else [], hardware=hasattr(io, "connect_motor"))
+                if q.get("cams") and hasattr(io, "probe_cameras"):
+                    out["cameras"] = io.probe_cameras()
+                self._send(200, out)
+            elif path == "/depth.jpg":
+                from .depth import colorize
+                d = app.core.last_depth
+                img = colorize(d.depth, app.cfg["depth"]["max_range_m"]) if d is not None else np.full((120, 160, 3), 30, np.uint8)
+                if d is None:
+                    cv2.putText(img, "no depth", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
+                img = cv2.resize(img, (480, int(480 * img.shape[0] / img.shape[1])), interpolation=cv2.INTER_NEAREST)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                self._send(200, buf.tobytes(), "image/jpeg")
             elif path == "/api/state":
                 self._send(200, app.snapshot())
             elif path == "/lidar.png":
@@ -203,10 +262,44 @@ class Handler(BaseHTTPRequestHandler):
                 if body["name"] == "estop":
                     app.raw_pwm = None
                     app.selftest.cancel()
+                    app.tuner.cancel()
+                    app.pattern.cancel()
                 self._send(200, {"ok": ok})
             elif path == "/api/param":
                 v = app.set_param(body["path"], body["value"], persist=body.get("persist", True))
                 self._send(200, {"ok": True, "value": v})
+            elif path == "/api/pattern":
+                p, a = app.pattern, body.get("action")
+                if a == "start":
+                    r = p.start(body.get("name", "square"), float(body.get("size", 1.0)), float(body.get("speed", 0.12)),
+                                float(body.get("turn", 0.5)), int(body.get("repeats", 1)))
+                elif a == "cancel":
+                    p.cancel()
+                    r = True
+                elif a == "measured":
+                    r = p.set_measured(float(body["dx"]), float(body["dy"]), float(body.get("dyaw", 0))) is not None
+                else:
+                    r = False
+                self._send(200, {"ok": r})
+            elif path == "/api/tune":
+                t, a = app.tuner, body.get("action")
+                if a == "run":
+                    r = t.run(body.get("ids", []))
+                elif a == "cancel":
+                    t.cancel()
+                    r = True
+                elif a == "answer":
+                    t.answer(body.get("value"))
+                    r = True
+                elif a == "apply":
+                    r = t.apply()
+                elif a == "save":
+                    r = t.save()
+                elif a == "setting":
+                    r = t.set_setting(body["exp"], body["key"], body["value"])
+                else:
+                    r = False
+                self._send(200, {"ok": r})
             elif path == "/api/selftest":
                 st, a = app.selftest, body.get("action")
                 if a == "run":

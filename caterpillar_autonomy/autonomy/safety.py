@@ -21,6 +21,9 @@ class SafetySupervisor:
         self.lc = cfg["lidar"]
         self.v_prev = 0.0
         self.w_prev = 0.0
+        self.scale = 1.0              # IMU slip/tilt slowdown (min_speed_scale .. 1.0)
+        self.hold = ""                # non-empty = stop and say why (e.g. tilt)
+        self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
         self.scan = None
         self.info = {"limit": "", "clearance": None, "blocked": False}
 
@@ -42,6 +45,19 @@ class SafetySupervisor:
     def set_scan(self, scan):
         self.scan = scan
 
+    def set_extra(self, name, t, pts):
+        self.extra[name] = (t, pts)
+
+    def _points(self, t):
+        """LiDAR scan + fresh extra sources (depth, yolo, craters) in the robot frame."""
+        parts = []
+        if self.scan is not None and self.use_lidar:
+            parts.append(self.scan.xy)
+        for name, (ts, pts) in list(self.extra.items()):
+            if t - ts <= self.sc.get("extra_max_age_s", 1.0) and pts is not None and len(pts):
+                parts.append(pts)
+        return np.vstack(parts) if parts else np.zeros((0, 2))
+
     def _zero(self, why):
         self.v_prev = self.w_prev = 0.0
         self.info.update(limit=why, blocked=False)
@@ -56,24 +72,29 @@ class SafetySupervisor:
             return self._zero("manual")
         if not frame.link_ok:
             return self._zero("link lost")
-        v = clamp(cmd.v, -self.rb["v_max_mps"], self.rb["v_max_mps"])
-        w = clamp(cmd.w, -self.rb["w_max_rad_s"], self.rb["w_max_rad_s"])
-        if self.use_lidar and self.lc["required"]:
-            if self.scan is None or t - self.scan.t > self.lc["max_scan_age_s"]:
+        if self.hold:
+            return self._zero(self.hold)
+        v = clamp(cmd.v * self.scale, -self.rb["v_max_mps"], self.rb["v_max_mps"])
+        w = clamp(cmd.w * max(self.scale, 0.85), -self.rb["w_max_rad_s"], self.rb["w_max_rad_s"])
+        extra_on = any(t - e[0] <= self.sc.get("extra_max_age_s", 1.0) and len(e[1]) for e in self.extra.values())
+        lidar_mode = self.use_lidar and self.lc["required"]
+        if lidar_mode or extra_on:
+            if lidar_mode and (self.scan is None or t - self.scan.t > self.lc["max_scan_age_s"]):
                 out = self._zero("lidar stale")
                 out.mech_action, out.mech_seq = cmd.mech_action, cmd.mech_seq
                 return out
-            pts, age = self.scan.xy, t - self.scan.t
+            pts = self._points(t)
+            age = (t - self.scan.t) if (lidar_mode and self.scan is not None) else 0.1
             if abs(v) > 1e-3:
                 direction = 1 if v > 0 else -1
-                rear_ok = direction > 0 or self.lc["rear_coverage"] or cmd.retrace
+                rear_ok = direction > 0 or (self.lc["rear_coverage"] if lidar_mode else True) or cmd.retrace
                 half_len = self.rb["length_m"] / 2.0
                 hw = self.rb["width_m"] / 2.0 + self.sc["margin_m"]
                 clear = corridor_clearance(pts, direction, hw, 6.0, self.lc["stop_min_points"], start=half_len)   # from the leading edge
                 info["clearance"] = clear
                 if direction < 0 and not rear_ok:
                     v, info["limit"], info["blocked"] = 0.0, "no rear coverage", True
-                elif direction < 0 and cmd.retrace and not self.lc["rear_coverage"]:
+                elif direction < 0 and cmd.retrace and not (lidar_mode and self.lc["rear_coverage"]):
                     pass                                       # retrace-only reverse (review item 8)
                 else:
                     a = abs(v)

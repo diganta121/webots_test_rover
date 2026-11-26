@@ -17,6 +17,15 @@ class PoseEKF:
         self.rejected = 0
         self.accepted = 0
         self.last_tag_t = -1e9
+        self._reject_run = []                 # consecutive rejected fixes (kidnapped / wrong start pose detector)
+        self.reinits = 0
+
+    def init_pose(self, x, y, yaw, sigma_m, sigma_yaw, t=0.0):
+        """Start from an approximate known pose (layout start pose) with its uncertainty."""
+        self.x = np.array([x, y, wrap(yaw)], float)
+        self.P = np.diag([sigma_m ** 2, sigma_m ** 2, sigma_yaw ** 2])
+        self.initialised = True
+        self.last_tag_t = t
 
     # ------------------------------------------------------------ prediction
     def predict(self, ds, dth, noise_scale=1.0):
@@ -58,9 +67,12 @@ class PoseEKF:
         c = self.c
         return c["tag_sigma_pos0"] + c["tag_sigma_pos_k"] * rng, c["tag_sigma_yaw0"] + c["tag_sigma_yaw_k"] * rng
 
-    def update_tag(self, fix, rng, t=0.0):
-        """fix = (x, y, yaw) of the robot implied by one known-pose tag. Returns True if used."""
+    def update_tag(self, fix, rng, t=0.0, extra=0.0):
+        """fix = (x, y, yaw) of the robot implied by one known-pose tag. Returns True if used.
+        extra = the tag's own map-position uncertainty (setup variance, layout sigma_m)."""
         sp, sy = self.tag_sigmas(rng)
+        sp = math.hypot(sp, extra)
+        sy = math.hypot(sy, extra * 0.3)
         R = np.diag([sp * sp, sp * sp, sy * sy])
         z = np.array(fix, float)
         if not self.initialised:
@@ -74,11 +86,64 @@ class PoseEKF:
         m2 = float(y @ np.linalg.solve(S, y))
         if m2 > self.c["gate_chi2"]:
             self.rejected += 1
+            # several mutually consistent CLOSE-RANGE rejected fixes in a row: our prior is wrong (bad start pose / kidnapped)
+            # -> re-initialise. Far tags are not trusted for this (their orientation estimate is poor).
+            if rng > self.c.get("reinit_max_range_m", 3.0):
+                return False
+            self._reject_run = (self._reject_run + [(z, t)])[-4:]
+            if len(self._reject_run) >= self.c.get("reinit_count", 3):
+                zs = np.array([r[0] for r in self._reject_run])
+                if np.ptp(zs[:, 0]) < 0.35 and np.ptp(zs[:, 1]) < 0.35 and np.ptp(np.unwrap(zs[:, 2])) < 0.25 \
+                        and self._reject_run[-1][1] - self._reject_run[0][1] < 6.0:
+                    self.x, self.P = zs.mean(axis=0), R * 2.0
+                    self.x[2] = wrap(float(np.mean(np.unwrap(zs[:, 2]))))
+                    self._reject_run = []
+                    self.reinits += 1
+                    self.last_tag_t = t
+                    return True
             return False
+        self._reject_run = []
         self._update(z, R, np.eye(3), [2])
         self.accepted += 1
         self.last_tag_t = t
         return True
+
+    def update_pose(self, z, sig, gate=True):
+        """Absolute pose measurement (scan matching) with per-axis sigmas. Returns True if used."""
+        z = np.asarray(z, float)
+        R = np.diag(np.asarray(sig, float) ** 2)
+        y = z - self.x
+        y[2] = wrap(y[2])
+        if gate:
+            m2 = float(y @ np.linalg.solve(self.P + R, y))
+            if m2 > self.c["gate_chi2"]:
+                return False
+        self._update(z, R, np.eye(3), [2])
+        return True
+
+    def update_landmark(self, lm, meas, sigma, gate=9.21):
+        """Known landmark at world `lm` seen at `meas` (robot frame x forward, y left). Position update of the pose."""
+        c, s = math.cos(self.x[2]), math.sin(self.x[2])
+        dx, dy = lm[0] - self.x[0], lm[1] - self.x[1]
+        h = np.array([c * dx + s * dy, -s * dx + c * dy])
+        H = np.array([[-c, -s, -s * dx + c * dy], [s, -c, -c * dx - s * dy]])
+        R = np.eye(2) * sigma ** 2
+        y = np.asarray(meas, float) - h
+        S = H @ self.P @ H.T + R
+        if float(y @ np.linalg.solve(S, y)) > gate:
+            return False
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ y
+        self.x[2] = wrap(self.x[2])
+        I = np.eye(3)
+        self.P = (I - K @ H) @ self.P @ (I - K @ H).T + K @ R @ K.T
+        return True
+
+    def apply_correction(self, T, extra_sigma=0.03):
+        """Loop closure: x <- T o x (world-frame correction)."""
+        c, s = math.cos(T[2]), math.sin(T[2])
+        self.x = np.array([T[0] + c * self.x[0] - s * self.x[1], T[1] + s * self.x[0] + c * self.x[1], wrap(self.x[2] + T[2])])
+        self.P += np.diag([extra_sigma ** 2, extra_sigma ** 2, (extra_sigma * 0.5) ** 2])
 
     # ------------------------------------------------------------ outputs
     @property

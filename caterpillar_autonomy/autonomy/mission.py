@@ -33,13 +33,14 @@ class Mission:
         self._dist = 0.0
         self._was_manual = False
         self.cycle = 0
+        self.log = lambda *a, **k: None
 
     # -------------------------------------------------------------- plan
     def _build_plan(self):
         mc = self.cfg["mission"]
         if self.mode == "tour":
             return [("goto", i) for i in mc["tour"]]
-        r = mc["roles"]
+        r = mc["roles"]       # each role: a tag id, or "p:<task point>" (see config/arena.yaml tasks / Setup tab)
         n = mc["cycles_total"] if self.mech_on else 1
         out = []
         for _ in range(n):
@@ -81,8 +82,17 @@ class Mission:
                 return
         kind, tid = self.plan[self.idx]
         if kind == "goto":
-            off = self.cfg["mission"]["offsets"].get(tid, {"distance_m": 1.0, "lateral_m": 0.0})
-            self.nav.begin(tid, off)
+            if isinstance(tid, str) and tid.startswith("p:"):
+                task = self.cfg["tasks"].get(tid[2:])
+                if task is None:
+                    return self.fault(f"unknown task point {tid} (define it in the Setup tab)", t)
+                if not self.cfg["features"]["ekf"]:
+                    return self.fault("map-point targets need stage >= 4 (pose filter)", t)
+                self.nav.begin(tid, {"distance_m": 0.0}, point=(task["x"], task["y"], task["yaw"]))
+            else:
+                off = self.cfg["mission"]["offsets"].get(int(tid), {"distance_m": 1.0, "lateral_m": 0.0})
+                self.nav.begin(int(tid), off)
+            self.log(f"mission step {self.idx + 1}/{len(self.plan)}: go to {tid}", "INFO", "mission")
             self._set(GOTO, t)
         elif kind == "excavate":
             self._set(ARM_DOWN, t)

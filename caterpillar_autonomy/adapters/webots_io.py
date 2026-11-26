@@ -10,7 +10,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autonomy.mathutil import quat_to_yaw, wrap
 from autonomy.sim.kinsim import SimMechanism
-from autonomy.types import LidarScan, MechStatus, SensorFrame
+from autonomy.sim.simdetect import TruthView, sim_detections
+from autonomy.types import DepthFrame, ImuSample, LidarScan, MechStatus, SensorFrame
+from autonomy.vision import CameraModel
 
 MOTORS = ["fl_wheel_joint", "fr_wheel_joint", "rl_wheel_joint", "rr_wheel_joint"]
 ENCODERS = ["front left wheel motor sensor", "front right wheel motor sensor",
@@ -38,6 +40,10 @@ class WebotsIO:
         self.cam_w, self.cam_h = self.cam.getWidth(), self.cam.getHeight()
         self.imu = robot.getDevice("imu inertial_unit")
         self.imu.enable(ts)
+        self.acc = self._opt(robot, "imu accelerometer", ts)        # optional devices: missing ones are simply not used
+        self.gyro = self._opt(robot, "imu gyro", ts)
+        self.depth_dev = self._opt(robot, "camera depth", period)
+        self.view = TruthView(cfg, CameraModel.from_config(cfg), np.random.default_rng(5))
         self.lidar = robot.getDevice("laser")
         self.lidar.enable(period)
         self.lidar.enablePointCloud()
@@ -58,6 +64,16 @@ class WebotsIO:
                  f"lidar {self.lidar.getHorizontalResolution()} pts / {self.lidar.getFov():.2f} rad / {self.lidar.getMaxRange():.1f} m, "
                  f"IMU, 4 encoders, 4 motors")
 
+    @staticmethod
+    def _opt(robot, name, period):
+        try:
+            d = robot.getDevice(name)
+            if d is not None:
+                d.enable(period)
+            return d
+        except Exception:
+            return None
+
     @property
     def t(self):
         return self.robot.getTime()
@@ -74,6 +90,11 @@ class WebotsIO:
     def rebind(self, cfg):
         self.cfg = cfg
         self.mech.cfg = cfg
+        self.view = TruthView(cfg, CameraModel.from_config(cfg), np.random.default_rng(5))
+
+    def world_changed(self, cfg):
+        """Setup edits do not move objects inside Webots: regenerate the world with tools/make_world.py."""
+        self.view = TruthView(cfg, CameraModel.from_config(cfg), np.random.default_rng(5))
 
     def read_frame(self):
         t = self.robot.getTime()
@@ -91,8 +112,27 @@ class WebotsIO:
             f.lidar, f.lidar_new = LidarScan(t=t, xy=pts, n_raw=len(cloud)), True
         x, y, z, w = self.imu.getQuaternion()
         f.imu_yaw, f.imu_ok = wrap(quat_to_yaw(w, x, y, z) + self.imu_off), True
+        # full sample with an arbitrary heading zero (like a real BNO055 after power-up): rotate by imu_off about z
+        co, so = math.cos(self.imu_off / 2), math.sin(self.imu_off / 2)
+        q = (co * w - so * z, co * x - so * y, co * y + so * x, co * z + so * w)
+        gy = tuple(self.gyro.getValues()) if self.gyro is not None else None
+        ac = tuple(self.acc.getValues()) if self.acc is not None else None
+        if gy is not None and not all(math.isfinite(v) for v in gy):
+            gy = None
+        if ac is not None and not all(math.isfinite(v) for v in ac):
+            ac = None
+        f.imu = ImuSample(t=t, q=q, gyro=gy, acc=ac, lin=None, cal=(3, 3, 3, 0))
         p = [d.getValue() for d in self.enc]
         f.wheel_pos = ((p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0)
+        f.wheels = tuple(p)
+        if self.cfg["depth"]["enabled"] and self.depth_dev is not None and f.image_new:
+            dw, dh = self.depth_dev.getWidth(), self.depth_dev.getHeight()
+            img = np.array(self.depth_dev.getRangeImage(), np.float32).reshape(dh, dw)
+            st = max(1, int(self.cfg["depth"]["stride"]))
+            small = img[::st, ::st].copy()
+            small[~np.isfinite(small)] = 0.0
+            fx = (dw / 2.0) / math.tan(self.depth_dev.getFov() / 2.0) / st
+            f.depth, f.depth_new = DepthFrame(t=t, depth=small, fx=fx, fy=fx, cx=small.shape[1] / 2.0, cy=small.shape[0] / 2.0), True
         f.mech = self.mech.status(t)
         f.estop = self.estop
         if self.me is not None:
@@ -101,6 +141,10 @@ class WebotsIO:
                 f.truth = (pos[0], pos[1], math.atan2(rot[3], rot[0]))
             except Exception:
                 pass
+        if f.truth is not None and self.cfg["yolo"]["enabled"] and self.cfg["yolo"]["backend"] == "sim":
+            self.view.set_pose(*f.truth)                               # simulated YOLO needs the supervisor's true pose
+            sd = self.cfg["yolo"]["sim"]
+            f.aux["detect"] = lambda: sim_detections(self.view, drop=sd["drop"], px_noise=sd["px_noise"], false_pos=sd["false_pos"])
         return f
 
     def apply(self, cmd):
@@ -125,7 +169,8 @@ class WebotsIO:
         return dict(motor=dict(connected=True, link_ok=True, ch5=None, rc_valid=False, manual=False, sent_pwm=None, acks=0, errs=0, last_err=""),
                     lidar=dict(connected=True, scan_hz=round(1000.0 / self.period, 1), imu_hz=round(1000.0 / self.ts, 1), bytes_per_s=0,
                                pts_last=self.lidar.getHorizontalResolution(), age_s=0.0, status=["webots"], net=[]),
-                    camera=dict(connected=True, ok=True), mechanism=dict(connected=True), problems=[])
+                    camera=dict(connected=True, ok=True, kind="webots", depth=self.depth_dev is not None),
+                    mechanism=dict(connected=True), problems=[] if self.me is not None else ["Robot has supervisor FALSE: no ground truth (run tools/make_world.py)"])
 
     def raw_scan(self):
         return None

@@ -1,0 +1,174 @@
+"""IMU-based motion state: attitude, acceleration, velocity (with drift control), distance, and consistency checks.
+
+Velocity is integrated acceleration pulled gently toward a reference (encoders if healthy, else the command model, or
+an absolute source such as visual odometry via observe_speed()).  With no absolute source the reference is the command
+model with a long time constant, so quick real accelerations (and their absence = slip) show up first.
+
+Checks (thresholds in config imu.*, CALIBRATE on the real rover):
+  slip_ratio  measured speed change / expected speed change for command steps          (<1 = wheels slipping / heavy load)
+  turn_ratio  gyro yaw rate / commanded yaw rate during turns
+  stalled     commanded forward for >stall_s but no vibration, no acceleration
+  tilt        |roll|/|pitch| warn and stop levels;   bump: sudden acceleration spike
+speed_scale (min_speed_scale..1.0) shrinks a little per second while slipping and recovers slowly ("slow down a bit").
+"""
+import collections
+import math
+
+import numpy as np
+
+from .mathutil import clamp
+
+
+class ImuMotion:
+    def __init__(self, cfg, mount):
+        self.c = cfg["imu"]
+        self.mount = mount
+        self.valid = False
+        self.roll = self.pitch = 0.0
+        self.a_f = self.a_l = self.wz = 0.0
+        self.v = 0.0
+        self.ds = 0.0
+        self.dist = 0.0
+        self.vib = 0.0
+        self.slip_ratio = 1.0
+        self.turn_ratio = 1.0
+        self.stalled = False
+        self.turn_stalled = False
+        self.slip = False
+        self.tilt_warn = False
+        self.tilt_stop = False
+        self.bump = False
+        self.speed_scale = 1.0
+        self.bias_f = self.bias_l = 0.0
+        self._still = 0.0
+        self._amag_lp = 0.0
+        self._vibq = collections.deque(maxlen=12)
+        self._win = collections.deque(maxlen=60)       # (t, a_f, v_ref, w_cmd, wz)
+        self._t_eval = 0.0
+        self._slip_n = 0
+        self._move_t = 0.0
+        self._bump_t = -1e9
+        self._ext = []                                  # (v, tau) absolute speed observations this step
+        self.events = []
+
+    def observe_speed(self, v, tau=0.5):
+        self._ext.append((v, tau))
+
+    def reset(self):
+        self.v = 0.0
+        self.ds = 0.0
+
+    def update(self, t, dt, s, v_cmd, w_cmd, v_ref, ref_is_encoder=False):
+        """s = ImuSample or None. v_ref = reference speed (m/s). Returns self."""
+        self.ds = 0.0
+        self.events = []
+        if s is None:
+            self.valid = False
+            return self
+        c = self.c
+        m = self.mount
+        self.valid = True
+        if s.q is not None:
+            self.roll, self.pitch, _ = m.attitude(s.q)
+        wz = float(m.vec(s.gyro)[2]) * c.get("gyro_scale", 1.0) if s.gyro is not None else 0.0
+        self.wz = wz
+        lin = None
+        if s.lin is not None:
+            lin = m.vec(s.lin)
+        elif s.acc is not None:
+            lin = m.vec(s.acc) - m.gravity_in_robot(s.q)
+        if lin is None:
+            self.valid = s.gyro is not None
+            return self
+        # ---- stationary bookkeeping: accelerometer bias and zero-velocity update
+        moving_cmd = abs(v_cmd) > 0.01 or abs(w_cmd) > 0.02
+        self._still = 0.0 if (moving_cmd or abs(wz) > 0.08) else self._still + dt
+        if self._still > 0.6:
+            self.bias_f += 0.03 * (lin[0] - self.bias_f)
+            self.bias_l += 0.03 * (lin[1] - self.bias_l)
+            self.v *= 0.5
+            if abs(self.v) < 0.01:
+                self.v = 0.0
+        a_f, a_l = lin[0] - self.bias_f, lin[1] - self.bias_l
+        k = dt / (0.12 + dt)
+        self.a_f += k * (a_f - self.a_f)
+        self.a_l += k * (a_l - self.a_l)
+        # ---- vibration (RMS of the high-passed acceleration magnitude) and impact
+        mag = float(np.linalg.norm(lin))
+        self._amag_lp += (dt / (0.4 + dt)) * (mag - self._amag_lp)
+        hp = mag - self._amag_lp
+        self._vibq.append(hp * hp)
+        self.vib = math.sqrt(sum(self._vibq) / len(self._vibq))
+        if abs(a_f) > c["bump_acc"] or abs(a_l) > c["bump_acc"]:
+            if t - self._bump_t > 1.0:
+                self.events.append(("WARN", "imu", f"impact/bump: a_f={a_f:.1f} a_l={a_l:.1f} m/s^2"))
+            self._bump_t = t
+        self.bump = (t - self._bump_t) < 0.5
+        # ---- velocity: integrate, then pull toward the reference
+        self.v += self.a_f * dt
+        tau = c["vel_tau_enc_s"] if ref_is_encoder else c["vel_tau_s"]
+        self.v += (dt / tau) * (v_ref - self.v)
+        for vm, tm in self._ext:
+            self.v += (dt / max(tm, dt)) * (vm - self.v)
+        self._ext = []
+        self.v = clamp(self.v, -1.5, 1.5)
+        self.ds = self.v * dt
+        self.dist += abs(self.ds)
+        # ---- consistency windows
+        self._win.append((t, self.a_f, v_ref, w_cmd, wz))
+        if t - self._t_eval > 0.25 and len(self._win) > 8:
+            self._t_eval = t
+            self._evaluate(t)
+        # ---- stall: commanded forward, nothing happens
+        quiet = abs(v_cmd) > 0.05 and abs(self.v) < 0.03 and self.vib < c["vib_moving"] and abs(self.a_f) < 0.1
+        self._move_t = self._move_t + dt if quiet else 0.0
+        stalled = self._move_t > c["stall_s"]
+        if stalled and not self.stalled:
+            self.events.append(("WARN", "imu", "no motion/vibration seen while driving: stalled or stuck?"))
+        self.stalled = stalled
+        # ---- tilt
+        tilt = max(abs(self.roll), abs(self.pitch))
+        was = self.tilt_warn
+        self.tilt_warn = tilt > math.radians(c["tilt_warn_deg"])
+        self.tilt_stop = tilt > math.radians(c["tilt_stop_deg"])
+        if self.tilt_warn and not was:
+            self.events.append(("WARN", "imu", f"tilt {math.degrees(tilt):.0f} deg (roll {math.degrees(self.roll):.0f}, pitch {math.degrees(self.pitch):.0f})"))
+        # ---- speed scale: a small slowdown while slipping, slow recovery
+        if self.slip or self.turn_stalled:
+            self.speed_scale = max(c["min_speed_scale"], self.speed_scale - c["slip_slowdown_per_s"] * dt)
+        else:
+            self.speed_scale = min(1.0, self.speed_scale + c["slip_recover_per_s"] * dt)
+        if self.tilt_warn:
+            self.speed_scale = min(self.speed_scale, c["tilt_speed_scale"])
+        return self
+
+    def _evaluate(self, t):
+        c = self.c
+        w = [x for x in self._win if t - x[0] <= 1.2]
+        if len(w) < 6:
+            return
+        dt_w = w[-1][0] - w[0][0]
+        exp_dv = w[-1][2] - w[0][2]
+        meas_dv = sum(x[1] for x in w[1:]) * (dt_w / max(len(w) - 1, 1))
+        if abs(exp_dv) > c["slip_min_dv"]:
+            r = clamp(meas_dv / exp_dv, 0.0, 1.5)
+            self.slip_ratio += 0.35 * (r - self.slip_ratio)
+        else:
+            self.slip_ratio += 0.02 * (1.0 - self.slip_ratio)
+        was = self.slip
+        self._slip_n = self._slip_n + 1 if self.slip_ratio < c["slip_ratio_low"] else 0
+        self.slip = self._slip_n >= c.get("slip_persist_evals", 3)          # ~0.75 s below the threshold
+        if self.slip and not was:
+            self.events.append(("WARN", "imu", f"slip suspected: speed gain only {self.slip_ratio * 100:.0f}% of expected; slowing down slightly"))
+        if was and not self.slip:
+            self.events.append(("INFO", "imu", "slip cleared"))
+        wc = sum(x[3] for x in w) / len(w)
+        wm = sum(x[4] for x in w) / len(w)
+        if abs(wc) > 0.2:
+            self.turn_ratio += 0.35 * (clamp(wm / wc, 0.0, 1.5) - self.turn_ratio)
+        else:
+            self.turn_ratio += 0.02 * (1.0 - self.turn_ratio)
+        was = self.turn_stalled
+        self.turn_stalled = self.turn_ratio < c["turn_ratio_low"]
+        if self.turn_stalled and not was:
+            self.events.append(("WARN", "imu", f"turn efficiency only {self.turn_ratio * 100:.0f}% of commanded (raise turn PWM / sand drag)"))

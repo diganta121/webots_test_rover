@@ -5,6 +5,9 @@
     python main_real.py --stage 5             # + IMU + encoders + pose filter + LiDAR
     python main_real.py --lidar tcp://192.168.4.1:8888 --motor-port COM7
     python main_real.py --autostart           # begin the mission immediately (default: press Start in the dashboard)
+    python main_real.py --depth --camera-source realsense      # RealSense colour + depth
+    python main_real.py --yolo --vo           # YOLO rock/crater detection (needs a trained model) + visual odometry
+Ports and the camera can also be chosen later in the dashboard Connections tab (they are remembered).
 
 The rover never moves until you press Start in the dashboard (or pass --autostart).  CH5 switch to manual always wins.
 """
@@ -26,7 +29,11 @@ def main():
     ap.add_argument("--stage", type=int, default=None)
     ap.add_argument("--profile", default="hardware")
     ap.add_argument("--motor-port"), ap.add_argument("--lidar"), ap.add_argument("--imu-port"), ap.add_argument("--mech-port")
-    ap.add_argument("--camera", type=int, default=None)
+    ap.add_argument("--camera", type=int, default=None, help="webcam index")
+    ap.add_argument("--camera-source", choices=["webcam", "realsense"], default=None)
+    ap.add_argument("--depth", action="store_true", help="enable the depth camera (RealSense)")
+    ap.add_argument("--yolo", action="store_true", help="enable YOLO rock / crater detection")
+    ap.add_argument("--vo", action="store_true", help="enable visual odometry (measured; see vo.use_for_odometry)")
     ap.add_argument("--autostart", action="store_true")
     ap.add_argument("--host", default=None, help="dashboard bind address, e.g. 0.0.0.0 for phone access")
     ap.add_argument("--hz", type=float, default=20.0)
@@ -44,12 +51,17 @@ def main():
         ov["hardware"]["camera_index"] = a.camera
     if a.host:
         ov["dashboard"]["host"] = a.host
+    if a.camera_source:
+        ov["camera"] = {"source": a.camera_source}
+    for flag, key in ((a.depth, "depth"), (a.yolo, "yolo"), (a.vo, "vo")):
+        if flag:
+            ov[key] = {"enabled": True}
     cfg = load_config(profile=a.profile, stage=a.stage, overrides=ov)
     print(f"[main] stage {cfg['stage']}, profile {cfg['profile']}, features {cfg['features']}", flush=True)
     io = HardwareIO(cfg).connect()
     for p in io.problems:
         print("[warn]", p, flush=True)
-    app = App(cfg, io, profile=cfg["profile"])
+    app = App(cfg, io, profile=cfg["profile"], overrides=ov)
     app.start_dashboard()
     signal.signal(signal.SIGINT, lambda *_: app.shutdown() or os._exit(0))
     if a.autostart:

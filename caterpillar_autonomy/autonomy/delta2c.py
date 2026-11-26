@@ -6,15 +6,20 @@ Lines produced by the sketch:
   SCAN,<scan_id>,<speed_hz>          marks the start of a revolution
   P,<scan_id>,<angle_deg>,<distance_mm>,<quality>,<esp32_micros>     one point (quality 0 / dist 0 are already dropped)
   STAT,<good_meas_frames>,<speed_frames>,<checksum_errors>,<malformed>,<speed_hz>,<age_ms>
-Optional (not emitted by this sketch, accepted if another board adds it):
-  IMU,<timestamp_us>,<qw>,<qx>,<qy>,<qz>,<sys>,<gyro>,<accel>,<mag>
+Added by firmware/lidar_imu_esp32 (the same sketch + a BNO055):
+  P,<scan_id>,<angle_deg>,<distance_mm>,<quality>                    compact point line (no micros)
+  IMU,<ts_us>,<qw>,<qx>,<qy>,<qz>,<gx>,<gy>,<gz>,<lx>,<ly>,<lz>,<ax>,<ay>,<az>,<sys>,<gyro>,<accel>,<mag>   (19 fields)
+  IMU,<ts_us>,<qw>,<qx>,<qy>,<qz>,<sys>,<gyro>,<accel>,<mag>        (legacy 10-field form also accepted)
+  IMUSTAT,<present>,<mode>,<sys>,<gyro>,<accel>,<mag>,<saved>,<temp>
+  HELLO_ACK,1,ESP32_SENSOR,1      CAPS,lidar=1,imu=0|1,...      ACK,<cmd>,<info>  NACK,<cmd>,<reason>   PONG,<seq>
+  ENC,<ts>,<fl>,<fr>,<rl>,<rr>    (optional encoder counts, if a board adds them)
 """
 import math
 import time
 
 import numpy as np
 
-from .imu import parse_imu_line
+from .imu import parse_imu_full
 from .types import LidarScan
 
 
@@ -31,9 +36,14 @@ class Delta2CStream:
         self.last_scan_raw = None         # (angles_deg, dist_mm) for the self-test
         self.scan_new = False
         self.scan_times = []
-        self.imu = None
+        self.imu = None                 # ImuSample
         self.imu_new = False
         self.imu_times = []
+        self.hello = False              # HELLO_ACK,1,ESP32_SENSOR,1 received
+        self.caps = {}                  # CAPS,lidar=1,imu=0,...
+        self.imustat = {}               # IMUSTAT,... (presence, mode, calibration, saved offsets)
+        self.replies = []               # ACK / NACK / PONG lines for commands we sent
+        self.enc_ticks = None
         self.stat = {}
         self.status = []
         self.net = []
@@ -80,7 +90,8 @@ class Delta2CStream:
         try:
             if c == "P" and line.startswith("P,"):
                 p = line.split(",")
-                sid, ang, dist, q = int(p[1]), float(p[2]), float(p[3]), int(p[4])
+                sid, ang, dist = int(p[1]), float(p[2]), float(p[3])
+                q = int(p[4]) if len(p) > 4 else 40               # compact lines may omit quality
                 if sid != self.cur_id:                       # missed the SCAN marker: new revolution anyway
                     self._finish(now)
                     self.cur_id, self.cur_t = sid, now
@@ -102,12 +113,25 @@ class Delta2CStream:
             elif line.startswith("NET,"):
                 self.net = (self.net + [line[4:]])[-6:]
             elif line.startswith("IMU,"):
-                d = parse_imu_line(line, self.ic["yaw_sign"], self.ic["mount_yaw_deg"])
+                d = parse_imu_full(line)
                 if d:
                     self.imu, self.imu_new = d, True
                     self.imu_times = (self.imu_times + [now])[-100:]
                 else:
                     self.bad += 1
+            elif line.startswith("IMUSTAT,"):
+                p = line.split(",")
+                self.imustat = dict(present=int(p[1]), mode=p[2], sys=int(p[3]), gyro=int(p[4]), accel=int(p[5]), mag=int(p[6]),
+                                    saved=int(p[7]) if len(p) > 7 else 0, temp=float(p[8]) if len(p) > 8 else None)
+            elif line.startswith("HELLO_ACK,"):
+                self.hello = "ESP32_SENSOR" in line
+            elif line.startswith("CAPS,"):
+                self.caps = dict(kv.split("=", 1) for kv in line[5:].split(",") if "=" in kv)
+            elif line.startswith(("ACK,", "NACK,", "PONG,")):
+                self.replies = (self.replies + [line])[-10:]
+            elif line.startswith("ENC,"):
+                p = line.split(",")
+                self.enc_ticks = tuple(int(x) for x in p[2:6])
             else:
                 self.bad += 1
         except (ValueError, IndexError):
@@ -131,6 +155,12 @@ class Delta2CStream:
         t = [x for x in times if now - x < 5.0]
         return (len(t) - 1) / (t[-1] - t[0]) if len(t) > 2 and t[-1] > t[0] else 0.0
 
+    @property
+    def imu_present(self):
+        if self.caps.get("imu") == "0" and not self.imu_times:
+            return False
+        return bool(self.imu_times and time.time() - self.imu_times[-1] < 1.0)
+
     def health(self, link_baud=None, now=None):
         now = time.time() if now is None else now
         bps = 0.0
@@ -139,7 +169,8 @@ class Delta2CStream:
             bps = (self.byte_marks[-1][1] - self.byte_marks[0][1]) / dtm if dtm > 0 else 0.0
         h = dict(scan_hz=round(self.rate(self.scan_times, now), 2), imu_hz=round(self.rate(self.imu_times, now), 1),
                  bytes_per_s=int(bps), motor_rpm_hz=self.speed_hz, bad_lines=self.bad, stat=self.stat,
-                 pts_last=0 if self.last_scan is None else len(self.last_scan.xy), age_s=round(now - self.last_rx, 2) if self.last_rx else None)
+                 pts_last=0 if self.last_scan is None else len(self.last_scan.xy), age_s=round(now - self.last_rx, 2) if self.last_rx else None,
+                 hello=self.hello, caps=self.caps, imu_present=self.imu_present, imustat=self.imustat, replies=self.replies[-3:])
         if link_baud:
             cap = link_baud / 10.0
             h["link_capacity_bps"] = int(cap)

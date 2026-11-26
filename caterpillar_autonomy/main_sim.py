@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Kinematic simulator + dashboard (no Webots needed) for quick behaviour work.
-    python main_sim.py --stage 4        then open http://127.0.0.1:8765
-Runs in real time (use --speed 3 to go faster)."""
+"""Kinematic simulator + dashboard (no Webots needed) for behaviour work and practice with the dashboard.
+
+    python main_sim.py                    stage 6, rulebook arena with rocks and craters, then open http://127.0.0.1:8765
+    python main_sim.py --stage 4 --clean  no rocks / craters
+    python main_sim.py --depth --yolo --vo --speed 3
+    python main_sim.py --imu-mount 90 0 0     simulate an IMU mounted rotated (try the IMU mount calibration on it)
+
+Real time by default (--speed 3 runs three times faster). Setup-tab edits change the simulated world immediately.
+"""
 import argparse
 import os
 import sys
@@ -14,15 +20,34 @@ from autonomy.sim.kinsim import SimIO  # noqa: E402
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--stage", type=int, default=6)
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-autostart", action="store_true")
+    ap.add_argument("--clean", action="store_true", help="no rocks or craters")
+    ap.add_argument("--depth", action="store_true")
+    ap.add_argument("--yolo", action="store_true")
+    ap.add_argument("--vo", action="store_true", help="visual odometry (turns on the textured floor)")
+    ap.add_argument("--imu-mount", type=float, nargs=3, metavar=("Z", "Y", "X"), help="simulated IMU mount rotation (deg)")
+    ap.add_argument("--port", type=int, default=None)
     a = ap.parse_args()
-    cfg = load_config(profile="webots", stage=a.stage)
+    ov = {}
+    if a.clean:
+        ov["sim"] = {"obstacles": [], "craters": []}
+    for flag, key in ((a.depth, "depth"), (a.yolo, "yolo"), (a.vo, "vo")):
+        if flag:
+            ov[key] = {"enabled": True}
+    if a.vo:
+        ov.setdefault("sim", {})["floor_texture"] = True
+        ov["camera"] = {"pitch_deg": 12.0, "z_m": 0.35}
+    if a.imu_mount:
+        ov.setdefault("sim", {})["imu_mount_deg"] = list(a.imu_mount)
+    if a.port:
+        ov["dashboard"] = {"port": a.port}
+    cfg = load_config(profile="webots", stage=a.stage, overrides=ov)
     io = SimIO(cfg, seed=a.seed)
-    app = App(cfg, io, profile="webots")
+    app = App(cfg, io, profile="webots", overrides=ov)
     app.start_dashboard()
     if not a.no_autostart:
         app.command("start")

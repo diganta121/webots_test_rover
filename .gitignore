@@ -1,3 +1,5 @@
 caterpillar_autonomy/logs/
 /caterpillar_autonomy/__pycache__
 /caterpillar_autonomy/adapters/__pycache__
+.venv/
+caterpillar_autonomy/.venv/

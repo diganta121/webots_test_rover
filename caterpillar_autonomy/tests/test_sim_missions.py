@@ -4,6 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
 from tests.harness import run_mission, standoff_world
 from autonomy.config import load_config
 

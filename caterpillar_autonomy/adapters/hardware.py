@@ -13,7 +13,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autonomy.delta2c import Delta2CStream
 from autonomy.mathutil import clamp
-from autonomy.types import DriveCommand, MechStatus, SensorFrame
+from autonomy.types import DepthFrame, DriveCommand, MechStatus, SensorFrame
 
 
 # ----------------------------------------------------------------------------- links
@@ -133,14 +133,6 @@ def open_link(spec, baud):
         host, port = spec[6:].split(":")
         return TcpLink(host, int(port)).start()
     return SerialLink(spec, baud).start()
-
-
-def _link_failure_message(role, spec, error):
-    detail = repr(error)
-    if "permissionerror(13" in detail.lower() or "access is denied" in detail.lower():
-        return (f"{role} link failed: cannot open {spec}; the port is in use or access was denied. "
-                f"Close any serial monitor or other rover process using {spec}, then try again. ({detail})")
-    return f"{role} link failed: {detail}"
 
 
 def list_serial_ports():
@@ -324,139 +316,237 @@ class Webcam:
 
 # ----------------------------------------------------------------------------- the adapter
 class HardwareIO:
+    """Owns every device. Each one can be (re)connected on its own from the dashboard Connections tab."""
+
     def __init__(self, cfg, log=print):
-        self.cfg, self.h, self.log = cfg, cfg["hardware"], log
+        self.cfg, self.log = cfg, log
         self.motor = self.mech = self.cam = None
-        self.lidar_link = None
+        self.sensor_link = None
         self.stream = Delta2CStream(cfg)
         self.imu_link = None
         self.last_cam_id = 0
+        self.last_depth_id = 0
         self.problems = []
         self.t0 = time.time()
         self.cmd_seq_done = 0
+        self.used = {}
         self.truth = None
+        self.only = None                    # set of parts to connect (part tools), None = everything the stage needs
+        self._imu_last = None
 
-    # ------------------------------------------------------------ connect
-    def connect(self):
-        h, cfg = self.h, self.cfg
-        ports = list_serial_ports()
-        self.log(f"serial ports: {ports}")
-        used = set()
-        # --- motor ESP32 (HELLO,1 handshake)
-        mport = h["motor_port"]
-        cands = [mport] if mport not in (None, "auto") else ports
+    @property
+    def h(self):
+        return self.cfg["hardware"]
+
+    @property
+    def lidar_link(self):                   # older name
+        return self.sensor_link
+
+    def rebind(self, cfg):
+        self.cfg = cfg
+        self.stream.lc, self.stream.ic = cfg["lidar"], cfg["imu"]
+        if self.motor is not None:
+            self.motor.cfg = cfg
+
+    def _want(self, part):
+        return self.only is None or part in self.only
+
+    def _problem(self, msg, prefix):
+        self.problems = [p for p in self.problems if not p.startswith(prefix)] + [msg]
+
+    def _clear(self, prefix):
+        self.problems = [p for p in self.problems if not p.startswith(prefix)]
+
+    # ------------------------------------------------------------ discovery
+    def list_ports(self):
+        return list_serial_ports()
+
+    def probe_cameras(self, n=6):
+        found = []
+        for i in range(n):
+            if self.cam is not None and getattr(self.cam, "index", None) == i:
+                found.append(dict(index=i, ok=True, size=None, note="in use"))
+                continue
+            cap = cv2.VideoCapture(i, cv2.CAP_DSHOW) if sys.platform.startswith("win") else cv2.VideoCapture(i)
+            if cap.isOpened():
+                ok, fr = cap.read()
+                found.append(dict(index=i, ok=bool(ok), size=list(fr.shape[1::-1]) if ok else None))
+            cap.release()
+        return found
+
+    # ------------------------------------------------------------ connect, one device at a time
+    def connect_motor(self, port="auto"):
+        self.disconnect("motor")
+        cands = [port] if port not in (None, "", "auto") else [p for p in self.list_ports() if p not in self.used.values()]
         for p in cands:
             try:
-                link = SerialLink(p, h["motor_baud"]).start()
+                link = SerialLink(p, self.h["motor_baud"]).start()
                 time.sleep(1.6)                              # opening a port usually resets an ESP32 dev board
-                m = MotorEsp32(link, cfg)
+                m = MotorEsp32(link, self.cfg)
                 if m.handshake(1.5):
-                    self.motor = m
-                    used.add(p)
+                    self.motor, self.used["motor"] = m, p
                     self.log(f"motor ESP32 on {p}")
-                    break
+                    self._clear("motor")
+                    return True
                 m._run = False
                 link.close()
             except Exception as e:
                 self.log(f"  {p}: {e!r}")
-        if self.motor is None:
-            self.problems.append("motor ESP32 not found (check USB, port in config hardware.motor_port)")
-        # --- LiDAR ESP32 (serial at 921600 or tcp://)
-        lport = h["lidar_port"]
+        self._problem("motor ESP32 not found (pick its port in the Connections tab, or check USB)", "motor")
+        return False
+
+    def connect_sensor(self, spec="auto"):
+        """LiDAR (+ BNO055) ESP32: serial port at lidar_baud, or tcp://host:8888. Found by HELLO_ACK or by its traffic."""
+        self.disconnect("sensor")
+        cfg = self.cfg
         try:
-            if lport and lport.startswith("tcp://"):
-                self.lidar_link = open_link(lport, 0)
-            else:
-                for p in ([lport] if lport not in (None, "auto") else [x for x in ports if x not in used]):
-                    link = SerialLink(p, h["lidar_baud"]).start()
-                    probe = Delta2CStream(cfg)
-                    link.on_line = lambda s, pr=probe: pr.feed_line(s)
-                    time.sleep(2.5)
-                    if probe.lines > 5 and (probe.cur or probe.last_scan is not None or probe.status or probe.stat):
-                        self.lidar_link, used = link, used | {p}
-                        self.log(f"LiDAR ESP32 on {p}")
-                        break
-                    link.close()
-            if self.lidar_link:
-                self.lidar_link.on_line = lambda s: self.stream.feed_line(s)
-            else:
-                self.problems.append("LiDAR ESP32 not found (set hardware.lidar_port: COMx or tcp://192.168.4.1:8888)")
+            if spec and str(spec).startswith("tcp://"):
+                self.sensor_link = open_link(spec, 0)
+                self.stream = Delta2CStream(cfg)
+                self.sensor_link.on_line = lambda s: self.stream.feed_line(s)
+                self.sensor_link.write_line("HELLO,1")
+                self.used["sensor"] = spec
+                self._clear("LiDAR")
+                return True
+            cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
+            for p in cands:
+                link = SerialLink(p, self.h["lidar_baud"]).start()
+                probe = Delta2CStream(cfg)
+                link.on_line = lambda s, pr=probe: pr.feed_line(s)
+                time.sleep(1.8)
+                link.write_line("HELLO,1")
+                time.sleep(0.9)
+                if probe.hello or (probe.lines > 5 and (probe.cur or probe.last_scan is not None or probe.status or probe.stat)):
+                    self.sensor_link = link
+                    self.used["sensor"] = p
+                    self.stream = probe
+                    link.on_line = lambda s: self.stream.feed_line(s)
+                    imu = probe.caps.get("imu")
+                    self.log(f"sensor ESP32 on {p}: LiDAR" + (" + BNO055" if imu == "1" else " (no IMU reported)" if imu == "0" else ""))
+                    self._clear("LiDAR")
+                    return True
+                link.close()
         except Exception as e:
-            self.problems.append(_link_failure_message("LiDAR", lport, e))
-        # --- optional separate IMU port
-        if h.get("imu_port"):
+            self._problem(f"LiDAR link failed: {e!r}", "LiDAR")
+            return False
+        self._problem("LiDAR/IMU ESP32 not found (set its port in Connections, or tcp://192.168.4.1:8888)", "LiDAR")
+        return False
+
+    def connect_mechanism(self, port="auto"):
+        self.disconnect("mechanism")
+        cands = [port] if port not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
+        for p in cands:
+            try:
+                link = SerialLink(p, self.h["mechanism_baud"]).start()
+                got = []
+                link.on_line = got.append
+                time.sleep(1.6)
+                link.write_line("HELLO,1")
+                time.sleep(0.6)
+                if any("ESP32_MECHANISM" in g for g in got):
+                    self.mech, self.used["mechanism"] = MechanismEsp32(link), p
+                    self.log(f"mechanism ESP32 on {p}")
+                    self._clear("mechanism")
+                    return True
+                link.close()
+            except Exception:
+                pass
+        self._problem("mechanism ESP32 not found: mechanism actions will be NACKed", "mechanism")
+        return False
+
+    def connect_camera(self):
+        self.disconnect("camera")
+        cfg = self.cfg
+        try:
+            if cfg["camera"].get("source") == "realsense":
+                from .realsense import RealSenseCamera
+                self.cam = RealSenseCamera(cfg)
+            else:
+                self.cam = Webcam(cfg)
+                self.cam.index = cfg["hardware"]["camera_index"]
+                if not self.cam.cap.isOpened():
+                    self._problem(f"camera index {cfg['hardware']['camera_index']} did not open (pick another in Connections)", "camera")
+                    return False
+            self._clear("camera")
+            return True
+        except Exception as e:
+            self._problem(f"camera failed: {e!r}", "camera")
+            return False
+
+    def disconnect(self, kind):
+        attr = {"motor": "motor", "mechanism": "mech", "camera": "cam", "sensor": "sensor_link", "imu": "imu_link"}.get(kind)
+        o = getattr(self, attr, None) if attr else None
+        if o is None:
+            return
+        try:
+            o.close()
+        except Exception:
+            pass
+        setattr(self, attr, None)
+        self.used.pop(kind, None)
+
+    def connect(self):
+        h, cfg = self.h, self.cfg
+        self.log(f"serial ports: {self.list_ports()}")
+        if self._want("motor"):
+            self.connect_motor(h["motor_port"])
+        if self._want("sensor"):
+            self.connect_sensor(h["lidar_port"])
+        if h.get("imu_port") and self._want("sensor"):
             try:
                 self.imu_link = open_link(h["imu_port"], h["imu_baud"])
                 self.imu_link.on_line = lambda s: self.stream.feed_line(s)
             except Exception as e:
-                self.problems.append(f"IMU link failed: {e!r}")
-        # --- mechanism ESP32 (only when the stage needs it)
-        if cfg["features"]["mechanism"]:
-            mp = h["mechanism_port"]
-            for p in ([mp] if mp not in (None, "auto") else [x for x in ports if x not in used]):
-                try:
-                    link = SerialLink(p, h["mechanism_baud"]).start()
-                    got = []
-                    link.on_line = got.append
-                    time.sleep(1.6)
-                    link.write_line("HELLO,1")
-                    time.sleep(0.6)
-                    if any("ESP32_MECHANISM" in g for g in got):
-                        self.mech = MechanismEsp32(link)
-                        self.log(f"mechanism ESP32 on {p}")
-                        break
-                    link.close()
-                except Exception:
-                    pass
-            if self.mech is None:
-                self.problems.append("mechanism ESP32 not found: mechanism actions will be skipped as NACK")
-        # --- camera
-        if cfg["features"]["camera"]:
-            try:
-                self.cam = Webcam(cfg)
-                if not self.cam.cap.isOpened():
-                    self.problems.append(f"camera index {h['camera_index']} did not open (set hardware.camera_index)")
-            except Exception as e:
-                self.problems.append(f"camera failed: {e!r}")
+                self._problem(f"IMU link failed: {e!r}", "IMU")
+        if (cfg["features"]["mechanism"] or self.only) and self._want("mechanism"):
+            self.connect_mechanism(h["mechanism_port"])
+        if (cfg["features"]["camera"] or self.only) and self._want("camera"):
+            self.connect_camera()
         return self
 
     # ------------------------------------------------------------ frame
     def read_frame(self):
         cfg = self.cfg
         f = SensorFrame(t=time.monotonic())
-        if self.cam is not None and self.cam.ok and self.cam.id != self.last_cam_id:
-            self.last_cam_id = self.cam.id
-            fr_ = self.cam.frame
-            if self.cfg["camera"].get("rotate_180"):
-                fr_ = cv2.rotate(fr_, cv2.ROTATE_180)
-            f.image, f.image_new = fr_, True
+        cam = self.cam
+        if cam is not None and cam.ok and cam.id != self.last_cam_id:
+            self.last_cam_id = cam.id
+            f.image, f.image_new = cam.frame, True
+            dimg = getattr(cam, "depth", None)
+            if cfg["depth"]["enabled"] and dimg is not None and cam.depth_id != self.last_depth_id:
+                self.last_depth_id = cam.depth_id
+                fx, fy, cx, cy = cam.depth_intr
+                f.depth, f.depth_new = DepthFrame(t=f.t, depth=dimg, fx=fx, fy=fy, cx=cx, cy=cy), True
         scan = self.stream.take_scan()
         if scan is not None:
             f.lidar, f.lidar_new = scan, True
             scan.t = f.t
         imu = self.stream.take_imu()
+        ic = cfg["imu"]
         if imu is not None:
-            ic = cfg["imu"]
-            f.imu_yaw = imu["yaw"]
-            f.imu_ok = imu["gyro"] >= ic["min_gyro_cal"] and imu["sys"] >= ic["min_sys_cal"]
-            self._imu_last = (f.imu_yaw, f.imu_ok, f.t)
-        elif getattr(self, "_imu_last", None) and f.t - self._imu_last[2] < 0.2:
-            f.imu_yaw, f.imu_ok = self._imu_last[0], self._imu_last[1]       # hold last sample between IMU lines
+            self._imu_last = (imu, f.t)
+        if self._imu_last and f.t - self._imu_last[1] < 0.2:             # hold the last sample between IMU lines
+            s = self._imu_last[0]
+            f.imu = s
+            f.imu_ok = s.cal[1] >= ic["min_gyro_cal"] and s.cal[0] >= ic["min_sys_cal"]
+        if self.stream.enc_ticks is not None and cfg["encoders"].get("counts_per_rev"):
+            k = 2 * math.pi / float(cfg["encoders"]["counts_per_rev"])
+            f.wheels = tuple(x * k for x in self.stream.enc_ticks)
+            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
         if self.motor is not None:
             f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
         else:
-            f.link_ok = False
-        if self.mech is not None:
-            f.mech = self.mech.st
-        else:
-            f.mech = MechStatus("unavailable")
+            f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
+        f.mech = self.mech.st if self.mech is not None else MechStatus("unavailable")
         return f
 
     # ------------------------------------------------------------ actuation
     def mix(self, cmd):
-        """(v, w) -> (left_pwm, right_pwm) honouring the left/right fixes. See config hardware.*"""
+        """(v, w) -> (left_pwm, right_pwm) honouring the motion fixes (hardware.swap_sides / invert_*)."""
         h, rb = self.h, self.cfg["robot"]
         v, w = cmd.v, cmd.w
+        if h.get("invert_forward"):
+            v = -v
         if h["invert_turn"]:
             w = -w
         if cmd.pwm_override and abs(v) < 1e-3 and abs(w) > 1e-3:            # pivot with a raw PWM (search turn knob)
@@ -481,6 +571,19 @@ class HardwareIO:
             r = -r
         return l, r
 
+    def pwm_to_slots(self, l, r):
+        """Slot-level PWM for bench tests: applies swap / invert_forward / invert_left / invert_right (not invert_turn)."""
+        h = self.h
+        if h.get("invert_forward"):
+            l, r = -l, -r
+        if h["swap_sides"]:
+            l, r = r, l
+        if h["invert_left"]:
+            l = -l
+        if h["invert_right"]:
+            r = -r
+        return l, r
+
     def apply(self, cmd):
         if self.motor is not None:
             l, r = self.mix(cmd)
@@ -497,30 +600,40 @@ class HardwareIO:
         if self.mech is not None:
             self.mech.abort()
 
+    def sensor_cmd(self, line):
+        """Send a command to the LiDAR/IMU board (IMU_CAL? / IMU_SAVE / IMU_CLEAR / IMU_REINIT / HELLO,1)."""
+        if self.sensor_link is None:
+            return False
+        self.sensor_link.write_line(line)
+        return True
+
     # ------------------------------------------------------------ misc
     def health(self):
         now = time.time()
-        lb = self.h["lidar_baud"] if self.lidar_link and self.lidar_link.__class__.__name__ == "SerialLink" else None
-        d = dict(
-            motor=dict(connected=self.motor is not None, link_ok=bool(self.motor and self.motor.link_ok),
-                       ch5=self.motor.rc[0] if self.motor else None, rc_valid=bool(self.motor and self.motor.rc_valid),
-                       manual=bool(self.motor and self.motor.manual), sent_pwm=list(self.motor.sent) if self.motor else None,
-                       acks=self.motor.acks if self.motor else 0, errs=self.motor.errs if self.motor else 0, last_err=self.motor.last_err if self.motor else ""),
-            lidar=dict(connected=self.lidar_link is not None, **self.stream.health(lb, now), status=self.stream.status[-3:], net=self.stream.net[-2:]),
-            camera=dict(connected=self.cam is not None, ok=bool(self.cam and self.cam.ok)),
-            mechanism=dict(connected=self.mech is not None),
+        sl = self.sensor_link
+        lb = self.h["lidar_baud"] if sl is not None and sl.__class__.__name__ == "SerialLink" else None
+        cam = self.cam
+        m = self.motor
+        return dict(
+            motor=dict(connected=m is not None, link_ok=bool(m and m.link_ok), ch5=m.rc[0] if m else None, rc_valid=bool(m and m.rc_valid),
+                       manual=bool(m and m.manual), sent_pwm=list(m.sent) if m else None, acks=m.acks if m else 0, errs=m.errs if m else 0,
+                       last_err=m.last_err if m else "", port=self.used.get("motor")),
+            lidar=dict(connected=sl is not None, port=self.used.get("sensor"), **self.stream.health(lb, now),
+                       status=self.stream.status[-3:], net=self.stream.net[-2:]),
+            camera=dict(connected=cam is not None, ok=bool(cam and cam.ok), kind=(cam.__class__.__name__ if cam else None),
+                        index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None)),
+            mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
             problems=list(self.problems))
-        return d
 
     def raw_scan(self):
         return self.stream.last_scan_raw
 
     def raw_imu(self):
-        return self.stream.imu
+        s = self.stream.imu
+        if s is None:
+            return None
+        return dict(sys=s.cal[0], gyro=s.cal[1], accel=s.cal[2], mag=s.cal[3], sample=s)
 
     def close(self):
-        for x in (self.motor, self.mech, self.cam, self.lidar_link, self.imu_link):
-            try:
-                x and x.close()
-            except Exception:
-                pass
+        for k in ("motor", "mechanism", "camera", "sensor", "imu"):
+            self.disconnect(k)

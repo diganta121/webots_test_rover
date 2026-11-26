@@ -4,7 +4,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from adapters.hardware import HardwareIO, MotorEsp32, _link_failure_message
+import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
+from adapters.hardware import HardwareIO, MotorEsp32
 from autonomy.config import load_config
 from autonomy.types import DriveCommand
 from tests.fakes import FakeMotorLink
@@ -17,24 +18,6 @@ def make():
     io = HardwareIO(cfg)
     io.motor = m
     return cfg, link, m, io
-
-
-class LinkErrorTests(unittest.TestCase):
-    def test_access_denied_explains_how_to_release_serial_port(self):
-        error = RuntimeError(
-            "could not open port 'COM21': PermissionError(13, 'Access is denied.')"
-        )
-        message = _link_failure_message("LiDAR", "COM21", error)
-        self.assertIn("port is in use or access was denied", message)
-        self.assertIn("Close any serial monitor or other rover process", message)
-        self.assertIn("COM21", message)
-
-    def test_other_link_errors_keep_the_original_detail(self):
-        error = RuntimeError("device not found")
-        self.assertEqual(
-            _link_failure_message("LiDAR", "COM21", error),
-            "LiDAR link failed: RuntimeError('device not found')",
-        )
 
 
 class MixerTests(unittest.TestCase):

@@ -3,12 +3,13 @@
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackground.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/floors/protos/RectangleArena.proto"
+IMPORTABLE EXTERNPROTO "../protos/Rosbot.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/advertising_board/protos/AdvertisingBoard.proto"
 
 WorldInfo {
 }
 Viewpoint {
-  orientation -0.20719824835131365 0.4286975669059749 0.8793675465975785 1.0846630034462534
+  orientation -0.2098780720503413 0.4303075394039878 0.8779445406200308 1.0928390118770663
   position -0.8398211338267054 -4.785135770116994 4.209682871306727
 }
 TexturedBackground {
@@ -19,7 +20,6 @@ RectangleArena {
   translation 4.29 2.22 0
   floorSize 9 5
   floorTileSize 1 1
-  wallHeight 0.3
 }
 Robot {
   translation 0.68478 0.542401 -0.000524843

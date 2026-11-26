@@ -22,6 +22,7 @@ mission:
     1: {distance_m: 1.0, lateral_m: 0.0}
     2: {distance_m: 1.0, lateral_m: 0.0}
   arrival_tol_m: 0.12
+  point_arrival_tol_m: 0.20     # map-point targets (no tag to refine against)
   heading_tol_deg: 6.0
   excavate:
     advance_m: 0.30            # chassis advance into the sand
@@ -43,7 +44,10 @@ camera:
   x_m: 0.0                     # camera position in the robot frame (forward)
   y_m: 0.011                   # left
   z_m: 0.199                   # height above ground
+  source: webcam               # webcam | realsense (colour stream of the RealSense; depth via depth.enabled)
   rotate_180: false            # camera mounted upside down? (live toggle in the dashboard)
+  flip_h: false                # mirror the image left/right (some webcams). A mirrored tag cannot be decoded
+  flip_v: false                # flip upside down only (rotate_180 = both flips)
   pitch_deg: 0.0               # positive = tilted DOWN. Tilt UP (negative) if tags sit high above the camera.
 vision:
   backend: auto                # auto | pupil_apriltags | aruco
@@ -55,35 +59,42 @@ vision:
   max_range_m: 7.0
   fallback_passes: [clahe, sharpen, bright]   # only tried when the first pass misses the wanted tag
 
-# World map of the tags. Generate with: python tools/world_to_markers.py worlds/catterpillar-rover.wbt
-# center_z (tag centre height) is used ONLY by the kinematic simulator (autonomy/sim) - Webots and the real rover ignore it.
-# It is unknown for the Webots boards (the AdvertisingBoard proto was not supplied). 0.45 = visible from a low camera.
-markers:
-  0: {x: 0.0444, y: 0.1282, normal_yaw: 0.52360, center_z: 0.450, size_m: 0.400}
-  1: {x: 8.5908, y: 1.2156, normal_yaw: 3.14159, center_z: 0.450, size_m: 0.400}
-  2: {x: 4.6406, y: 4.1495, normal_yaw: -2.35620, center_z: 0.450, size_m: 0.400}
-start_pose: {x: 0.6848, y: 0.5424, yaw: -1.99277}
+# Tag map, start pose, task points and obstacles come from the arena layout (config/arena.yaml + data/layout.json,
+# edited in the dashboard Setup tab) and are converted to the internal frame by autonomy/world.py.
+world:
+  arena_file: config/arena.yaml
+  flip_h: false                # mirror the layout left<->right to match the real arena (live toggle in Setup)
+  flip_v: false                # mirror top<->bottom
+  use_start_pose: true         # initialise the pose filter from the layout start pose (+ its uncertainty)
 
 # ---------------------------------------------------------------- search / approach
 search:
-  step_fov_fraction: 0.55      # step = fraction of the horizontal FOV (about 33 deg for a 60 deg camera)
-  dwell_s: 0.6                 # stand still, let exposure/IMU settle, then look
+  mode: continuous             # continuous = one direction, no stopping (fast) | stepped = turn / look / turn (one direction)
+  sweep_rate_rad_s: 0.6        # continuous sweep speed (a 60 deg camera sees the tag for ~1.7 s per pass at 0.6)
+  aim_rate_rad_s: 0.8          # turn to the expected tag bearing
+  min_frames_in_view: 4        # the sweep never goes faster than FOV*0.7*fps/this (tag must be seen in enough frames)
+  look_s: 0.35                 # stand still this long after aiming / retracing, before sweeping
+  step_fov_fraction: 0.55      # stepped mode: turn this fraction of the field of view between looks
+  dwell_s: 0.3                 # stepped mode pause
   turn_style: pivot            # pivot | arc  (test a pivot on real sand before banning it: review item 7)
-  turn_rate_rad_s: 0.35        # commanded turn rate. CALIBRATE actual deg/s for open-loop (stage 1) turns
+  turn_rate_rad_s: 0.5         # stepped-mode turn rate (and time-out estimate). CALIBRATE actual deg/s for open-loop (stage 1) turns
   arc_speed_mps: 0.05
-  turn_pwm: null               # HARDWARE: raw PWM (0-255) used for search turns. Raise this if the rover will not turn.
-                               # null = derive from turn_rate_rad_s via the PWM mapping. Live slider in the dashboard.
+  turn_pwm: null               # HARDWARE: raw PWM (0-255) used for search turns/sweeps. Raise this if the rover will not turn.
+                               # null = derive from the rate via the PWM mapping. Live slider in the dashboard.
   max_sweep_deg: 360.0         # one full look-around
-  heading_tol_deg: 3.0
+  heading_tol_deg: 4.0
   recover_step_m: 0.6          # after a failed look-around, move this far (toward the expected tag if known) and look again
   max_recoveries: 12           # 0 = never give up
   hint_max_age_s: 600.0        # a remembered tag sighting is used as a search hint while it is newer than this ...
   hint_max_std_m: 1.5          # ... and the dead-reckoned position uncertainty is below this
   hint_leg_m: 2.0              # with a hint: drive up to this far toward the expected standoff before looking again
   turn_timeout_factor: 2.5
+  retrace: true                # when the tag is lost, first drive back along our own path to where it was last seen
 approach:
   k_v: 0.7
-  k_w: 1.4
+  k_w: 1.4                    # steering P
+  kd_w: 0.0                    # steering D on the measured yaw rate (damping). The auto-tuner can set it
+  ki_w: 0.0                    # steering I (small; removes a steady bearing offset)
   v_max_mps: 0.30
   v_min_mps: 0.05
   decel_mps2: 0.25             # braking profile used to plan the slow-down towards the standoff (trapezoid)
@@ -105,6 +116,27 @@ imu:
   max_age_s: 0.3
   offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
   offset_max_range_m: 4.0
+  min_accel_cal: 0
+  gyro_scale: 1.0              # multiply gyro readings (use 0.017453 if your firmware sends deg/s). The IMU self-test checks it
+  mount_matrix: null           # 3x3 sensor->robot rotation, written by the IMU mount calibration (self-test)
+  # Magnetometer is OFF (rulebook): BNO055 runs IMUPLUS (gyro+accel), so yaw drifts; the filter is told how stale the last tag fix is.
+  yaw_sigma_base: 0.02
+  yaw_drift_deg_per_min: 1.5   # CALIBRATE: measure the drift of your IMU while standing still
+  vel_tau_s: 2.5               # velocity pulled toward the command model with this time constant (no encoders)
+  vel_tau_enc_s: 0.6           # ... toward the encoder speed when encoders are healthy
+  slip_min_dv: 0.04            # speed step (m/s) needed before a slip check is made
+  slip_ratio_low: 0.6          # measured/expected speed gain below this = slipping ...
+  slip_persist_evals: 3        # ... for this many checks in a row (4 per second) before it counts
+  turn_ratio_low: 0.45         # gyro yaw rate / commanded yaw rate below this = turn stalled / dragging
+  vib_moving: 0.12             # RMS vibration (m/s^2) above this means the wheels are really turning on the ground. CALIBRATE
+  stall_s: 1.5
+  bump_acc: 7.0                # m/s^2 spike = impact
+  tilt_warn_deg: 12.0
+  tilt_stop_deg: 25.0
+  tilt_speed_scale: 0.7
+  slip_slowdown_per_s: 0.10    # speed_scale falls this much per second while slipping ...
+  slip_recover_per_s: 0.03     # ... and recovers this much per second
+  min_speed_scale: 0.6
 encoders:
   counts_per_rev: null         # CALIBRATE; hardware has no encoders yet (USE_ENCODERS=false in firmware)
   max_jump_rad: 1.0            # per step; larger is an impossible jump
@@ -127,9 +159,97 @@ ekf:
   tag_max_range_m: 6.0
   goto_arrive_m: 0.25
   tag_max_view_angle_deg: 70.0
+  reinit_max_range_m: 3.0      # only tags closer than this can re-initialise the pose after repeated rejections (wrong start pose)
+  reinit_count: 3
 cmd_model:                     # command-model dead reckoning (not odometry). CALIBRATE gains on the real floor
   v_gain: 0.85
   w_gain: 0.80
+
+# ---------------------------------------------------------------- depth camera (RealSense on hardware, RangeFinder/sim otherwise)
+depth:
+  enabled: false               # toggle in the dashboard (rebuilds the controller)
+  source: auto                 # hardware: realsense | none      (webots/sim use their own depth sensor)
+  x_m: 0.0                     # depth camera position on the robot (forward / left / height) and pitch (+ = down)
+  y_m: 0.011
+  z_m: 0.199
+  pitch_deg: 0.0
+  min_range_m: 0.3             # webots profile: 0.6 (Astra RangeFinder)
+  max_range_m: 6.0
+  stride: 4                    # use every 4th pixel
+  obstacle_min_h: 0.06         # raised obstacle band above the floor (m)
+  obstacle_max_h: 0.50
+  az_bin_deg: 2.0
+  crater_min_depth: 0.05       # floor lower than this below the expected floor = crater (needs good floor extrinsics!)
+  crater_max_range_m: 2.5
+  crater_cell_m: 0.10
+  crater_min_pts: 4
+  use_for_safety: true
+  use_for_map: true
+  realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: ""}
+
+# ---------------------------------------------------------------- visual odometry (optional)
+vo:
+  enabled: false
+  use_for_odometry: false      # false = measure and log only (pattern test compares it); true = feed the pose filter
+  max_features: 250
+  min_inliers: 14
+  min_ratio: 0.45
+  inlier_m: 0.03
+  max_range_m: 2.6             # ground points farther than this are too coarse
+  min_depression_deg: 4.0      # ignore image rows closer to the horizon than this
+  min_texture: 3.0             # blurred grey-level std of the floor area below which VO refuses to run (featureless floor)
+  speed_tau_s: 0.5             # how strongly VO speed corrects the IMU velocity estimate
+
+# ---------------------------------------------------------------- SLAM (scan matching + pose graph + loop closure)
+slam:
+  enabled: true                # also needs stage >= 5 (LiDAR) and the pose filter
+  match_sigma_m: 0.12          # likelihood-field width
+  min_score: 0.45
+  min_points: 40
+  max_points: 140
+  max_match_range_m: 6.0       # hardware profile: 3.8 (Delta2C caps at 4.09 m)
+  range_w0_m: 3.0              # point weight = 1 / (1 + (range / w0)^2): far returns count less
+  max_window_m: 0.45
+  max_window_rad: 0.25
+  field_every_scans: 4
+  match_every_scans: 1
+  use_prior_map: true          # arena walls + layout rocks + tag poles are in the matching map from the start
+  landmarks: true              # rocks / poles seen in the scan correct the pose (range-bearing updates)
+  landmark_gate_m: 0.35
+  landmark_sigma_m: 0.06
+  kf_dist_m: 0.5
+  kf_angle_rad: 0.35
+  odo_sigma_xy: 0.03
+  odo_sigma_rel: 0.08
+  odo_sigma_th: 0.02
+  odo_sigma_th_rel: 0.10
+  loop_closure: true
+  loop_radius_m: 1.2
+  loop_min_gap: 8              # keyframes: do not match recent neighbours
+  loop_min_score: 0.58
+  optimise_every_kf: 15
+  range_weighted_hits: true    # far hits add less occupancy; the map sharpens as the rover gets closer
+  rebuild_after_loop: true
+
+# ---------------------------------------------------------------- YOLO (rocks / craters)
+yolo:
+  enabled: false               # toggle in the dashboard
+  backend: auto                # auto = ultralytics if the model file exists, else none (webots profile uses 'sim')
+  model: models/rocks_craters.pt   # your trained weights (not supplied). pip install ultralytics
+  class_map: {rock: rock, rocks: rock, boulder: rock, crater: crater, craters: crater}   # model class name -> kind
+  conf: 0.45
+  imgsz: 640
+  device: ""                   # "" = auto, "cpu", "0" (GPU)
+  every_s: 0.35                # submit an image at most this often
+  min_range_m: 0.5
+  max_range_m: 5.0
+  nominal_r: {rock: 0.15, crater: 0.28}
+  merge_gate_m: 0.25
+  min_hits: 2                  # sightings before a landmark is trusted
+  min_depression_deg: 4.0      # ignore detections whose floor contact is closer than this to the horizon (range too uncertain)
+  use_layout_prior: true       # rocks/craters from the arena layout are known from the start (position variance applies)
+  avoid_craters: true
+  sim: {drop: 0.08, px_noise: 3.0, false_pos: 0.0}
 
 # ---------------------------------------------------------------- LiDAR / mapping
 lidar:
@@ -145,7 +265,7 @@ lidar:
   self_mask_m: 0.0             # ignore returns closer than this to the robot origin box (see robot.length/width)
   grid_res_m: 0.05
   grid_origin: [-0.5, -0.5]
-  grid_size_m: [9.5, 5.5]
+  grid_size_m: [10.0, 6.0]
   grid_max_ray_m: 6.0
   hit_logodds: 0.9
   free_logodds: -0.35
@@ -157,6 +277,8 @@ lidar:
   avoid_trigger_s: 0.8
   avoid_clear_s: 1.0
   avoid_timeout_s: 12.0
+  avoid_backoff_after_s: 1.5   # blocked this long while avoiding -> reverse avoid_backoff_m, inflate a little, replan
+  avoid_backoff_m: 0.25
 safety:
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05
@@ -168,6 +290,22 @@ safety:
   alpha_rad_s2: 2.5
   alpha_decel_rad_s2: 4.0
   link_timeout_s: 0.5
+
+# ---------------------------------------------------------------- logging
+log:
+  max_events: 5000             # event log ring buffer (dashboard Log tab); everything is also written to logs/*.jsonl
+  write_debug: false           # also write DEBUG events to the file
+  series_len: 6000             # graph history samples (10 per second = 10 minutes)
+
+# ---------------------------------------------------------------- persistent memory
+memory:
+  dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
+  use_saved_layout: true       # load data/layout.json over config/arena.yaml
+  load_map: true               # load the saved occupancy map + learned obstacles at start (same arena only)
+  autosave: true
+  autosave_s: 15.0
+  resume_pose: false           # start from the last saved pose instead of the layout start pose (restart mid-run)
+  resume_max_age_s: 600.0
 
 # ---------------------------------------------------------------- dashboard
 dashboard:
@@ -185,8 +323,13 @@ mechanism:
 
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
 sim:
-  arena: {cx: 4.29, cy: 2.22, w: 9.0, h: 5.0}
-  obstacles: []                # [{x: 3.0, y: 2.0, r: 0.15}]
+  # arena / obstacles / craters come from the arena layout; tests override them
+  marker_noise_m: 0.02         # the TRUE tag positions differ this much from the map (setup variance)
+  marker_noise_deg: 1.0
+  floor_texture: false         # textured floor in the rendered camera image (needed for visual odometry)
+  imu_mount_deg: [0, 0, 0]     # simulated IMU mounting rotation (z, y, x degrees) to test the mount calibration
+  vib_gain: 1.2
+  depth_hz: 8.0
   pole_radius_m: 0.07          # marker poles are LiDAR-visible (the board itself is above the scan plane)
   wheel_gain_sigma: 0.04       # per-run multiplicative wheel slip bias
   turn_slip: 0.88              # skid-steer yaw loss on sand (encoders do not see it)
@@ -199,6 +342,8 @@ sim:
 # ---------------------------------------------------------------- profiles
 profiles:
   webots:
+    yolo: {backend: sim}
+    depth: {min_range_m: 0.6, y_m: 0.048, stride: 4}
     stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
     robot:                     # taken from the world file: wheel cylinder r=0.043, wheels at y=+-0.11, body 0.20 x 0.15
       wheel_radius_m: 0.043
@@ -231,6 +376,7 @@ profiles:
       invert_left: false       # reverse the direction of the left side
       invert_right: false      # reverse the direction of the right side
       invert_turn: false       # reverse steering only (turn left command becomes turn right)
+      invert_forward: false    # reverse forward/backward only (forward becomes backward)
       # --- wheel-level trapezoid (PWM per second) on top of the core's velocity ramps ---
       ramp_up_pwm_s: 700
       ramp_down_pwm_s: 1400
@@ -245,5 +391,6 @@ profiles:
       imu_baud: 115200
       mechanism_baud: 115200
       camera_index: 0
+    slam: {max_match_range_m: 3.8}
     lidar: {min_range_m: 0.15, max_range_m: 4.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0}   # max 4.09 m is capped in the Delta2C sketch; mirror=true assumes angles run clockwise - verify in the self-test
     safety: {cmd_delay_s: 0.25}

@@ -16,6 +16,11 @@ STAGE_FEATURES = {
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def user_config_dir():
+    """Where user_overrides.yaml lives (env CATERPILLAR_CONFIG_DIR lets tests keep it away from your real settings)."""
+    return os.environ.get("CATERPILLAR_CONFIG_DIR") or os.path.join(ROOT, "config")
+
+
 class Cfg(dict):
     """dict with attribute access (read only convenience)."""
     def __getattr__(self, k):
@@ -52,15 +57,30 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     raw["profile"] = prof
     if stage is not None:
         raw["stage"] = int(stage)
-    uo = os.path.join(os.path.dirname(path), "user_overrides.yaml")   # written by the dashboard, one block per profile
+    uo = os.path.join(user_config_dir(), "user_overrides.yaml")   # written by the dashboard, one block per profile
     if os.path.exists(uo):
         with open(uo, "r", encoding="utf-8") as f:
             raw = deep_merge(raw, (yaml.safe_load(f) or {}).get(prof, {}))
-    raw = deep_merge(raw, overrides or {})
+    if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
+        raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
+    from .world import inject_world
+    raw = deep_merge(raw, overrides or {})        # first: so world.flip_* and memory.* overrides reach the world builder
+    inject_world(raw)
+    raw = deep_merge(raw, overrides or {})        # again: explicit overrides (tests) win over the layout products
     feats = dict(STAGE_FEATURES[int(raw["stage"])])
+    st = int(raw["stage"])
+    feats["slam"] = bool(st >= 5 and raw["slam"]["enabled"])
+    feats["depth"] = bool(raw["depth"]["enabled"])
+    feats["yolo"] = bool(raw["yolo"]["enabled"])
+    feats["vo"] = bool(raw["vo"]["enabled"])
     feats.update(raw.get("features") or {})
     raw["features"] = feats
+    y = raw["yolo"]
+    if y["backend"] == "auto":
+        y["backend"] = "sim" if prof == "webots" else ("ultralytics" if os.path.exists(os.path.join(ROOT, y["model"])) else "none")
     # YAML integer keys stay ints; make sure marker ids are ints
     raw["markers"] = {int(k): v for k, v in raw.get("markers", {}).items()}
+    for m in raw["markers"].values():
+        m.setdefault("sigma_m", 0.05)
     raw["mission"]["offsets"] = {int(k): v for k, v in raw["mission"]["offsets"].items()}
     return _wrap(raw)

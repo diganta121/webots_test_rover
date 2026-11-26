@@ -1,0 +1,130 @@
+"""Optional ground-plane visual odometry.
+
+Floor features are tracked between frames (Lucas-Kanade, forward-backward checked), back-projected onto the floor using
+the camera height and pitch (this is where metric scale comes from, so calibrate camera.z_m / pitch_deg!) and the planar
+rigid motion is fitted with RANSAC.  Needs a textured floor (sand is fine) and a camera that sees it (tilt it down a bit).
+Output per frame: (dx, dy, dyaw) of the robot in its previous frame + quality.  vo.use_for_odometry feeds the pose filter.
+"""
+import math
+
+import cv2
+import numpy as np
+
+from .mathutil import wrap
+from .vision import to_gray
+
+
+class GroundVO:
+    def __init__(self, cfg, camera):
+        self.cfg, self.c, self.cam = cfg, cfg["vo"], camera
+        self.prev = None
+        self.prev_t = None
+        self.last = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="no frame yet")
+        self.pose = np.zeros(3)          # integrated VO pose (pattern test / graphs)
+        self.total = 0.0
+        self.fail = 0
+
+    def _ground(self, u, v):
+        cc = self.cfg["camera"]
+        th = math.radians(cc["pitch_deg"])
+        xc, yc = (u - self.cam.cx) / self.cam.fx, (v - self.cam.cy) / self.cam.fy
+        fwd = math.cos(th) - yc * math.sin(th)
+        down = math.sin(th) + yc * math.cos(th)
+        ok = down > 1e-3
+        t = np.where(ok, cc["z_m"] / np.where(ok, down, 1.0), 0.0)
+        return np.stack([fwd * t + cc["x_m"], -xc * t + cc["y_m"]], 1), ok
+
+    def reset_pose(self, pose=(0, 0, 0)):
+        self.pose = np.array(pose, float)
+
+    def update(self, image, t):
+        c = self.c
+        g = to_gray(image)
+        out = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="")
+        if self.prev is None or self.prev.shape != g.shape or t - self.prev_t > 1.0:
+            self.prev, self.prev_t = g, t
+            out["reason"] = "first frame"
+            self.last = out
+            return out
+        h, w = g.shape
+        th = math.radians(self.cfg["camera"]["pitch_deg"])
+        v_top = int(self.cam.cy + self.cam.fy * math.tan(math.radians(c["min_depression_deg"]) - th))
+        mask = np.zeros_like(g)
+        mask[min(max(v_top, 0), h - 1):, :] = 255
+        roi = self.prev[min(max(v_top, 0), h - 1):, :]
+        tex = float(cv2.GaussianBlur(roi, (0, 0), 2.0).std()) if roi.size else 0.0
+        if tex < c.get("min_texture", 3.0):                  # sensor noise alone gives 'features' that track as zero motion
+            out["reason"] = f"floor too uniform for visual odometry (texture {tex:.1f})"
+            self._finish(g, t, out)
+            return out
+        p0 = cv2.goodFeaturesToTrack(self.prev, c["max_features"], 0.01, 8, mask=mask)
+        if p0 is None or len(p0) < c["min_inliers"]:
+            out["reason"] = "no floor features (camera must see the floor)"
+            self._finish(g, t, out)
+            return out
+        p1, st, _ = cv2.calcOpticalFlowPyrLK(self.prev, g, p0, None, winSize=(21, 21), maxLevel=3)
+        back, st2, _ = cv2.calcOpticalFlowPyrLK(g, self.prev, p1, None, winSize=(21, 21), maxLevel=3)
+        good = (st.ravel() == 1) & (st2.ravel() == 1) & (np.hypot(*(p0 - back).reshape(-1, 2).T) < 0.8)
+        a, b = p0.reshape(-1, 2)[good], p1.reshape(-1, 2)[good]
+        out["n"] = int(len(a))
+        if len(a) < c["min_inliers"]:
+            out["reason"] = f"only {len(a)} tracked features"
+            self._finish(g, t, out)
+            return out
+        A, oka = self._ground(a[:, 0], a[:, 1])
+        B, okb = self._ground(b[:, 0], b[:, 1])
+        ok = oka & okb & (A[:, 0] < c["max_range_m"]) & (B[:, 0] < c["max_range_m"])
+        A, B = A[ok], B[ok]
+        if len(A) < c["min_inliers"]:
+            out["reason"] = "too few ground points"
+            self._finish(g, t, out)
+            return out
+        rs = np.random.default_rng(0)
+        best_in = None
+        for _ in range(40):
+            i = rs.choice(len(A), 2, replace=False)
+            R, tr = self._rigid(B[i], A[i])
+            if R is None:
+                continue
+            inl = np.linalg.norm(A - (B @ R.T + tr), axis=1) < c["inlier_m"]
+            if best_in is None or inl.sum() > best_in.sum():
+                best_in = inl
+        if best_in is None or best_in.sum() < c["min_inliers"]:
+            out["reason"] = "RANSAC failed"
+            self._finish(g, t, out)
+            return out
+        R, tr = self._rigid(B[best_in], A[best_in])      # previous-frame coordinates of the new robot pose
+        dth = math.atan2(R[1, 0], R[0, 0])
+        dt = max(t - self.prev_t, 1e-3)
+        out.update(ok=True, dx=float(tr[0]), dy=float(tr[1]), dth=dth, inliers=int(best_in.sum()), ratio=float(best_in.mean()),
+                   speed=float(math.hypot(tr[0], tr[1]) / dt * (1 if tr[0] >= 0 else -1)), reason="ok")
+        if out["ratio"] < c["min_ratio"]:
+            out.update(ok=False, reason=f"inlier ratio {out['ratio']:.2f} (moving objects / bad calibration?)")
+        self._finish(g, t, out)
+        return out
+
+    @staticmethod
+    def _rigid(P, Q):
+        """R, t with Q ~ R P + t (2D Kabsch)."""
+        pc, qc = P.mean(axis=0), Q.mean(axis=0)
+        H = (P - pc).T @ (Q - qc)
+        if np.abs(H).max() < 1e-9:
+            return None, None
+        U, _, Vt = np.linalg.svd(H)
+        R = Vt.T @ U.T
+        if np.linalg.det(R) < 0:
+            Vt[-1] *= -1
+            R = Vt.T @ U.T
+        return R, qc - R @ pc
+
+    def _finish(self, g, t, out):
+        if out["ok"]:
+            d = np.array([out["dx"], out["dy"], out["dth"]])
+            c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+            self.pose = np.array([self.pose[0] + c * d[0] - s * d[1], self.pose[1] + s * d[0] + c * d[1], wrap(self.pose[2] + d[2])])
+            self.total += math.hypot(d[0], d[1])
+            self.fail = 0
+        else:
+            self.fail += 1
+        self.prev, self.prev_t = g, t
+        self.last = out

@@ -10,15 +10,38 @@ from autonomy.sim.kinsim import SimIO
 from autonomy.mathutil import wrap
 
 
-def standoff_world(cfg, tid):
-    m, off = cfg["markers"][tid], cfg["mission"]["offsets"][tid]
+def standoff_world(cfg, tid, markers=None):
+    m, off = (markers or cfg["markers"])[tid], cfg["mission"]["offsets"][tid]
     n = (math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]))
     D, lat = off["distance_m"], off.get("lateral_m", 0.0)
     return (m["x"] + n[0] * D + n[1] * lat, m["y"] + n[1] * D - n[0] * lat), wrap(m["normal_yaw"] + math.pi)
 
 
-def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, setup=None, fast=True, hook=None, stop_when=None):
+def front_of_cfg(tid, dist, off=0.0, yaw_err=0.0, profile="webots"):
+    """Start pose `dist` m in front of tag `tid` (along its normal), facing it (+yaw_err), shifted `off` m sideways."""
+    m = load_config(profile=profile)["markers"][tid]
+    n = m["normal_yaw"]
+    x = m["x"] + dist * math.cos(n) - off * math.sin(n)
+    y = m["y"] + dist * math.sin(n) + off * math.cos(n)
+    return dict(x=x, y=y, yaw=wrap(n + math.pi + yaw_err))
+
+
+def test_overrides(start=None, clutter=False, fast=True):
+    """Overrides every simulated test uses: temporary memory folder, start pose = where the sim starts, clean arena."""
+    import tempfile
     ov = {"vision": {"fallback_passes": []}} if fast else {}
+    ov["memory"] = {"dir": tempfile.mkdtemp(prefix="cat_mem_"), "use_saved_layout": False, "load_map": False, "autosave": False}
+    if start is not None:
+        ov["start_pose"] = {"x": start["x"], "y": start["y"], "yaw": start["yaw"], "sigma_m": start.get("sigma_m", 0.15),
+                            "sigma_yaw": start.get("sigma_yaw", 0.1)}
+    if not clutter:                                   # clean arena unless the test wants the layout's rocks/craters
+        ov["sim"] = {"obstacles": [], "craters": []}
+    return ov
+
+
+def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, setup=None, fast=True, hook=None, stop_when=None,
+                clutter=False):
+    ov = test_overrides(start, clutter, fast)
     for k, v in (overrides or {}).items():
         ov.setdefault(k, {}).update(v) if isinstance(v, dict) else ov.__setitem__(k, v)
     cfg = load_config(profile="webots", stage=stage, overrides=ov)
@@ -42,7 +65,7 @@ def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, 
         st = core.mission.state
         if prev_state == "GOTO" and st in ("PAUSE", "SETTLE"):
             tid = core.nav.target
-            S, hd = standoff_world(cfg, tid)
+            S, hd = standoff_world(cfg, tid, io.sim.truth_markers) if isinstance(tid, int) else ((cfg["tasks"][tid[2:]]["x"], cfg["tasks"][tid[2:]]["y"]), cfg["tasks"][tid[2:]]["yaw"])
             s = io.sim
             arrivals.append(dict(id=tid, t=round(fr.t, 1), pos_err=round(math.hypot(s.x - S[0], s.y - S[1]), 3),
                                  head_err_deg=round(math.degrees(abs(wrap(s.yaw - hd))), 1), by=core.nav.arrived_by))
@@ -50,7 +73,8 @@ def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, 
         if st in ("DONE", "FAULT") or (stop_when and stop_when(core, io)):
             break
     return dict(state=core.mission.state, reason=core.mission.reason, t=round(io.sim.t, 1), arrivals=arrivals,
-                collided=io.sim.collided, min_obst=round(io.sim.min_dist_to_obstacle, 2), mech=mech_calls, core=core, io=io)
+                collided=io.sim.collided, min_obst=round(io.sim.min_dist_to_obstacle, 2), mech=mech_calls, core=core, io=io,
+                craters=io.sim.crater_falls)
 
 
 if __name__ == "__main__":

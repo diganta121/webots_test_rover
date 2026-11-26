@@ -13,8 +13,8 @@
 #if __has_include(<esp_arduino_version.h>)
 #include <esp_arduino_version.h>
 #endif
-// Pin mapping copied from working V1 (FL, FR, RL, RR): PWM 5,4,18,21 / DIR 17,16,12,22
-static const int RX_IBUS = 13, PWM_PIN[4] = { 5, 4, 18, 21 }, DIR_PIN[4] = { 17, 16, 12, 22 };
+// Exact user pin mapping: FL, FR, RL, RR.
+static const int RX_IBUS = 13, PWM_PIN[4] = { 5, 16, 18, 21 }, DIR_PIN[4] = { 17, 4, 12, 22 };
 // Encoder hardware is not installed yet. Keep false until encoder wiring/CPR are defined.
 static const bool USE_ENCODERS = false;
 // Physical drive geometry is also mirrored in config/robot.yaml.

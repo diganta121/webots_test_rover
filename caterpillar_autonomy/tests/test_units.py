@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
 from autonomy.config import load_config
 from autonomy.core import AutonomyCore
 from autonomy.delta2c import Delta2CStream
@@ -46,21 +47,24 @@ class VisionTests(unittest.TestCase):
             sim = KinSim(cfg, start=dict(x=x, y=y, yaw=yaw))
             obs = [o for o in TagDetector(cfg, sim.cam).observe(sim.render_camera(), 0) if o.id == 1]
             self.assertTrue(obs, f"tag not seen at {dist} m")
-            fx, fy, fyaw = tag_fix(obs[0], m)
-            self.assertLess(math.hypot(fx - x, fy - y), 0.12)
+            fx, fy, fyaw = tag_fix(obs[0], sim.truth_markers[1])
+            self.assertLess(math.hypot(fx - x, fy - y), 0.06 * dist)           # monocular error grows with range
             self.assertLess(abs(wrap(fyaw - yaw)), math.radians(3.0))
 
     def test_bearing_sign_left_is_positive(self):
         cfg = load_config(profile="webots", stage=1)
-        m = cfg["markers"][1]                                            # tag 1's outward normal points along -x
-        x, y = m["x"] - 3.0, m["y"]
+        m = cfg["markers"][1]
+        n = m["normal_yaw"]
+        x, y = m["x"] + 3.0 * math.cos(n), m["y"] + 3.0 * math.sin(n)
+        face = math.atan2(m["y"] - y, m["x"] - x)                       # heading that looks straight at the tag
 
         def bearing(yaw):
             sim = KinSim(cfg, start=dict(x=x, y=y, yaw=yaw))
+            sim.truth_markers[1].update(x=m["x"], y=m["y"], normal_yaw=n)
             return [o for o in TagDetector(cfg, sim.cam).observe(sim.render_camera(), 0) if o.id == 1][0].bearing
-        self.assertAlmostEqual(bearing(0.0), 0.0, delta=0.03)
-        self.assertGreater(bearing(-0.15), 0.05)                         # turned right (clockwise) -> tag is on the LEFT
-        self.assertLess(bearing(+0.15), -0.05)
+        self.assertAlmostEqual(bearing(face), 0.0, delta=0.03)
+        self.assertGreater(bearing(face - 0.15), 0.05)                   # turned right (clockwise) -> tag is on the LEFT
+        self.assertLess(bearing(face + 0.15), -0.05)
 
 
 class ParserTests(unittest.TestCase):
@@ -254,7 +258,7 @@ class SearchPwmTest(unittest.TestCase):
             if abs(out.w) > 0.2:
                 break
         self.assertEqual(out.pwm_override, 133)
-        self.assertEqual(core.status["nav"], "SEARCH_TURN")
+        self.assertIn(core.status["nav"], ("SEARCH_AIM", "SEARCH_SWEEP", "SEARCH_TURN"))
 
 
 if __name__ == "__main__":

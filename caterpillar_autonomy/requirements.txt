@@ -4,3 +4,7 @@ pyyaml
 pyserial
 # optional, faster/more accurate tag decoding (falls back to OpenCV's AprilTag support if missing):
 # pupil-apriltags
+# optional, YOLO rock/crater detection (needs your trained model at models/rocks_craters.pt, see USAGE.md section 9):
+# ultralytics
+# optional, Intel RealSense colour + depth:
+# pyrealsense2

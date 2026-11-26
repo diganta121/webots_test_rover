@@ -1,0 +1,131 @@
+# CLAUDE.md: handover for the next developer (human or AI)
+
+Read README.md (what and why) and USAGE.md (how) first. This file is about working **on** the code: architecture,
+conventions, invariants that must not break, where to change things, how to test, and what is still open.
+
+## Project in one paragraph
+
+Autonomy stack for a Caterpillar / Lunabotics-style rover (1.5 x 0.75 m class, skid steer, 1-DOF arm + dump) in a
+9 x 5 m arena with three AprilTag markers, rocks and craters. A laptop runs the Python core; ESP32 boards do motors
+(iBUS RC, `motor_esp32.ino`, owner's firmware, do not change its protocol), sensors (Delta2C-PRO LiDAR + BNO055,
+`firmware/lidar_imu_esp32`), and the mechanism. The same core runs against Webots and a kinematic simulator. The owner
+tests mainly on the **physical rover**; the hardware profile is the default. They want behaviour easy to tweak live
+(dashboard sliders and switches), steep trapezoidal ramps, ESP32-only hardware (no SmartElex), and a self-test /
+calibration page. The rulebook forbids the BNO055 magnetometer.
+
+## Architecture
+
+```
+            +-------------------- App (autonomy/app.py) ----------------------+
+ adapters   |  tick(): frame = io.read_frame(); cmd = core.step(frame); io.apply(cmd)
+ hardware/  |  owns: Config, AutonomyCore, RunLogger, SeriesBuffer, SelfTest,  |
+ webots /   |  PatternRunner, AutoTuner, Dashboard (HTTP), memory autosave    |
+ sim  ----> +--------------------------------------------------------------- +
+ SensorFrame             AutonomyCore.step (autonomy/core.py)
+   image, imu (ImuSample), wheels (4), lidar (LidarScan), depth (DepthFrame), mech, manual, link_ok, truth, aux
+     -> ImuHeading / ImuMotion -> odometry choice -> PoseEKF predict / yaw update
+     -> TagDetector -> tag fixes (+IMU re-zero, SLAM priors) -> GroundVO
+     -> Slam (landmarks, scan match -> EKF.update_pose, keyframes, loop closure) -> OccupancyGrid
+     -> DepthProcessor -> YoloManager -> ObstacleMap -> grid.blind
+     -> Navigator (inside Mission) -> SafetySupervisor -> DriveCommand
+```
+
+* **One core, three front ends.** Anything that differs between hardware, Webots and the simulator belongs in an
+  adapter (`adapters/hardware.py`, `adapters/webots_io.py`, `autonomy/sim/kinsim.py:SimIO`). Adapters implement
+  `read_frame() apply(cmd) health() emergency_stop() close() rebind(cfg)`, optionally `world_changed(cfg)`,
+  `raw_scan() raw_imu()`, and on hardware `connect_* / disconnect / sensor_cmd / list_ports / probe_cameras / pwm_to_slots`.
+* **Config is one dict** (`load_config` -> `Cfg`, attribute access allowed). Order: `config/robot.yaml` -> profile
+  overlay (`profiles.webots|hardware`) -> `user_overrides.yaml` (written by the dashboard, per profile) -> code
+  overrides -> world injection (`inject_world` puts `markers`, `start_pose`, `tasks`, `sim.arena/obstacles/craters`
+  into the internal frame) -> overrides again -> features from the stage + `features:` + `slam/depth/yolo/vo.enabled`.
+  `cfg["_world"]` is the live `WorldMap` object.
+* **Features**: `camera imu encoders ekf lidar mechanism motion` from the stage (0-6), plus `slam depth yolo vo`.
+  Code must check `core.f[...]`, never the stage number.
+* **Rebuild, not mutate**: stage / feature / flip changes call `App.rebuild()`, which saves memory, reloads config
+  with the same overrides and makes a new core (IO stays connected). Small live changes (sliders, Setup edits) mutate
+  `cfg` in place; Setup edits then call `App.refresh_world()`.
+
+## Frames and units (most bugs come from here)
+
+* Internal: x right, **y up**, yaw CCW radians, metres. Robot frame: x forward, y left. Webots == internal (after
+  `make_world.py`).
+* Layout / display: y **down**, heading degrees with 90 = down. Only `world.py`, `app.world_json`, `app.world_edit`,
+  `tools/make_world.py` and the web page deal with them. Display <-> internal is `(x, H - y)` and
+  `yaw = atan2(-sin h, cos h)`.
+* `marker.normal_yaw` = direction the tag **faces** (outward normal). Stand-off point = tag + normal * distance.
+* LiDAR: `lidar.mirror` / `yaw_deg` / `x_m,y_m` turn sensor angles into the robot frame (Delta2C parser and Webots adapter).
+* IMU: `ImuSample` is in the **sensor** frame; `ImuMount.R_rs` (from `imu.mount_matrix`) maps sensor -> robot. Gyro
+  must be rad/s (`imu.gyro_scale`). `ImuHeading.raw` = mount-corrected yaw with `yaw_sign`; arbitrary zero;
+  `world_yaw = raw + offset`, the offset is set from the start pose and re-zeroed by close tag fixes.
+* Camera pitch is **positive down** everywhere (`camera.pitch_deg`, `depth.pitch_deg`).
+
+## Invariants (do not break)
+
+1. **Safety outranks everything**: `SafetySupervisor.filter` is the last thing before `io.apply`. Manual (CH5), e-stop,
+   dead link, stale LiDAR (when required) and tilt-stop always produce zero. Do not add a path that drives around it.
+   The self-test / tuner raw PWM (`app.raw_pwm`) bypasses the mixer, not the e-stop (the dashboard e-stop cancels them).
+2. **Any exception in the core stops the rover** (`core.step` catches, faults the mission, zeroes). Keep it that way.
+3. The motor firmware protocol is the owner's: `HELLO,1 / DRIVE,seq,l,r / STOP,seq / PING`, CH5 > 1500 = manual.
+4. The sensor-board protocol is documented at the top of `firmware/lidar_imu_esp32/lidar_imu_esp32.ino` and in
+   `autonomy/delta2c.py`. If you change one, change the other and `tests/test_imu.py::ParseTests`.
+5. Tests must not touch the user's `config/user_overrides.yaml` or `data/`: `tests/__init__.py` sets
+   `CATERPILLAR_CONFIG_DIR` and `CATERPILLAR_DATA_DIR`; `tests/harness.test_overrides()` adds a temp memory dir,
+   a clean arena and a matching start pose. New simulator tests should go through `run_mission` or `tests/apprun.SimApp`.
+6. Persistence must never stop the rover from starting: corrupt `data/` files are logged and ignored.
+7. Everything a user may want to change is in `config/robot.yaml` (commented, `CALIBRATE` marks placeholders) and,
+   if useful live, in `app.PARAMS` / `app.TOGGLES` (that is all it takes to get a slider / switch).
+8. Log through `core.log(msg, level, cat, **data)` (alias of `_event`); categories are listed in `autonomy/logger.py`.
+   Use `_event_once(key, ...)` for anything that could repeat every cycle.
+
+## Where to change things
+
+| Want | Place |
+|---|---|
+| search strategy | `Navigator._new_search` / `_search` / `_recover` (navigator.py) and `config search.*` |
+| approach control | `Navigator._approach` (PID on bearing, D on measured yaw rate) |
+| avoidance / planner | `Navigator._plan_avoid/_avoid`, `lidar_proc.astar`, `PathFollower` |
+| mission sequence | `mission.py` (`_build_plan`, `step`) |
+| which odometry drives the filter | `AutonomyCore._odometry` |
+| slip / stall / tilt logic | `imu_motion.py` |
+| SLAM acceptance / weighting | `slam.py`, `config slam.*` |
+| new sensor | adapter field in `SensorFrame` -> processing module -> `core._step` hook -> `status` -> `app.flatten_status` (graphs) -> `web/app.js` |
+| new self-test step | add to `SelfTest.STEPS` and write `t_<id>(self, s)` returning `(status, message[, data])`; use `self.ask`, `self.fix`, `self.sleep`, `self.now` (loop time) |
+| new tuner experiment | `autotune.EXPERIMENTS`, `DEFAULTS`, method `x_<id>(self, r)`; propose with `self.propose(path, value)` |
+| new dashboard slider / switch | `app.PARAMS` / `app.TOGGLES` |
+| new graph signal | `app.flatten_status` |
+
+## Testing
+
+`python -m unittest discover -s tests` (113 tests, about 7 minutes; `tests/test_arena.py` is the slow part). Each test file runs on
+its own; the table in USAGE.md section 13 lists them. Useful helpers: `tests/harness.py` (`run_mission`,
+`front_of_cfg`, `test_overrides`), `tests/apprun.py` (`SimApp`: whole App + background sim loop at N x speed),
+`tests/fakes.py` (fake motor firmware). The self-test and tuner have `auto_answer` for tests.
+
+The simulator is deliberately simple: no rocks in the camera image (simulated YOLO uses ground truth instead),
+sand is a few gain / slip factors, the IMU vibration is Gaussian. Do not tune real-rover numbers in it.
+
+## History (why things are the way they are)
+
+* v1 (staged build from the critical review): 3-state EKF instead of the handover's UKF, single-pass tag detection with
+  fallback passes only on a miss, CH5 per firmware, LiDAR bandwidth check, GPIO12 warning, mechanism `LIMITS_CONFIRMED` gate.
+* v2 (this round): rulebook arena + Setup editor + flips; continuous one-direction search with map aiming, frame-rate
+  cap, retrace and recovery (the old stepped +/- sweep was slow and could skip the tag); persistent memory; BNO055 sensor
+  firmware (IMUPLUS, hot-plug, LiDAR-only fallback) with mount calibration and IMU motion state; SLAM with prior map,
+  landmarks, pose graph and loop closure; YOLO, depth and VO; pattern test; auto-tuner; graphs and a much longer log;
+  Connections tab; part runner; Webots world generator.
+* Fixed during v2: re-initialising the pose from far tags (now only < 3 m), avoidance deadlock at a rock corner (no
+  corner cutting + back-off), pose-less AVOID crash, slip false positives (persistence), VO "tracking" sensor noise on a
+  featureless floor (texture check), simulated craters being infinite planes (now pits with walls), YOLO range
+  explosion near the horizon (min depression).
+
+## Open items / known limits
+
+* **Hardware not verified**: both new ESP32 sketches are uncompiled; BNO055 gyro units depend on the Adafruit library
+  version (the Gyro units self-test step checks); RealSense code untested on a device; no YOLO model exists yet.
+* **Tag positions** in `config/arena.yaml` are placeholders; the rulebook gives zones, not tag poses.
+* The sand-collection index is a heuristic until calibrated with weighed passes.
+* Encoders on hardware need an `ENC,ts,fl,fr,rl,rr` feed (counts) and `encoders.counts_per_rev`.
+* Loop closure searches only the last 6 candidate keyframes near the new one; fine for this arena size.
+* SLAM keeps every keyframe's points in memory (about 140 points each); a very long run (> 2000 keyframes) would want pruning.
+* Webots craters are visual only (no physical holes); the kinematic simulator counts "crater falls" instead.
+* Dashboard has no authentication: keep `dashboard.host` at 127.0.0.1 unless on a trusted network.

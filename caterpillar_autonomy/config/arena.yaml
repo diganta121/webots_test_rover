@@ -1,0 +1,47 @@
+# Arena layout = the competition drawing.  LAYOUT FRAME: origin top-left, x to the right, y DOWN, metres,
+# headings in degrees with 0 = east (+x) and 90 = south (down on the picture).
+# The dashboard Setup tab edits a copy of this in data/layout.json (this file stays the factory default).
+# Zone sizes follow the labels in the drawing (the drawing itself is not to scale): 2 + 5.5 + 1.5 = 9 m.
+arena: {width: 9.0, height: 5.0}
+zones:
+  start:        {x: 0.0, y: 0.0, w: 2.0, h: 2.0, color: "#2e7d32", label: "Starting zone"}
+  construction: {x: 0.0, y: 3.5, w: 2.0, h: 1.5, color: "#5c6bc0", label: "Construction zone"}
+  obstacle:     {x: 2.0, y: 0.0, w: 5.5, h: 5.0, color: "#757575", label: "Obstacle zone"}
+  excavation:   {x: 7.5, y: 0.0, w: 1.5, h: 5.0, color: "#ec407a", label: "Excavation zone"}
+berm: {x: 1.0, y: 4.25, w: 1.25, h: 0.9}            # target berm rectangle (centre x,y)
+origin_marker: {x: 0.0, y: 0.0}
+# Approximate start pose and how unsure you are about it (the filter starts from this).
+start_pose: {x: 0.8, y: 0.8, heading_deg: 45.0, sigma_m: 0.15, sigma_deg: 8.0}
+# AprilTags. facing_deg = direction the tag FACES (its outward normal).  PLACEHOLDER POSITIONS: set yours in Setup.
+# sigma_m = how far off the real tag may be from this position (inflates the tag measurement noise).
+markers:
+  0: {x: 0.10, y: 0.10, facing_deg: 45.0,  center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start / origin corner
+  1: {x: 0.10, y: 4.25, facing_deg: 0.0,   center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # construction zone / berm side
+  2: {x: 8.90, y: 2.50, facing_deg: 180.0, center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # excavation zone side
+# Task points (map positions the rover can drive to without a tag): p:<name> in mission.roles / mission.tour
+tasks:
+  excavate: {x: 8.2, y: 2.5, heading_deg: 0.0}      # inside the excavation zone, facing east
+  dump:     {x: 1.0, y: 3.2, heading_deg: 90.0}     # north of the berm, facing south (towards the berm)
+# Obstacles. kind: rock (physical, 2D-LiDAR visible, ~0.3 m) | crater (hole in the floor: INVISIBLE to a 2D LiDAR)
+# Positions read off the drawing (rescaled to the labelled zone sizes). The last block are extra ones added for testing.
+obstacles:
+  - {kind: rock,   x: 5.45, y: 0.45, r: 0.15}
+  - {kind: rock,   x: 8.55, y: 0.58, r: 0.15}
+  - {kind: rock,   x: 7.00, y: 0.93, r: 0.15}
+  - {kind: rock,   x: 2.80, y: 0.75, r: 0.15}
+  - {kind: rock,   x: 0.36, y: 2.70, r: 0.15}
+  - {kind: rock,   x: 5.17, y: 3.48, r: 0.15}
+  - {kind: rock,   x: 3.60, y: 3.97, r: 0.15}
+  - {kind: rock,   x: 3.10, y: 4.40, r: 0.15}
+  - {kind: rock,   x: 6.90, y: 4.50, r: 0.15}
+  - {kind: crater, x: 4.16, y: 0.47, r: 0.25}
+  - {kind: crater, x: 4.00, y: 2.90, r: 0.30}
+  - {kind: crater, x: 8.45, y: 2.72, r: 0.30}
+  # --- extra test obstacles
+  - {kind: rock,   x: 3.00, y: 2.20, r: 0.15}
+  - {kind: rock,   x: 4.80, y: 1.60, r: 0.20}
+  - {kind: rock,   x: 6.00, y: 2.40, r: 0.15}
+  - {kind: rock,   x: 2.40, y: 3.30, r: 0.18}
+  - {kind: crater, x: 5.60, y: 4.30, r: 0.28}
+  - {kind: crater, x: 3.30, y: 1.50, r: 0.22}
+  - {kind: crater, x: 6.40, y: 1.50, r: 0.25}

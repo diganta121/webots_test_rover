@@ -12,6 +12,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
 from autonomy.config import load_config
 from autonomy.sim.kinsim import KinSim
 from adapters.webots_io import ENCODERS, MOTORS
@@ -32,8 +33,8 @@ class Dev:
     def getValue(self):
         return self.r.enc_value(self.name)
 
-    def getWidth(self): return self.r.sim.cam.width
-    def getHeight(self): return self.r.sim.cam.height
+    def getWidth(self): return 160 if self.name == "camera depth" else self.r.sim.cam.width
+    def getHeight(self): return 120 if self.name == "camera depth" else self.r.sim.cam.height
     def getFov(self): return self.r.sim.cam.hfov
 
     def getImage(self):
@@ -43,6 +44,14 @@ class Dev:
     def getQuaternion(self):
         y = self.r.sim.yaw
         return (0.0, 0.0, math.sin(y / 2), math.cos(y / 2))
+
+    def getValues(self):                       # accelerometer / gyro
+        if "accelerometer" in self.name:
+            return (self.r.sim.a_f, self.r.sim.a_l, 9.81)
+        return (0.0, 0.0, self.r.sim.w_true)
+
+    def getRangeImage(self):
+        return self.r.sim.render_depth(160, 120).depth.ravel().tolist()
 
     def getHorizontalResolution(self): return 400
     def getMaxRange(self): return 12.0
@@ -78,7 +87,7 @@ class FakeRobot:
     def getSelf(self): raise RuntimeError("not a supervisor")
 
     def getDevice(self, name):
-        known = set(MOTORS) | set(ENCODERS) | {"camera rgb", "imu inertial_unit", "laser"}
+        known = set(MOTORS) | set(ENCODERS) | {"camera rgb", "imu inertial_unit", "laser", "imu accelerometer", "imu gyro", "camera depth"}
         assert name in known, f"unknown Webots device {name!r}"
         return Dev(self, name)
 
@@ -102,9 +111,12 @@ class FakeRobot:
 
 class WebotsMockTest(unittest.TestCase):
     def test_controller_runs_whole_stack_and_reaches_a_tag(self):
-        cfg = load_config(profile="webots", stage=6, overrides={"vision": {"fallback_passes": []}, "mission": {"tour": [1], "mode": "tour"}})
+        cfg = load_config(profile="webots", stage=6, overrides={"vision": {"fallback_passes": []}, "mission": {"tour": [1], "mode": "tour"},
+                                                               "sim": {"obstacles": [], "craters": []}})
         m = cfg["markers"][1]
-        start = dict(x=m["x"] - 3.0, y=m["y"], yaw=0.0)
+        n = m["normal_yaw"]
+        start = dict(x=m["x"] + 3.0 * math.cos(n), y=m["y"] + 3.0 * math.sin(n), yaw=n + math.pi)       # 3 m in front, facing it
+        ov_start = {"x": start["x"], "y": start["y"], "yaw": start["yaw"], "sigma_m": 0.15, "sigma_yaw": 0.1}
         FakeRobot.sim = KinSim(cfg, start=start)
         FakeRobot.cfg = cfg
         FakeRobot.steps_left = int(120 / (BASIC_STEP / 1000.0))
@@ -117,7 +129,8 @@ class WebotsMockTest(unittest.TestCase):
         orig = C.load_config
 
         def patched(*a, **k):
-            k["overrides"] = {**(k.get("overrides") or {}), "vision": {"fallback_passes": []}, "mission": {"tour": [1], "mode": "tour"}}
+            k["overrides"] = {**(k.get("overrides") or {}), "vision": {"fallback_passes": []}, "mission": {"tour": [1], "mode": "tour"},
+                              "start_pose": ov_start, "sim": {"obstacles": [], "craters": []}}
             return orig(*a, **k)
         C.load_config = patched
         try:
@@ -126,7 +139,8 @@ class WebotsMockTest(unittest.TestCase):
         finally:
             C.load_config = orig
         s = FakeRobot.sim
-        S = (m["x"] - 1.0, m["y"])
+        tm = s.truth_markers[1]
+        S = (tm["x"] + math.cos(tm["normal_yaw"]), tm["y"] + math.sin(tm["normal_yaw"]))
         self.assertLess(math.hypot(s.x - S[0], s.y - S[1]), 0.35, (s.x, s.y))
 
 

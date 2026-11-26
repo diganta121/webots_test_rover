@@ -4,6 +4,7 @@ Starts EVERYTHING the world offers (camera, LiDAR, IMU, encoders, simulated mech
     http://127.0.0.1:8765      (printed again in the Webots console)
 Keyboard in the 3D view:  S = start mission,  X = emergency stop,  C = clear stop,  R = retry.
 Change the stage with the dashboard, or set STAGE below / the CATERPILLAR_STAGE environment variable.
+Use worlds/lunar_arena.wbt (made by tools/make_world.py) for the rulebook arena with rocks, craters and supervisor truth.
 """
 import os
 import sys
@@ -26,7 +27,7 @@ def main():
     robot = Robot()
     cfg = load_config(profile="webots", stage=STAGE, overrides={"dashboard": {"enabled": DASHBOARD}})
     io = WebotsIO(robot, cfg)
-    app = App(cfg, io, profile="webots", stage=STAGE)
+    app = App(cfg, io, profile="webots", stage=STAGE, overrides={"dashboard": {"enabled": DASHBOARD}})
     app.start_dashboard()
     if AUTOSTART:
         app.command("start")

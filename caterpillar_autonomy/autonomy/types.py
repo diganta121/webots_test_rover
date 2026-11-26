@@ -28,6 +28,28 @@ class LidarScan:
 
 
 @dataclass
+class ImuSample:
+    """One BNO055 reading (sensor frame; the mount matrix maps it to the robot frame)."""
+    t: float
+    q: Tuple[float, float, float, float]               # w, x, y, z   sensor -> world
+    gyro: Optional[Tuple[float, float, float]] = None   # rad/s
+    acc: Optional[Tuple[float, float, float]] = None    # m/s^2 including gravity (specific force, +g up at rest)
+    lin: Optional[Tuple[float, float, float]] = None    # m/s^2 gravity removed (BNO055 linear acceleration)
+    cal: Tuple[int, int, int, int] = (3, 3, 3, 3)       # sys, gyro, accel, mag (0..3)
+    ts_us: int = 0
+
+
+@dataclass
+class DepthFrame:
+    t: float
+    depth: np.ndarray                                   # (H, W) float32 metres, 0 / nan = invalid
+    fx: float = 0.0
+    fy: float = 0.0
+    cx: float = 0.0
+    cy: float = 0.0
+
+
+@dataclass
 class MechStatus:
     state: str = "unavailable"        # unavailable | idle | busy | error
     seq: int = 0
@@ -43,6 +65,10 @@ class SensorFrame:
     imu_yaw: Optional[float] = None   # radians, already sign/mount corrected, arbitrary zero
     imu_ok: bool = False
     wheel_pos: Optional[Tuple[float, float]] = None   # cumulative left/right wheel angles (rad)
+    wheels: Optional[Tuple[float, float, float, float]] = None   # cumulative FL, FR, RL, RR wheel angles (rad)
+    imu: Optional["ImuSample"] = None                 # full IMU sample (preferred over imu_yaw)
+    depth: Optional["DepthFrame"] = None
+    depth_new: bool = False
     lidar: Optional[LidarScan] = None
     lidar_new: bool = False
     manual: bool = False              # human has taken over (CH5 manual on the real rover)
@@ -50,6 +76,7 @@ class SensorFrame:
     estop: bool = False
     mech: MechStatus = field(default_factory=MechStatus)
     truth: Optional[Tuple[float, float, float]] = None  # simulator ground truth, logging only
+    aux: dict = field(default_factory=dict)            # simulator hooks (e.g. 'detect' -> simulated YOLO detections)
 
 
 @dataclass

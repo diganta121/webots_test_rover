@@ -63,6 +63,10 @@ class OccupancyGrid:
         self.scans = 0
         self.extra = 0.0
         self._inflated = None
+        self.prior = np.zeros((self.ny, self.nx), bool)          # arena walls, layout rocks, tag poles (LiDAR-visible)
+        self.blind = np.zeros((self.ny, self.nx), bool)          # craters & other things the 2D LiDAR cannot see
+        self.prior_version = 0
+        self.rw = bool(cfg["slam"]["range_weighted_hits"])
 
     def set_extra(self, extra):
         if abs(extra - self.extra) > 1e-6:
@@ -74,7 +78,64 @@ class OccupancyGrid:
     def cell_to_world(self, ix, iy):
         return self.ox + (ix + 0.5) * self.res, self.oy + (iy + 0.5) * self.res
 
-    def integrate(self, pose, pts_robot):
+    # ------------------------------------------------------------------ prior / blind layers
+    def _disc(self, mask, x, y, r):
+        cx, cy = self.world_to_cell(x, y)
+        rr = int(math.ceil(r / self.res))
+        for iy in range(max(cy - rr, 0), min(cy + rr + 1, self.ny)):
+            for ix in range(max(cx - rr, 0), min(cx + rr + 1, self.nx)):
+                wx, wy = self.cell_to_world(ix, iy)
+                if (wx - x) ** 2 + (wy - y) ** 2 <= max(r, self.res * 0.75) ** 2:
+                    mask[iy, ix] = True
+
+    def set_prior(self, cfg, rocks=True, poles=True):
+        """Prior map from the arena layout (internal frame): outer walls, rocks, tag poles."""
+        self.prior[:] = False
+        a = cfg["sim"]["arena"]
+        x0, x1, y0, y1 = a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
+        for (xa, ya, xb, yb) in ((x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)):
+            n = int(max(abs(xb - xa), abs(yb - ya)) / (self.res * 0.5)) + 1
+            for k in range(n + 1):
+                ix, iy = self.world_to_cell(xa + (xb - xa) * k / n, ya + (yb - ya) * k / n)
+                if 0 <= ix < self.nx and 0 <= iy < self.ny:
+                    self.prior[iy, ix] = True
+        if rocks:
+            for o in cfg["sim"]["obstacles"]:
+                self._disc(self.prior, o["x"], o["y"], o["r"])
+        if poles:
+            for m in cfg["markers"].values():
+                self._disc(self.prior, m["x"], m["y"], 0.06)
+        self.prior_version += 1
+        self._inflated = None
+
+    def set_blind(self, discs):
+        """discs = [(x, y, r)] of craters (and similar). Replaces the layer."""
+        self.blind[:] = False
+        for x, y, r in discs:
+            self._disc(self.blind, x, y, r)
+        self._inflated = None
+
+    def visible_occupied(self):
+        """What a 2D LiDAR can see: learned hits + the prior (used for scan matching)."""
+        return (self.L > self.thresh) | self.prior
+
+    def save(self, path):
+        np.savez_compressed(path, L=self.L, blind=self.blind, res=self.res, ox=self.ox, oy=self.oy, nx=self.nx, ny=self.ny, scans=self.scans)
+
+    def load(self, path):
+        try:
+            d = np.load(path)
+            if int(d["nx"]) != self.nx or int(d["ny"]) != self.ny or abs(float(d["res"]) - self.res) > 1e-9:
+                return False
+            self.L[:] = d["L"]
+            self.blind[:] = d["blind"]
+            self._inflated = None
+            return True
+        except Exception:
+            return False
+
+    def integrate(self, pose, pts_robot, free=True):
+        """Add one scan. free=False only adds hits (depth-camera obstacles: their rays do not clear the 2D map)."""
         if len(pts_robot) == 0:
             return
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
@@ -95,21 +156,23 @@ class OccupancyGrid:
         ix = ((fx - self.ox) / self.res).astype(int)
         iy = ((fy - self.oy) / self.res).astype(int)
         inb = valid & (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
-        free = np.zeros_like(self.L)
-        free[iy[inb], ix[inb]] = 1.0
-        self.L += free * self.free
+        if free:
+            fr = np.zeros_like(self.L)
+            fr[iy[inb], ix[inb]] = 1.0
+            self.L += fr * self.free
         hx = ((wx - self.ox) / self.res).astype(int)
         hy = ((wy - self.oy) / self.res).astype(int)
         ok = (hx >= 0) & (hx < self.nx) & (hy >= 0) & (hy < self.ny)
         hits = np.zeros_like(self.L)
-        hits[hy[ok], hx[ok]] = 1.0
-        self.L += hits * (self.hit - self.free)       # cancel the free update on hit cells and add the hit
+        wgt = np.clip(1.15 - d[ok] / self.max_ray, 0.35, 1.0) if self.rw else 1.0      # far hits count less: refined up close
+        hits[hy[ok], hx[ok]] = wgt
+        self.L += hits * ((self.hit - self.free) if free else self.hit)   # cancel the free update on hit cells, add the hit
         np.clip(self.L, -4.0, 6.0, out=self.L)
         self.scans += 1
         self._inflated = None
 
     def occupied(self):
-        return self.L > self.thresh
+        return (self.L > self.thresh) | self.prior | self.blind
 
     def inflated(self):
         if self._inflated is None:
@@ -214,7 +277,9 @@ class PathFollower:
     def set_path(self, path):
         self.path, self.idx = path or [], 0
 
-    def step(self, pose, v_cap):
+    def step(self, pose, v_cap, grid=None):
+        """grid (optional): do not cut corners through obstacles - if the straight line to the look-ahead point is blocked,
+        steer at the next waypoint instead."""
         if not self.path:
             return 0.0, 0.0, True
         while self.idx < len(self.path) - 1 and math.hypot(self.path[self.idx][0] - pose.x, self.path[self.idx][1] - pose.y) < 0.2:
@@ -224,6 +289,8 @@ class PathFollower:
             tx, ty = self.path[k]
             if math.hypot(tx - pose.x, ty - pose.y) >= self.look:
                 break
+        if grid is not None and not _line_free(grid, (pose.x, pose.y), (tx, ty), skip_start=0.2):
+            tx, ty = self.path[min(self.idx, len(self.path) - 1)]
         err = wrap(math.atan2(ty - pose.y, tx - pose.x) - pose.yaw)
         gx, gy = self.path[-1]
         if self.idx >= len(self.path) - 1 and math.hypot(gx - pose.x, gy - pose.y) < 0.15:

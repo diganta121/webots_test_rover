@@ -10,7 +10,10 @@ import time
 
 import numpy as np
 
+from .depth import DepthProcessor
+from .imu import MountCalibrator
 from .mathutil import wrap
+from .slam import detect_circles
 from .types import DriveCommand
 
 PENDING, RUNNING, WAITING, PASS, WARN, FAIL, SKIPPED, DISABLED = (
@@ -51,8 +54,17 @@ class SelfTest:
         ("lidar_rate", "LiDAR rate and coverage", "Scans per second, points per scan, angular coverage.", "lidar"),
         ("lidar_axes", "LiDAR axes (front / left, mirror)", "Place an object in front, then to the left. Fixes lidar.yaw_deg and lidar.mirror.", "lidar"),
         ("imu", "IMU stream", "Rate, calibration flags, stillness noise.", "imu"),
+        ("imu_board", "BNO055 on the sensor board", "Is the BNO055 present, in IMUPLUS mode (magnetometer OFF), with a stored calibration?", "imu"),
+        ("imu_cal", "BNO055 calibration", "Keep still (gyro), then tilt gently (accelerometer); stores the offsets on the board (IMU_SAVE).", "imu"),
+        ("imu_mount", "IMU mounting orientation", "Rest, then a short push / drive forward: finds how the IMU is mounted on the rover. Sets imu.mount_matrix.", "imu"),
         ("imu_axes", "IMU turn direction", "Turn the rover counter-clockwise by hand; yaw must increase. Fixes imu.yaw_sign.", "imu"),
+        ("gyro_scale", "Gyro units", "Compares the gyro rate with the attitude change during a turn. Fixes imu.gyro_scale (rad/s vs deg/s).", "imu"),
+        ("imu_drift", "IMU heading drift (no magnetometer)", "Stands still for 20 s and measures the yaw drift. Sets imu.yaw_drift_deg_per_min.", "imu"),
         ("camera", "Camera and tag scale", "Frame rate, sharpness, and tag range vs. a tape measure (fixes vision.tag_size_m).", "camera"),
+        ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
+        ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
+        ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
+        ("vo_check", "Visual odometry scale", "Drives 0.6 m forward and compares visual odometry with the reference distance.", "vo"),
         ("motors", "Motor mapping (left/right, direction)", "Detects swapped or reversed sides. Fixes swap_sides / invert_left / invert_right.", None),
         ("turn_cal", "Search-turn PWM calibration", "Ramps the pivot PWM until the rover turns. Sets search.turn_pwm and the turn rate.", None),
         ("watchdog", "Command watchdog", "Motors must stop when commands stop arriving.", None),
@@ -70,6 +82,7 @@ class SelfTest:
         self.worker = None
         self._cancel = False
         self.current = None
+        self.auto_answer = None          # tests: callable(text, options) -> answer, answers every prompt automatically
 
     # ------------------------------------------------------------------ API used by the dashboard
     def snapshot(self):
@@ -149,14 +162,21 @@ class SelfTest:
             self.current = None
             self.prompt = None
 
+    def now(self):
+        """Control-loop time (simulation time in the simulator, monotonic time on the rover)."""
+        t = self.app.core.t_prev
+        return t if t is not None else time.time()
+
     def sleep(self, sec):
-        end = time.time() + sec
-        while time.time() < end:
+        end, w_end = self.now() + sec, time.time() + sec * 50 + 5      # wall guard if the loop is paused
+        while self.now() < end and time.time() < w_end:
             if self._cancel:
                 raise Cancelled()
-            time.sleep(0.03)
+            time.sleep(0.005)
 
     def ask(self, text, options=("Done",), number=False, timeout=240):
+        if self.auto_answer is not None:
+            return self.auto_answer(text, list(options))
         self._answer = None
         self._ev.clear()
         self.prompt = dict(text=text, options=list(options), number=number)
@@ -199,8 +219,52 @@ class SelfTest:
         self.app.raw_pwm = None
 
     def yaw_now(self):
+        """IMU yaw (rad, mount- and sign-corrected, arbitrary zero) or None."""
+        c = self.app.core
+        if c.imu.raw is not None and c.imu.fresh(c.t_prev or 0.0):
+            return c.imu.raw
         fr = self.app.last_frame
         return None if fr is None or fr.imu_yaw is None else fr.imu_yaw
+
+    def imu_samples(self, sec):
+        """Collect the distinct IMU samples seen over `sec` seconds: list of (t, ImuSample)."""
+        out, last = [], None
+        end = self.now() + sec
+        while self.now() < end:
+            if self._cancel:
+                raise Cancelled()
+            fr = self.app.last_frame
+            s = fr.imu if fr is not None else None
+            if s is not None and s is not last:
+                out.append((fr.t, s))
+                last = s
+            time.sleep(0.005)
+        return out
+
+    def drive_for(self, v, w, sec):
+        """Drive through the core (safety filter and ramps apply)."""
+        c = self.app.core
+        c.override = (v, w, 1e18)
+        try:
+            self.sleep(sec)
+        finally:
+            c.override = (0.0, 0.0, 1e18)
+            self.sleep(0.5)
+            c.override = None
+
+    @property
+    def is_hw(self):
+        return hasattr(self.app.io, "connect_motor")
+
+    def sensor_reply(self, prefix, timeout=3.0):
+        io = self.app.io
+        t0 = self.now()
+        while self.now() - t0 < timeout:
+            for r in reversed(io.stream.replies):
+                if r.startswith(prefix):
+                    return r
+            self.sleep(0.1)
+        return None
 
     # ------------------------------------------------------------------ steps
     def t_links(self, s):
@@ -320,8 +384,9 @@ class SelfTest:
     def t_imu(self, s):
         h = self.health["lidar"]
         fr = self.app.last_frame
-        if fr is None or fr.imu_yaw is None:
-            return WARN, "no IMU data. The supplied Delta2C sketch does not send IMU lines. Stages 2+ then fall back to dead reckoning. Use Disable to hide this.", {}
+        if fr is None or (fr.imu_yaw is None and fr.imu is None):
+            return WARN, ("no IMU data. Flash firmware/lidar_imu_esp32 (LiDAR + BNO055) or check the BNO055 wiring. "
+                          "Without it the rover runs LiDAR-only / dead reckoning. Use Disable to hide this."), {}
         ys = []
         for _ in range(30):
             y = self.yaw_now()
@@ -349,6 +414,294 @@ class SelfTest:
             return PASS, f"yaw increased {d:.0f} deg for a counter-clockwise turn: correct", {}
         self.fix("imu.yaw_sign", -float(self.app.cfg["imu"]["yaw_sign"]))
         return PASS, f"yaw went {d:.0f} deg (wrong sign). imu.yaw_sign flipped and applied.", {}
+
+    # ------------------------------------------------------------------ IMU (BNO055) steps
+    def t_imu_board(self, s):
+        if not self.is_hw:
+            return SKIPPED, "simulator / Webots: no sensor board"
+        io = self.app.io
+        if io.sensor_link is None:
+            return FAIL, "no sensor board connected (Connections tab)"
+        io.sensor_cmd("HELLO,1")
+        io.sensor_cmd("IMU_CAL?")
+        self.sleep(1.2)
+        st = io.stream
+        info = dict(hello=st.hello, caps=st.caps, imustat=st.imustat, imu_hz=st.health()["imu_hz"])
+        if not st.hello:
+            return WARN, "no HELLO_ACK: this is the original LiDAR-only sketch. Flash firmware/lidar_imu_esp32 for the IMU.", info
+        if st.caps.get("imu") != "1" and not st.imu_present:
+            return WARN, "board reports NO BNO055 (imu=0): check SDA=21 / SCL=22, 3.3 V, address 0x28. Running LiDAR-only.", info
+        mode = st.imustat.get("mode", "?")
+        if mode != "IMUPLUS":
+            return FAIL, f"BNO055 mode {mode}: must be IMUPLUS (magnetometer off, rulebook)", info
+        if st.imustat.get("mag", 0) > 0:
+            return WARN, "magnetometer reports calibration > 0: check it is really off", info
+        saved = st.imustat.get("saved")
+        return PASS, f"BNO055 present, IMUPLUS (magnetometer off), {info['imu_hz']} Hz, stored calibration: {'yes' if saved else 'no - run the next step'}", info
+
+    def t_imu_cal(self, s):
+        if not self.is_hw:
+            return SKIPPED, "simulator / Webots: the simulated IMU is always calibrated"
+        io = self.app.io
+        if io.sensor_link is None or not io.stream.imu_present:
+            return FAIL, "no IMU data from the sensor board"
+
+        def cal():
+            smp = io.stream.imu
+            return smp.cal if smp is not None else (0, 0, 0, 0)
+        self.ask("Leave the rover COMPLETELY STILL on the floor for a few seconds (gyro calibration). Press Ready.", ("Ready",))
+        t0 = self.now()
+        while cal()[1] < 3 and self.now() - t0 < 20:
+            self.sleep(0.2)
+        if cal()[1] < 3:
+            return FAIL, f"gyro calibration stuck at {cal()[1]}/3 (vibration? motors running?)", dict(cal=cal())
+        self.ask("Now tilt the rover gently about 30 degrees in several directions (nose up, nose down, left side up, right side up), "
+                 "holding each for 2-3 s. Press Ready to start; the step waits until the accelerometer reaches 2/3 or more.", ("Ready",))
+        t0 = self.now()
+        while cal()[2] < 2 and self.now() - t0 < 90:
+            self.sleep(0.2)
+        c = cal()
+        if c[2] < 2:
+            return WARN, f"accelerometer calibration only {c[2]}/3 after 90 s; gyro {c[1]}/3. Not saved.", dict(cal=c)
+        io.sensor_cmd("IMU_SAVE")
+        r = self.sensor_reply("ACK,IMU_SAVE", 3.0) or self.sensor_reply("NACK,IMU_SAVE", 0.5)
+        if not r or r.startswith("NACK"):
+            return WARN, f"calibrated (sys/gyro/accel {c[0]}/{c[1]}/{c[2]}) but saving failed: {r}", dict(cal=c)
+        return PASS, f"calibrated (sys/gyro/accel {c[0]}/{c[1]}/{c[2]}) and stored on the board; restored at every boot", dict(cal=c)
+
+    def t_imu_mount(self, s):
+        fr = self.app.last_frame
+        if fr is None or fr.imu is None or fr.imu.acc is None and fr.imu.lin is None:
+            return SKIPPED, "needs full IMU samples (accelerometer): the 19-field IMU line of firmware/lidar_imu_esp32"
+        mc = MountCalibrator()
+        self.ask("Put the rover on LEVEL ground and keep it still. Press Ready (2.5 s of rest data).", ("Ready",))
+        for _, smp in self.imu_samples(2.5):
+            mc.add_rest(smp)
+        how = self.ask("Next: a short FORWARD acceleration. Should the rover drive forward 0.3 m by itself, or will you push it?",
+                       ("Drive it", "I will push it"))
+        if how == "Drive it":
+            c = self.app.core
+            c.override = (0.25, 0.0, 1e18)
+            t_end = self.now() + 1.4
+            last = None
+            while self.now() < t_end:
+                fr = self.app.last_frame
+                if fr is not None and fr.imu is not None and fr.imu is not last:
+                    mc.add_push(fr.t, fr.imu)
+                    last = fr.imu
+                self.sleep(0.005)
+            c.override = (0.0, 0.0, 1e18)
+            self.sleep(0.8)
+            c.override = (0.0, 0.6, 1e18)                    # turn left to check the up axis sign
+            for _, smp in self.imu_samples(1.5):
+                mc.add_turn(smp)
+            c.override = (0.0, 0.0, 1e18)
+            self.sleep(0.6)
+            c.override = None
+        else:
+            self.ask("Press Ready, then within 2 s push the rover firmly FORWARD about 20 cm.", ("Ready",))
+            for t, smp in self.imu_samples(4.0):
+                mc.add_push(t, smp)
+            self.ask("Now turn the rover LEFT (counter-clockwise) by hand about 45 degrees within 3 s after pressing Ready.", ("Ready",))
+            for _, smp in self.imu_samples(3.0):
+                mc.add_turn(smp)
+        try:
+            res = mc.solve()
+        except ValueError as e:
+            return FAIL, str(e), {}
+        R = np.round(res["R"], 4)
+        if res.get("turn_ccw_ok") is False:
+            return FAIL, "the gyro says the left turn was clockwise around the detected up axis: check the IMU data", dict(R=R.tolist())
+        self.fix("imu.mount_matrix", R.tolist())
+        self.app.core.set_imu_mount(R)
+        ang = math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(R) - 1) / 2))))
+        return PASS, f"mount found (rotation {ang:.0f} deg from 'x forward, z up'); peak push {res['peak_acc']:.2f} m/s^2. Applied.", dict(R=R.tolist())
+
+    def t_gyro_scale(self, s):
+        c = self.app.core
+        fr = self.app.last_frame
+        if fr is None or fr.imu is None or fr.imu.gyro is None:
+            return SKIPPED, "no gyro data in the IMU stream"
+        how = "Turn it" if (self.is_hw and getattr(self.app.io, "motor", None)) or not self.is_hw else "By hand"
+        if self.is_hw:
+            how = self.ask("The rover will turn on the spot for 3 s (or turn it by hand about 90 degrees). Which?", ("Turn it", "By hand"))
+        mount = c.imu.mount
+        integ, yaw0, last, tl = 0.0, None, None, None
+        if how == "Turn it":
+            c.override = (0.0, 0.5, 1e18)
+        else:
+            self.ask("Press Ready, then within 4 s turn the rover by hand about 90 degrees.", ("Ready",))
+        t_end = self.now() + (3.0 if how == "Turn it" else 4.0)
+        while self.now() < t_end:
+            fr = self.app.last_frame
+            smp = fr.imu if fr is not None else None
+            if smp is not None and smp is not last and smp.gyro is not None:
+                y = mount.attitude(smp.q)[2]
+                if yaw0 is None:
+                    yaw0, yprev = y, y
+                    yacc = 0.0
+                else:
+                    yacc += wrap(y - yprev)
+                    yprev = y
+                if tl is not None:
+                    integ += float(mount.vec(smp.gyro)[2]) * (fr.t - tl)
+                tl = fr.t
+                last = smp
+            self.sleep(0.005)
+        c.override = None
+        if yaw0 is None or abs(yacc) < math.radians(20):
+            return FAIL, "the rover did not turn enough to compare (less than 20 degrees)", {}
+        ratio = yacc / integ if abs(integ) > 1e-6 else 0.0
+        info = dict(attitude_turn_deg=round(math.degrees(yacc), 1), gyro_integral=round(integ, 3), ratio=round(ratio, 4))
+        if abs(ratio - 1.0) < 0.1:
+            self.fix("imu.gyro_scale", 1.0)
+            return PASS, f"gyro is in rad/s (ratio {ratio:.3f})", info
+        if abs(ratio - math.radians(1.0)) < 0.004:
+            self.fix("imu.gyro_scale", round(math.radians(1.0), 6))
+            return PASS, "gyro is in deg/s: imu.gyro_scale set to 0.017453", info
+        if 0.5 < ratio < 2.0:
+            self.fix("imu.gyro_scale", round(ratio, 4))
+            return WARN, f"gyro scale off by {ratio:.3f}: applied (check the firmware units)", info
+        return FAIL, f"gyro and attitude disagree (ratio {ratio:.3f}): wrong axis or bad data", info
+
+    def t_imu_drift(self, s):
+        if self.yaw_now() is None:
+            return SKIPPED, "no IMU yaw"
+        self.ask("Keep the rover completely still for 20 s (heading drift measurement). Press Ready.", ("Ready",))
+        y0, t0 = self.yaw_now(), self.now()
+        acc, yp = 0.0, y0
+        while self.now() - t0 < 20.0:
+            self.sleep(0.2)
+            y = self.yaw_now()
+            if y is not None:
+                acc += wrap(y - yp)
+                yp = y
+        rate = abs(math.degrees(acc)) / ((self.now() - t0) / 60.0)
+        val = round(max(0.3, rate * 1.5), 2)
+        self.fix("imu.yaw_drift_deg_per_min", val)
+        lvl = PASS if rate < 3.0 else WARN
+        return lvl, f"drift {rate:.2f} deg/min while still; the filter now assumes {val} deg/min (with margin)", dict(drift_deg_min=round(rate, 3))
+
+    # ------------------------------------------------------------------ perception alignment
+    def t_cam_lidar(self, s):
+        c = self.app.core
+        if not (c.f["lidar"] and c.f["camera"]):
+            return SKIPPED, "needs camera and LiDAR (stage 5)"
+        self.ask("Point the rover at a tag 1-3 m away, with its pole (or a post under it) visible to the LiDAR and nothing else near it. Press Ready.", ("Ready",))
+        diffs, ranges = [], []
+        t0 = self.now()
+        while self.now() - t0 < 6.0 and len(diffs) < 12:
+            self.wait_frames()
+            if not c.obs_all or c.last_scan is None:
+                continue
+            o = min(c.obs_all, key=lambda o: o.range_m)
+            circles = detect_circles(c.last_scan.xy, r_max=0.3)
+            near = [k for k in circles if math.hypot(k[0] - o.p_robot[0], k[1] - o.p_robot[1]) < 0.45]
+            if not near:
+                continue
+            k = min(near, key=lambda k: math.hypot(k[0] - o.p_robot[0], k[1] - o.p_robot[1]))
+            b_cam = math.atan2(o.p_robot[1], o.p_robot[0])
+            b_lid = math.atan2(k[1], k[0])
+            diffs.append(math.degrees(wrap(b_cam - b_lid)))
+            ranges.append((math.hypot(*o.p_robot), math.hypot(k[0], k[1]) - k[2]))
+        if len(diffs) < 4:
+            return FAIL, "could not see the tag and its pole together (is the pole at the LiDAR height?)", dict(n=len(diffs))
+        d = float(np.median(diffs))
+        rc = float(np.median([a for a, b in ranges]))
+        rl = float(np.median([b for a, b in ranges]))
+        info = dict(bearing_diff_deg=round(d, 2), cam_range=round(rc, 3), lidar_range=round(rl, 3), n=len(diffs))
+        msg = f"camera vs LiDAR bearing differ by {d:+.1f} deg; ranges camera {rc:.2f} m / LiDAR {rl:.2f} m"
+        if abs(d) > 1.0:
+            self.fix("lidar.yaw_deg", round(float(self.app.cfg["lidar"]["yaw_deg"]) + d, 1))
+            msg += f". lidar.yaw_deg adjusted by {d:+.1f}."
+        if abs(rc - rl) > 0.15 * rl:
+            return WARN, msg + " Range mismatch > 15 %: check vision.tag_size_m or the camera calibration.", info
+        return PASS, msg, info
+
+    def t_depth_floor(self, s):
+        c = self.app.core
+        if c.depth is None:
+            return SKIPPED, "depth camera off (turn it on in Sensors on / off)"
+        self.ask("Clear the floor 0.5-3 m in front of the depth camera (flat, nothing standing on it). Press Ready.", ("Ready",))
+        fits = []
+        for _ in range(6):
+            self.sleep(0.3)
+            d = c.last_depth
+            if d is not None:
+                r = DepthProcessor(self.app.cfg).fit_floor(d)
+                if r:
+                    fits.append(r)
+        if len(fits) < 3:
+            return FAIL, "could not fit a floor plane (too few valid depth pixels near the floor)", {}
+        z = round(float(np.median([f["z_m"] for f in fits])), 3)
+        p = round(float(np.median([f["pitch_deg"] for f in fits])), 2)
+        rms = float(np.median([f["rms"] for f in fits]))
+        self.fix("depth.z_m", z)
+        self.fix("depth.pitch_deg", p)
+        lvl = PASS if rms < 0.015 else WARN
+        return lvl, f"floor plane: camera height {z} m, pitch {p} deg down, flatness {rms * 1000:.0f} mm RMS. Applied.", dict(fits=fits)
+
+    def t_yolo_cal(self, s):
+        c = self.app.core
+        if c.yolo is None:
+            return SKIPPED, "YOLO off (turn it on in Sensors on / off)"
+        if c.yolo.kind == "none":
+            return FAIL, f"no YOLO model loaded: {c.yolo.error}"
+        d = self.ask("Place ONE rock straight ahead of the rover, 1-2.5 m away. Measure the distance from the rover's centre (between the wheels) "
+                     "to the NEAR edge of the rock along the floor, type it in metres and press Submit.", ("Submit",), number=True)
+        try:
+            dist = float(d)
+        except (TypeError, ValueError):
+            return FAIL, "no distance entered"
+        vs = []
+        t0 = self.now()
+        while self.now() - t0 < 6.0 and len(vs) < 8:
+            self.sleep(0.4)
+            dets = [x for x in c.yolo.last.get("dets", []) if x.kind == "rock"]
+            if dets:
+                cam = c.cam
+                best = min(dets, key=lambda x: abs((x.box[0] + x.box[2]) / 2 - cam.cx))
+                vs.append(best.box[3])
+        if len(vs) < 3:
+            return FAIL, "the rock was not detected reliably (check the model / lighting)", {}
+        v = float(np.median(vs))
+        pitch = round(c.yolo.proj.calibrate_pitch(v, dist), 2)
+        old = self.app.cfg["camera"]["pitch_deg"]
+        self.fix("camera.pitch_deg", pitch)
+        return PASS, f"camera pitch {old} -> {pitch} deg (rock bottom at image row {v:.0f}). Applied.", dict(v=v, dist=dist)
+
+    def t_vo_check(self, s):
+        c = self.app.core
+        if c.vo is None:
+            return SKIPPED, "visual odometry off (turn it on in Sensors on / off)"
+        self.ask("Clear 1 m of floor in front of the rover. It will drive forward about 0.6 m. Press Ready.", ("Ready",))
+        vo0 = c.vo.total
+        tr0 = np.array(c.tracks["truth"]) if c.track_seen.get("truth") else None
+        d0 = c.track_dist.get("enc", 0.0), c.track_dist.get("imu", 0.0)
+        self.drive_for(0.12, 0.0, 5.0)
+        dvo = c.vo.total - vo0
+        if tr0 is not None:
+            ref, src = float(math.hypot(*(np.array(c.tracks["truth"])[:2] - tr0[:2]))), "truth"
+        elif c.track_seen.get("enc"):
+            ref, src = c.track_dist["enc"] - d0[0], "encoders"
+        else:
+            ans = self.ask("Measure how far it actually moved (metres) and press Submit.", ("Submit",), number=True)
+            try:
+                ref, src = float(ans), "tape"
+            except (TypeError, ValueError):
+                return FAIL, "no distance entered"
+        if dvo < 0.05:
+            return FAIL, f"visual odometry measured only {dvo:.2f} m: it cannot see / track the floor ({c.vo.last['reason']})", {}
+        scale = ref / dvo
+        info = dict(vo_m=round(dvo, 3), ref_m=round(ref, 3), ref=src, scale=round(scale, 3))
+        if abs(scale - 1) < 0.08:
+            return PASS, f"VO {dvo:.2f} m vs {src} {ref:.2f} m ({(1 / scale - 1) * 100:+.0f} %)", info
+        z_new = round(self.app.cfg["camera"]["z_m"] * scale, 3)
+        a = self.ask(f"VO measured {dvo:.2f} m but {src} says {ref:.2f} m. VO scale comes from the camera height: "
+                     f"apply camera.z_m = {z_new} (was {self.app.cfg['camera']['z_m']})?", ("Apply", "Keep"))
+        if a == "Apply":
+            self.fix("camera.z_m", z_new)
+        return WARN, f"VO scale off by {scale:.2f}x" + (f"; camera.z_m set to {z_new}" if a == "Apply" else ""), info
 
     def t_camera(self, s):
         core = self.app.core
