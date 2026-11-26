@@ -1370,7 +1370,7 @@ Solid {
   boundingObject Cylinder { height 0.18 radius 0.15 }
 }
 Solid {
-  translation 2.800 4.250 0.09
+  translation 2.992 4.376 0.09
   children [ Shape { appearance PBRAppearance { baseColor 0.45 0.43 0.40 roughness 1 metalness 0 } geometry Cylinder { height 0.18 radius 0.15 } } ]
   name "rock_4"
   boundingObject Cylinder { height 0.18 radius 0.15 }
@@ -1388,12 +1388,6 @@ Solid {
   boundingObject Cylinder { height 0.18 radius 0.15 }
 }
 Solid {
-  translation 3.600 1.030 0.09
-  children [ Shape { appearance PBRAppearance { baseColor 0.45 0.43 0.40 roughness 1 metalness 0 } geometry Cylinder { height 0.18 radius 0.15 } } ]
-  name "rock_7"
-  boundingObject Cylinder { height 0.18 radius 0.15 }
-}
-Solid {
   translation 3.100 0.600 0.09
   children [ Shape { appearance PBRAppearance { baseColor 0.45 0.43 0.40 roughness 1 metalness 0 } geometry Cylinder { height 0.18 radius 0.15 } } ]
   name "rock_8"
@@ -1406,11 +1400,6 @@ Solid {
   boundingObject Cylinder { height 0.18 radius 0.15 }
 }
 Solid {
-  translation 4.160 4.530 0.0025
-  children [ Shape { appearance PBRAppearance { baseColor 0.22 0.13 0.07 roughness 1 metalness 0 } geometry Cylinder { height 0.003 radius 0.25 } } ]
-  name "crater_10"
-}
-Solid {
   translation 4.000 2.100 0.0025
   children [ Shape { appearance PBRAppearance { baseColor 0.22 0.13 0.07 roughness 1 metalness 0 } geometry Cylinder { height 0.003 radius 0.3 } } ]
   name "crater_11"
@@ -1419,12 +1408,6 @@ Solid {
   translation 8.450 2.280 0.0025
   children [ Shape { appearance PBRAppearance { baseColor 0.22 0.13 0.07 roughness 1 metalness 0 } geometry Cylinder { height 0.003 radius 0.3 } } ]
   name "crater_12"
-}
-Solid {
-  translation 3.000 2.800 0.09
-  children [ Shape { appearance PBRAppearance { baseColor 0.45 0.43 0.40 roughness 1 metalness 0 } geometry Cylinder { height 0.18 radius 0.15 } } ]
-  name "rock_13"
-  boundingObject Cylinder { height 0.18 radius 0.15 }
 }
 Solid {
   translation 4.800 3.400 0.09
@@ -1448,11 +1431,6 @@ Solid {
   translation 5.600 0.700 0.0025
   children [ Shape { appearance PBRAppearance { baseColor 0.22 0.13 0.07 roughness 1 metalness 0 } geometry Cylinder { height 0.003 radius 0.28 } } ]
   name "crater_17"
-}
-Solid {
-  translation 3.300 3.500 0.0025
-  children [ Shape { appearance PBRAppearance { baseColor 0.22 0.13 0.07 roughness 1 metalness 0 } geometry Cylinder { height 0.003 radius 0.22 } } ]
-  name "crater_18"
 }
 Solid {
   translation 6.400 3.500 0.0025

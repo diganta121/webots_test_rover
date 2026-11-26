@@ -1,0 +1,22 @@
+# written by the dashboard; one block per profile. Delete a line to go back to robot.yaml defaults.
+hardware:
+  depth:
+    enabled: true
+  features:
+    encoders: false
+  hardware:
+    lidar_baud: 921600
+    lidar_port: COM21
+  safety:
+    accel_mps2: 0.4
+  search:
+    turn_pwm: 80
+  slam:
+    enabled: false
+  stage: 5
+  vo:
+    enabled: true
+    use_for_odometry: true
+  yolo:
+    enabled: true
+    model: models/rocks_craters.pt

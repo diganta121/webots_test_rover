@@ -56,7 +56,7 @@ static constexpr float MAX_VALID_DISTANCE_MM = 4090.0f;
 #define COMPACT_POINTS 1
 static constexpr int IMU_SDA = 21, IMU_SCL = 22;
 static constexpr uint8_t BNO_ADDR = 0x28;
-static constexpr uint32_t IMU_PERIOD_MS = 20;      // 50 Hz
+static constexpr uint32_t IMU_PERIOD_MS = 10;      // 50 Hz
 static constexpr uint32_t IMU_RETRY_MS = 5000;     // look for a missing BNO055 this often
 
 // -------------------- UART / WIFI / IMU --------------------
