@@ -346,8 +346,8 @@ profiles:
     depth: {min_range_m: 0.6, y_m: 0.048, stride: 4}
     stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
     robot:                     # taken from the world file: wheel cylinder r=0.043, wheels at y=+-0.11, body 0.20 x 0.15
-      wheel_radius_m: 0.043
-      track_width_m: 0.22
+      wheel_radius_m: 0.03
+      track_width_m: 0.14
       length_m: 0.24
       width_m: 0.20
       v_max_mps: 0.35
