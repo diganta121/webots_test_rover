@@ -49,6 +49,11 @@ camera:
   flip_h: false                # mirror the image left/right (some webcams). A mirrored tag cannot be decoded
   flip_v: false                # flip upside down only (rotate_180 = both flips)
   pitch_deg: 0.0               # positive = tilted DOWN. Tilt UP (negative) if tags sit high above the camera.
+  yaw_deg: 0.0                 # camera pointing direction on the robot (CCW +). CALIBRATE: self-test 'Camera yaw offset'
+  latency_s: 0.0               # exposure + USB delay: frames are time-stamped this much earlier. CALIBRATE: auto-tuner 'latency'
+  fps: 30                      # requested camera frame rate (webcam; MJPG is needed for 720p at 30 fps over USB 2)
+  fourcc: MJPG                 # MJPG | YUY2 | "" (driver default)
+  exposure: null               # null = auto. A short fixed exposure (e.g. -6 on DirectShow) stops motion blur while turning
 vision:
   backend: auto                # auto | pupil_apriltags | aruco
   family: tag36h11
@@ -58,6 +63,11 @@ vision:
   max_reproj_px: 2.5           # aruco backend only
   max_range_m: 7.0
   fallback_passes: [clahe, sharpen, bright]   # only tried when the first pass misses the wanted tag
+  nthreads: 2                  # AprilTag detector threads (laptop with 10 cores: 4 on the rover profile)
+  quad_decimate: 1.0           # >1 = find tag outlines on a smaller image (2.0 at 720p: ~3x faster; edges still refined at full res)
+  roi_tracking: true           # wanted tag missing: look again at full resolution around where it was last seen (cheap)
+  roi_scale: 2.5               # crop half-size = tag size in pixels * this
+  roi_max_frames: 8            # ... only for this many frames after the last sighting
 
 # Tag map, start pose, task points and obstacles come from the arena layout (config/arena.yaml + data/layout.json,
 # edited in the dashboard Setup tab) and are converted to the internal frame by autonomy/world.py.
@@ -90,6 +100,14 @@ search:
   hint_leg_m: 2.0              # with a hint: drive up to this far toward the expected standoff before looking again
   turn_timeout_factor: 2.5
   retrace: true                # when the tag is lost, first drive back along our own path to where it was last seen
+  # --- sand-safe search: never more than spin_cap_deg of turning on one spot (pivots dig skid-steer tracks in) ---
+  spin_cap_deg: 720.0          # HARD LIMIT: total pivoting at one spot (720 = two full turns). Over it: arcs only, then move
+  spot_reset_m: 0.8            # the rover must move this far (odometry) before the spin budget starts again; > 0.5 m so that
+                               # even with 30 % odometry error (no encoders) it really reached fresh sand
+  arc_min_radius_m: 0.5        # over the limit, turns are arcs at least this wide (a tight circle digs in like a pivot)
+  explore: true                # after a failed look-around: remembered tag -> its vantage point, else open space, then explore
+  vantage_from_layout: true    # also use LAYOUT tag positions for vantage points (false on the rover: only REAL, remembered ones)
+  spot_speed_mps: 0.15         # driving speed between search spots
 approach:
   k_v: 0.7
   k_w: 1.4                    # steering P
@@ -101,6 +119,7 @@ approach:
   w_min_rad_s: 0.12            # smallest turn rate that moves a loaded skid-steer (CALIBRATE with pwm_min)
   w_turn_max_rad_s: 0.6
   turn_only_deg: 35.0          # bearing above this: turn without driving
+  turn_exit_frac: 0.6          # ... and keep turning until the bearing is below turn_only_deg * this (no pivot/drive chatter)
   keep_in_view_frac: 0.7       # steer to keep the tag within this fraction of the half-FOV
   hold_s: 0.8                  # keep steering on the propagated estimate through detection flicker
   max_blind_s: 20.0            # dead-reckoned final approach after the tag leaves the field of view
@@ -114,6 +133,7 @@ imu:
   min_gyro_cal: 3              # BNO055-style calibration flags (0..3); mag is not required (IMU-only mode)
   min_sys_cal: 0
   max_age_s: 0.3
+  predict_max_s: 0.05          # IMU heading may be extrapolated from the gyro rate across a gap this long (else held). Tuned by 'latency'
   offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
   offset_max_range_m: 4.0
   min_accel_cal: 0
@@ -144,7 +164,11 @@ encoders:
   stall_time_s: 1.0
   slip_window_s: 2.0
   slip_yaw_tol_rad: 0.12
-ekf:
+ekf:                           # pose filter (the section keeps its old name)
+  kind: ukf                    # ukf (unscented, default) | ekf (the previous extended filter)
+  ukf_alpha: 1.0               # sigma-point spread (1.0 with kappa 0 is the robust choice for 3 states)
+  ukf_beta: 2.0
+  ukf_kappa: 0.0
   q_ds_rel: 0.08               # distance noise per metre travelled (command model uses 3x)
   q_ds_floor: 0.002
   q_th_rel: 0.10               # heading noise per radian turned
@@ -161,9 +185,10 @@ ekf:
   tag_max_view_angle_deg: 70.0
   reinit_max_range_m: 3.0      # only tags closer than this can re-initialise the pose after repeated rejections (wrong start pose)
   reinit_count: 3
-cmd_model:                     # command-model dead reckoning (not odometry). CALIBRATE gains on the real floor
+cmd_model:                     # command-model dead reckoning (not odometry). CALIBRATE gains on the real floor (auto-tuner 'cmd_model')
   v_gain: 0.85
   w_gain: 0.80
+  lag_s: 0.0                   # command -> motion delay (auto-tuner 'latency'); informational for now
 
 # ---------------------------------------------------------------- depth camera (RealSense on hardware, RangeFinder/sim otherwise)
 depth:
@@ -199,6 +224,10 @@ vo:
   min_depression_deg: 4.0      # ignore image rows closer to the horizon than this
   min_texture: 3.0             # blurred grey-level std of the floor area below which VO refuses to run (featureless floor)
   speed_tau_s: 0.5             # how strongly VO speed corrects the IMU velocity estimate
+  downscale: 1                 # run VO on an image this many times smaller (2 for a 720p webcam)
+  visual_gyro: true            # yaw rate from the camera (tracked features) when there is no IMU: counts search turns at stage 1
+  visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale
+  visual_gyro_max_v: 0.05      # ... and used only while driving slower than this (pivots / search turns): forward motion looks like rotation
 
 # ---------------------------------------------------------------- SLAM (scan matching + pose graph + loop closure)
 slam:
@@ -279,6 +308,8 @@ lidar:
   avoid_timeout_s: 12.0
   avoid_backoff_after_s: 1.5   # blocked this long while avoiding -> reverse avoid_backoff_m, inflate a little, replan
   avoid_backoff_m: 0.25
+  map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
+  map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
 safety:
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05
@@ -290,6 +321,31 @@ safety:
   alpha_rad_s2: 2.5
   alpha_decel_rad_s2: 4.0
   link_timeout_s: 0.5
+
+# ---------------------------------------------------------------- marker memory / exploration (search)
+marker_memory:                 # data/markers.json: where tags REALLY are, learned from sightings (search only, not the filter)
+  max_pose_std_m: 0.30         # learn only while the pose is this good
+  max_range_m: 4.0
+  max_view_angle_deg: 60.0
+  min_sightings: 3             # 'confirmed' after this many consistent sightings
+  min_sigma_m: 0.02
+  reset_after_conflicts: 4     # this many strongly disagreeing sightings in a row = the tag was moved: relearn
+explore:
+  view_range_m: 4.0            # the camera 'has seen' floor within this range inside its field of view
+  min_clearance_m: 0.35        # search spots keep this much room beyond the rover body
+  open_max_dist_m: 2.5         # open-space spot: at most this far
+  open_cap_m: 1.8              # more room than this does not count extra
+  spot_separation_m: 0.8       # do not look around again within this of an earlier spot
+  travel_cost_per_m: 0.25
+  explore_travel_cost_m2_per_m: 1.5
+  min_gain_m2: 0.5             # stop exploring when no spot shows at least this much new floor
+  focus_bonus_m2: 4.0          # explore spots that can see where the tag is expected count this much extra
+  vantage_dist_m: [1.6, 2.0, 2.4, 1.2, 2.8]
+
+# ---------------------------------------------------------------- runtime (speed)
+runtime:
+  control_hz: 20               # control loop rate (rover: 50; the camera / detector / serial readers run on their own threads)
+  vision_worker: auto          # auto (thread on the rover, inline in the simulator) | thread | inline
 
 # ---------------------------------------------------------------- logging
 log:
@@ -306,6 +362,7 @@ memory:
   autosave_s: 15.0
   resume_pose: false           # start from the last saved pose instead of the layout start pose (restart mid-run)
   resume_max_age_s: 600.0
+  map_load_scale: 1.0          # multiply a reloaded map's log-odds (0.5 = half as confident: old drift is overwritten quickly)
 
 # ---------------------------------------------------------------- dashboard
 dashboard:
@@ -364,12 +421,18 @@ profiles:
       width_m: 0.45            # CALIBRATE
       v_max_mps: 0.15
       w_max_rad_s: 0.5
-    camera: {width: 640, height: 480, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35}
+    camera: {width: 1280, height: 720, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35, fps: 30, fourcc: MJPG}
+    vision: {nthreads: 4, quad_decimate: 2.0}
+    vo: {downscale: 2}
+    runtime: {control_hz: 50}
+    search: {vantage_from_layout: false}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
+    memory: {map_load_scale: 0.5}              # a reloaded map starts half as confident, so new scans fix old drift quickly
     hardware:
       full_pwm_speed_mps: 0.30 # CALIBRATE: loaded rim speed at PWM 255
       pwm_min: 70              # CALIBRATE: smallest PWM that moves the rover on this floor
       pwm_max: 255
       cmd_hz: 20               # firmware stops after 300 ms without DRIVE
+      trim_right: 1.0          # right-side PWM multiplier so 'straight' is straight (auto-tuner 'straight'); left is the reference
       deadman_s: 0.25
       # --- left/right fixes without touching firmware (all live-switchable in the dashboard) ---
       swap_sides: false        # swap which physical side receives the "left" and "right" command
@@ -392,5 +455,7 @@ profiles:
       mechanism_baud: 115200
       camera_index: 0
     slam: {max_match_range_m: 3.8}
-    lidar: {min_range_m: 0.15, max_range_m: 4.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0}   # max 4.09 m is capped in the Delta2C sketch; mirror=true assumes angles run clockwise - verify in the self-test
+    lidar: {min_range_m: 0.15, max_range_m: 4.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,
+            occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
+    # max 4.09 m is capped in the Delta2C sketch; mirror=true assumes angles run clockwise - verify in the self-test
     safety: {cmd_delay_s: 0.25}

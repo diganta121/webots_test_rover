@@ -58,6 +58,32 @@ class ImuMotion:
         self.v = 0.0
         self.ds = 0.0
 
+    def update_batch(self, t, dt, samples, v_cmd, w_cmd, v_ref, ref_is_encoder=False):
+        """Process EVERY IMU sample since the last control step (the sensor board sends 100 Hz, the loop runs slower).
+        Vibration, bumps and the velocity integral then see the full-rate signal. No new sample this step: the
+        velocity is carried forward (a short, predicted gap) instead of re-integrating an old acceleration."""
+        if not samples:
+            if self.valid:
+                self.ds = self.v * dt
+                self.dist += abs(self.ds)
+            self.events = []
+            return self
+        ds, ev, wz = 0.0, [], []
+        t_last = samples[-1].t
+        prev = getattr(self, "_batch_prev_t", None)
+        for smp in samples:
+            dti = (smp.t - prev) if prev is not None else dt / len(samples)
+            dti = min(max(dti, 1e-3), 0.1)
+            prev = smp.t
+            self.update(t - (t_last - smp.t), dti, smp, v_cmd, w_cmd, v_ref, ref_is_encoder)
+            ds += self.ds
+            ev += self.events
+            wz.append(self.wz)
+        self._batch_prev_t = prev
+        self.ds, self.events = ds, ev
+        self.wz = sum(wz) / len(wz)
+        return self
+
     def update(self, t, dt, s, v_cmd, w_cmd, v_ref, ref_is_encoder=False):
         """s = ImuSample or None. v_ref = reference speed (m/s). Returns self."""
         self.ds = 0.0

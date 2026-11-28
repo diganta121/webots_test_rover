@@ -60,7 +60,7 @@ function buildOnce(s) {
 }
 
 // ================================================================ MAP (dashboard + setup)
-const LAY = {grid: true, scan: true, trail: true, slam: false, crumbs: false, learned: true, sigma: true};
+const LAY = {grid: true, scan: true, trail: true, slam: false, crumbs: false, learned: true, sigma: true, seen: false, tags: true};
 document.querySelectorAll('[data-layer]').forEach(c => c.onchange = () => { LAY[c.dataset.layer] = c.checked; });
 const ED = {tool: 'select', sel: null, drag: null, moved: false};
 const TOOLS = [['select', 'Select / drag'], ['rock', '+ Rock'], ['crater', '+ Crater'], ['marker', '+ Tag'], ['delete', 'Delete']];
@@ -82,6 +82,8 @@ function drawMap(cv) {
     c.fillStyle = '#9aa7b6'; c.font = '11px system-ui'; c.fillText(z.label, a + 4, b + 13); }
   {const [a, b] = px(0, 0); c.strokeStyle = '#5a6675'; c.lineWidth = 2; c.strokeRect(a, b, W.W * sc, W.H * sc); c.lineWidth = 1;}
   {const bm = W.berm; const [x0, y0] = px(bm.x - bm.w / 2, bm.y - bm.h / 2); c.strokeStyle = '#e57373'; c.strokeRect(x0, y0, bm.w * sc, bm.h * sc); c.fillStyle = '#e57373'; c.fillText('berm', x0 + 3, y0 + 12);}
+  if (LAY.seen && W.seen) { const s2 = Math.max(1, W.seen.res * sc); c.fillStyle = '#2e7d3240';
+    for (const p of W.seen.cells) { const q = px(p[0], p[1]); c.fillRect(q[0] - s2 / 2, q[1] - s2 / 2, s2, s2); } }
   if (LAY.grid && W.grid) { c.fillStyle = '#7b7bee'; for (const p of W.grid) { const q = px(p[0], p[1]); c.fillRect(q[0] - 1, q[1] - 1, 2.5, 2.5); } }
   if (W.blind) { c.fillStyle = '#d98c2a99'; for (const p of W.blind) { const q = px(p[0], p[1]); c.fillRect(q[0] - 1, q[1] - 1, 2.5, 2.5); } }
   for (const o of W.obstacles) { const [x, y] = px(o.x, o.y); c.beginPath(); c.arc(x, y, Math.max(3, o.r * sc), 0, 7);
@@ -93,6 +95,14 @@ function drawMap(cv) {
   if (LAY.trail && W.trail && W.trail.length > 1) { c.strokeStyle = '#4a7aa0'; c.beginPath(); W.trail.forEach((p, i) => { const q = px(p[0], p[1]); i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); }); c.stroke(); }
   if (LAY.slam && W.slam_path) { c.fillStyle = '#ffe082'; for (const p of W.slam_path) { const q = px(p[0], p[1]); c.fillRect(q[0] - 2, q[1] - 2, 4, 4); } }
   if (LAY.crumbs && W.crumbs) { c.fillStyle = '#80cbc4'; for (const p of W.crumbs) { const q = px(p[0], p[1]); c.fillRect(q[0] - 1, q[1] - 1, 3, 3); } }
+  if (LAY.tags && W.markers_learned) for (const m of W.markers_learned) {      // remembered tag (real position) + good viewpoints
+    const [x, y] = px(m.x, m.y), r = m.facing_deg * Math.PI / 180; c.strokeStyle = m.confirmed ? '#00e5ff' : '#00e5ff77'; c.lineWidth = 2;
+    c.strokeRect(x - 6, y - 6, 12, 12); c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(r) * 0.5 * sc, y + Math.sin(r) * 0.5 * sc); c.stroke(); c.lineWidth = 1;
+    c.fillStyle = '#00e5ff'; c.font = '11px system-ui'; c.fillText(`R${m.id} x${m.n}`, x + 8, y + 14);
+    for (const v of m.views) { const q = px(v[0], v[1]); c.beginPath(); c.arc(q[0], q[1], 3, 0, 7); c.fill(); } }
+  if (W.search_spots) { c.strokeStyle = '#ffca28'; for (const p of W.search_spots) { const q = px(p[0], p[1]); c.beginPath(); c.arc(q[0], q[1], 5, 0, 7); c.stroke(); } }
+  if (W.search_goal) { const q = px(W.search_goal.x, W.search_goal.y); c.strokeStyle = '#ffca28'; c.lineWidth = 2; c.beginPath(); c.arc(q[0], q[1], 9, 0, 7); c.stroke();
+    c.lineWidth = 1; c.fillStyle = '#ffca28'; c.fillText(W.search_goal.kind || 'spot', q[0] + 10, q[1] - 6); }
   if (LAY.scan && W.scan) { c.fillStyle = '#3ecf8e'; for (const p of W.scan) { const q = px(p[0], p[1]); c.fillRect(q[0] - 1, q[1] - 1, 2, 2); } }
   const arrow = (x, y, deg, len, col, w) => { const r = deg * Math.PI / 180, [x0, y0] = px(x, y), [x1, y1] = px(x + Math.cos(r) * len, y + Math.sin(r) * len);
     c.strokeStyle = col; c.lineWidth = w || 2; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); c.lineWidth = 1; return [x1, y1]; };
@@ -322,6 +332,8 @@ function renderVis(s) {
   const y = s.yolo; $('yoloKv').innerHTML = y ? kvRows([['Backend', y.backend], ['Rate', `${y.fps} /s (${y.ms} ms)`], ['Detections now', y.n], ['Learned landmarks', y.landmarks], ['Error', y.error || '-']]) : '<span class="small">YOLO off (Sensors on / off)</span>';
   const sl = s.slam; $('slamKv').innerHTML = sl ? kvRows([['Last match score', sl.score ?? '-'], ['Accepted / tried', `${sl.n_accepted} / ${sl.matches}`], ['Search window / jump', `${sl.window ?? '-'} / ${sl.jump ?? '-'} m`], ['Keyframes', sl.nodes], ['Loop closures', sl.loops], ['Optimisations', sl.optimisations], ['Landmarks used', sl.landmarks ?? 0]]) : '<span class="small">SLAM off (needs stage 5)</span>';
   const v = s.vo; $('voKv').innerHTML = v ? kvRows([['Working', v.ok], ['Inliers', v.inl], ['Speed', v.speed + ' m/s'], ['Distance', v.total + ' m'], ['Status', v.reason]]) : '<span class="small">visual odometry off</span>';
+  if ($('tagsLearned')) $('tagsLearned').innerHTML = W && W.markers_learned && W.markers_learned.length ? W.markers_learned.map(m =>
+    `tag ${m.id} at (${m.x.toFixed(2)}, ${m.y.toFixed(2)}) facing ${m.facing_deg.toFixed(0)} deg, +-${m.sigma_m.toFixed(2)} m, ${m.n} sightings${m.confirmed ? ' (confirmed)' : ''}`).join('<br>') : 'none yet';
   $('learned').innerHTML = W && W.learned && W.learned.length ? W.learned.map(o => `${o.kind} at (${o.x.toFixed(2)}, ${o.y.toFixed(2)}) r ${o.r.toFixed(2)} - ${o.hits} sightings (${o.src})`).join('<br>') : 'none yet';
 }
 

@@ -51,9 +51,28 @@ class LikelihoodField:
         self.d = np.minimum(d, cap)
         self.res, self.ox, self.oy = res, origin[0], origin[1]
         self.n_occ = int(occ.sum())
+        self._score = {}                  # sigma -> exp(-d^2 / 2 sigma^2), float32 (precomputed once per field)
 
     def sample(self, wx, wy):
         return bilinear(self.d, (wx - self.ox) / self.res - 0.5, (wy - self.oy) / self.res - 0.5)
+
+    def score_field(self, sigma):
+        g = self._score.get(sigma)
+        if g is None:
+            g = self._score[sigma] = np.exp(-0.5 * (self.d / sigma) ** 2).astype(np.float32)
+        return g
+
+    def sample_score(self, wx, wy, sigma):
+        """Per-point match score exp(-d^2/2s^2), bilinear, in C (cv2.remap: ~20x faster than numpy fancy indexing,
+        and it releases the GIL). Works for any array shape up to 2-D."""
+        g = self.score_field(sigma)
+        mx = ((wx - self.ox) / self.res - 0.5).astype(np.float32)
+        my = ((wy - self.oy) / self.res - 0.5).astype(np.float32)
+        shp = mx.shape
+        if mx.ndim == 1:
+            mx, my = mx[None, :], my[None, :]
+        out = cv2.remap(g, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return out.reshape(shp)
 
 
 class ScanMatcher:
@@ -66,8 +85,7 @@ class ScanMatcher:
         c, s = math.cos(pose[2]), math.sin(pose[2])
         wx = pose[0] + c * pts[:, 0] - s * pts[:, 1]
         wy = pose[1] + s * pts[:, 0] + c * pts[:, 1]
-        d = field.sample(wx, wy)
-        return float((w * np.exp(-0.5 * (d / self.sigma) ** 2)).sum() / w.sum())
+        return float((w * field.sample_score(wx, wy, self.sigma)).sum() / w.sum())
 
     def match(self, field, pose0, pts, w=None, win_xy=0.25, win_th=0.14):
         """Returns (pose, score, sigmas(sx, sy, syaw)). pts in the robot frame (N, 2)."""
@@ -76,25 +94,32 @@ class ScanMatcher:
             w = np.ones(len(pts))
         best, best_s = pose0.copy(), -1.0
         rxy, rth = win_xy, win_th
+        g = field.score_field(self.sigma)
+        wn = (w / w.sum()).astype(np.float32)
+        ox, oy, res = field.ox, field.oy, field.res
+        px = pts[:, 0].astype(np.float32)
+        py = pts[:, 1].astype(np.float32)
         for sxy, sth in self.LEVELS:
             nxy, nth = int(round(rxy / sxy)), max(int(round(rth / sth)), 1)
             offs = np.arange(-nxy, nxy + 1) * sxy
             DX, DY = np.meshgrid(offs, offs)
             cand = np.stack([DX.ravel(), DY.ravel()], 1)
             base = best.copy()
-            for k in range(-nth, nth + 1):
-                th = base[2] + k * sth
-                c, s = math.cos(th), math.sin(th)
-                rx = c * pts[:, 0] - s * pts[:, 1]
-                ry = s * pts[:, 0] + c * pts[:, 1]
-                wx = base[0] + cand[:, 0:1] + rx[None, :]
-                wy = base[1] + cand[:, 1:2] + ry[None, :]
-                d = field.sample(wx, wy)
-                sc = (w[None, :] * np.exp(-0.5 * (d / self.sigma) ** 2)).sum(axis=1) / w.sum()
-                i = int(np.argmax(sc))
-                if sc[i] > best_s:
-                    best_s = float(sc[i])
-                    best = np.array([base[0] + cand[i, 0], base[1] + cand[i, 1], wrap(th)])
+            # all rotations x all translations x all points in ONE remap call (cells, not metres)
+            ths = base[2] + np.arange(-nth, nth + 1) * sth
+            c, s = np.cos(ths).astype(np.float32)[:, None], np.sin(ths).astype(np.float32)[:, None]
+            rx = c * px[None, :] - s * py[None, :]                                  # (T, N)
+            ry = s * px[None, :] + c * py[None, :]
+            cx = ((base[0] + cand[:, 0] - ox) / res - 0.5).astype(np.float32)       # (C,)
+            cy = ((base[1] + cand[:, 1] - oy) / res - 0.5).astype(np.float32)
+            mx = (cx[None, :, None] + rx[:, None, :] / res).reshape(-1, len(px))   # (T*C, N)
+            my = (cy[None, :, None] + ry[:, None, :] / res).reshape(-1, len(px))
+            sc = cv2.remap(g, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE) @ wn
+            i = int(np.argmax(sc))
+            if sc[i] > best_s:
+                ti, ci = divmod(i, len(cand))
+                best_s = float(sc[i])
+                best = np.array([base[0] + cand[ci, 0], base[1] + cand[ci, 1], wrap(ths[ti])])
             rxy, rth = 2.5 * sxy, 2.5 * sth
         s0 = self._score(field, best, pts, w)
 
@@ -150,6 +175,18 @@ def detect_circles(pts, gap=0.12, r_min=0.04, r_max=0.35, min_pts=3, max_pts=45)
 
 
 # ----------------------------------------------------------------------------- pose graph
+def _solve(H, b):
+    """Dense solve for small graphs; sparse (banded + loop edges) once the graph has more than ~60 keyframes."""
+    if len(b) > 180:
+        try:
+            from scipy.sparse import csc_matrix
+            from scipy.sparse.linalg import spsolve
+            return spsolve(csc_matrix(H), b)
+        except ImportError:
+            pass
+    return np.linalg.solve(H, b)
+
+
 class PoseGraph:
     def __init__(self):
         self.edges = []        # (i, j, z(3), info(3))
@@ -201,7 +238,7 @@ class PoseGraph:
             if anchor0 and not self.priors:
                 H[:3, :3] += np.eye(3) * 1e4
             H += np.eye(3 * n) * 1e-6
-            dx = -np.linalg.solve(H, b)
+            dx = -_solve(H, b)
             x += dx.reshape(n, 3)
             x[:, 2] = (x[:, 2] + np.pi) % (2 * np.pi) - np.pi
             self.last_error = err_sum

@@ -7,6 +7,12 @@
   heading_pid  60-degree step turns for a grid of (kp, kd); cost = settling time + overshoot -> approach.k_w / kd_w
   ramps        forward pulses at increasing acceleration; keep the highest one with little slip (IMU slip ratio) -> safety.accel_mps2
   approach     drive to a marker's standoff with different (v_max, k_w): time + arrival error + heading error -> approach.*
+  cmd_model    drive / turn in front of a tag; the tag (camera) and the IMU measure what really happened
+               -> cmd_model.v_gain / w_gain (the stage-1 dead reckoning and the search turn counting depend on these)
+  straight     (hardware) drive straight; the heading drift measures the left/right imbalance -> hardware.trim_right
+  latency      wiggle with a tag in view: the lag between the camera bearing and the IMU heading -> camera.latency_s;
+               a turn step: the delay until the gyro responds -> cmd_model.lag_s, safety.cmd_delay_s;
+               IMU line gaps -> imu.predict_max_s (how long a gap may be bridged by prediction)
 Results stay PENDING until you press Apply (live) or Save (written to config/user_overrides.yaml, like the self-test).
 Needs: IMU data (stage >= 2) for turn_sweep / heading_pid / ramps, a visible marker for turn_sweep / approach, clear floor.
 """
@@ -24,6 +30,9 @@ EXPERIMENTS = [
     ("heading_pid", "Turn PID (kp, kd)", "60-degree step turns for a grid of gains; minimises settling time and overshoot."),
     ("ramps", "Acceleration limit", "Forward pulses at increasing acceleration; keeps the highest one with little wheel slip."),
     ("approach", "Approach trials", "Drives to a marker with different speed / steering gain; scores time, position and heading error."),
+    ("cmd_model", "Command model (speed / turn gains)", "Drives and turns in front of a tag; the camera (and IMU) measure the real motion. Fixes dead reckoning at stage 1."),
+    ("straight", "Drive straight (left/right trim)", "Drives straight; the heading drift gives the right-side PWM trim (real rover)."),
+    ("latency", "Latencies and gap filling", "Camera delay vs the IMU (wiggle with a tag in view), motor response delay, IMU line gaps."),
 ]
 
 DEFAULTS = dict(
@@ -32,6 +41,9 @@ DEFAULTS = dict(
     heading_pid=dict(kp=[0.8, 1.2, 1.8, 2.6], kd=[0.0, 0.2, 0.4], step_deg=60, settle_deg=4.0),
     ramps=dict(accel=[0.3, 0.6, 1.0, 1.6], dist_m=0.6, speed=0.15, min_slip_ratio=0.8),
     approach=dict(v_max=[0.12, 0.2, 0.3], k_w=[1.0, 1.5, 2.2], marker=0, max_s=60.0),
+    cmd_model=dict(speeds=[0.08, 0.14], drive_s=2.0, turn_rate=0.35, turn_deg=20.0, marker=0),
+    straight=dict(speed=0.12, drive_s=3.0, rounds=2),
+    latency=dict(marker=0, cycles=4, wiggle_rate=0.35, wiggle_s=0.8, max_lag_s=0.4),
 )
 
 
@@ -422,6 +434,245 @@ class AutoTuner:
         r["proposal"] = {"approach.v_max_mps": float(best["v_max"]), "approach.k_w": float(best["k_w"])}
         r["msg"] = f"best: v_max {best['v_max']} m/s, k_w {best['k_w']} (cost {best['cost']})"
         for k, v in r["proposal"].items():
+            self.propose(k, v)
+
+    # ------------------------------------------------------------------ new calibrations
+    def _tag(self, mk, n=8, timeout=3.0):
+        """Median (forward, left, bearing) of tag `mk` over n fresh frames, robot frame of now, or None."""
+        core = self.core
+        xs, last, t0 = [], None, self.now()
+        while len(xs) < n and self.now() - t0 < timeout:
+            if self._cancel:
+                raise Cancelled()
+            img = core.last_image
+            if img is not last:
+                last = img
+                o = next((o for o in core.obs_all if o.id == mk), None)
+                if o is not None:
+                    xs.append((o.p_robot[0], o.p_robot[1], o.bearing))
+            time.sleep(0.005)
+        if len(xs) < max(3, n // 2):
+            return None
+        a = np.array(xs)
+        return float(np.median(a[:, 0])), float(np.median(a[:, 1])), float(np.median(a[:, 2]))
+
+    def _yaw_meas(self):
+        """A heading that really measures rotation: IMU, else the camera gyro (integrated by the core), else None."""
+        y = self.yaw()
+        if y is not None:
+            return y, "IMU"
+        if getattr(self.core, "yaw_src", None) == "camera":
+            return self._unwrap_hist(), "camera gyro"
+        return None, None
+
+    def _unwrap_hist(self):
+        y = self.core.hist.x[2]
+        if getattr(self, "_hl", None) is None:
+            self._hl, self._hu = y, y
+        self._hu += wrap(y - self._hl)
+        self._hl = y
+        return self._hu
+
+    def x_cmd_model(self, r):
+        s = self.settings["cmd_model"]
+        core = self.core
+        mk = int(s["marker"])
+        cm = core.cfg["cmd_model"]
+        self.ask(f"Place the rover 2.5-3.5 m straight in front of tag {mk}, facing it, with free floor between. It drives toward the tag "
+                 f"and back, then turns a little left and right. Press Ready.")
+        if self._tag(mk) is None:
+            r.update(status="error", msg=f"tag {mk} is not visible")
+            return
+        vg = []
+        for v in s["speeds"]:
+            a = self._tag(mk)
+            d0 = core.track_dist["cmd"]
+            self.cmd(float(v), 0.0)
+            self.wait(float(s["drive_s"]))
+            self.halt(0.8)
+            b = self._tag(mk)
+            cmd_d = (core.track_dist["cmd"] - d0) / max(cm["v_gain"], 1e-3)       # what was commanded (after the ramps)
+            if a is None or b is None or cmd_d < 0.05:
+                r["table"].append(dict(test=f"drive {v}", result="tag lost"))
+                continue
+            real = a[0] - b[0]
+            g = real / cmd_d
+            vg.append(g)
+            r["table"].append(dict(test=f"drive {v} m/s", commanded_m=round(cmd_d, 3), real_m=round(real, 3), gain=round(g, 3)))
+            self.log(f"cmd_model: drive {v} m/s: commanded {cmd_d:.2f} m, tag says {real:.2f} m, gain {g:.2f}")
+            d1 = core.track_dist["cmd"]
+            self.cmd(-float(v), 0.0)                                                # back to the start
+            while (core.track_dist["cmd"] - d1) / max(cm["v_gain"], 1e-3) < cmd_d * 0.97:
+                if self._cancel:
+                    raise Cancelled()
+                time.sleep(0.01)
+            self.halt(0.8)
+        wg = []
+        for sign in (+1, -1):
+            a = self._tag(mk)
+            y0, src = self._yaw_meas()
+            h0 = core.tracks["cmd"][2]
+            rate = float(s["turn_rate"]) * sign
+            self.cmd(0.0, rate)
+            t0 = self.now()
+            while abs(wrap(core.tracks["cmd"][2] - h0)) / max(cm["w_gain"], 1e-3) < math.radians(s["turn_deg"]) and self.now() - t0 < 8.0:
+                if self._cancel:
+                    raise Cancelled()
+                time.sleep(0.005)
+            self.halt(0.8)
+            b = self._tag(mk)
+            y1, _ = self._yaw_meas()
+            cmd_th = wrap(core.tracks["cmd"][2] - h0) / max(cm["w_gain"], 1e-3)
+            if y0 is not None and y1 is not None:
+                real, how = y1 - y0, src
+            elif a is not None and b is not None:
+                real, how = -(b[2] - a[2]), "tag bearing"                          # the tag moves the other way in the image
+            else:
+                r["table"].append(dict(test=f"turn {'left' if sign > 0 else 'right'}", result="no heading reference"))
+                continue
+            g = real / cmd_th if abs(cmd_th) > 1e-3 else float("nan")
+            if math.isfinite(g):
+                wg.append(g)
+            r["table"].append(dict(test=f"turn {'left' if sign > 0 else 'right'}", commanded_deg=round(math.degrees(cmd_th), 1),
+                                   real_deg=round(math.degrees(real), 1), gain=round(g, 3), measured_by=how))
+            self.log(f"cmd_model: turn: commanded {math.degrees(cmd_th):.0f} deg, {how} says {math.degrees(real):.0f} deg, gain {g:.2f}")
+        prop = {}
+        if vg:
+            prop["cmd_model.v_gain"] = round(float(np.clip(np.median(vg), 0.2, 1.5)), 3)
+        if wg:
+            prop["cmd_model.w_gain"] = round(float(np.clip(np.median(wg), 0.2, 1.5)), 3)
+        if not prop:
+            r.update(status="error", msg="nothing could be measured (tag lost?)")
+            return
+        r["proposal"] = prop
+        r["best"] = prop
+        r["msg"] = ", ".join(f"{k.split('.')[-1]} {v}" for k, v in prop.items())
+        for k, v in prop.items():
+            self.propose(k, v)
+
+    def x_straight(self, r):
+        s = self.settings["straight"]
+        core = self.core
+        io = self.app.io
+        if getattr(io, "motor", None) is None:
+            r.update(status="skipped", msg="needs the real motor board (the trim is applied in the PWM mixer)")
+            return
+        if self._yaw_meas()[0] is None:
+            r.update(status="error", msg="needs a heading that measures rotation: IMU, or the camera gyro (stage 1, textured view)")
+            return
+        h = core.cfg["hardware"]
+        T = core.cfg["robot"]["track_width_m"]
+        self.ask(f"Rover on the floor with {s['speed'] * s['drive_s'] + 0.5:.1f} m clear ahead. It drives straight forward and back "
+                 f"{int(s['rounds'])} times and corrects the left/right balance after each run. Press Ready.")
+        trim = float(h.get("trim_right", 1.0))
+        for k in range(int(s["rounds"])):
+            for direction in (+1, -1):
+                y0, src = self._yaw_meas()
+                t0 = self.now()
+                self.cmd(direction * float(s["speed"]), 0.0)
+                self.wait(0.6)                                   # skip the ramp
+                ya, ta = self._yaw_meas()[0], self.now()
+                self.wait(float(s["drive_s"]))
+                yb, tb = self._yaw_meas()[0], self.now()
+                self.halt(0.8)
+                wz = (yb - ya) / max(tb - ta, 1e-3)
+                v = direction * float(s["speed"])
+                imb = wz * T / v                                 # (v_right - v_left) / v_mean for equal commands
+                if direction > 0:
+                    new = float(np.clip(trim * (1.0 - imb), 0.7, 1.3))
+                    r["table"].append(dict(run=k + 1, drift_deg_s=round(math.degrees(wz), 2), imbalance_pct=round(100 * imb, 1),
+                                           trim_before=round(trim, 3), trim_after=round(new, 3), measured_by=src))
+                    self.log(f"straight: run {k + 1}: drift {math.degrees(wz):+.2f} deg/s ({100 * imb:+.1f} % right faster) -> trim_right {new:.3f}")
+                    trim = new
+                    self.app.set_param("hardware.trim_right", round(trim, 3), persist=False)    # applied live for the next run
+        r["proposal"] = {"hardware.trim_right": round(trim, 3)}
+        r["best"] = dict(trim_right=round(trim, 3))
+        r["msg"] = f"hardware.trim_right = {trim:.3f}"
+        self.propose("hardware.trim_right", round(trim, 3))
+
+    def x_latency(self, r):
+        s = self.settings["latency"]
+        core = self.core
+        prop = {}
+        mk = int(s["marker"])
+        has_imu = core.imu.raw is not None and core.f["imu"]
+        # ---- IMU line gaps (rover): how long may a gap be bridged by prediction?
+        st = getattr(getattr(self.app, "io", None), "stream", None)
+        if st is not None and len(st.imu_times) > 20:
+            g = np.diff(np.array(st.imu_times))
+            p95 = float(np.percentile(g, 95))
+            prop["imu.predict_max_s"] = round(float(np.clip(2.0 * p95, 0.02, 0.10)), 3)
+            r["table"].append(dict(test="IMU gaps", median_ms=round(1000 * float(np.median(g)), 1), p95_ms=round(1000 * p95, 1),
+                                   max_ms=round(1000 * float(g.max()), 1)))
+        if not has_imu:
+            r["table"].append(dict(test="camera / motor latency", result="needs the IMU"))
+        else:
+            self.ask(f"Rover 1.5-3 m in front of tag {mk}, facing it, room to turn. It wiggles left/right a few times, then makes one "
+                     f"turn step. Press Ready.")
+            # ---- camera latency: world bearing of the tag = heading + camera bearing must stay constant while turning
+            core.obs_log.clear()
+            core.yaw_log.clear()
+            for k in range(int(s["cycles"])):
+                for sign in (+1, -1):
+                    self.cmd(0.0, sign * float(s["wiggle_rate"]))
+                    self.wait(float(s["wiggle_s"]))
+            self.halt(0.8)
+            obs = [(t, b) for (t, i, b, rg) in list(core.obs_log) if i == mk]
+            yl = list(core.yaw_log)
+            if len(obs) >= 15 and len(yl) >= 30:
+                ty = np.array([x[0] for x in yl])
+                yaw = np.unwrap(np.array([x[1] for x in yl]))
+                to = np.array([x[0] for x in obs])
+                bo = np.unwrap(np.array([x[1] for x in obs]))
+                best, res = None, []
+                for lag in np.arange(-0.1, float(s["max_lag_s"]) + 1e-9, 0.005):
+                    sel = (to - lag > ty[0]) & (to - lag < ty[-1])
+                    if sel.sum() < 10:
+                        continue
+                    wb = np.interp(to[sel] - lag, ty, yaw) + bo[sel]
+                    v = float(np.var(wb))
+                    res.append((lag, v))
+                    if best is None or v < best[1]:
+                        best = (lag, v)
+                if best is not None:
+                    old = float(core.cfg["camera"].get("latency_s", 0.0))
+                    new = round(float(np.clip(old + best[0], 0.0, 0.4)), 3)
+                    v0 = next((v for lg, v in res if abs(lg) < 1e-9), best[1])
+                    prop["camera.latency_s"] = new
+                    r["table"].append(dict(test="camera latency", extra_lag_ms=round(1000 * best[0]), latency_s=new,
+                                           jitter_deg_before=round(math.degrees(math.sqrt(v0)), 2),
+                                           jitter_deg_after=round(math.degrees(math.sqrt(best[1])), 2)))
+                    self.log(f"latency: camera frames are {1000 * best[0]:+.0f} ms off -> camera.latency_s {new}")
+            else:
+                r["table"].append(dict(test="camera latency", result=f"tag {mk} seen in only {len(obs)} frames"))
+            # ---- motor response: command a turn step, when does the gyro answer?
+            self.wait(0.5)
+            yl0 = len(core.yaw_log)
+            t_cmd = self.now()
+            self.cmd(0.0, float(s["wiggle_rate"]))
+            self.wait(1.5)
+            self.halt(0.8)
+            seg = [x for x in list(core.yaw_log)[yl0:] if x[0] >= t_cmd - 0.2]
+            if len(seg) > 20:
+                tt = np.array([x[0] for x in seg]) - t_cmd
+                wz = np.abs(np.array([x[2] for x in seg]))
+                steady = float(np.median(wz[(tt > 0.8) & (tt < 1.5)])) if np.any((tt > 0.8) & (tt < 1.5)) else float(wz.max())
+                if steady > 0.05:
+                    t10 = float(tt[np.argmax(wz > 0.1 * steady)])
+                    t63 = float(tt[np.argmax(wz > 0.63 * steady)])
+                    prop["cmd_model.lag_s"] = round(max(t63, 0.0), 3)
+                    cur = float(core.cfg["safety"]["cmd_delay_s"])
+                    if t10 + 0.05 > cur:
+                        prop["safety.cmd_delay_s"] = round(t10 + 0.05, 3)     # only ever proposed LARGER (safety)
+                    r["table"].append(dict(test="motor response", first_motion_ms=round(1000 * t10), t63_ms=round(1000 * t63),
+                                           steady_deg_s=round(math.degrees(steady), 1)))
+        if not prop:
+            r.update(status="error", msg="nothing could be measured")
+            return
+        r["proposal"] = prop
+        r["best"] = prop
+        r["msg"] = ", ".join(f"{k} = {v}" for k, v in prop.items())
+        for k, v in prop.items():
             self.propose(k, v)
 
     def _start_mission(self, tour):

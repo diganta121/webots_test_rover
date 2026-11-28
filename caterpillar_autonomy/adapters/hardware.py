@@ -287,24 +287,49 @@ class MechanismEsp32:
 
 # ----------------------------------------------------------------------------- camera
 class Webcam:
+    """USB webcam on its own thread, at the camera's full rate. Each frame is time-stamped when it is grabbed, minus
+    camera.latency_s (exposure + USB transfer, measured by the auto-tuner), so the core can line it up with the IMU.
+    720p at 30 fps over USB 2 needs MJPG (raw YUY2 720p is usually limited to ~10 fps)."""
+
     def __init__(self, cfg):
         import cv2
         self.cv2 = cv2
+        self.cfg = cfg
         c = cfg["camera"]
         idx = cfg["hardware"]["camera_index"]
         self.cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if sys.platform.startswith("win") else cv2.VideoCapture(idx)
+        if c.get("fourcc"):
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*str(c["fourcc"])[:4].ljust(4)))   # before the size
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, c["width"])
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, c["height"])
+        if c.get("fps"):
+            self.cap.set(cv2.CAP_PROP_FPS, float(c["fps"]))
+        if c.get("exposure") is not None:
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)                  # DirectShow / V4L2: manual exposure
+            self.cap.set(cv2.CAP_PROP_EXPOSURE, float(c["exposure"]))
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        fc = int(self.cap.get(cv2.CAP_PROP_FOURCC))
+        self.actual = dict(width=int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), height=int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                           fps=round(float(self.cap.get(cv2.CAP_PROP_FPS)), 1),
+                           fourcc="".join(chr((fc >> 8 * i) & 0xFF) for i in range(4)) if fc > 0 else "")
         self.frame, self.id, self.ok = None, 0, False
+        self.frame_t = 0.0
+        self.fps = 0.0
         self._run = True
         threading.Thread(target=self._loop, daemon=True, name="camera").start()
 
     def _loop(self):
+        n, t0 = 0, time.monotonic()
         while self._run:
-            ok, f = self.cap.read()
+            ok = self.cap.grab()
+            t = time.monotonic()
             if ok:
-                self.frame, self.id, self.ok = f, self.id + 1, True
+                ok, f = self.cap.retrieve()
+            if ok:
+                self.frame, self.frame_t, self.id, self.ok = f, t - float(self.cfg["camera"].get("latency_s", 0.0)), self.id + 1, True
+                n += 1
+                if t - t0 > 2.0:
+                    self.fps, n, t0 = n / (t - t0), 0, t
             else:
                 self.ok = False
                 time.sleep(0.05)
@@ -512,6 +537,11 @@ class HardwareIO:
         if cam is not None and cam.ok and cam.id != self.last_cam_id:
             self.last_cam_id = cam.id
             f.image, f.image_new = cam.frame, True
+            f.image_t = getattr(cam, "frame_t", None) or None
+            sh = getattr(cam.frame, "shape", None)
+            if sh is not None and (sh[1], sh[0]) != (cfg["camera"]["width"], cfg["camera"]["height"]):
+                self._problem(f"camera delivers {sh[1]}x{sh[0]} but camera.width/height are {cfg['camera']['width']}x"
+                              f"{cfg['camera']['height']}: tag ranges will be wrong (set them to what the camera gives)", "camera size")
             dimg = getattr(cam, "depth", None)
             if cfg["depth"]["enabled"] and dimg is not None and cam.depth_id != self.last_depth_id:
                 self.last_depth_id = cam.depth_id
@@ -519,9 +549,10 @@ class HardwareIO:
                 f.depth, f.depth_new = DepthFrame(t=f.t, depth=dimg, fx=fx, fy=fy, cx=cx, cy=cy), True
         scan = self.stream.take_scan()
         if scan is not None:
-            f.lidar, f.lidar_new = scan, True
-            scan.t = f.t
-        imu = self.stream.take_imu()
+            f.lidar, f.lidar_new = scan, True                         # scan.t = time of its last point (host clock)
+        batch = self.stream.take_imu_all()
+        imu = batch[-1] if batch else None
+        f.imu_batch = batch
         ic = cfg["imu"]
         if imu is not None:
             self._imu_last = (imu, f.t)
@@ -563,6 +594,10 @@ class HardwareIO:
                     return 0.0
                 return math.copysign(h["pwm_min"] + (h["pwm_max"] - h["pwm_min"]) * abs(u), u)
             l, r = to_pwm(ul), to_pwm(ur)
+        r *= float(h.get("trim_right", 1.0))                           # straight-line trim (auto-tuner 'straight')
+        if abs(r) > h["pwm_max"]:
+            k = h["pwm_max"] / abs(r)
+            l, r = l * k, r * k
         if h["swap_sides"]:
             l, r = r, l
         if h["invert_left"]:
@@ -618,10 +653,11 @@ class HardwareIO:
             motor=dict(connected=m is not None, link_ok=bool(m and m.link_ok), ch5=m.rc[0] if m else None, rc_valid=bool(m and m.rc_valid),
                        manual=bool(m and m.manual), sent_pwm=list(m.sent) if m else None, acks=m.acks if m else 0, errs=m.errs if m else 0,
                        last_err=m.last_err if m else "", port=self.used.get("motor")),
-            lidar=dict(connected=sl is not None, port=self.used.get("sensor"), **self.stream.health(lb, now),
+            lidar=dict(connected=sl is not None, port=self.used.get("sensor"), **self.stream.health(lb),
                        status=self.stream.status[-3:], net=self.stream.net[-2:]),
             camera=dict(connected=cam is not None, ok=bool(cam and cam.ok), kind=(cam.__class__.__name__ if cam else None),
-                        index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None)),
+                        index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None),
+                        fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None),
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
             problems=list(self.problems))
 

@@ -4,6 +4,7 @@
   grid.npz        the occupancy map the LiDAR built (+ crater layer)
   obstacles.json  rocks / craters learned by YOLO and the depth camera (layout obstacles are not duplicated here)
   last_pose.json  last pose estimate (optional 'resume pose' after a restart in the middle of a run)
+  markers.json    where the tags really are + good viewpoints, learned from sightings (search hints and vantage points)
   meta.json       arena signature: a saved map is only loaded if the arena size, flips and grid match
 """
 import json
@@ -35,6 +36,10 @@ class WorldMemory:
             core.grid.save(self._p("grid.npz"))
             saved.append("map")
         core.obstacles.save(self._p("obstacles.json"))
+        mm = getattr(core, "markers_mem", None)
+        if mm is not None and mm.items:
+            mm.save(self._p("markers.json"))
+            saved.append(f"{len(mm.items)} remembered tags")
         saved.append(f"{len([i for i in core.obstacles.items if i['src'] != 'layout'])} learned obstacles")
         with open(self._p("meta.json"), "w") as f:
             json.dump(dict(self.signature(), saved_wall=time.time()), f)
@@ -63,7 +68,18 @@ class WorldMemory:
             return ["saved map ignored: the arena size, flips or grid changed since it was saved"]
         report = []
         if core.grid is not None and os.path.exists(self._p("grid.npz")):
-            report.append("occupancy map loaded" if core.grid.load(self._p("grid.npz")) else "saved map has a different grid: ignored")
+            ok = core.grid.load(self._p("grid.npz"))
+            k = float(self.cfg["memory"].get("map_load_scale", 1.0))
+            if ok and k != 1.0:
+                core.grid.L *= k                    # less confident: new scans overwrite drifted old walls quickly
+            report.append(("occupancy map loaded" + (f" (confidence x{k:g})" if k != 1.0 else "")) if ok else "saved map has a different grid: ignored")
+        mm = getattr(core, "markers_mem", None)
+        if mm is not None and os.path.exists(self._p("markers.json")):
+            if mm.load(self._p("markers.json")):
+                n = len([m for m in mm.as_list() if m["confirmed"]])
+                report.append(f"{len(mm.items)} remembered tags loaded ({n} confirmed)")
+            else:
+                report.append("markers.json unreadable: ignored")
         if core.obstacles.load(self._p("obstacles.json")):
             report.append(f"{len([i for i in core.obstacles.items if i['src'] != 'layout'])} learned obstacles loaded")
         return report
@@ -80,7 +96,8 @@ class WorldMemory:
 
     def clear(self, what="map"):
         names = {"map": ["grid.npz"], "obstacles": ["obstacles.json"], "pose": ["last_pose.json"], "layout": ["layout.json"],
-                 "all": ["grid.npz", "obstacles.json", "last_pose.json", "meta.json", "layout.json"]}[what]
+                 "markers": ["markers.json"],
+                 "all": ["grid.npz", "obstacles.json", "last_pose.json", "meta.json", "layout.json", "markers.json"]}[what]
         gone = []
         for n in names:
             if os.path.exists(self._p(n)):
@@ -90,7 +107,7 @@ class WorldMemory:
 
     def info(self):
         out = {}
-        for n in ("layout.json", "grid.npz", "obstacles.json", "last_pose.json", "meta.json"):
+        for n in ("layout.json", "grid.npz", "obstacles.json", "last_pose.json", "markers.json", "meta.json"):
             p = self._p(n)
             ex = os.path.exists(p)
             out[n] = dict(exists=ex, kb=round(os.path.getsize(p) / 1024.0, 1) if ex else 0, age_s=round(time.time() - os.path.getmtime(p)) if ex else None)

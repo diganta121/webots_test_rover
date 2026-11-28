@@ -9,6 +9,8 @@ from .mathutil import wrap
 
 
 class PoseEKF:
+    kind = "ekf"
+
     def __init__(self, cfg):
         self.c = cfg["ekf"]
         self.x = np.zeros(3)

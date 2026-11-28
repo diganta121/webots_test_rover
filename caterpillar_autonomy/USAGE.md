@@ -177,10 +177,12 @@ not reliable (for example when the organisers randomise rocks).
    board, BNO055 calibration (then it is stored on the board), IMU mounting orientation, IMU turn direction, gyro units,
    IMU drift, camera and tag scale, motor mapping, watchdog. **Save fixes**.
 5. Wheels on the floor: Search-turn PWM calibration, camera / LiDAR alignment (tag on a post in view), depth floor
-   calibration if you have the RealSense. Save fixes.
+   calibration if you have the RealSense. Camera intrinsics (chessboard) and camera yaw offset (tag on the centre line).
+   Save fixes.
 6. Setup tab: flips, tag positions (capture them from the start pose), start pose, task points, known rocks/craters.
-7. Tools > Auto-tuner: Minimum drive PWM, Search sweep speed (marker 0 in view), Turn PID, Acceleration limit.
-   Apply, test, Save.
+7. Tools > Auto-tuner: Minimum drive PWM, Drive straight (trim), Command model (tag in front), Latencies (tag in
+   front, IMU on), Search sweep speed (marker 0 in view), Turn PID, Acceleration limit. Apply, test, Save.
+   Do Command model before trusting stage-1 driving: the search counts its turns with it when there is no IMU.
 8. Tools > Pattern test: square and out_and_back; tape-measure the real end offset and enter it. This tells you which
    odometry source to trust on your sand (and whether visual odometry is worth turning on for driving).
 9. Stage 1 tour, then 2, 4, 5 and finally 6. Keep a log of each stage (logs/ is written automatically).
@@ -205,6 +207,8 @@ Every step: **Run** (on its own), **Skip**, **Disable** (turns that sensor off).
 | Gyro units | it turns (or you turn it) about 90 degrees | `imu.gyro_scale` (rad/s vs deg/s) |
 | IMU heading drift | keep still 20 s | `imu.yaw_drift_deg_per_min` |
 | Camera and tag scale | tag at a tape-measured range | `vision.tag_size_m` |
+| Camera intrinsics | hold a printed chessboard at ~20 positions (it captures automatically) | `config/camera_calibration_WxH.yaml`, `camera.calibration_file`, `camera.hfov_rad` |
+| Camera yaw offset | tag straight ahead on the rover's centre line, 1.5-3 m | `camera.yaw_deg` (a skewed camera makes the rover drive off to one side) |
 | Camera / LiDAR alignment | tag on a post 1-3 m away | `lidar.yaw_deg` fine offset; warns if ranges disagree |
 | Depth floor calibration | clear floor ahead | `depth.z_m`, `depth.pitch_deg` |
 | YOLO ground projection | one rock at a tape-measured distance | `camera.pitch_deg` |
@@ -234,17 +238,38 @@ the tape-measured end offset (forward, left, degrees) to get real errors. Result
 | Turn PID | 60-degree step turns over a (kp, kd) grid; cost = settling time + overshoot | `approach.k_w`, `approach.kd_w` |
 | Acceleration limit | forward pulses at rising acceleration, measuring the IMU slip ratio; it backs up after each | `safety.accel_mps2`, `decel_ramp_mps2` |
 | Approach trials | drives to marker N for each (v_max, k_w); returns to the start by itself at stage 4+ | `approach.v_max_mps`, `approach.k_w` |
+| Command model | drives toward / back from a tag and turns 20 degrees each way; the tag range (camera) and the IMU (or the tag bearing) measure the real motion | `cmd_model.v_gain`, `cmd_model.w_gain` |
+| Drive straight | drives straight forward and back, corrects after each run (rover only) | `hardware.trim_right` |
+| Latencies | wiggles with a tag in view (camera bearing vs IMU heading), one turn step (gyro response), IMU line gaps | `camera.latency_s`, `cmd_model.lag_s`, `safety.cmd_delay_s` (only ever raised), `imu.predict_max_s` |
 
 Edit the value lists in each experiment's row to change what is tried. Every trial is logged (category `tune`).
 
 ## 8. Module reference
 
-### core.py (the loop)
-Per step: IMU attitude/heading -> odometry source (healthy encoders > IMU velocity > command model) -> filter
-predict + IMU yaw update (yaw noise grows with time since the last tag, because there is no magnetometer) -> tags (tag
-fixes, IMU re-zero, keyframe priors) -> visual odometry -> LiDAR (landmarks, scan matching, keyframes, loop closure,
-map) -> depth -> YOLO results -> navigator / mission -> safety + ramps -> telemetry. Any exception stops the rover
-and faults the mission with the trace in the log.
+### core.py (the loop) and the threads around it
+Per step: IMU attitude/heading (every 100 Hz sample of the batch) -> odometry source (healthy encoders > IMU velocity >
+command model; heading: IMU > camera gyro > command model) -> filter predict (UKF) + IMU yaw update (yaw noise grows
+with time since the last tag, because there is no magnetometer) -> the camera frame goes to the vision worker;
+finished results (tags, VO, camera gyro) are moved from their capture time to now with the odometry history, then tag
+fixes, IMU re-zero, keyframe priors, marker memory, camera coverage -> LiDAR (deskew, latency, landmarks, scan
+matching, keyframes, loop closure, map only with a good pose and slow turning) -> depth -> YOLO results -> navigator /
+mission -> safety + ramps -> telemetry. Any exception stops the rover and faults the mission with the trace in the log.
+
+Rates on the rover (each part runs as fast as it can, data passes with time stamps):
+
+| Thread | Rate | Notes |
+|---|---|---|
+| camera (`Webcam`) | camera rate (30 fps at 720p MJPG) | stamps each frame at grab time minus `camera.latency_s` |
+| vision worker | as fast as detection allows (~20-30 Hz at 720p with `quad_decimate: 2`) | always takes the newest frame, never queues; AprilTag C code and OpenCV release the GIL |
+| sensor serial reader | every line (~3000/s) | O(1) per line; every IMU sample queued with a host time (board clock offset tracked) |
+| control loop (`App.run_forever`) | `runtime.control_hz` (50) | deadline scheduled; `status.timing` has the ms per section |
+| motor sender | `hardware.cmd_hz` (20) | unchanged protocol |
+| dashboard | on request | the camera image is shrunk before drawing / JPEG encoding |
+
+Gap filling (`autonomy/channels.py`): readers ask a channel for a value at a time and get it measured, held or
+predicted (lower priority), or stale. Used only where a value is needed every cycle: the camera-gyro rate between
+frames (held `vo.visual_gyro_hold_s`), the IMU velocity between samples (carried forward), the tag target between
+detections (dead-reckoned by the navigator, as before). The auto-tuner's Latencies run sets the horizons.
 
 ### imu.py, imu_motion.py
 * Parses the 19-field `IMU` line (quaternion, gyro, linear and total acceleration, calibration) and the old 10-field line.
@@ -257,8 +282,10 @@ and faults the mission with the trace in the log.
   `imu.slip_slowdown_per_s` per second down to `imu.min_speed_scale` and recovers slowly; the safety supervisor
   applies it. Tilt beyond `tilt_stop_deg` stops the rover.
 
-### ekf.py (pose filter)
-3 states [x, y, yaw]. Tag fixes are gated (Mahalanobis); each tag's `sigma` adds to its noise. If three consistent
+### ukf.py / ekf.py (pose filter)
+3 states [x, y, yaw]. `ekf.kind: ukf` (default) is an unscented filter: 7 sigma points through the real motion and
+landmark functions, so the reported uncertainty stays honest after long turns with a poor heading; `ekf` is the old
+extended filter (same interface, switch back any time). Tag fixes are gated (Mahalanobis); each tag's `sigma` adds to its noise. If three consistent
 fixes from **close** tags (< `ekf.reinit_max_range_m`) are all rejected, the start pose was wrong or the rover was
 moved: the filter re-initialises from them (logged as a warning). Also: absolute pose updates (scan matching), landmark
 updates (rocks / poles), loop-closure corrections.
@@ -286,6 +313,18 @@ updates (rocks / poles), loop-closure corrections.
   after 360 degrees, **recover**: move toward the expected stand-off (backing off along the tag normal if already there)
   or zig-zag outward, then look again; `max_recoveries` (0 = never give up). `search.mode: stepped` turns in
   steps with short pauses instead (still one direction).
+* Sand-safe search (v4): at most `search.spin_cap_deg` (720, hard limit) of pivoting on one spot; above it turns
+  become arcs at least `arc_min_radius_m` wide and the search moves on. The spot only counts as left after
+  `spot_reset_m` (0.8 m) of commanded driving. After a failed look-around the next spot is, in order: a **vantage
+  point** of the tag if it is remembered (`data/markers.json`, from real sightings; layout positions only if
+  `search.vantage_from_layout`), then **open space** (away from walls / rocks), then **explore** (the free spot that
+  shows the most floor the camera has not seen yet). Every spot is at least 0.8 m from the earlier ones.
+* Marker memory: every sighting with a good pose (std < 0.3 m) refines where the tag really is and remembers good
+  viewpoints; confirmed after 3 consistent sightings; relearned if the tag was moved. It is used by the search only
+  (feeding it into the filter would let pose and tags drift together); "Use them in the layout" (Tools > Memory)
+  copies confirmed ones into the layout after you have checked them.
+* Approach: the tag normal is smoothed (more at range) and a single flipped normal is ignored, so the stand-off point
+  does not jump sideways; turn-on-the-spot has hysteresis (`approach.turn_exit_frac`).
 * Task points (`p:name`): drive by the pose estimate; with no trusted pose it first looks around for any tag.
 
 ### mission.py
@@ -354,6 +393,7 @@ is used; in the simulator a rendered depth image.
 | `grid.npz` | LiDAR occupancy map + crater layer | `memory.load_map` and same arena size, flips and grid |
 | `obstacles.json` | rocks / craters learned by YOLO and depth | as above |
 | `last_pose.json` | last pose estimate | only with `memory.resume_pose` (or the "Resume last pose" button), within `resume_max_age_s` |
+| `markers.json` | remembered tags (real positions, facing, good viewpoints) | with the map; used by the search |
 | `meta.json` | the arena signature | - |
 
 Saved every `memory.autosave_s` (15 s), on exit and before a rebuild. Tools tab: save / load / resume pose / clear map
@@ -384,7 +424,7 @@ positions differ from the map by `sim.marker_noise_m` / `marker_noise_deg`, like
 ## 13. Tests
 
 ```bash
-python -m unittest discover -s tests            # all 113 tests (about 7 minutes)
+python -m unittest discover -s tests            # all 135 tests (about 15 minutes on a laptop)
 python -m unittest tests.test_imu -v            # one file
 python -m unittest tests.test_search.SweepTests -v                      # one class
 python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_corrects_drift   # one test
@@ -404,6 +444,7 @@ python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_cor
 | test_sim_missions | stage 1-6 missions in the simulator, manual takeover, stalled wheel, obstacle avoidance | 60 s |
 | test_webots_mock | the Webots controller script against a mocked `controller` module | 40 s |
 | test_arena | SLOW: full missions across the cluttered arena (SLAM, depth + YOLO vs no perception, full cycle) | 3-4 min |
+| test_speed_search | UKF, channels / latency, IMU batch and scan timing, deskew, marker memory, planner, 720-degree spin limit, vantage search, new calibrations | 3 min |
 
 Tests never touch your `config/user_overrides.yaml` or `data/` (they use temporary folders).
 

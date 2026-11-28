@@ -1,10 +1,15 @@
 """AutonomyCore: one shared core used by the Webots controller, the real rover and the kinematic simulator.
 Call step(frame) at your control rate; it returns a DriveCommand (m/s, rad/s + optional mechanism action).
 
-Per step:  IMU (attitude, velocity, slip) -> odometry choice (encoders > IMU > command model) -> pose filter predict
-           -> tags (fix + IMU re-zero) -> visual odometry -> LiDAR (landmarks, scan matching, keyframes, loop closure, map)
+Per step:  IMU (attitude, velocity, slip; every sample of the batch) -> odometry choice (encoders > IMU > command model;
+           heading: IMU > camera gyro > command model) -> pose filter predict (UKF by default)
+           -> camera frame to the vision worker; finished results (tags, VO, camera gyro) moved from their CAPTURE time
+              to now with the odometry history, then tag fixes (+IMU re-zero), marker memory, camera coverage
+           -> LiDAR (deskew, latency, landmarks, scan matching, keyframes, loop closure, gated map update)
            -> depth camera (obstacles, craters) -> YOLO results -> navigator / mission -> safety + ramps -> telemetry
+Timing of every section is in status['timing'] (ms, smoothed) so slow parts show up on the dashboard.
 """
+import dataclasses
 import math
 import time
 
@@ -13,7 +18,12 @@ import numpy as np
 from . import navigator as nv
 from .config import ROOT
 from .depth import DepthProcessor
-from .ekf import PoseEKF, tag_fix
+from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
+from .ekf import tag_fix
+from .explore import CoverageMap, SearchPlanner
+from .marker_memory import MarkerMemory
+from .ukf import make_pose_filter
+from .workers import VisionWorker
 from .encoders import FAULT, EncoderHealth, EncoderOdometry
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
@@ -26,7 +36,7 @@ from .safety import SafetySupervisor
 from .slam import Slam, detect_circles
 from .types import DriveCommand, SensorFrame
 from .vision import CameraModel, TagDetector
-from .vo import GroundVO
+from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
 
 TRACKS = ["cmd", "enc", "imu", "vo", "ekf", "slam", "truth"]
@@ -45,7 +55,10 @@ class AutonomyCore:
         self.motion = ImuMotion(cfg, self.imu.mount)
         self.odo, self.health = EncoderOdometry(cfg), EncoderHealth(cfg)
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
-        self.ekf = PoseEKF(cfg)
+        self.ekf = make_pose_filter(cfg)
+        self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
+        self.timing = {}
+        self._t_sec = None
         self.grid = self._fresh_grid() if self.f["lidar"] else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.f["lidar"]) else None
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
@@ -55,6 +68,24 @@ class AutonomyCore:
         if self.yolo:
             self.yolo.map = self.obstacles
         self.vo = GroundVO(cfg, self.cam) if (self.f["vo"] and self.f["camera"]) else None
+        self.vgyro = VisualGyro(cfg, self.cam) if (self.f["camera"] and cfg["vo"].get("visual_gyro", True)) else None
+        self.vg_rate = Channel("camera_gyro", 64, hold_s=cfg["vo"].get("visual_gyro_hold_s", 0.35))
+        self.vg_last = None
+        self.vg_pending = 0.0                  # camera-gyro angle measured but not yet used by the odometry
+        rt = cfg.get("runtime", {})
+        vmode = rt.get("vision_worker", "auto")
+        if vmode == "auto":
+            vmode = "thread" if cfg["profile"] == "hardware" else "inline"
+        self.vworker = VisionWorker(self._vision_job, vmode) if self.f["camera"] else None
+        self.markers_mem = MarkerMemory(cfg)
+        self.coverage = CoverageMap(cfg)
+        self.planner = SearchPlanner(cfg, self.coverage, lambda: self.grid,
+                                     lambda: [o for o in self.obstacles.confirmed() if o["src"] != "layout"])
+        self.lat = dict(camera_ms=0.0, lidar_ms=0.0)
+        self.yaw_src = None
+        import collections
+        self.obs_log = collections.deque(maxlen=800)      # (capture t, id, raw bearing, range): latency calibration
+        self.yaw_log = collections.deque(maxlen=4000)     # (t, IMU heading raw, yaw rate)
         self.safety = SafetySupervisor(cfg)
         self.nav = nv.Navigator(cfg)
         self.nav.log = self._event
@@ -140,6 +171,21 @@ class AutonomyCore:
     def set_imu_mount(self, R):
         self.imu.mount.set(R)
 
+    def close(self):
+        """Stop background workers (App.rebuild / shutdown)."""
+        if self.vworker is not None:
+            self.vworker.close()
+
+    def _tic(self):
+        self._t_sec = time.perf_counter()
+
+    def _toc(self, name):
+        t1 = time.perf_counter()
+        ms = (t1 - self._t_sec) * 1000.0
+        old = self.timing.get(name)
+        self.timing[name] = ms if old is None else old + 0.1 * (ms - old)
+        self._t_sec = t1
+
     # ------------------------------------------------------------------ operator API
     def start(self, t=None):
         self.estop = False
@@ -206,7 +252,11 @@ class AutonomyCore:
         ds_cmd, dth_cmd = self.v_prev * cm["v_gain"] * dt, self.w_prev * cm["w_gain"] * dt
         sample = frame.imu if f["imu"] else None
         v_ref = (self.odo.ds / dt) if enc_good else ds_cmd / dt
-        self.motion.update(t, dt, sample, self.v_prev, self.w_prev, v_ref, enc_good)
+        batch = frame.imu_batch if f["imu"] else None
+        if batch is not None and sample is not None:
+            self.motion.update_batch(t, dt, batch, self.v_prev, self.w_prev, v_ref, enc_good)    # every sample, 100 Hz
+        else:
+            self.motion.update(t, dt, sample, self.v_prev, self.w_prev, v_ref, enc_good)
         for lvl, cat, msg in self.motion.events:
             self._event(msg, lvl, cat)
         vo = self.vo.last if self.vo else None
@@ -219,12 +269,22 @@ class AutonomyCore:
             ds, dth_enc, src, scale = self.motion.ds, dth_cmd, "imu", 1.5
         else:
             ds, dth_enc, src, scale = ds_cmd, dth_cmd, "cmd", 3.0
+        vg = self.vg_rate.at(t) if self.vgyro is not None else None
         if f["imu"] and self.imu.fresh(t):
-            dth = self.imu.delta
+            dth, self.yaw_src = self.imu.delta, "imu"
         elif f["imu"] and self.motion.valid:
-            dth = self.motion.wz * dt
+            dth, self.yaw_src = self.motion.wz * dt, "imu-rate"
+        elif (vg is not None and vg.kind != "stale" and self.vg_last is not None and self.vg_last["ok"] and not enc_good
+              and abs(self.v_prev) <= self.cfg["vo"].get("visual_gyro_max_v", 0.05)):
+            # camera gyro (stage 1, no IMU), only while (nearly) pivoting: driving forward makes nearby features spread
+            # apart, which looks like rotation. The exact frame-to-frame angles are summed (no rate x time: holding a
+            # rate over-counts after the turn stops); between frames that is 0, so the turn shows up one frame late.
+            dth, self.yaw_src = self.vg_pending, "camera"
+            self.vg_pending = 0.0
         else:
-            dth = dth_enc
+            dth, self.yaw_src = dth_enc, src
+        if self.yaw_src != "camera":
+            self.vg_pending = 0.0                 # a camera angle not used now must not burst in later
         if self.vo and self.cfg["vo"]["use_for_odometry"] and vo and vo["ok"] and vo.get("_fresh"):
             ds, src, scale = vo["dx"], "vo", 1.0
             vo["_fresh"] = False
@@ -250,15 +310,42 @@ class AutonomyCore:
             img = cv2.flip(img, 0)
         return img
 
-    def _vision(self, frame, want):
-        t = frame.t
-        img = self._orient(frame.image)
+    def _vision_job(self, job):
+        """Runs in the vision worker (thread on the rover): everything heavy that a camera frame needs."""
+        t = job["t"]
+        img = self._orient(job["img"])
+        obs = self.detector.observe(img, t, want_id=job["want"])
+        out = dict(t=t, img=img, obs=obs, pass_=self.detector.last_pass, t_done=time.monotonic(), aux=job.get("aux"))
+        if self.vo:
+            out["vo"] = self.vo.update(img, t)
+        if self.vgyro is not None and not (self.f["imu"] and self.imu.fresh(job.get("t_now", t))):
+            out["vg"] = self.vgyro.update(img, t)
+        return out
+
+    def _obs_now(self, o, delta):
+        """A tag observation from the capture time, moved into the robot frame of now."""
+        p = to_now(o.p_robot, delta)
+        return dataclasses.replace(o, p_robot=p, normal_heading=wrap(o.normal_heading - delta[2]), range_m=math.hypot(*p),
+                                   bearing=math.atan2(p[1], p[0]))
+
+    def _vision(self, r, want):
+        t = r["t"]                                     # capture time of this frame
+        now = self.t_prev if self.t_prev is not None else t
+        if "error" in r:
+            self._event_once("vworker", f"vision worker error: {r['error']}", "ERROR", "vision", 5.0)
+            return
+        img = r["img"]
         self.last_image = img
         if self._cam_t is not None and t - self._cam_t > 1e-3:
             self.cam_fps += 0.2 * (1.0 / (t - self._cam_t) - self.cam_fps)
         self._cam_t = t
+        self.lat["camera_ms"] += 0.2 * ((now - t) * 1000.0 - self.lat["camera_ms"])
+        delta = self.hist.delta(t)                    # robot motion since the frame was captured
         before = {o.id for o in self.obs_all}
-        obs = self.detector.observe(img, t, want_id=want)
+        raw = r["obs"]
+        for o in raw:
+            self.obs_log.append((t, o.id, o.bearing, o.range_m))
+        obs = [self._obs_now(o, delta) for o in raw]
         self.obs_all = obs
         for o in obs:
             if o.id not in before:
@@ -267,14 +354,24 @@ class AutonomyCore:
         for i in before - {o.id for o in obs}:
             self._event(f"tag {i} left the view", "DEBUG", "vision")
         ec = self.cfg["ekf"]
-        for o in obs:
+        if self.ekf.initialised and self.ekf.pos_std < 1.0:     # what the camera has looked at (explore picks new ground)
+            yaw = self.ekf.x[2] + math.radians(self.cfg["camera"].get("yaw_deg", 0.0))
+            self.coverage.mark((self.ekf.x[0], self.ekf.x[1], yaw), self.cam.hfov, self.cfg["explore"]["view_range_m"], now, 0.0)
+        for o0, o in zip(raw, obs):
+            if self.ekf.initialised:
+                pre_pose = (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2]))
+                if self.markers_mem.observe(o.id, pre_pose, self.ekf.pos_std, o, t):
+                    mm = self.markers_mem.items[o.id]
+                    if mm["n"] == self.cfg["marker_memory"]["min_sightings"]:
+                        self._event(f"tag {o.id} remembered at ({mm['x']:.2f}, {mm['y']:.2f}) facing {math.degrees(mm['normal_yaw']):.0f} deg "
+                                    f"(+-{math.sqrt(mm['var']):.2f} m, {mm['n']} sightings)", "INFO", "memory")
             m = self.cfg["markers"].get(o.id)
             if m is None:
                 self._event_once(f"unk{o.id}", f"tag {o.id} is not in the map (add it in the Setup tab)", "WARN", "vision", 30.0)
                 continue
             if o.range_m > ec["tag_max_range_m"] or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
                 continue
-            fx, fy, fyaw = tag_fix(o, m)
+            fx, fy, fyaw = compose_pose(tag_fix(o0, m), delta)     # pose at capture time, moved to now
             if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"]:
                 self.imu.zero_world(fyaw, weight=1.0 if self.imu.offset is None else None, t=t)
             re0, pre = self.ekf.reinits, self.ekf.x.copy()
@@ -290,20 +387,47 @@ class AutonomyCore:
                 if self.slam:
                     sp, sy = self.ekf.tag_sigmas(o.range_m)
                     self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
-        if self.vo:
-            r = self.vo.update(img, t)
-            r["_fresh"] = True
-            if not r["ok"] and r["reason"] != "first frame":
-                self._event_once("vofail", f"visual odometry: {r['reason']}", "DEBUG", "vision", 5.0)
+        if self.vo and r.get("vo") is not None:
+            v = r["vo"]
+            v["_fresh"] = True
+            if not v["ok"] and v["reason"] != "first frame":
+                self._event_once("vofail", f"visual odometry: {v['reason']}", "DEBUG", "vision", 5.0)
         if self.vo:
             self._set_track("vo", self.vo.pose)
+        vg = r.get("vg")
+        if vg is not None:
+            self.vg_last = vg
+            if vg["ok"]:
+                self.vg_rate.push(t, vg["rate"])
+                self.vg_pending += vg["dth"]
+            else:
+                self.vg_pending = 0.0
         if self.yolo and t - self._last_yolo_t >= self.cfg["yolo"]["every_s"] and self.ekf.initialised:
             self._last_yolo_t = t
-            self.yolo.submit(img, t, tuple(self.ekf.x), frame.aux.get("detect"))
+            self.yolo.submit(img, t, tuple(self.ekf.x), (r.get("aux") or {}).get("detect"))
 
     # ------------------------------------------------------------------ lidar / SLAM
+    def _deskew(self, scan, t):
+        """Points of one revolution were measured over ~0.1-0.2 s while the rover moved/turned: bring every point to the
+        robot frame at the END of the scan (constant v, wz over the scan), then from the scan end to now (odometry history)."""
+        xy = scan.xy
+        if len(xy) == 0:
+            return scan
+        if scan.frac is not None and scan.t0 is not None and scan.t > scan.t0 and len(scan.frac) == len(xy):
+            v = self.motion.v if self.motion.valid else self.v_prev
+            wz = self.motion.wz if self.motion.valid else self.w_prev
+            tau = (1.0 - scan.frac) * (scan.t - scan.t0)
+            c, s_ = np.cos(wz * tau), np.sin(wz * tau)
+            x = xy[:, 0] - v * tau
+            xy = np.stack([c * x + s_ * xy[:, 1], -s_ * x + c * xy[:, 1]], 1)
+        lag = (self.t_prev or t) - scan.t
+        self.lat["lidar_ms"] += 0.2 * (lag * 1000.0 - self.lat["lidar_ms"])
+        if lag > 1e-3:
+            xy = pts_to_now(xy, self.hist.delta(scan.t))
+        return dataclasses.replace(scan, xy=xy)
+
     def _lidar(self, frame, t):
-        scan = filter_scan(frame.lidar, self.cfg)
+        scan = self._deskew(filter_scan(frame.lidar, self.cfg), t)
         self.last_scan = scan
         if not self.f["lidar"]:
             return                                   # still shown on the dashboard, not used for control
@@ -348,7 +472,13 @@ class AutonomyCore:
             if g2 is not None:
                 g2.prior, g2.blind, g2.prior_version = self.grid.prior, self.grid.blind, self.grid.prior_version
                 self.grid = g2
-        self.grid.integrate(Pose2D(*self.ekf.x), scan.xy)
+        # map only with a good pose and not while spinning fast (smeared, wrong-heading scans are what makes the map drift)
+        lc = self.cfg["lidar"]
+        wz = self.motion.wz if (self.f["imu"] and self.motion.valid) else self.w_prev
+        if self.ekf.pos_std <= lc.get("map_max_std_m", 1e9) and abs(wz) <= lc.get("map_max_wz_rad_s", 1e9):
+            self.grid.integrate(Pose2D(*self.ekf.x), scan.xy)
+        else:
+            self.slam_last["map_skipped"] = self.slam_last.get("map_skipped", 0) + 1
 
     def _landmark_update(self, xy):
         circles = detect_circles(xy)
@@ -454,6 +584,7 @@ class AutonomyCore:
 
     def _step(self, frame, t, dt):
         f = self.f
+        self._tic()
         if f["imu"]:
             self.imu.update_frame(frame)
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.cfg["world"]["use_start_pose"]:
@@ -461,6 +592,10 @@ class AutonomyCore:
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
                             "INFO", "imu")
         ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
+        self.hist.step(t, ds, dth)
+        if f["imu"] and self.imu.raw is not None:
+            ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
+            self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
         self.dist_total += abs(ds)
         if self.ekf.initialised:
             self.ekf.predict(ds, dth, noise)
@@ -470,13 +605,20 @@ class AutonomyCore:
             self._set_track("ekf", self.ekf.x)
         if frame.truth is not None:
             self._set_track("truth", frame.truth)
+        self._toc("odometry")
         want = self.nav.target if (self.mission.running and self.mission.state == "GOTO" and self.nav.kind == "tag") else None
         active_obs = None
         if f["camera"] and frame.image is not None and frame.image_new:
-            self._vision(frame, want)
-            active_obs = next((o for o in self.obs_all if o.id == want), None) if want is not None else None
+            t_img = frame.image_t if frame.image_t is not None else t
+            self.vworker.submit(dict(img=frame.image, t=t_img, want=want, t_now=t, aux=frame.aux))
+        if self.vworker is not None:
+            for r in self.vworker.poll():
+                self._vision(r, want)
+                active_obs = next((o for o in self.obs_all if o.id == want), None) if want is not None else None
+        self._toc("vision")
         if frame.lidar is not None and frame.lidar_new:
             self._lidar(frame, t)
+            self._toc("lidar")
         if self.depth is not None and frame.depth is not None and frame.depth_new:
             self._depth(frame, t)
         if self.yolo is not None:
@@ -494,13 +636,17 @@ class AutonomyCore:
             hint = Pose2D(*self.ekf.x)
         marker = self.cfg["markers"].get(self.nav.target) if (self.nav.target is not None and self.nav.kind == "tag") else None
         retrace = self._retrace_path(self.nav.target) if (self.nav.seen_once and not self.nav.retraced and sc.get("retrace", True)) else None
+        learned = self.markers_mem.search_marker(self.nav.target) if (self.nav.kind == "tag" and self.nav.target is not None) else None
+        views = tuple(self.markers_mem.items[self.nav.target]["views"]) if learned is not None else ()
         wz = self.motion.wz if self.motion.valid else (self.imu.delta / dt if f["imu"] else 0.0)
         c = nv.make_ctx(t=t, dt=dt, obs=active_obs, ds=ds, dth=dth, pose=pose_trusted, hint_pose=hint, marker=marker,
                         blocked=self.safety.info.get("blocked", False), grid=self.grid,
                         map_ok=bool(f["ekf"] and pose_trusted is not None and (marker is not None or self.nav.kind == "point")
                                     and self.cfg["mission"].get("use_map", True)),
                         avoid_ok=bool(f["lidar"] and pose_trusted is not None and self.grid is not None),
-                        fov=self.cam.hfov, imu=bool(f["imu"]), wz=wz, cam_fps=self.cam_fps, retrace=retrace)
+                        fov=self.cam.hfov, imu=bool(f["imu"]), wz=wz, cam_fps=self.cam_fps, retrace=retrace,
+                        planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
+                        search_marker=learned)
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -529,7 +675,9 @@ class AutonomyCore:
             self._event_once("safe:" + lim, f"safety: {lim}" + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
                              "INFO", "safety", 3.0)
         self.v_prev, self.w_prev = out.v, out.w
+        self._toc("plan+safety")
         self._publish(frame, t, out, raw, osrc)
+        self._toc("telemetry")
         return out
 
     def _collect(self, dt):
@@ -600,6 +748,18 @@ class AutonomyCore:
             collect=(self.collect.history[-1] if self.collect.history else None),
             manual=frame.manual, link=frame.link_ok, estop=self.estop, fps=round(self.fps, 1), cam_fps=round(self.cam_fps, 1),
             vision_backend=self.detector.backend if self.detector else None, vision_pass=self.detector.last_pass if self.detector else None,
+            filter=dict(kind=e.kind, nis=round(getattr(e, "last_nis", 0.0), 2)),
+            timing={k: round(v, 2) for k, v in self.timing.items()},
+            latency=dict(camera_ms=round(self.lat["camera_ms"], 1), lidar_ms=round(self.lat["lidar_ms"], 1)),
+            vworker=(dict(mode=self.vworker.mode, ms=round(self.vworker.busy_ms, 1), dropped=self.vworker.dropped, error=self.vworker.error)
+                     if self.vworker else None),
+            yaw_src=getattr(self, "yaw_src", None),
+            camera_gyro=(dict(ok=self.vg_last["ok"], rate=round(self.vg_last["rate"], 3), n=self.vg_last["n"], reason=self.vg_last["reason"])
+                         if self.vg_last else None),
+            camera_model=self.cam.note,
+            search=dict(spin_deg=round(math.degrees(self.nav.guard.turned)), spin_cap=round(math.degrees(self.nav.guard.cap)),
+                        spots=len(self.nav.spots), recoveries=self.nav.recoveries, plan=self.planner.last, seen=round(self.coverage.fraction, 3)),
+            markers_learned=self.markers_mem.as_list(),
             events=self.events[-12:])
         if self.logger:
             self.logger.sample(t, {k: v for k, v in self.status.items() if k not in ("events", "features")})

@@ -36,7 +36,7 @@ def main():
     ap.add_argument("--vo", action="store_true", help="enable visual odometry (measured; see vo.use_for_odometry)")
     ap.add_argument("--autostart", action="store_true")
     ap.add_argument("--host", default=None, help="dashboard bind address, e.g. 0.0.0.0 for phone access")
-    ap.add_argument("--hz", type=float, default=20.0)
+    ap.add_argument("--hz", type=float, default=None, help="control loop rate (default: runtime.control_hz, 50 on the rover)")
     a = ap.parse_args()
     ov = {"hardware": {}, "dashboard": {}}
     if a.motor_port:

@@ -23,8 +23,10 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
  sim  ----> +--------------------------------------------------------------- +
  SensorFrame             AutonomyCore.step (autonomy/core.py)
    image, imu (ImuSample), wheels (4), lidar (LidarScan), depth (DepthFrame), mech, manual, link_ok, truth, aux
-     -> ImuHeading / ImuMotion -> odometry choice -> PoseEKF predict / yaw update
-     -> TagDetector -> tag fixes (+IMU re-zero, SLAM priors) -> GroundVO
+     -> ImuHeading / ImuMotion (whole IMU batch) -> odometry choice -> PoseUKF predict / yaw update
+     -> VisionWorker (thread on hardware, inline in sim): TagDetector + GroundVO + VisualGyro
+        results moved from capture time to now (PoseHistory) -> tag fixes (+IMU re-zero, SLAM priors),
+        MarkerMemory, CoverageMap
      -> Slam (landmarks, scan match -> EKF.update_pose, keyframes, loop closure) -> OccupancyGrid
      -> DepthProcessor -> YoloManager -> ObstacleMap -> grid.blind
      -> Navigator (inside Mission) -> SafetySupervisor -> DriveCommand
@@ -42,8 +44,12 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 * **Features**: `camera imu encoders ekf lidar mechanism motion` from the stage (0-6), plus `slam depth yolo vo`.
   Code must check `core.f[...]`, never the stage number.
 * **Rebuild, not mutate**: stage / feature / flip changes call `App.rebuild()`, which saves memory, reloads config
-  with the same overrides and makes a new core (IO stays connected). Small live changes (sliders, Setup edits) mutate
-  `cfg` in place; Setup edits then call `App.refresh_world()`.
+  with the same overrides and makes a new core (IO stays connected; `core.close()` stops the old vision worker).
+  Small live changes (sliders, Setup edits) mutate `cfg` in place; Setup edits then call `App.refresh_world()`.
+* **Multi-rate (v4)**: camera thread, vision worker thread, serial reader threads and the control loop run at their
+  own rates. Everything carries the time it was MEASURED (host `time.monotonic()` on hardware; the IMU board clock is
+  mapped to it). Delayed results are moved to "now" with `core.hist` (odometry-frame `PoseHistory`), never applied as
+  if they were current. In the simulator / Webots / tests the worker runs inline so runs stay deterministic.
 
 ## Frames and units (most bugs come from here)
 
@@ -57,7 +63,9 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 * IMU: `ImuSample` is in the **sensor** frame; `ImuMount.R_rs` (from `imu.mount_matrix`) maps sensor -> robot. Gyro
   must be rad/s (`imu.gyro_scale`). `ImuHeading.raw` = mount-corrected yaw with `yaw_sign`; arbitrary zero;
   `world_yaw = raw + offset`, the offset is set from the start pose and re-zeroed by close tag fixes.
-* Camera pitch is **positive down** everywhere (`camera.pitch_deg`, `depth.pitch_deg`).
+* Camera pitch is **positive down** everywhere (`camera.pitch_deg`, `depth.pitch_deg`). `camera.yaw_deg` is CCW +.
+* Time: hardware uses `time.monotonic()` everywhere (frames, scans = time of the LAST point, IMU samples). Do not mix
+  in `time.time()` for data stamps.
 
 ## Invariants (do not break)
 
@@ -76,12 +84,17 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
    if useful live, in `app.PARAMS` / `app.TOGGLES` (that is all it takes to get a slider / switch).
 8. Log through `core.log(msg, level, cat, **data)` (alias of `_event`); categories are listed in `autonomy/logger.py`.
    Use `_event_once(key, ...)` for anything that could repeat every cycle.
+9. **Spin limit**: the navigator never pivots more than `search.spin_cap_deg` (720) at one spot (`SpinGuard`); over it,
+   turns are wide arcs. Do not add a search state that turns on the spot without going through `Navigator.step`.
+10. Marker memory feeds the SEARCH only, never the pose filter (that would be a self-reinforcing loop).
 
 ## Where to change things
 
 | Want | Place |
 |---|---|
-| search strategy | `Navigator._new_search` / `_search` / `_recover` (navigator.py) and `config search.*` |
+| search strategy | `Navigator._new_search` / `_search` / `_recover` / `_plan_spot` (navigator.py), `explore.SearchPlanner`, `config search.* explore.*` |
+| pose filter | `ukf.PoseUKF` (default) / `ekf.PoseEKF`, `config ekf.kind` |
+| per-section timing / rates | `core._tic/_toc` -> `status.timing`; `runtime.control_hz`; `vision.quad_decimate / nthreads` |
 | approach control | `Navigator._approach` (PID on bearing, D on measured yaw rate) |
 | avoidance / planner | `Navigator._plan_avoid/_avoid`, `lidar_proc.astar`, `PathFollower` |
 | mission sequence | `mission.py` (`_build_plan`, `step`) |
@@ -96,7 +109,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 
 ## Testing
 
-`python -m unittest discover -s tests` (113 tests, about 7 minutes; `tests/test_arena.py` is the slow part). Each test file runs on
+`python -m unittest discover -s tests` (135 tests, about 15 minutes; `tests/test_arena.py` is the slow part). Each test file runs on
 its own; the table in USAGE.md section 13 lists them. Useful helpers: `tests/harness.py` (`run_mission`,
 `front_of_cfg`, `test_overrides`), `tests/apprun.py` (`SimApp`: whole App + background sim loop at N x speed),
 `tests/fakes.py` (fake motor firmware). The self-test and tuner have `auto_answer` for tests.
@@ -119,6 +132,10 @@ sand is a few gain / slip factors, the IMU vibration is Gaussian. Do not tune re
   explosion near the horizon (min depression).
 
 ## Open items / known limits
+
+* v4 (speed / search / UKF) is verified in the simulator only. On the rover check first: camera really delivers 1280x720
+  (the problems list says if not), `status.timing` / `vworker.ms`, IMU rate ~100 Hz in the health panel.
+* Baseline before v4 already had 2 failing tests (test_arena SLAM crossing, test_sim_missions stalled wheel).
 
 * **Hardware not verified**: both new ESP32 sketches are uncompiled; BNO055 gyro units depend on the Adafruit library
   version (the Gyro units self-test step checks); RealSense code untested on a device; no YOLO model exists yet.

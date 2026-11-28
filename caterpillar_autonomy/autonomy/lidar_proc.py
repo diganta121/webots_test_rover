@@ -14,14 +14,18 @@ def filter_scan(scan, cfg):
     """Range gate, remove self-hits on the body box, drop non-finite points. Points are in the robot frame."""
     lc, rb = cfg["lidar"], cfg["robot"]
     pts = scan.xy
+    frac = getattr(scan, "frac", None)
+    t0 = getattr(scan, "t0", None)
     if len(pts) == 0:
-        return LidarScan(scan.t, pts, scan.n_raw)
-    pts = pts[np.all(np.isfinite(pts), axis=1)]
+        return LidarScan(scan.t, pts, scan.n_raw, None, t0)
+    fin = np.all(np.isfinite(pts), axis=1)
+    pts = pts[fin]
+    frac = frac[fin] if (frac is not None and len(frac) == len(fin)) else None
     r = np.hypot(pts[:, 0] - lc["x_m"], pts[:, 1] - lc["y_m"])
     keep = (r >= lc["min_range_m"]) & (r <= lc["max_range_m"])
     hl, hw = rb["length_m"] / 2.0, rb["width_m"] / 2.0
     keep &= ~((np.abs(pts[:, 0]) < hl) & (np.abs(pts[:, 1]) < hw))      # inside our own footprint
-    return LidarScan(scan.t, pts[keep], scan.n_raw)
+    return LidarScan(scan.t, pts[keep], scan.n_raw, frac[keep] if frac is not None else None, t0)
 
 
 def corridor_clearance(pts, direction, half_width, max_dist, min_points=1, start=0.0):

@@ -5,6 +5,7 @@ Every step can be Run, Skipped, or Disabled (disabling turns that sensor off for
 config/user_overrides.yaml when you press "Save fixes".
 """
 import math
+import os
 import threading
 import time
 
@@ -61,6 +62,8 @@ class SelfTest:
         ("gyro_scale", "Gyro units", "Compares the gyro rate with the attitude change during a turn. Fixes imu.gyro_scale (rad/s vs deg/s).", "imu"),
         ("imu_drift", "IMU heading drift (no magnetometer)", "Stands still for 20 s and measures the yaw drift. Sets imu.yaw_drift_deg_per_min.", "imu"),
         ("camera", "Camera and tag scale", "Frame rate, sharpness, and tag range vs. a tape measure (fixes vision.tag_size_m).", "camera"),
+        ("cam_intrinsics", "Camera intrinsics (chessboard)", "Hold a printed chessboard in front of the camera at many positions; computes the lens model. Sets camera.calibration_file.", "camera"),
+        ("cam_yaw", "Camera yaw offset", "A tag straight ahead on the rover's centre line: its bearing must be 0. Fixes camera.yaw_deg (a skewed camera makes the rover drive off to one side).", "camera"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
         ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
         ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
@@ -744,6 +747,111 @@ class SelfTest:
             self.fix("vision.tag_size_m", new, rebuild=True)
             return PASS, f"range read {meas:.2f} m vs tape {true_r:.2f} m: tag_size_m corrected to {new} (applied on Save)", info
         return PASS, f"range accurate ({meas:.2f} m vs {true_r:.2f} m), {fps:.1f} fps", info
+
+    def t_cam_intrinsics(self, s):
+        """Chessboard calibration from the live camera (same maths as tools/calibrate_camera.py)."""
+        import cv2
+        import yaml
+        from .config import ROOT
+        core = self.app.core
+        if not core.f["camera"] or core.last_image is None:
+            return SKIPPED, "no camera image"
+        go = self.ask("Camera intrinsics: print a chessboard (e.g. 10 x 7 squares = 9 x 6 INNER corners), glue it flat on card. "
+                      "Next you enter the inner-corner counts and the measured square size. Then hold the board in front of the camera "
+                      "and move it slowly: centre, all four corners, near and far, tilted. About 20 views are taken automatically.",
+                      ("Start", "Skip"))
+        if go in (None, "Skip"):
+            return SKIPPED, "skipped"
+        try:
+            cols = int(float(self.ask("Inner corners ACROSS (e.g. 9)", ("Submit",), number=True) or 9))
+            rows = int(float(self.ask("Inner corners DOWN (e.g. 6)", ("Submit",), number=True) or 6))
+            sq = float(self.ask("Square edge in millimetres (measure the print)", ("Submit",), number=True) or 25.0) / 1000.0
+        except (TypeError, ValueError):
+            return WARN, "numbers not understood", {}
+        objp = np.zeros((cols * rows, 3), np.float32)
+        objp[:, :2] = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2) * sq
+        obj, pts, cents, last, size = [], [], [], None, None
+        t0 = time.time()
+        while len(obj) < 20 and time.time() - t0 < 150:
+            if self._cancel:
+                raise Cancelled()
+            img = core.last_image
+            if img is None or img is last:
+                self.sleep(0.05)
+                continue
+            last = img
+            g = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            size = g.shape[::-1]
+            k = min(1.0, 640.0 / g.shape[1])                    # find the board on a small copy (fast), refine at full size
+            small = cv2.resize(g, None, fx=k, fy=k) if k < 1.0 else g
+            ok, c = cv2.findChessboardCorners(small, (cols, rows), cv2.CALIB_CB_FAST_CHECK + cv2.CALIB_CB_ADAPTIVE_THRESH)
+            if not ok:
+                self.step(s["id"])["msg"] = f"{len(obj)}/20 views - board not found in this frame"
+                self.sleep(0.15)
+                continue
+            c = (c / k).astype(np.float32)
+            c = cv2.cornerSubPix(g, c, (11, 11), (-1, -1), (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001))
+            cen = c.reshape(-1, 2).mean(axis=0) / np.array(size, float)
+            span = float(np.ptp(c.reshape(-1, 2)[:, 0])) / size[0]
+            if any(np.hypot(*(cen - q[:2])) < 0.08 and abs(span - q[2]) < 0.06 for q in cents):
+                self.step(s["id"])["msg"] = f"{len(obj)}/20 views - move the board somewhere new (corner, nearer, farther, tilted)"
+                self.sleep(0.1)
+                continue
+            cents.append(np.array([cen[0], cen[1], span]))
+            obj.append(objp)
+            pts.append(c)
+            self.step(s["id"])["msg"] = f"{len(obj)}/20 views captured"
+            self.sleep(0.4)
+        if len(obj) < 10:
+            return FAIL, f"only {len(obj)} varied views (need 10+): more light, a flat board, move it slowly", {}
+        rms, K, dist, _, _ = cv2.calibrateCamera(obj, pts, size, None, None)
+        res = dict(width=int(size[0]), height=int(size[1]), fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]), cy=float(K[1, 2]),
+                   dist=[float(x) for x in dist.ravel()[:5]], rms_px=round(float(rms), 3), views=len(obj), square_m=sq)
+        rel = f"config/camera_calibration_{size[0]}x{size[1]}.yaml"
+        with open(os.path.join(ROOT, rel), "w") as fh:
+            yaml.safe_dump(res, fh)
+        hfov = math.degrees(2 * math.atan2(size[0] / 2, res["fx"]))
+        self.fix("camera.calibration_file", rel, rebuild=True)
+        self.fix("camera.hfov_rad", round(math.radians(hfov), 4))
+        msg = f"rms {rms:.2f} px over {len(obj)} views, fx {res['fx']:.0f}, hfov {hfov:.1f} deg; saved {rel} (applied on Save)"
+        return (PASS if rms < 0.8 else WARN), msg + ("" if rms < 0.8 else ": rms is high, redo with a flatter board / more light"), res
+
+    def t_cam_yaw(self, s):
+        core = self.app.core
+        if not core.f["camera"]:
+            return SKIPPED, "camera feature off"
+        a = self.ask("Camera yaw: place a tag STRAIGHT AHEAD on the rover's centre line, 1.5-3 m away, facing the rover "
+                     "(use a string line from the middle of the rear to the middle of the front). Enter its tag id, or Skip.",
+                     ("Submit", "Skip"), number=True)
+        if a in (None, "Skip", "Submit"):
+            return SKIPPED, "skipped"
+        try:
+            tid = int(float(a))
+        except ValueError:
+            return WARN, "tag id not understood", {}
+        ys, ns, last = [], [], None
+        t0 = time.time()
+        while len(ys) < 30 and time.time() - t0 < 8:
+            img = core.last_image
+            if img is not last:
+                last = img
+                o = next((o for o in core.obs_all if o.id == tid), None)
+                if o is not None:
+                    ys.append(math.atan2(o.p_robot[1], o.p_robot[0]))
+                    ns.append(wrap(o.normal_heading - math.pi))
+            self.sleep(0.02)
+        if len(ys) < 8:
+            return FAIL, f"tag {tid} not seen", {}
+        b = math.degrees(float(np.median(ys)))
+        nrm = math.degrees(float(np.median(ns)))
+        old = float(self.app.cfg["camera"].get("yaw_deg", 0.0))
+        new = round(old - b, 2)
+        info = dict(bearing_deg=round(b, 2), tag_facing_err_deg=round(nrm, 1), old=old, new=new, spread_deg=round(math.degrees(float(np.std(ys))), 2))
+        if abs(b) < 0.3:
+            return PASS, f"camera points straight (tag bearing {b:+.2f} deg)", info
+        self.fix("camera.yaw_deg", new)
+        return PASS, (f"tag bearing was {b:+.2f} deg: camera.yaw_deg {old} -> {new} (live now; run again to check). "
+                      f"Tag normal is {nrm:+.0f} deg off square"), info
 
     def t_motors(self, s):
         io = self.app.io

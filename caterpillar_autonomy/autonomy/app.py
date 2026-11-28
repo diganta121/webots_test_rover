@@ -46,6 +46,16 @@ PARAMS = [
     ("robot.track_width_m", "Track width (m)", "Calibration", 0.1, 1.0, 0.01, "Effective, on sand: affects turning.", "both"),
     ("mission.arrival_tol_m", "Arrival tolerance (m)", "Mission", 0.03, 0.5, 0.01, "", "both"),
     ("mission.heading_tol_deg", "Heading tolerance (deg)", "Mission", 1, 20, 1, "", "both"),
+    ("search.spin_cap_deg", "Max turning on one spot (deg, hard limit)", "Search", 180, 720, 30, "Pivots dig the tracks into sand: above this the rover only arcs and then moves to a new spot.", "both"),
+    ("approach.turn_exit_frac", "Stop pivoting below (x turn-on-spot angle)", "Driving", 0.3, 0.95, 0.05, "Hysteresis: pivot starts above the turn-on-the-spot angle and stops below this fraction of it.", "both"),
+    ("camera.yaw_deg", "Camera yaw on the robot (deg)", "Calibration", -15, 15, 0.1, "Set by the 'Camera yaw offset' self-test.", "both"),
+    ("camera.latency_s", "Camera latency (s)", "Calibration", 0.0, 0.4, 0.005, "Set by the auto-tuner 'latency' run.", "both"),
+    ("hardware.trim_right", "Right side PWM trim", "Calibration", 0.7, 1.3, 0.01, "Set by the auto-tuner 'straight' run so straight is straight.", "hardware"),
+    ("cmd_model.v_gain", "Command model speed gain", "Calibration", 0.2, 1.5, 0.01, "Real / commanded speed. Auto-tuner 'cmd_model'.", "both"),
+    ("cmd_model.w_gain", "Command model turn gain", "Calibration", 0.2, 1.5, 0.01, "Real / commanded turn rate. Auto-tuner 'cmd_model'.", "both"),
+    ("lidar.occ_thresh", "Map: evidence for an obstacle cell", "SLAM", 0.3, 4.0, 0.1, "Higher = more hits needed (fewer ghost walls from drift).", "both"),
+    ("lidar.map_max_std_m", "Map only while pose std below (m)", "SLAM", 0.1, 2.0, 0.05, "", "both"),
+    ("vision.quad_decimate", "Tag detector decimation", "Speed", 1.0, 4.0, 0.5, "2 at 720p: about 3x faster; the wanted tag is re-checked at full resolution near where it was seen.", "both"),
 ]
 TOGGLES = [
     ("hardware.swap_sides", "Swap left/right", "hardware"),
@@ -61,6 +71,10 @@ TOGGLES = [
     ("slam.loop_closure", "SLAM loop closure", "both"),
     ("yolo.avoid_craters", "Avoid craters", "both"),
     ("search.retrace", "Retrace path when the tag is lost", "both"),
+    ("search.explore", "Search: vantage point / open space / explore after a failed look-around", "both"),
+    ("search.vantage_from_layout", "Search: also trust LAYOUT tag positions for vantage points", "both"),
+    ("vision.roi_tracking", "Tag detector: full-resolution re-check near the last sighting", "both"),
+    ("vo.visual_gyro", "Camera gyro (turn rate from the camera when there is no IMU)", "both"),
 ]
 FEATURES = ["camera", "imu", "encoders", "ekf", "lidar", "mechanism", "slam", "depth", "yolo", "vo"]
 FEATURE_PATH = {"slam": "slam.enabled", "depth": "depth.enabled", "yolo": "yolo.enabled", "vo": "vo.enabled"}
@@ -146,6 +160,19 @@ def flatten_status(st, health):
     put("safety.clearance", sf.get("clearance"))
     put("safety.scale", sf.get("scale"))
     put("loop.hz", st.get("fps"))
+    for k, v in (st.get("timing") or {}).items():
+        put("ms." + k, v)
+    lat = st.get("latency") or {}
+    put("latency.camera_ms", lat.get("camera_ms"))
+    put("latency.lidar_ms", lat.get("lidar_ms"))
+    vw = st.get("vworker") or {}
+    put("vision.ms", vw.get("ms"))
+    se = st.get("search") or {}
+    put("search.spin_deg", se.get("spin_deg"))
+    put("search.seen", se.get("seen"))
+    cg = st.get("camera_gyro") or {}
+    put("camera_gyro.rate_deg", math.degrees(cg["rate"]) if cg.get("rate") is not None else None)
+    put("filter.nis", (st.get("filter") or {}).get("nis"))
     put("camera.fps", st.get("cam_fps"))
     put("dist.total", st.get("dist_total"))
     co = st.get("collect") or {}
@@ -226,17 +253,28 @@ class App:
                     self.health = {"problems": [repr(e)]}
         return cmd
 
-    def run_forever(self, hz=20.0):
+    def run_forever(self, hz=None):
+        """Fixed-rate control loop (runtime.control_hz). Deadline scheduling: the next tick is planned from the previous
+        deadline, not from 'now', so the rate stays steady; if a tick overruns, the schedule restarts instead of
+        bursting to catch up. Cameras, serial readers and the tag detector run on their own threads at their own rates."""
         self._run = True
+        hz = float(hz or self.cfg.get("runtime", {}).get("control_hz", 20.0))
         period = 1.0 / hz
-        n, t0 = 0, time.time()
+        n, t0 = 0, time.monotonic()
+        nxt = time.monotonic()
+        self.overruns = 0
         while self._run:
-            t = time.time()
             self.tick()
             n += 1
-            if time.time() - t0 > 2:
-                self.loop_hz, n, t0 = n / (time.time() - t0), 0, time.time()
-            time.sleep(max(0.0, period - (time.time() - t)))
+            now = time.monotonic()
+            if now - t0 > 2:
+                self.loop_hz, n, t0 = n / (now - t0), 0, now
+            nxt += period
+            if nxt < now:
+                self.overruns += 1
+                nxt = now
+            else:
+                time.sleep(nxt - now)
 
     def _save_memory(self, quiet=False):
         try:
@@ -251,6 +289,10 @@ class App:
         self._run = False
         if self.cfg["memory"]["autosave"]:
             self._save_memory()
+        try:
+            self.core.close()
+        except Exception:
+            pass
         try:
             self.io.emergency_stop()
             self.io.close()
@@ -379,6 +421,7 @@ class App:
             self.logger = self._new_logger()
             self.logger.events.extend(old_events)                 # keep the on-screen history across rebuilds
             self.logger.next_id = (old_events[-1]["id"] + 1) if old_events else 1
+            self.core.close()
             self.core = AutonomyCore(self.cfg, logger=self.logger)
             self.core.estop = False
 
@@ -477,9 +520,13 @@ class App:
                 self.core._event(line, "INFO", "memory")
             if self.core.grid is not None:
                 self.core._refresh_blind()
+        elif act == "apply_markers":
+            return self.apply_learned_markers()
         elif act.startswith("clear_"):
             what = act[6:]
             gone = m.clear(what)
+            if what in ("markers", "all"):
+                self.core.markers_mem.clear()
             if what in ("map", "all") and self.core.grid is not None:
                 self.core.grid = self.core._fresh_grid()
                 self.core._refresh_blind()
@@ -500,6 +547,24 @@ class App:
         else:
             return False
         return True
+
+    def apply_learned_markers(self):
+        """Copy CONFIRMED learned tag positions (marker memory) into the layout, which the pose filter uses.
+        Only do this after checking them: a learned position is only as good as the poses it was measured from."""
+        c, w = self.core, self.cfg["_world"]
+        n = 0
+        for m in c.markers_mem.as_list():
+            if not m["confirmed"]:
+                continue
+            dx, dy = w.i2d(m["x"], m["y"])
+            w.set_marker(m["id"], dx, dy, w.display_heading_from_yaw(m["normal_yaw"]))
+            n += 1
+        if n:
+            w.save(self.cfg)
+            self.refresh_world()
+        c._event(f"layout: {n} tag position(s) taken from the marker memory" if n else "no confirmed remembered tags to apply",
+                 "INFO" if n else "WARN", "config")
+        return n > 0
 
     def world_json(self):
         """Everything the map views draw, in the DISPLAY frame (x right, y down, metres)."""
@@ -533,6 +598,17 @@ class App:
         if c.slam:
             d["slam_path"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.slam.trajectory()[-200:]]
         d["crumbs"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.crumbs[-150:]]
+        d["markers_learned"] = [dict(id=m["id"], x=m["x"], y=H - m["y"], facing_deg=w.display_heading_from_yaw(m["normal_yaw"]),
+                                     n=m["n"], sigma_m=m["sigma_m"], confirmed=m["confirmed"],
+                                     views=[[v["x"], H - v["y"]] for v in m["views"]]) for m in c.markers_mem.as_list()]
+        d["search_spots"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.nav.spots]
+        pl = c.planner.last
+        if pl and "x" in pl and c.nav.mode == "RECOVER_MOVE":
+            d["search_goal"] = dict(x=pl["x"], y=H - pl["y"], kind=pl.get("kind"))
+        cov = c.coverage
+        iy, ix = np.nonzero(cov.seen[::2, ::2])
+        d["seen"] = dict(res=cov.res * 2, cells=[[round(cov.x0 + (a + 0.5) * cov.res * 2, 2), round(H - (cov.y0 + (b + 0.5) * cov.res * 2), 2)]
+                                                 for a, b in zip(ix, iy)])
         return d
 
     # ------------------------------------------------------------------ connections (hardware)

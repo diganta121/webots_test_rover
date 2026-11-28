@@ -30,30 +30,32 @@ def render_camera(app):
         out = np.full((360, 480, 3), 30, np.uint8)
         cv2.putText(out, "no camera image", (110, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 180, 180), 2)
         return out
+    k = 1.0
+    if img.shape[1] > 520:                                     # shrink FIRST (720p): drawing and encoding are then cheap
+        k = 520.0 / img.shape[1]
+        img = cv2.resize(img, (520, int(round(img.shape[0] * k))), interpolation=cv2.INTER_AREA)
     if img.ndim == 2:
         out = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     elif img.shape[2] == 4:
         out = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     else:
-        out = img.copy()
+        out = img.copy() if k == 1.0 else img
     h, w = out.shape[:2]
     cv2.line(out, (w // 2, 0), (w // 2, h), (90, 90, 90), 1)
     tgt = core.nav.target
     for t in core.status.get("tags", []):
-        u, v = int(t["px"][0]), int(t["px"][1])
+        u, v = int(t["px"][0] * k), int(t["px"][1] * k)
         col = (0, 255, 0) if t["id"] == tgt else (0, 200, 255)
         cv2.circle(out, (u, v), 14, col, 2)
         cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg", (max(u - 40, 2), max(v - 22, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
     if core.yolo is not None and core.t_prev is not None and core.t_prev - core.yolo.last.get("t", -9) < 1.5:
         for d in core.yolo.last.get("dets", []):                     # YOLO boxes: rocks grey-blue, craters orange
-            x1, y1, x2, y2 = (int(v) for v in d.box)
+            x1, y1, x2, y2 = (int(v * k) for v in d.box)
             col = (200, 170, 120) if d.kind == "rock" else (40, 140, 255)
             cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
             cv2.putText(out, f"{d.kind} {d.conf:.2f}", (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
     st = core.status
     cv2.putText(out, f"{st.get('mission', '')}  {st.get('nav', '')}", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
-    if out.shape[1] > 520:
-        out = cv2.resize(out, (520, int(520 * h / w)))
     return out
 
 

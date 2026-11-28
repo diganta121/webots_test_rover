@@ -22,9 +22,11 @@ class TagObs:
 
 @dataclass
 class LidarScan:
-    t: float
+    t: float                          # time of the LAST point (end of the revolution), host clock
     xy: np.ndarray                    # (N, 2) points in the robot frame
     n_raw: int = 0
+    frac: Optional[np.ndarray] = None  # (N,) 0..1 position of each point within the revolution (deskew), if known
+    t0: Optional[float] = None        # time of the first point
 
 
 @dataclass
@@ -62,11 +64,13 @@ class SensorFrame:
     t: float
     image: Optional[np.ndarray] = None
     image_new: bool = False
+    image_t: Optional[float] = None   # capture time of the image (camera thread, latency-corrected); None = t
     imu_yaw: Optional[float] = None   # radians, already sign/mount corrected, arbitrary zero
     imu_ok: bool = False
     wheel_pos: Optional[Tuple[float, float]] = None   # cumulative left/right wheel angles (rad)
     wheels: Optional[Tuple[float, float, float, float]] = None   # cumulative FL, FR, RL, RR wheel angles (rad)
     imu: Optional["ImuSample"] = None                 # full IMU sample (preferred over imu_yaw)
+    imu_batch: Optional[list] = None                  # every IMU sample since the last frame (hardware: 100 Hz), oldest first
     depth: Optional["DepthFrame"] = None
     depth_new: bool = False
     lidar: Optional[LidarScan] = None

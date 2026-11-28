@@ -17,6 +17,10 @@ from .vision import to_gray
 class GroundVO:
     def __init__(self, cfg, camera):
         self.cfg, self.c, self.cam = cfg, cfg["vo"], camera
+        self.cam_full = camera
+        self.k = 1.0 / max(int(cfg["vo"].get("downscale", 1)), 1)   # work on a smaller image (720p webcam: 2 = 640x360)
+        if self.k < 1.0:
+            self.cam = camera.scaled(self.k)
         self.prev = None
         self.prev_t = None
         self.last = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="no frame yet")
@@ -40,6 +44,8 @@ class GroundVO:
     def update(self, image, t):
         c = self.c
         g = to_gray(image)
+        if self.k < 1.0:
+            g = cv2.resize(g, (self.cam.width, self.cam.height), interpolation=cv2.INTER_AREA)
         out = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="")
         if self.prev is None or self.prev.shape != g.shape or t - self.prev_t > 1.0:
             self.prev, self.prev_t = g, t
@@ -128,3 +134,61 @@ class GroundVO:
             self.fail += 1
         self.prev, self.prev_t = g, t
         self.last = out
+
+
+class VisualGyro:
+    """Yaw rate from the camera alone (no IMU at stage 1): the median horizontal bearing change of features tracked
+    anywhere in the image. A pure rotation moves every feature by the same bearing; forward motion spreads them
+    symmetrically, so the median is robust. Lower priority than the IMU; used to count search turns and as the
+    heading source of the command-model odometry when there is no IMU."""
+
+    def __init__(self, cfg, camera, width=320):
+        self.cfg = cfg
+        k = min(1.0, width / float(camera.width))
+        self.cam = camera.scaled(k)
+        self.prev = None
+        self.prev_t = None
+        self.last = dict(ok=False, dth=0.0, rate=0.0, n=0, reason="no frame yet")
+
+    def update(self, image, t):
+        g = to_gray(image)
+        if g.shape[1] != self.cam.width:
+            g = cv2.resize(g, (self.cam.width, self.cam.height), interpolation=cv2.INTER_AREA)
+        out = dict(ok=False, dth=0.0, rate=0.0, n=0, reason="")
+        if self.prev is None or self.prev.shape != g.shape or t - self.prev_t > 0.6:
+            self.prev, self.prev_t = g, t
+            out["reason"] = "first frame"
+            self.last = out
+            return out
+        p0 = cv2.goodFeaturesToTrack(self.prev, 90, 0.02, 7)
+        if p0 is None or len(p0) < 12:
+            out["reason"] = "too few features"
+            self.prev, self.prev_t, self.last = g, t, out
+            return out
+        # minEigThreshold drops points on straight edges (a horizon line cannot show sideways motion: aperture problem);
+        # the backward track drops points that do not come back to where they started
+        lk = dict(winSize=(15, 15), maxLevel=3, minEigThreshold=2e-3)
+        p1, st, _ = cv2.calcOpticalFlowPyrLK(self.prev, g, p0, None, **lk)
+        p0b, st2, _ = cv2.calcOpticalFlowPyrLK(g, self.prev, p1, None, **lk)
+        ok = (st.ravel() == 1) & (st2.ravel() == 1) & (np.hypot(*(p0 - p0b).reshape(-1, 2).T) < 0.7)
+        a, b = p0.reshape(-1, 2)[ok], p1.reshape(-1, 2)[ok]
+        if len(a) < 12:
+            out["reason"] = "tracking lost (too few corner-like features)"
+            self.prev, self.prev_t, self.last = g, t, out
+            return out
+        if float(np.std(a[:, 0])) < 0.08 * g.shape[1]:
+            out["reason"] = "features bunched in one spot"
+            self.prev, self.prev_t, self.last = g, t, out
+            return out
+        fx, cx = self.cam.fx, self.cam.cx
+        d = np.arctan((b[:, 0] - cx) / fx) - np.arctan((a[:, 0] - cx) / fx)
+        med = float(np.median(d))
+        agree = float(np.mean(np.abs(d - med) < math.radians(0.6)))
+        dt = max(t - self.prev_t, 1e-3)
+        out.update(n=int(len(a)), agree=round(agree, 2))
+        if agree >= 0.45:
+            out.update(ok=True, dth=med, rate=med / dt, reason="ok")
+        else:
+            out["reason"] = f"features disagree ({agree:.2f}): moving objects or strong parallax"
+        self.prev, self.prev_t, self.last = g, t, out
+        return out

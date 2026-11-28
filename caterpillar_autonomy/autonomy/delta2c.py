@@ -14,6 +14,8 @@ Added by firmware/lidar_imu_esp32 (the same sketch + a BNO055):
   HELLO_ACK,1,ESP32_SENSOR,1      CAPS,lidar=1,imu=0|1,...      ACK,<cmd>,<info>  NACK,<cmd>,<reason>   PONG,<seq>
   ENC,<ts>,<fl>,<fr>,<rl>,<rr>    (optional encoder counts, if a board adds them)
 """
+import collections
+import dataclasses
 import math
 import time
 
@@ -23,8 +25,17 @@ from .imu import parse_imu_full
 from .types import LidarScan
 
 
+def _now():
+    return time.monotonic()                 # one clock for every host time stamp (frames, scans, IMU samples)
+
+
 class Delta2CStream:
-    """Feed it text lines; it assembles scans and keeps health metrics."""
+    """Feed it text lines; it assembles scans and keeps health metrics.
+
+    Speed: called for every line (~3000/s with the LiDAR running), so the bookkeeping is O(1) per line (deques), and
+    every IMU sample is queued (take_imu_all) instead of only the newest one being kept. IMU samples get a HOST time
+    from the board's microsecond stamp: offset = the smallest (receive - board) time seen, i.e. the least-delayed line,
+    tracking slow clock drift. Scan points keep their order within the revolution (frac) for deskewing."""
 
     def __init__(self, cfg):
         self.lc = cfg["lidar"]
@@ -35,10 +46,13 @@ class Delta2CStream:
         self.last_scan = None             # LidarScan (robot frame)
         self.last_scan_raw = None         # (angles_deg, dist_mm) for the self-test
         self.scan_new = False
-        self.scan_times = []
+        self.scan_times = collections.deque(maxlen=30)
+        self.cur_last = 0.0
         self.imu = None                 # ImuSample
         self.imu_new = False
-        self.imu_times = []
+        self.imu_q = collections.deque(maxlen=400)      # every sample since the last take_imu_all() (host time stamps)
+        self.imu_off = None             # host - board clock offset (s)
+        self.imu_times = collections.deque(maxlen=100)
         self.hello = False              # HELLO_ACK,1,ESP32_SENSOR,1 received
         self.caps = {}                  # CAPS,lidar=1,imu=0,...
         self.imustat = {}               # IMUSTAT,... (presence, mode, calibration, saved offsets)
@@ -48,7 +62,7 @@ class Delta2CStream:
         self.status = []
         self.net = []
         self.bytes = 0
-        self.byte_marks = []
+        self.byte_marks = collections.deque()
         self.lines = 0
         self.bad = 0
         self.speed_hz = 0.0
@@ -68,21 +82,37 @@ class Delta2CStream:
     def _finish(self, now):
         if len(self.cur) >= 20:
             arr = np.asarray(self.cur, float)
-            self.last_scan = LidarScan(t=self.cur_t, xy=self.to_robot(arr[:, 0], arr[:, 1]), n_raw=len(arr))
+            n = len(arr)
+            t_end = self.cur_last if self.cur_last > self.cur_t else now
+            self.last_scan = LidarScan(t=t_end, xy=self.to_robot(arr[:, 0], arr[:, 1]), n_raw=n,
+                                       frac=np.linspace(0.0, 1.0, n), t0=self.cur_t)
             self.last_scan_raw = (arr[:, 0], arr[:, 1], arr[:, 2])
             self.scan_new = True
             self.scan_times.append(now)
-            self.scan_times = self.scan_times[-30:]
         self.cur = []
+
+    def _imu_host_time(self, dev_t, now):
+        """Board time -> host time. The smallest observed (now - board) is the least delayed line."""
+        off = now - dev_t
+        if self.imu_off is None or abs(off - self.imu_off) > 1.0:           # first sample / board rebooted
+            self.imu_off = off
+        elif off < self.imu_off:
+            self.imu_off = off
+        else:
+            self.imu_off += 0.0005 * (off - self.imu_off)                    # follow slow drift of the two clocks
+        return dev_t + self.imu_off
 
     # ------------------------------------------------------------ line handling
     def feed_line(self, line, now=None):
-        now = time.time() if now is None else now
+        now = _now() if now is None else now
         self.lines += 1
         self.bytes += len(line) + 1
         self.last_rx = now
-        self.byte_marks.append((now, self.bytes))
-        self.byte_marks = [m for m in self.byte_marks if now - m[0] < 5.0]
+        bm = self.byte_marks
+        if not bm or now - bm[-1][0] >= 0.05:                # one mark per 50 ms is plenty for a bytes/s figure
+            bm.append((now, self.bytes))
+            while bm and now - bm[0][0] > 5.0:
+                bm.popleft()
         line = line.strip()
         if not line:
             return
@@ -99,6 +129,7 @@ class Delta2CStream:
                     self.bad += 1
                     return
                 self.cur.append((ang, dist, q))
+                self.cur_last = now
             elif line.startswith("SCAN,"):
                 p = line.split(",")
                 self._finish(now)
@@ -115,8 +146,10 @@ class Delta2CStream:
             elif line.startswith("IMU,"):
                 d = parse_imu_full(line)
                 if d:
+                    d = dataclasses.replace(d, t=self._imu_host_time(d.t, now))
                     self.imu, self.imu_new = d, True
-                    self.imu_times = (self.imu_times + [now])[-100:]
+                    self.imu_q.append(d)
+                    self.imu_times.append(now)
                 else:
                     self.bad += 1
             elif line.startswith("IMUSTAT,"):
@@ -150,8 +183,18 @@ class Delta2CStream:
             return self.imu
         return None
 
+    def take_imu_all(self):
+        """Every IMU sample since the last call, oldest first (the control loop runs slower than the IMU)."""
+        out = []
+        q = self.imu_q
+        while q:
+            out.append(q.popleft())
+        if out:
+            self.imu_new = False
+        return out
+
     def rate(self, times, now=None):
-        now = time.time() if now is None else now
+        now = _now() if now is None else now
         t = [x for x in times if now - x < 5.0]
         return (len(t) - 1) / (t[-1] - t[0]) if len(t) > 2 and t[-1] > t[0] else 0.0
 
@@ -159,10 +202,10 @@ class Delta2CStream:
     def imu_present(self):
         if self.caps.get("imu") == "0" and not self.imu_times:
             return False
-        return bool(self.imu_times and time.time() - self.imu_times[-1] < 1.0)
+        return bool(self.imu_times and _now() - self.imu_times[-1] < 1.0)
 
     def health(self, link_baud=None, now=None):
-        now = time.time() if now is None else now
+        now = _now() if now is None else now
         bps = 0.0
         if len(self.byte_marks) > 2:
             dtm = self.byte_marks[-1][0] - self.byte_marks[0][0]

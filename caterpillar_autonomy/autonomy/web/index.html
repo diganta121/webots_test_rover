@@ -90,7 +90,8 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
     <canvas id="mapSetup" height="520" style="cursor:crosshair"></canvas>
     <div class="row legend small"><label><input type="checkbox" data-layer="grid" checked> LiDAR map</label><label><input type="checkbox" data-layer="scan" checked> scan</label>
       <label><input type="checkbox" data-layer="trail" checked> trail</label><label><input type="checkbox" data-layer="slam"> SLAM keyframes</label>
-      <label><input type="checkbox" data-layer="crumbs"> breadcrumbs</label><label><input type="checkbox" data-layer="learned" checked> learned obstacles</label><label><input type="checkbox" data-layer="sigma" checked> uncertainty</label></div></div>
+      <label><input type="checkbox" data-layer="crumbs"> breadcrumbs</label><label><input type="checkbox" data-layer="learned" checked> learned obstacles</label><label><input type="checkbox" data-layer="sigma" checked> uncertainty</label>
+      <label><input type="checkbox" data-layer="tags" checked> remembered tags</label><label><input type="checkbox" data-layer="seen"> camera coverage</label></div></div>
   <div>
     <div class="card"><h2>Selected</h2><div id="selBox" class="small">Click an item on the map.</div></div>
     <div class="card" style="margin-top:12px"><h2>Match the real arena</h2>
@@ -134,6 +135,9 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
   <div class="card"><h2>SLAM</h2><div class="kv" id="slamKv"></div></div>
   <div class="card"><h2>Visual odometry</h2><div class="kv" id="voKv"></div><div class="small">Turn it on in "Sensors on / off". Tilt the camera down so it sees the floor and calibrate camera height and pitch.</div></div>
   <div class="card"><h2>Learned obstacles</h2><div id="learned" class="small"></div></div>
+  <div class="card"><h2>Remembered tags (real positions from sightings)</h2><div id="tagsLearned" class="small"></div>
+    <div class="row"><button onclick="if(confirm('Copy the CONFIRMED remembered tag positions into the layout? The pose filter will then use them.'))cmd('memory','apply_markers')">Use them in the layout</button>
+      <button onclick="if(confirm('Forget the remembered tags?'))cmd('memory','clear_markers')">Forget</button></div></div>
 </div></section>
 
 <section class="tab" id="tab-tools"><div class="grid">
