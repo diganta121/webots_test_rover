@@ -5,7 +5,7 @@ hardware:
     kd_w: 0.2
   camera:
     source: webcam
-    z_m: 36.563
+    z_m: 0.366                   # camera height above ground, metres (was 36.563: cm typed as m)
   depth:
     enabled: false
   features:
