@@ -6,6 +6,7 @@ the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start
 construction zone with the berm).
 
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
+* **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 
 ```
@@ -13,7 +14,9 @@ autonomy/            the core (pure Python + NumPy + OpenCV)
   core.py              one step(): sensors -> odometry -> pose filter -> SLAM -> perception -> mission -> safety
   world.py             arena layout, flips, the three coordinate frames          memory.py   data/ persistence
   imu.py imu_motion.py BNO055 parsing, mount calibration, attitude, velocity, slip/stall/tilt
-  ekf.py slam.py       3-state pose filter; scan matching, landmarks, pose graph, loop closure
+  ukf.py ekf.py slam.py  3-state pose filter (UKF default, EKF fallback); scan matching, landmarks, pose graph, loop closure
+  channels.py workers.py  time-stamped samples, pose history (latency compensation), vision worker thread
+  marker_memory.py explore.py  remembered tag positions; camera coverage map and search-spot planner
   lidar_proc.py        occupancy grid (+ prior and crater layers), A*, path follower
   depth.py yolo.py vo.py   depth camera, YOLO rocks/craters, visual odometry
   navigator.py mission.py safety.py    search / approach / avoidance, the mission, the safety supervisor
@@ -25,7 +28,7 @@ firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + 
 config/robot.yaml    every setting, commented     config/arena.yaml   the arena drawing (factory layout)
 data/                persistent memory: setup edits, LiDAR map, learned obstacles, last pose (created at run time)
 tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
-tests/               113 automated tests, each file runnable on its own
+tests/               135 automated tests, each file runnable on its own
 main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
 ```
 
