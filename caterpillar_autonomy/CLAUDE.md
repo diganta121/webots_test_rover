@@ -8,7 +8,7 @@ conventions, invariants that must not break, where to change things, how to test
 Autonomy stack for a Caterpillar / Lunabotics-style rover (1.5 x 0.75 m class, skid steer, 1-DOF arm + dump) in a
 9 x 5 m arena with three AprilTag markers, rocks and craters. A laptop runs the Python core; ESP32 boards do motors
 (iBUS RC, `motor_esp32.ino`, owner's firmware, do not change its protocol), sensors (Delta2C-PRO LiDAR + BNO055,
-`firmware/lidar_imu_esp32`), and the mechanism. The same core runs against Webots and a kinematic simulator. The owner
+`firmware/lidar_imu_esp32`). The same core runs against Webots and a kinematic simulator. The owner
 tests mainly on the **physical rover**; the hardware profile is the default. They want behaviour easy to tweak live
 (dashboard sliders and switches), steep trapezoidal ramps, ESP32-only hardware (no SmartElex), and a self-test /
 calibration page. The rulebook forbids the BNO055 magnetometer.

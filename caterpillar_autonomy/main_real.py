@@ -24,7 +24,7 @@ from autonomy.app import App  # noqa: E402
 from autonomy.config import load_config  # noqa: E402
 
 
-def main():
+def main(): 
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", type=int, default=None)
     ap.add_argument("--profile", default="hardware")
