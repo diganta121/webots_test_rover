@@ -104,6 +104,7 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <button class="estop" onclick="cmd('estop')">E-STOP</button>
   <button onclick="cmd('clear_estop')">Clear</button>
   <button class="acc" onclick="openST()">Self-test</button>
+  <button id="recBtn" onclick="toggleRec()" title="Record every control tick (camera + sensors + commands) for replay: main_replay.py / tools/replay.py">&#9679; Rec</button>
 </header>
 <nav id="tabs"></nav>
 <div id="banner" class="banner"></div>
@@ -220,14 +221,16 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
 </div></section>
 
 <section class="tab" id="tab-vis"><div class="grid">
-  <div class="card" style="grid-column:1/-1"><h2>Pose filters (EKF / UKF / particle filter)</h2>
+  <div class="card" style="grid-column:1/-1"><h2>Pose filters (UKF / EKF)</h2>
+    <div class="row"><label class="small"><b>preset</b></label><select id="fPreset" onchange="if(this.value!=='custom')post('/api/filters',{action:'preset',name:this.value})"></select>
+      <span class="small">one click; or set it by hand below (shows "custom")</span></div>
     <div class="row"><label class="small">mode</label><select id="fMode"><option value="single">single: only the driver runs</option><option value="shadow">shadow: the others run for comparison</option><option value="fuse">fuse: covariance-intersection of all ticked</option><option value="chain">chain: first healthy one drives</option></select>
-      <label class="small">driver</label><select id="fKind"><option>ukf</option><option>ekf</option><option>pf</option></select>
-      <label class="small">also run / fuse</label><label class="small"><input type="checkbox" id="fB_ekf">ekf</label><label class="small"><input type="checkbox" id="fB_ukf">ukf</label><label class="small"><input type="checkbox" id="fB_pf">pf</label>
+      <label class="small">driver</label><select id="fKind"><option>ukf</option><option>ekf</option></select>
+      <label class="small">also run / fuse</label><label class="small"><input type="checkbox" id="fB_ekf">ekf</label><label class="small"><input type="checkbox" id="fB_ukf">ukf</label>
       <label class="small">chain order</label><input type="text" id="fChain" size="12" placeholder="ukf,pf"><button onclick="filtersApply()">Apply</button></div>
     <div id="fTable" style="margin:6px 0"></div>
     <div class="row"><button onclick="post('/api/filters',{action:'apply_calibration'})">Apply suggested noise scales</button><button onclick="post('/api/filters',{action:'reset_calibration'})">Reset statistics</button><button onclick="stPost('run','filter_cal');openST()">Tag scatter self-test</button></div>
-    <div class="small">Every tag fix is compared with each filter's pose BEFORE the fix: error against the tag and NIS (3 = consistent; above 4.5 the filter is too confident, below 1.5 too cautious). The suggested scale multiplies that filter's process noise. Chain: the head drives until its tag gate rejects <b>ekf.chain_lost_rejects</b> close-range fixes in a row; the next healthy filter takes over and the lost one is re-seeded from it (the particle filter recovers from a wrong start pose in two fixes).</div></div>
+    <div class="small">Every tag fix is compared with each filter's pose BEFORE the fix: error against the tag and NIS (3 = consistent; above 4.5 the filter is too confident, below 1.5 too cautious). The suggested scale multiplies that filter's process noise. Chain: the head drives until its tag gate rejects <b>ekf.chain_lost_rejects</b> close-range fixes in a row; the next healthy filter takes over and the lost one is re-seeded from it.</div></div>
   <div class="card"><h2>Camera + tags + YOLO boxes</h2><img id="vid2" alt="camera"></div>
   <div class="card"><h2>Depth camera</h2><img id="depthImg" alt="depth"><div class="kv" id="depthKv" style="margin-top:6px"></div>
     <div class="row"><button onclick="stPost('run','depth_floor');openST()">Floor calibration</button></div></div>
@@ -294,6 +297,19 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="card"><h2>Status</h2><div id="connMsg" class="small"></div><div class="row"><button onclick="loadPorts()">Refresh port list</button></div><div id="portList" class="small"></div><div id="hwProblems" style="color:var(--warn)"></div></div>
 </div></section>
 
+<section class="tab" id="tab-runs"><div class="two" style="grid-template-columns:2fr 1fr">
+  <div class="card"><h2>Run path <span class="row" style="margin:0"><select id="runSel" style="max-width:340px"></select>
+      <button onclick="R.list()">Refresh</button><button class="acc" onclick="R.load()">Show</button>
+      <a id="runPng" target="_blank"><button>Full plot (PNG)</button></a></span></h2>
+    <canvas id="runCv" width="900" height="520" style="width:100%;background:#0b0f14;border-radius:8px"></canvas>
+    <div class="row"><input type="range" id="runT" min="0" max="1000" value="1000" style="flex:1" oninput="R.draw()"><span id="runTt" class="small" style="min-width:70px"></span>
+      <label class="small"><input type="checkbox" id="runTruth" checked onchange="R.draw()"> true path</label>
+      <label class="small"><input type="checkbox" id="runPlan" checked onchange="R.draw()"> planned route</label></div>
+    <div id="runLeg" class="small"></div></div>
+  <div class="card"><h2>At the slider time</h2><div class="kv" id="runNow"></div>
+    <h2 style="margin-top:12px">Summary</h2><pre id="runSum" class="small" style="white-space:pre-wrap;max-height:520px;overflow:auto"></pre></div>
+</div></section>
+
 <section class="tab" id="tab-log"><div class="card"><h2>Event log <span id="logCount" class="small"></span></h2>
   <div class="row"><select id="lvl"><option>DEBUG</option><option selected>INFO</option><option>WARN</option><option>ERROR</option></select>
     <input id="logQ" type="text" placeholder="search text" size="22"><span id="catBox"></span>
@@ -308,4 +324,5 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="row" style="margin-top:12px"><span id="fixes" style="flex:1;color:var(--mut)"></span><button class="go" id="saveBtn" onclick="stPost('save')">Save fixes</button></div>
 </div></div>
 <script src="/app.js"></script>
+<script src="/runs.js"></script>
 </body></html>

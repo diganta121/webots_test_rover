@@ -164,6 +164,36 @@ def pick_device(want, info=None):
     return "cpu", f"device '{want}' asked for, but torch has no CUDA ({info['version'] or info['error']}): using the CPU"
 
 
+def fp16_kwargs():
+    """FP16 argument for predict / export: newer ultralytics (8.4.2xx) replaced `half=True` by `quantize=16` and warns on EVERY call
+    with the old name (console spam on the rover)."""
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+        if "quantize" in DEFAULT_CFG_DICT:
+            return dict(quantize=16)
+    except Exception:
+        pass
+    return dict(half=True)
+
+
+def tensorrt_engine(model, weights, imgsz, half, YOLO):
+    """(engine model, path) or (None, reason). Exports `weights` once to '<weights stem>.<imgsz>[.fp16].engine' next to it and reuses it.
+    TensorRT engines are tied to the GPU / TensorRT version that built them: built on the Jetson, for the Jetson."""
+    import importlib.util
+    if importlib.util.find_spec("tensorrt") is None:
+        return None, "engine: tensorrt asked for, but the tensorrt package is missing (JetPack has it; pip install tensorrt elsewhere): using the .pt"
+    stem = os.path.splitext(weights)[0]
+    path = f"{stem}.{imgsz}{'.fp16' if half else ''}.engine"
+    try:
+        if not os.path.exists(path):
+            out = model.export(format="engine", imgsz=imgsz, device=0, verbose=False, **(fp16_kwargs() if half else {}))
+            if str(out) != path and os.path.exists(str(out)):
+                os.replace(str(out), path)
+        return YOLO(path, task="detect"), path
+    except Exception as e:
+        return None, f"TensorRT export failed ({type(e).__name__}: {str(e)[:120]}): using the .pt"
+
+
 class UltralyticsBackend:
     """One loaded ultralytics model. detect(bgr, conf) -> [(class name, conf, (x1, y1, x2, y2))] (no class mapping here)."""
 
@@ -188,7 +218,15 @@ class UltralyticsBackend:
                 pass
         self.m = YOLO(full)
         self.names = dict(getattr(self.m, "names", {}) or {})
-        self.kw = dict(half=True) if self.cuda else {}                 # FP16 on the GPU only (the CPU would just warn)
+        self.half = bool(self.cuda and spec.get("half", True))
+        self.kw = fp16_kwargs() if self.half else {}                   # FP16 on the GPU only (the CPU would just warn)
+        self.engine = ""
+        if self.cuda and str(spec.get("engine", "off")).lower() in ("tensorrt", "trt", "engine"):
+            eng, why = tensorrt_engine(self.m, full, self.imgsz, self.half, YOLO)
+            if eng is not None:
+                self.m, self.engine = eng, why                         # TensorRT engine (names stay those of the .pt)
+            else:
+                self.note = (self.note + "; " if self.note else "") + why
         self.m.predict(np.zeros((self.imgsz, self.imgsz, 3), np.uint8), imgsz=self.imgsz, device=self.device, verbose=False, **self.kw)   # warm-up
 
     def detect(self, bgr, conf):
@@ -288,7 +326,7 @@ class ObstacleMap:
 class Spec:
     """Live view of one model's settings. The primary model ('rocks') lives at the top of `yolo.*`, the others in `yolo.models.<name>`;
     a model without its own device / imgsz / imgsz_cpu / every_s / torch_threads uses the shared value. Read on every use: sliders act at once."""
-    SHARED = ("device", "imgsz", "imgsz_cpu", "every_s", "torch_threads")
+    SHARED = ("device", "imgsz", "imgsz_cpu", "every_s", "torch_threads", "half", "engine")
 
     def __init__(self, name, ycfg, own=None):
         self.name, self.y, self.own = name, ycfg, own

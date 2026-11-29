@@ -35,6 +35,7 @@ def main():
     ap.add_argument("--yolo", action="store_true", help="enable YOLO rock / crater detection")
     ap.add_argument("--vo", action="store_true", help="enable visual odometry (measured; see vo.use_for_odometry)")
     ap.add_argument("--autostart", action="store_true")
+    ap.add_argument("--record", action="store_true", help="record every control tick to recordings/ (replay: main_replay.py, tools/replay.py)")
     ap.add_argument("--host", default=None, help="dashboard bind address, e.g. 0.0.0.0 for phone access")
     ap.add_argument("--hz", type=float, default=None, help="control loop rate (default: runtime.control_hz, 50 on the rover)")
     a = ap.parse_args()
@@ -64,6 +65,8 @@ def main():
     app = App(cfg, io, profile=cfg["profile"], overrides=ov)
     app.start_dashboard()
     signal.signal(signal.SIGINT, lambda *_: app.shutdown() or os._exit(0))
+    if a.record:
+        app.record(True)
     if a.autostart:
         app.command("start")
     try:

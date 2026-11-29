@@ -125,8 +125,6 @@ PARAMS = [
     ("lidar.field.apf_max_deg", "Potential field: max heading change (deg)", "Planner", 0, 90, 5, "The repulsion never turns the heading by more than this.", "both"),
     ("ekf.noise_scale.ukf", "UKF process-noise scale", "Pose filter", 0.2, 4.0, 0.05, "Multiplier of the process noise of this filter. The tag calibration (Vision tab > Pose filters) suggests it.", "both"),
     ("ekf.noise_scale.ekf", "EKF process-noise scale", "Pose filter", 0.2, 4.0, 0.05, "", "both"),
-    ("ekf.noise_scale.pf", "Particle filter process-noise scale", "Pose filter", 0.2, 4.0, 0.05, "", "both"),
-    ("ekf.pf_particles", "Particle filter: number of particles", "Pose filter", 50, 1000, 10, "Cost grows linearly; 300 is well under 1 ms per tick on the laptop.", "both"),
     ("vision.pass_nthreads", "Tag multi-pass: threads inside each pass", "Speed", 1, 4, 1, "Used when the passes run in parallel (tag detector: all passes). Applies at the next detector rebuild.", "both"),
 ]
 TOGGLES = [
@@ -315,6 +313,11 @@ class App:
         self.cam_overlay = False                      # camera check overlay (tag outline + range, ground grid) on the dashboard video
         self.control_hz = float(cfg.get("runtime", {}).get("control_hz", 20.0))
         self.sim_tap = LineTap("motor (simulated)", 200, simulated=True)
+        self.recorder = None                          # autonomy/recorder.py: record every tick for replay (dashboard / --record)
+        from .hostinfo import info as host_info
+        self.host = host_info()
+        self.core._event("computer: " + ", ".join(f"{k} {v}" for k, v in self.host.items() if v not in ("", None, False)), "INFO", "core")
+        self.rec_dir = os.environ.get("CATERPILLAR_REC_DIR") or os.path.join(ROOT, (cfg.get("record") or {}).get("dir", "recordings"))
         self._sim_tx_t, self._sim_seq = -1e9, 0
         self._run = False
         self.notes = []
@@ -346,6 +349,9 @@ class App:
                 cmd.mech_action = None
             else:
                 self.io.apply(cmd)
+            if self.recorder is not None:
+                c = self.core
+                self.recorder.add(frame, cmd, c.ekf.x if c.ekf.initialised else None, c.nav.node(), c.mission.state)
             self._chain_tail(frame, cmd, raw_active)
             if frame.t - self._series_t >= 0.1:
                 self._series_t = frame.t
@@ -370,6 +376,11 @@ class App:
             ms = (time.perf_counter() - t_wall0) * 1000.0
             self.core.tm.add(frame.t, "tick", ms)
             self.core.status["loop"] = dict(hz=round(self.loop_hz, 1), tick_ms=round(ms, 3), overruns=self.overruns, target_hz=self.control_hz)
+            self.core.status["record"] = self.recorder.status() if self.recorder is not None else None
+            self.core.status["host"] = self.host
+            if isinstance(self.core.status.get("filters"), dict):
+                self.core.status["filters"].update(presets=[dict(name=n, label=l) for n, (l, _) in self.FILTER_PRESETS.items()],
+                                                   preset=self.filter_preset_name())
         return cmd
 
     # ------------------------------------------------------------------ command chain / traffic (dashboard)
@@ -485,8 +496,25 @@ class App:
         except Exception as e:
             self.core._event(f"memory save failed: {e!r}", "WARN", "memory")
 
+    def record(self, on, note=""):
+        """Start / stop recording every control tick (autonomy/recorder.py). Returns the recorder status."""
+        from .recorder import Recorder
+        if on and self.recorder is None:
+            self.recorder = Recorder(self.rec_dir, self.cfg, self.profile, note)
+            self.core._event(f"recording to {self.recorder.path}", "INFO", "core")
+        elif not on and self.recorder is not None:
+            r, self.recorder = self.recorder, None
+            r.close()
+            st = r.status()
+            self.core._event(f"recording stopped: {st['ticks']} ticks, {st['images']} images, {st['mb']} MB, {st['dropped']} dropped"
+                             + (f" ({st['error']})" if st["error"] else ""), "WARN" if st["dropped"] or st["error"] else "INFO", "core")
+            return st
+        return self.recorder.status() if self.recorder else dict(active=False)
+
     def shutdown(self):
         self._run = False
+        if self.recorder is not None:
+            self.record(False)
         if self.cfg["memory"]["autosave"]:
             self._save_memory()
         try:
@@ -553,6 +581,8 @@ class App:
                 c.ekf.init_pose(sp["x"], sp["y"], sp["yaw"], sp["sigma_m"], sp["sigma_yaw"], c.t_prev or 0.0)
                 c.imu.offset = None
                 c._event("pose filter reset to the layout start pose", "INFO", "ekf")
+            elif name == "record":
+                return self.record(bool(arg.get("on") if isinstance(arg, dict) else arg))
             elif name == "world":
                 return self.world_edit(arg)
             elif name == "memory":
@@ -722,6 +752,7 @@ class App:
             c._refresh_blind()
         if hasattr(self.io, "world_changed"):
             self.io.world_changed(self.cfg)
+        c.log_world()
 
     def world_edit(self, a):
         """a = dict(op=..., ...) with positions in the DISPLAY frame (what the Setup map shows)."""
@@ -870,6 +901,26 @@ class App:
 
     # ------------------------------------------------------------------ pose filter bank (EKF / UKF / PF)
     FILTER_MODES = ("single", "shadow", "fuse", "chain")
+    FILTER_KINDS = ("ukf", "ekf")     # supported. The particle filter (filters.PosePF, ekf.kind: pf) was dropped from the choices after
+                                      # tools/filter_eval.py: never better than the UKF / EKF, worse in 2 of 8 runs, no faster recovery from
+                                      # a wrong start pose (it has no scan-likelihood model). PLAN_v6.md "Status".
+    # One-click choices (dashboard Vision tab "preset", POST /api/filters {action: preset, name}). All verified in tools/filter_eval.py
+    # (normal, clutter, wrong start pose, wheel slip); numbers in PLAN_v6.md.
+    FILTER_PRESETS = {
+        "ukf":            ("UKF alone (default)",                       dict(kind="ukf", mode="single", bank=[], chain=["ukf"])),
+        "ekf":            ("EKF alone (cheapest)",                      dict(kind="ekf", mode="single", bank=[], chain=["ekf"])),
+        "ukf+ekf shadow": ("UKF drives, EKF runs for comparison",       dict(kind="ukf", mode="shadow", bank=["ekf"], chain=["ukf"])),
+        "fuse ukf+ekf":   ("UKF and EKF fused (covariance intersection)", dict(kind="ukf", mode="fuse", bank=["ukf", "ekf"], chain=["ukf"])),
+        "chain ukf>ekf":  ("UKF drives; EKF takes over when it is lost", dict(kind="ukf", mode="chain", bank=["ekf"], chain=["ukf", "ekf"])),
+    }
+
+    def filter_preset_name(self):
+        c = self.cfg["ekf"]
+        cur = dict(kind=c.get("kind", "ukf"), mode=c.get("mode", "single"), bank=sorted(c.get("bank") or []), chain=list(c.get("chain") or []))
+        for name, (_, p) in self.FILTER_PRESETS.items():
+            if p["kind"] == cur["kind"] and p["mode"] == cur["mode"] and (p["mode"] == "single" or sorted(p["bank"]) == cur["bank"])                     and (p["mode"] != "chain" or p["chain"] == cur["chain"]):
+                return name
+        return "custom"
 
     def filters_state(self):
         """Members, roles, errors against the tags, calibration verdicts + the settings (dashboard card, GET /api/filters)."""
@@ -878,7 +929,8 @@ class App:
         st = dict(self.core.filters_status())
         st.update(config=dict(kind=c.get("kind", "ukf"), mode=c.get("mode", "single"), bank=list(c.get("bank") or []), chain=list(c.get("chain") or []),
                               noise_scale=dict(c.get("noise_scale") or {}), pf_particles=int(c.get("pf_particles", 300))),
-                  kinds=list(KINDS), modes=list(self.FILTER_MODES))
+                  kinds=list(self.FILTER_KINDS), modes=list(self.FILTER_MODES),
+                  presets=[dict(name=n, label=l) for n, (l, _) in self.FILTER_PRESETS.items()], preset=self.filter_preset_name())
         return st
 
     def filters_action(self, body):
@@ -887,14 +939,17 @@ class App:
         body = body or {}
         act = body.get("action", "set")
         with self.lock:
+            if act == "preset" and body.get("name") in self.FILTER_PRESETS:
+                body = dict(self.FILTER_PRESETS[body["name"]][1])
+                act = "set"
             if act == "set":
-                if body.get("kind") in KINDS:
+                if body.get("kind") in self.FILTER_KINDS:
                     self.set_param("ekf.kind", body["kind"])
                 if body.get("mode") in self.FILTER_MODES:
                     self.set_param("ekf.mode", body["mode"])
                 for key in ("bank", "chain"):
                     if isinstance(body.get(key), list):
-                        names = [n for n in body[key] if n in KINDS]
+                        names = [n for n in body[key] if n in self.FILTER_KINDS]
                         if key == "chain" and not names:
                             continue
                         self.set_param("ekf." + key, list(dict.fromkeys(names)))

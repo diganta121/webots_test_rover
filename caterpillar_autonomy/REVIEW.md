@@ -45,7 +45,7 @@ end ticks off what is already done.
 8. **Process pool for tag passes** (only if all-pass is wanted).
 9. **GPU torch** on the RTX 4050 (one command in `models/README.md`): YOLO 5-10x faster, frees the CPU for tags.
 10. **Fast CI subset**: a GitHub Action running the quick tests (< 3 min) on every push; the 20-minute suite nightly.
-11. **Dashboard auth** (a token) before using it on any shared network.
+11. ~~Dashboard auth~~: dropped by the owner (2026-11-30): no password on any dashboard; keep `dashboard.host` at 127.0.0.1 or a trusted network.
 
 ## Todo list
 
@@ -66,9 +66,13 @@ Done items are ticked.
 - [x] Vision accuracy tool on rendered images; pitch calibration from one photo
 - [x] Cut-off YOLO boxes no longer read far too far
 - [x] Docs: README, USAGE, CALIBRATION, CLAUDE, FLOW, PLAN_v5
+- [x] Commit of v5.1 (8ff634e on cac-autonomy-v4; not pushed)
+- [x] v6 (PLAN_v6.md): record + replay, run trace + path drawing (Runs tab, `tools/plot_run.py`), Jetson / Python 3.10 / platform settings, GPU torch measured, one pose-filter preset selector
+- [x] PF decision: dropped from every choice (`tools/filter_eval.py`: never better, sometimes worse; numbers in PLAN_v6.md)
+- [x] Webots tags: flat printed tags in `tools/make_world.py` (the AdvertisingBoard hid part of the tag off-axis; also the 0.24 m offset)
 
 ### P0: on the rover, before anything new
-- [ ] Commit + push this tree (blocked waiting for your OK)
+- [ ] Push the branch (commits are local)
 - [ ] `Turn direction and size` (turn_check)
 - [ ] Measure the printed tag; run `Camera focal length`; reset `vision.tag_size_m` to the real size
 - [ ] Measure `camera.pitch_deg` (`tools/vision_accuracy.py --photo pic.jpg --dist 2.5`)
@@ -81,14 +85,18 @@ Done items are ticked.
 - [ ] Pothole model advisory (label only) until fine-tuned
 - [ ] `.gitignore`: `__pycache__/`, `*.pyc`, `models/*.pt`, `data/`
 - [ ] De-flake / separate the timing and chaotic tests
+- [ ] Wrong start pose is never corrected (0.8 m / 25 deg start error -> 0.4-1.3 m at the end, every filter): check the tag gate / re-init rule
+- [ ] ArUco (OpenCV) fallback pass for small / oblique tags (pupil misses 9 views ArUco reads in Webots)
+- [ ] Regenerate `worlds/lunar_arena.wbt` with flat tags (`python tools/make_world.py`), then re-run `tools/webots_calib_check.py` (its 1.76 m tape answer assumes the old 0.24 m board offset)
 - [ ] Pre-flight page + Start gate on uncalibrated values
 
 ### P2: bigger
-- [ ] Record + replay of real runs
+- [x] Record + replay of real runs (v6)
 - [ ] YOLO dataset collector + fine-tune on arena photos
 - [ ] Tag detection-rate vs range / angle table
 - [ ] Re-find a tag hidden for a long time (coverage-guided revisit)
-- [ ] GPU torch; process pool for tag passes if all-pass is wanted
-- [ ] PF scan-likelihood model, or drop the PF
-- [ ] Fast CI subset on GitHub Actions; dashboard token auth
+- [x] GPU torch (CUDA build installed, YOLO 6-12 ms on the RTX 4050)
+- [ ] Process pool for tag passes if all-pass is wanted
+- [x] PF dropped (v6)
+- [ ] Fast CI subset on GitHub Actions (dashboard auth: dropped by the owner)
 - [ ] Rest of B2: tag-follow blend, gyro yaw-rate loop, single ramp, PWM-to-speed tables, local/global map

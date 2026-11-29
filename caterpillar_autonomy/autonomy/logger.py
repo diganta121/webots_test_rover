@@ -60,6 +60,15 @@ class RunLogger:
     def categories(self):
         return sorted({e["cat"] for e in list(self.events)})
 
+    def world(self, t, w):
+        """The world of this run (arena, markers, layout rocks / craters, tasks, waypoints, start pose) so a log can be drawn
+        later without the config (tools/plot_run.py, the dashboard Runs tab). Written again when the world changes."""
+        try:
+            self.f.write(json.dumps({"t": round(float(t), 3), "world": w}, default=str) + "\n")
+            self.f.flush()
+        except ValueError:
+            pass
+
     # ------------------------------------------------------------------ samples
     def sample(self, t, status):
         if t - self._last < 0.2:

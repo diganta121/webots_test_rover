@@ -300,17 +300,17 @@ class AppAndCoreTests(IsolatedTest):
             x0 = sa.core.ekf.x.copy()
             st = app.filters_action({"action": "set", "mode": "shadow", "kind": "ukf", "bank": ["ekf", "pf", "bogus"]})
             self.assertEqual(st["mode"], "shadow")
-            self.assertEqual([m["name"] for m in st["members"]], ["ukf", "ekf", "pf"])
-            self.assertEqual(st["config"]["bank"], ["ekf", "pf"])
+            self.assertEqual([m["name"] for m in st["members"]], ["ukf", "ekf"])          # the dropped particle filter is refused
+            self.assertEqual(st["config"]["bank"], ["ekf"])
+            self.assertEqual(app.filters_action({"action": "set", "kind": "pf"})["config"]["kind"], "ukf")
             self.assertLess(float(np.hypot(*(sa.core.ekf.x[:2] - x0[:2]))), 0.3)             # the estimate survived the swap
             sa.wait_sim(2.0)
             self.assertIn("filters", sa.core.status)
-            self.assertEqual(len(sa.core.status["filters"]["members"]), 3)
-            st = app.filters_action({"action": "set", "mode": "chain", "chain": ["ukf", "pf"], "noise_scale": {"pf": 1.5}, "pf_particles": 150})
+            self.assertEqual(len(sa.core.status["filters"]["members"]), 2)
+            st = app.filters_action({"action": "set", "mode": "chain", "chain": ["ukf", "ekf"], "noise_scale": {"ekf": 1.5}})
             self.assertEqual(st["mode"], "chain")
-            self.assertEqual(st["config"]["noise_scale"]["pf"], 1.5)
-            self.assertEqual(sa.core.ekf.members["pf"].N, 150)
-            self.assertEqual(app.filters_action({"action": "set", "chain": []})["config"]["chain"], ["ukf", "pf"])      # an empty chain is refused
+            self.assertEqual(st["config"]["noise_scale"]["ekf"], 1.5)
+            self.assertEqual(app.filters_action({"action": "set", "chain": []})["config"]["chain"], ["ukf", "ekf"])      # an empty chain is refused
             sa.wait_sim(2.0)
             app.filters_action({"action": "apply_calibration"})
             app.filters_action({"action": "reset_calibration"})
@@ -335,11 +335,11 @@ class AppAndCoreTests(IsolatedTest):
             sa.wait_sim(1.0)
             st = json.loads(urllib.request.urlopen(base + "/api/filters", timeout=10).read())
             self.assertEqual(st["mode"], "single")
-            self.assertEqual(st["kinds"], ["ekf", "ukf", "pf"])
-            req = urllib.request.Request(base + "/api/filters", data=json.dumps({"action": "set", "mode": "shadow", "bank": ["pf"]}).encode(),
+            self.assertEqual(st["kinds"], ["ukf", "ekf"])
+            req = urllib.request.Request(base + "/api/filters", data=json.dumps({"action": "set", "mode": "shadow", "bank": ["ekf"]}).encode(),
                                          headers={"Content-Type": "application/json"}, method="POST")
             st = json.loads(urllib.request.urlopen(req, timeout=10).read())
-            self.assertEqual([m["name"] for m in st["members"]], ["ukf", "pf"])
+            self.assertEqual([m["name"] for m in st["members"]], ["ukf", "ekf"])
             full = json.loads(urllib.request.urlopen(base + "/api/state", timeout=10).read())
             self.assertIn("filters", full)
         finally:
@@ -380,6 +380,24 @@ class AppAndCoreTests(IsolatedTest):
         finally:
             sa.stop()
 
+
+
+class PresetTests(IsolatedTest):
+    def test_every_preset_applies_live_and_is_recognised(self):
+        a = SimApp(stage=5)
+        try:
+            for name in a.app.FILTER_PRESETS:
+                a.app.filters_action(dict(action="preset", name=name))
+                st = a.app.filters_state()
+                self.assertEqual(st["preset"], name)
+                for _ in range(20):
+                    a.app.tick()
+                self.assertTrue(np.all(np.isfinite(a.core.ekf.x)))
+            self.assertIn("preset", a.core.status["filters"])
+            a.app.filters_action(dict(action="set", mode="shadow", kind="ekf", bank=["ukf"]))
+            self.assertEqual(a.app.filters_state()["preset"], "custom")
+        finally:
+            a.app.shutdown()
 
 if __name__ == "__main__":
     unittest.main()

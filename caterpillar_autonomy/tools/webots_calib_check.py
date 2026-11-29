@@ -40,13 +40,17 @@ def find_protos(arg=None):
 class Webots:
     """One headless Webots run with a modified world copy. The temp folder holds worlds/, protos/ and a tiny controller that runs the real one."""
 
-    def __init__(self, tag, edit=None, overrides=None, port=8791, protos=None, stage=6):
+    def __init__(self, tag, edit=None, overrides=None, port=8791, protos=None, stage=6, flat_tags=False):
         self.dir = tempfile.mkdtemp(prefix=f"wbcal_{tag}_")
         self.port, self.proc = port, None
         os.makedirs(os.path.join(self.dir, "worlds"))
         shutil.copytree(find_protos(protos), os.path.join(self.dir, "protos"))
         shutil.copytree(os.path.join(ROOT, "aprilTags"), os.path.join(self.dir, "aprilTags"))             # the world's tag textures are ../aprilTags/marker N.png
         text = open(os.path.join(ROOT, "worlds", "lunar_arena.wbt"), encoding="utf-8").read()      # read only: the original is never written
+        if flat_tags:                                                   # flat printed tags instead of the recessed AdvertisingBoard (make_world.py)
+            from make_world import replace_markers
+            from autonomy.config import load_config
+            text = replace_markers(text, load_config(profile="webots"), "flat")
         if edit:
             text = edit(text)
         self.world = os.path.join(self.dir, "worlds", "test.wbt")

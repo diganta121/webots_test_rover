@@ -48,6 +48,8 @@ camera:
   y_m: 0.011                   # left
   z_m: 0.199                   # height above ground
   source: webcam               # webcam | realsense (colour stream of the RealSense; depth via depth.enabled)
+  # backend (hardware profile): auto (Windows: DirectShow then MSMF; Linux / Jetson: V4L2) | dshow | msmf | v4l2 | gstreamer | any
+  gstreamer: ""                # backend gstreamer: the pipeline ({index} {width} {height} {fps} are filled in); "" = Jetson CSI camera (nvarguscamerasrc)
   rotate_180: false            # camera mounted upside down? (live toggle in the dashboard)
   flip_h: false                # mirror the image left/right (some webcams). A mirrored tag cannot be decoded
   flip_v: false                # flip upside down only (rotate_180 = both flips)
@@ -198,15 +200,16 @@ encoders:
   slip_window_s: 2.0
   slip_yaw_tol_rad: 0.12
 ekf:                           # pose filter (the section keeps its old name)
-  kind: ukf                    # the filter that drives the rover: ukf (unscented, default) | ekf (extended) | pf (particle filter)
+  kind: ukf                    # the filter that drives the rover: ukf (unscented, default) | ekf (extended). (pf = particle filter: DROPPED,
+                               # unsupported; tools/filter_eval.py found it never better and sometimes worse: PLAN_v6.md Status)
   mode: single                 # single = only `kind` runs | shadow = `kind` drives, the filters in `bank` run on the same inputs for comparison |
                                # fuse = covariance-intersection fusion of `bank` | chain = the first healthy filter of `chain` drives, a lost one hands over
-  bank: [ekf, pf]              # shadow / fuse members (ukf = `kind` in shadow mode; fuse uses exactly this list, or ukf ekf pf when empty)
-  chain: [ukf, pf]             # chain order: the head drives; the next healthy one takes over when the head is LOST, the lost ones are re-seeded from it
+  bank: [ekf]                  # shadow / fuse members (ukf = `kind` in shadow mode; fuse uses exactly this list, or ukf ekf pf when empty)
+  chain: [ukf, ekf]            # chain order: the head drives; the next healthy one takes over when the head is LOST, the lost ones are re-seeded from it
   chain_lost_rejects: 2        # LOST = its tag gate rejected this many close-range fixes in a row (the particle filter recovers from a wrong pose in two fixes) ...
   chain_lost_std_m: 1.5        # ... or its position std is above this
   noise_scale: {ukf: 1.0, ekf: 1.0, pf: 1.0}   # per-filter multiplier of the process noise (calibrated from the tag fixes: Vision tab > Pose filters)
-  pf_particles: 300            # particle filter: number of particles (cost grows linearly; 300 is well under 1 ms per tick here)
+  pf_particles: 300            # (unsupported) particle filter: number of particles (cost grows linearly; 300 is well under 1 ms per tick here)
   pf_resample_frac: 0.5        # resample (systematic + kernel roughening) when N_eff < this * N
   pf_inject_frac: 0.25         # share of particles re-drawn around a REJECTED close-range tag fix (wrong start pose / kidnapped recovery)
   calibration_window: 60       # tag fixes kept per filter for the consistency statistics
@@ -322,6 +325,9 @@ yolo:
   imgsz_cpu: 416               # input size on the CPU (smaller = faster, finds fewer far / small things)
   device: ""                   # "" = auto (CUDA if torch sees a GPU, else CPU) | "cpu" | "0" (first GPU)
   torch_threads: 4             # CPU inference threads (shared by all models; leaves cores for the tag detector and the control loop)
+  half: true                   # FP16 on the GPU (ignored on the CPU)
+  engine: "off"                # off | tensorrt: export each model ONCE to a TensorRT engine (<weights>.<imgsz>.engine, minutes) and use it;
+                               # Jetson: 2-4x faster. Falls back to the .pt (and says why) when tensorrt is missing or the export fails
   every_s: 0.35                # each model takes at most one image per this many seconds (its own rate limit)
   min_range_m: 0.5
   max_range_m: 5.0
@@ -450,6 +456,13 @@ log:
   write_debug: false           # also write DEBUG events to the file
   series_len: 6000             # graph history samples (10 per second = 10 minutes)
 
+record:                        # record every control tick for replay (dashboard Tools tab > Record, main_real.py --record)
+  dir: recordings              # one folder per recording (meta.json + ticks.pkl); replay: main_replay.py / tools/replay.py
+  jpeg_quality: 80             # camera images are stored as JPEG (720p at 80: ~80-120 kB each)
+  image_every_n: 1             # keep every Nth NEW camera image (2 halves the size; the tag detector then sees half the frames on replay)
+  max_mb: 4000                 # stop recording above this size
+  queue: 400                   # ticks waiting for the writer thread; more are dropped (and counted), the control loop never waits
+
 # ---------------------------------------------------------------- persistent memory
 memory:
   dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
@@ -498,6 +511,21 @@ sim:
   lidar_hz: 7.0
   imu_noise_rad: 0.003
   imu_drift_rad_s: 0.0004
+
+# ---------------------------------------------------------------- this computer (hardware profile only): laptop / Jetson Orin Nano
+# autonomy/hostinfo.py detects it; `platforms.<name>` is applied after the profile and BEFORE your dashboard settings (they still win).
+platform:
+  auto: true                   # false = ignore `platforms`
+  force: ""                    # "" = detect | jetson | windows | linux   (try the Jetson settings on the laptop: force: jetson)
+platforms:
+  jetson:                      # Orin Nano 8 GB: 6 ARM cores, 1024-core Ampere GPU shared with the CPU memory (JETSON.md)
+    yolo: {imgsz: 416, imgsz_cpu: 320, engine: tensorrt, half: true, torch_threads: 2}
+    vision: {nthreads: 3}
+    camera: {backend: v4l2}
+    runtime: {windows_timer: false, control_hz: 50}
+  linux:
+    camera: {backend: v4l2}
+  windows: {}
 
 # ---------------------------------------------------------------- profiles
 profiles:

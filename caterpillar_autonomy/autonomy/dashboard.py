@@ -197,6 +197,29 @@ def render_map(app, w=560, h=360):
     return img
 
 
+_RUN_CACHE = {}
+
+
+def _run_path(app, name):
+    """A log file of app.log_dir by its bare name (no folders: nothing outside the log folder can be read)."""
+    name = os.path.basename(name or "")
+    if not name.endswith(".jsonl"):
+        return None
+    p = os.path.join(app.log_dir, name)
+    return p if os.path.isfile(p) else None
+
+
+def _load_run(p):
+    from .runlog import Run
+    key = (p, os.path.getmtime(p), os.path.getsize(p))
+    r = _RUN_CACHE.get(p)
+    if r is None or r[0] != key:
+        r = (key, Run(p))
+        _RUN_CACHE.clear()                       # one run at a time: logs can be large
+        _RUN_CACHE[p] = r
+    return r[1]
+
+
 class Handler(BaseHTTPRequestHandler):
     app = None
     protocol_version = "HTTP/1.1"
@@ -227,13 +250,34 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
-            elif path == "/app.js":
-                with open(os.path.join(WEB, "app.js"), "rb") as f:
+            elif path in ("/app.js", "/runs.js"):
+                with open(os.path.join(WEB, path[1:]), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8")
             elif path == "/api/world":
                 with app.lock:
                     w = app.world_json()
                 self._send(200, w)
+            elif path == "/api/runs":
+                from .runlog import list_runs
+                self._send(200, dict(runs=list_runs(app.log_dir), current=os.path.basename(app.logger.path)))
+            elif path in ("/api/run", "/api/run.png"):
+                q = parse_qs(urlparse(self.path).query)
+                p = _run_path(app, q.get("name", [""])[0])
+                if p is None:
+                    self._send(404, dict(error="no such log"))
+                elif path == "/api/run":
+                    self._send(200, _load_run(p).to_json())
+                else:
+                    import tempfile
+                    from tools.plot_run import draw                       # matplotlib (optional: pip install matplotlib)
+                    fd, out = tempfile.mkstemp(suffix=".png")
+                    os.close(fd)
+                    try:
+                        draw(_load_run(p), out)
+                        with open(out, "rb") as f:
+                            self._send(200, f.read(), "image/png")
+                    finally:
+                        os.remove(out)
             elif path == "/api/series/names":
                 self._send(200, app.series.names())
             elif path == "/api/series":

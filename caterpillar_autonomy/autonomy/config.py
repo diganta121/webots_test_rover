@@ -58,9 +58,18 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     if stage is not None:
         raw["stage"] = int(stage)
     uo = os.path.join(user_config_dir(), "user_overrides.yaml")   # written by the dashboard, one block per profile
+    user = {}
     if os.path.exists(uo):
         with open(uo, "r", encoding="utf-8") as f:
-            raw = deep_merge(raw, (yaml.safe_load(f) or {}).get(prof, {}))
+            user = (yaml.safe_load(f) or {}).get(prof, {}) or {}
+    if prof == "hardware":                                  # this computer (laptop / Jetson): platforms.<name>, BEFORE the user's settings
+        from .hostinfo import host_name, overlay
+        plat = deep_merge(deep_merge(dict(raw.get("platform") or {}), dict(user.get("platform") or {})),
+                          dict((overrides or {}).get("platform") or {}))           # auto / force may be set in any layer
+        raw = deep_merge(raw, overlay(dict(raw, platform=plat)))
+        raw.setdefault("platform", {})["host"] = str(plat.get("force") or host_name())
+    raw.pop("platforms", None)
+    raw = deep_merge(raw, user)
     if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
     from .world import inject_world

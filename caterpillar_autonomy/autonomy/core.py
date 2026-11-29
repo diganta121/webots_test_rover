@@ -160,10 +160,50 @@ class AutonomyCore:
                 self._event(f"resumed the last pose ({d['x']:.2f}, {d['y']:.2f}) from {int(time.time() - d['wall'])} s ago", "INFO", "memory")
         if self.grid is not None:
             self._refresh_blind()
+        self.log_world(0.0)
         feats = ", ".join(k for k, v in self.f.items() if v)
         self._event(f"core built: stage {cfg['stage']} ({cfg['profile']}), features: {feats}", "INFO", "core")
 
     # ------------------------------------------------------------------ helpers
+    def world_snapshot(self):
+        """The world in the INTERNAL frame (x right, y up, metres, yaw CCW rad), for the run log."""
+        c = self.cfg
+        a = c["sim"].get("arena") or {}
+        rd = lambda v: round(float(v), 3)                                               # noqa: E731
+        return dict(profile=c["profile"], stage=c["stage"], features={k: bool(v) for k, v in self.f.items()},
+                    arena=dict(w=rd(a.get("w", 9.0)), h=rd(a.get("h", 5.0)), cx=rd(a.get("cx", 4.5)), cy=rd(a.get("cy", 2.5))),
+                    markers={str(k): dict(x=rd(m["x"]), y=rd(m["y"]), normal_yaw=rd(m.get("normal_yaw", 0.0))) for k, m in c["markers"].items()},
+                    rocks=[dict(x=rd(o["x"]), y=rd(o["y"]), r=rd(o.get("r", 0.15))) for o in c["sim"].get("obstacles", [])],
+                    craters=[dict(x=rd(o["x"]), y=rd(o["y"]), r=rd(o.get("r", 0.3))) for o in c["sim"].get("craters", [])],
+                    tasks={k: dict(x=rd(v["x"]), y=rd(v["y"])) for k, v in (c.get("tasks") or {}).items()},
+                    waypoints={k: dict(x=rd(v["x"]), y=rd(v["y"])) for k, v in (c.get("waypoints") or {}).items()},
+                    start=dict(x=rd(c["start_pose"]["x"]), y=rd(c["start_pose"]["y"]), yaw=rd(c["start_pose"]["yaw"])))
+
+    def log_world(self, t=None):
+        if self.logger:
+            try:
+                self.logger.world(self.t_prev or 0.0 if t is None else t, self.world_snapshot())
+            except Exception as e:                       # logging must never stop the rover
+                self._event(f"world snapshot for the log failed: {e!r}", "WARN", "core")
+
+    def _trace(self):
+        """What the rover is trying to do, for the run log: navigator node, goal point (world), planned route (world, <= 25 points)."""
+        n = self.nav
+        out = dict(node=n.node())
+        try:
+            if n.tr.valid and self.ekf.initialised:
+                sx, sy = Pose2D(*self.ekf.x).to_world(n.tr.S)
+                out["goal"] = [round(float(sx), 2), round(float(sy), 2)]
+            elif getattr(n, "point", None):
+                out["goal"] = [round(float(n.point[0]), 2), round(float(n.point[1]), 2)]
+            p = n.follower.path
+            if p:
+                k = max(1, len(p) // 25)
+                out["plan"] = [[round(float(q[0]), 2), round(float(q[1]), 2)] for q in p[::k]]
+        except Exception:
+            pass
+        return out
+
     def _fresh_grid(self):
         g = OccupancyGrid(self.cfg)
         if self.cfg["slam"]["use_prior_map"]:
@@ -1027,6 +1067,7 @@ class AutonomyCore:
             search=dict(spin_deg=round(math.degrees(self.nav.guard.turned)), spin_cap=round(math.degrees(self.nav.guard.cap)),
                         spots=len(self.nav.spots), recoveries=self.nav.recoveries, plan=self.planner.last, seen=round(self.coverage.fraction, 3)),
             markers_learned=self.markers_mem.as_list(),
+            trace=self._trace(),
             events=self.events[-12:])
         if self.logger:
             self.logger.sample(t, {k: v for k, v in self.status.items() if k not in ("events", "features")})

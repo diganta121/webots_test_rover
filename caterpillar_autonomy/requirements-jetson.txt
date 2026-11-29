@@ -1,0 +1,9 @@
+# Jetson Orin Nano (JetPack 6, Python 3.10). See JETSON.md. Install INSIDE a venv made with --system-site-packages so JetPack's
+# OpenCV (with GStreamer, for the CSI camera) and TensorRT are visible. Do NOT pip install opencv-python on the Jetson.
+numpy<2.3
+pyyaml
+pyserial
+pupil-apriltags          # builds from source on ARM64 (needs cmake)
+matplotlib               # tools/plot_run.py and the dashboard "Full plot (PNG)"
+# torch / torchvision: NVIDIA's Jetson wheels (JETSON.md), NOT from pypi.org
+# ultralytics            # after torch: pip install ultralytics

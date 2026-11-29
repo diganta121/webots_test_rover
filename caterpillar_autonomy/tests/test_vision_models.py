@@ -326,8 +326,9 @@ class DegradationTests(unittest.TestCase):
         self.assertEqual((cpu.device, cpu.imgsz), ("cpu", 416))
         gpu = ymod.UltralyticsBackend(spec, FakeYOLO, dict(ok=True, version="1", cuda=True, gpu="g", error=""))
         self.assertEqual((gpu.device, gpu.imgsz), ("cuda:0", 640))
-        self.assertTrue(gpu.m.calls[-1]["half"])                                            # FP16 only on the GPU
-        self.assertNotIn("half", cpu.m.calls[-1])
+        fp16 = lambda kw: kw.get("half") is True or kw.get("quantize") == 16            # newer ultralytics: quantize=16 (yolo.fp16_kwargs)
+        self.assertTrue(fp16(gpu.m.calls[-1]))                                               # FP16 only on the GPU
+        self.assertFalse(fp16(cpu.m.calls[-1]))
         self.assertEqual(gpu.detect(np.zeros((10, 10, 3), np.uint8), 0.3), [])
 
 

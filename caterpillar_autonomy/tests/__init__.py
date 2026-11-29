@@ -6,6 +6,7 @@ import unittest
 
 os.environ.setdefault("CATERPILLAR_CONFIG_DIR", tempfile.mkdtemp(prefix="cat_cfg_"))
 os.environ.setdefault("CATERPILLAR_DATA_DIR", tempfile.mkdtemp(prefix="cat_data_"))
+os.environ.setdefault("CATERPILLAR_REC_DIR", tempfile.mkdtemp(prefix="cat_rec_"))
 
 
 def reset_config_dir():

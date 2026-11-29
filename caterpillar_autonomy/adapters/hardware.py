@@ -19,6 +19,12 @@ from autonomy.types import DepthFrame, DriveCommand, MechStatus, SensorFrame
 
 
 # ----------------------------------------------------------------------------- links
+# Jetson CSI camera (camera.backend: gstreamer, camera.gstreamer empty). For a USB camera through GStreamer use e.g.
+# "v4l2src device=/dev/video{index} ! image/jpeg,width={width},height={height},framerate={fps}/1 ! jpegdec ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1"
+GST_CSI = ("nvarguscamerasrc sensor-id={index} ! video/x-raw(memory:NVMM),width={width},height={height},framerate={fps}/1 ! "
+           "nvvidconv ! video/x-raw,format=BGRx ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1")
+
+
 class LineLink:
     """Text line transport with a background reader. Subclasses implement _open/_read/_write/_close."""
 
@@ -318,10 +324,17 @@ class Webcam:
         self.cap, self.backend, self.tried = None, "", []
         want = str(c.get("backend", "auto")).lower()
         win = sys.platform.startswith("win")
-        order = [want] if want in ("dshow", "msmf", "any") else (["dshow", "msmf"] if win else ["any"])
-        ids = {"dshow": getattr(cv2, "CAP_DSHOW", 0), "msmf": getattr(cv2, "CAP_MSMF", 0), "any": 0}
+        order = [want] if want in ("dshow", "msmf", "any", "v4l2", "gstreamer") else (["dshow", "msmf"] if win else ["v4l2", "any"])
+        if want == "v4l2" and win:
+            order = ["dshow", "msmf"]                         # a Jetson setting copied to Windows: use the Windows backends
+        ids = {"dshow": getattr(cv2, "CAP_DSHOW", 0), "msmf": getattr(cv2, "CAP_MSMF", 0), "any": 0,
+               "v4l2": getattr(cv2, "CAP_V4L2", 0), "gstreamer": getattr(cv2, "CAP_GSTREAMER", 0)}
         for name in order:
-            cap = cv2.VideoCapture(idx, ids[name]) if (ids[name] and win) else cv2.VideoCapture(idx)
+            if name == "gstreamer":                           # Jetson CSI camera / custom pipeline (OpenCV built with GStreamer: JetPack's)
+                pipe = str(c.get("gstreamer") or GST_CSI).format(index=idx, width=c["width"], height=c["height"], fps=int(c.get("fps") or 30))
+                cap = cv2.VideoCapture(pipe, ids["gstreamer"])
+            else:
+                cap = cv2.VideoCapture(idx, ids[name]) if ids[name] else cv2.VideoCapture(idx)
             self.tried.append(name)
             if cap.isOpened():
                 self.cap, self.backend = cap, name

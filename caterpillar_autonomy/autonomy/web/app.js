@@ -19,7 +19,7 @@ $('mode').onchange = e => cmd('set_mode', e.target.value);
 $('stage').onchange = e => cmd('set_stage', parseInt(e.target.value));
 
 // ---------------------------------------------------------------- tabs
-const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['log', 'Log']];
+const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['runs', 'Runs'], ['log', 'Log']];
 $('tabs').innerHTML = TABS.map(t => `<button data-t="${t[0]}" class="${t[0] == 'dash' ? 'on' : ''}">${t[1]}</button>`).join('');
 function showTab(t) {
   TAB = t;
@@ -30,6 +30,7 @@ function showTab(t) {
   if (t === 'sens') loadSigNames();
   if (t === 'beh' && window.B) B.poll();
   if (t === 'log') renderLog();
+  if (t === 'runs' && !R.names) R.list();
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
 if (TABS.some(t => t[0] === location.hash.slice(1))) showTab(location.hash.slice(1));      // /#beh opens that tab
@@ -248,6 +249,7 @@ function render(s) {
   const m = s.mission || '-';
   chip($('cMission'), 'Mission: ' + m + (s.target != null ? '  ' + (typeof s.target == 'string' ? s.target : 'tag ' + s.target) : ''), m === 'FAULT' ? 'bad' : m === 'GOTO' ? 'acc' : m === 'DONE' ? 'ok' : '');
   chip($('cNav'), 'Nav: ' + (s.nav || '-'));
+  if (window.recChip) recChip(s);
   chip($('cLink'), s.link ? 'motor link ok' : 'motor link DOWN', s.link ? 'ok' : 'bad');
   $('cMan').style.display = s.manual ? '' : 'none';
   if (document.activeElement !== $('stage')) $('stage').value = s.stage;
@@ -509,16 +511,22 @@ setInterval(() => { if (TAB === 'dash') $('lid').src = '/lidar.png?' + Date.now(
 
 // ================================================================ v5: what it is doing, command chain, ESP traffic, timing
 function filtersApply() {
-  const bank = ['ekf', 'ukf', 'pf'].filter(k => $('fB_' + k).checked), chain = $('fChain').value.split(/[ ,]+/).filter(k => k);
+  const bank = ['ekf', 'ukf'].filter(k => $('fB_' + k).checked), chain = $('fChain').value.split(/[ ,]+/).filter(k => k);
   post('/api/filters', {action: 'set', mode: $('fMode').value, kind: $('fKind').value, bank, chain});
 }
 function renderFilters(s) {
   const f = s.filters, el = $('fTable'); if (!el) return;
   if (!f) { el.innerHTML = '<span class="small">no pose filter</span>'; return; }
   const ae = document.activeElement && document.activeElement.id;
+  const ps = $('fPreset');
+  if (ps && f.presets && ae !== 'fPreset') {
+    const want = f.presets.map(p => p.name).concat(['custom']).join('|');
+    if (ps.dataset.k !== want) { ps.innerHTML = f.presets.map(p => `<option value="${esc(p.name)}">${esc(p.label)}</option>`).join('') + '<option value="custom">custom</option>'; ps.dataset.k = want; }
+    ps.value = f.preset || 'custom';
+  }
   if (!['fMode', 'fKind', 'fChain'].includes(ae)) {
     $('fMode').value = f.mode; $('fKind').value = f.kind; $('fChain').value = (f.chain || []).join(',');
-    ['ekf', 'ukf', 'pf'].forEach(k => { if (document.activeElement !== $('fB_' + k)) $('fB_' + k).checked = (f.bank || []).includes(k); });
+    ['ekf', 'ukf'].forEach(k => { if (document.activeElement !== $('fB_' + k)) $('fB_' + k).checked = (f.bank || []).includes(k); });
   }
   const col = v => v === 'consistent' ? 'ok' : (v === 'collecting' || !v) ? '' : 'bad';
   el.innerHTML = '<table class="tbl"><tr><th>filter</th><th>role</th><th>x, y (m)</th><th>yaw</th><th>std</th><th>err vs tags</th><th>NIS</th><th>verdict</th><th>noise scale</th><th>vs output</th><th></th></tr>' +

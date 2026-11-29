@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+recordings/
+data_ai/
+models/*.engine

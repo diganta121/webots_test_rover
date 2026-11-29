@@ -676,3 +676,29 @@ Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz
 * Dashboard: camera view drawn at 6 Hz in the HTTP threads only (`dashboard.overlay_hz`); Live tab groups "Vision models", "Pose filter", "Planner".
 * `tools/bench_vision.py --pass-mode all --yolo --webcam-run`, `tools/bench_filters.py`; new tests `test_vision_models`, `test_potential`, `test_filters`.
 * `tools/vision_accuracy.py`: tag range / detection rate and YOLO object distance on rendered images with known distances; `--photo pic.jpg --dist 2.5` calibrates `camera.pitch_deg` from one real photo (CALIBRATION.md). Boxes cut off by the image bottom (`yolo.cut_frac`) are placed by their width, never at the cut edge.
+
+## 17. What is new in v6 (PLAN_v6.md)
+
+* **Record and replay.** Dashboard header `REC` button, or `python main_real.py --record` / `main_sim.py --record`: every control tick (sensor frame,
+  JPEG image when new, command, pose, node) goes to `recordings/<time>_<profile>_stage<N>/` on a background thread (`record.*` in robot.yaml; full
+  queue = ticks dropped and counted, never a slower loop). Replay:
+  * `python tools/replay.py recordings/<name> [--set approach.v_max_mps=0.2] [--plot]`: a fresh core on the recorded frames (same or changed
+    settings), prints how far the commands / poses diverge and where they first do, writes a run log (`--plot`: the path picture).
+  * `python main_replay.py recordings/<name>`: the dashboard on a recording, as if it were the rover.
+* **What it tried to do, and where it drove.** The run log (`logs/*.jsonl`) now starts with the arena (markers, rocks, craters, tasks) and every
+  status sample has `trace` (navigator node, goal point, planned route). `python tools/plot_run.py logs/<run>.jsonl` draws the arena, the
+  estimated path coloured by activity (approach / search / avoid / manual ...), the true path (simulators), plan snapshots, tag sightings, events,
+  and time plots (commands, tag range, pose error); `--summary` prints a text timeline; `--from / --to` cut a time window. Works on old logs.
+  Dashboard **Runs** tab: pick a log, scrub the time slider, "Full plot (PNG)".
+* **Pose filter presets** (Vision tab): UKF (default), EKF, UKF + EKF shadow, fuse UKF + EKF, chain UKF > EKF; `POST /api/filters {action: preset, name}`.
+  The particle filter was dropped from the choices (`tools/filter_eval.py`: never better than the UKF / EKF, sometimes worse; numbers in PLAN_v6.md).
+* **Jetson Orin Nano** (JETSON.md, `requirements-jetson.txt`): Python 3.10 compatible (tested), `platforms.jetson` settings applied automatically on the
+  hardware profile (YOLO 416 px + TensorRT engine + fp16, 3 detector threads, V4L2 camera, 50 Hz), `camera.backend: v4l2 | gstreamer`
+  (`camera.gstreamer`: CSI camera pipeline), the computer is named in the first log line and in `status.host`. Try the Jetson settings on the
+  laptop with `platform: {force: jetson}`.
+* **GPU on the laptop**: with the CUDA build of torch YOLO runs at 6-12 ms per image on the RTX 4050 (CPU: 0.5-0.7 s). `yolo.half` (fp16 on the GPU).
+* **Webots tags**: `python tools/make_world.py` now draws flat printed tags (white quiet zone, tag plane exactly at the layout position) instead of
+  the AdvertisingBoard, whose frame hid part of the tag off-axis and put it 0.24 m in front of the pole (`--markers board` = the old ones).
+  Your `worlds/lunar_arena.wbt` was NOT regenerated; do it when you want it.
+* No password on the dashboard (owner's decision): keep `dashboard.host` at 127.0.0.1 or on a trusted network.
+* New tests: `test_hostinfo` (3.10 syntax, platform overlay), `test_record_replay`, `test_runlog`, presets in `test_filters`.
