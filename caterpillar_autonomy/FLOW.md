@@ -254,6 +254,29 @@ The self-test and tuner raw-PWM mode skips the mixer but not the e-stop: the das
 
 ---
 
+## 8b. v5: command chain, watchdog, guards
+
+```mermaid
+flowchart LR
+    NAV["Navigator / Mission<br/>want v, w, mode"] --> SAF["SafetySupervisor.filter<br/>limits (clearance, tilt, stale LiDAR, estop, manual, watchdog hold)"]
+    SAF --> RAMP["trapezoid ramps (accel / decel)"]
+    RAMP --> MIX["mixer.mix: PWM L/R<br/>swap / invert / trim / pivot override"]
+    MIX --> WR["MotorEsp32 wheel ramps"] --> LINE["DRIVE,seq,l,r (20 / 50 Hz)"]
+    CH["status.chain (dashboard)"] -.records.-> NAV
+    CH -.-> SAF
+    CH -.-> RAMP
+    CH -.-> MIX
+    CH -.-> LINE
+    WD["Watchdog: heartbeats<br/>motor sender, sensor reader, IMU, LiDAR, camera, vision worker"] -->|critical silent > 1 s| SAF
+    WD -->|critical silent| MIS["Mission FAULT with the worker name"]
+    WD -->|camera / vision silent| NOTAG["tags treated as missing"]
+    TG["turnguard: wrong sign > 10 deg / cap |goal|+45 / stop lead"] --> NAV
+```
+
+Closed-loop turns (search AIM / SWEEP / TURN / MOVE_TURN, approach pivots, ALIGN) go through the guards: a wrong sign or a runaway rotation ends in `TURN_FAULT` (the mission faults with the reason), a pivot that does not rotate for `search.pivot_stall_s` uses up the spot's 720-degree budget, `search.max_time_s` ends a long search in `NOT_FOUND`. `search.recovery_order` decides which recovery option `_plan_spot` tries first.
+
+Mission steps (v5): `goto`, `excavate`, `dump`, `pause`, `goto_waypoint` (`w:name`), `follow_route` (`r:name`); a plan in `mission.plan` replaces the generated tour / cycle plan. A route drives its waypoints as point targets (`Navigator.begin(point=..., point_tol, pass_through)`); a pass-through waypoint hands over to the next one without stopping.
+
 ## 9. Where the pose comes from
 
 ```mermaid

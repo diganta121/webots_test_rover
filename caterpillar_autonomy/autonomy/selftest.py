@@ -15,6 +15,7 @@ from .depth import DepthProcessor
 from .imu import MountCalibrator
 from .mathutil import wrap
 from .slam import detect_circles
+from .turnguard import guarded_turn, stop_lead
 from .types import DriveCommand
 
 PENDING, RUNNING, WAITING, PASS, WARN, FAIL, SKIPPED, DISABLED = (
@@ -62,13 +63,16 @@ class SelfTest:
         ("gyro_scale", "Gyro units", "Compares the gyro rate with the attitude change during a turn. Fixes imu.gyro_scale (rad/s vs deg/s).", "imu"),
         ("imu_drift", "IMU heading drift (no magnetometer)", "Stands still for 20 s and measures the yaw drift. Sets imu.yaw_drift_deg_per_min.", "imu"),
         ("camera", "Camera and tag scale", "Frame rate, sharpness, and tag range vs. a tape measure (fixes vision.tag_size_m).", "camera"),
+        ("cam_focal", "Camera focal length (tag at known distances)", "No chessboard: a tag at 3 tape-measured distances gives the focal length, i.e. camera.hfov_rad. Tag distances and visual odometry depend on it.", "camera"),
         ("cam_intrinsics", "Camera intrinsics (chessboard)", "Hold a printed chessboard in front of the camera at many positions; computes the lens model. Sets camera.calibration_file.", "camera"),
         ("cam_yaw", "Camera yaw offset", "A tag straight ahead on the rover's centre line: its bearing must be 0. Fixes camera.yaw_deg (a skewed camera makes the rover drive off to one side).", "camera"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
         ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
         ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
         ("vo_check", "Visual odometry scale", "Drives 0.6 m forward and compares visual odometry with the reference distance.", "vo"),
+        ("vo_scale", "Visual odometry vs tag range", "Drives ~1.5 m toward a tag: VO and the tag range must agree; says whether camera height, pitch or tag size is off.", "vo"),
         ("motors", "Motor mapping (left/right, direction)", "Detects swapped or reversed sides. Fixes swap_sides / invert_left / invert_right.", None),
+        ("turn_check", "Turn direction and size", "Turns LEFT 90 deg, then RIGHT 90 deg, slowly, and measures it with the IMU, the gyro and a tag: wrong direction (invert_turn / yaw_sign), wrong size (yaw_scale / gyro_scale), stop lag.", None),
         ("turn_cal", "Search-turn PWM calibration", "Ramps the pivot PWM until the rover turns. Sets search.turn_pwm and the turn rate.", None),
         ("watchdog", "Command watchdog", "Motors must stop when commands stop arriving.", None),
         ("mechanism", "Mechanism board", "Handshake with the arm/dump ESP32 (stage 6).", "mechanism"),
@@ -274,7 +278,8 @@ class SelfTest:
         h = self.health
         rows, bad, warn = {}, [], []
         rows["motor"] = h["motor"]["connected"] and h["motor"]["link_ok"]
-        rows["lidar"] = h["lidar"]["connected"] and (h["lidar"].get("age_s") or 99) < 2.0
+        age = h["lidar"].get("age_s")
+        rows["lidar"] = h["lidar"]["connected"] and (99 if age is None else age) < 2.0
         rows["camera"] = h["camera"]["connected"] and h["camera"]["ok"]
         f = self.app.cfg["features"]
         if not rows["motor"]:
@@ -408,6 +413,8 @@ class SelfTest:
     def t_imu_axes(self, s):
         if self.yaw_now() is None:
             return SKIPPED, "no IMU data"
+        if not self.is_hw and self.auto_answer is None and self.is_webots:
+            return SKIPPED, "Webots: the rover cannot be turned by hand"
         y0 = self.yaw_now()
         self.ask("Rotate the rover COUNTER-CLOCKWISE (turn left, seen from above) by about 45-90 degrees by hand, keep it level, then press Done.")
         d = math.degrees(wrap(self.yaw_now() - y0))
@@ -472,7 +479,13 @@ class SelfTest:
             return WARN, f"calibrated (sys/gyro/accel {c[0]}/{c[1]}/{c[2]}) but saving failed: {r}", dict(cal=c)
         return PASS, f"calibrated (sys/gyro/accel {c[0]}/{c[1]}/{c[2]}) and stored on the board; restored at every boot", dict(cal=c)
 
+    @property
+    def is_webots(self):
+        return self.app.io.__class__.__name__ == "WebotsIO"
+
     def t_imu_mount(self, s):
+        if self.is_webots:
+            return SKIPPED, "Webots: the simulated IMU already reports in the robot frame (an InertialUnit), there is no mounting rotation to find"
         fr = self.app.last_frame
         if fr is None or fr.imu is None or fr.imu.acc is None and fr.imu.lin is None:
             return SKIPPED, "needs full IMU samples (accelerometer): the 19-field IMU line of firmware/lidar_imu_esp32"
@@ -495,8 +508,8 @@ class SelfTest:
                 self.sleep(0.005)
             c.override = (0.0, 0.0, 1e18)
             self.sleep(0.8)
-            c.override = (0.0, 0.6, 1e18)                    # turn left to check the up axis sign
-            for _, smp in self.imu_samples(1.5):
+            c.override = (0.0, 0.4, 1e18)                    # a short turn left (about 25 deg) to check the up axis sign
+            for _, smp in self.imu_samples(1.1):
                 mc.add_turn(smp)
             c.override = (0.0, 0.0, 1e18)
             self.sleep(0.6)
@@ -527,15 +540,20 @@ class SelfTest:
             return SKIPPED, "no gyro data in the IMU stream"
         how = "Turn it" if (self.is_hw and getattr(self.app.io, "motor", None)) or not self.is_hw else "By hand"
         if self.is_hw:
-            how = self.ask("The rover will turn on the spot for 3 s (or turn it by hand about 90 degrees). Which?", ("Turn it", "By hand"))
+            how = self.ask("Next: the rover turns LEFT about 60 degrees on the spot, slowly, and stops by itself (or turn it by hand about 90 degrees). Space: a free circle of 1 m. Which?", ("Turn it", "By hand"))
         mount = c.imu.mount
         integ, yaw0, last, tl = 0.0, None, None, None
         if how == "Turn it":
             c.override = (0.0, 0.5, 1e18)
         else:
             self.ask("Press Ready, then within 4 s turn the rover by hand about 90 degrees.", ("Ready",))
-        t_end = self.now() + (3.0 if how == "Turn it" else 4.0)
+        t_end = self.now() + (6.0 if how == "Turn it" else 4.0)
         while self.now() < t_end:
+            if how == "Turn it" and yaw0 is not None and abs(yacc) >= math.radians(60):
+                break                                              # measured stop: 60 deg is plenty to compare the two
+            if how == "Turn it" and yaw0 is not None and yacc < -math.radians(15):
+                c.override = None
+                return FAIL, "the rover turned the wrong way (right for a left command): run 'Turn direction and size' first", {}
             fr = self.app.last_frame
             smp = fr.imu if fr is not None else None
             if smp is not None and smp is not last and smp.gyro is not None:
@@ -590,6 +608,8 @@ class SelfTest:
         c = self.app.core
         if not (c.f["lidar"] and c.f["camera"]):
             return SKIPPED, "needs camera and LiDAR (stage 5)"
+        if self.is_webots:
+            return SKIPPED, "Webots: the tag boards have no pole at the LiDAR height, so the camera and LiDAR cannot see the same object (the kinematic simulator checks this step)"
         self.ask("Point the rover at a tag 1-3 m away, with its pole (or a post under it) visible to the LiDAR and nothing else near it. Press Ready.", ("Ready",))
         diffs, ranges = [], []
         t0 = self.now()
@@ -724,7 +744,8 @@ class SelfTest:
         import cv2
         g = last if last.ndim == 2 else cv2.cvtColor(last, cv2.COLOR_BGRA2GRAY if last.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
         info = dict(fps=round(fps, 1), brightness=int(g.mean()), sharpness=int(cv2.Laplacian(g, cv2.CV_64F).var()))
-        a = self.ask("Optional tag scale check: put a tag square in front of the camera and measure the distance from the lens to the tag centre (metres, horizontal). Enter it, or Skip.", ("Submit", "Skip"), number=True)
+        a = self.ask("Optional range check: put a tag in front of the camera and measure the distance from the lens to the tag (metres, horizontal). Enter it, or Skip. "
+                     "(A wrong range is usually a wrong FIELD OF VIEW: the 'Camera focal length' step measures that properly.)", ("Submit", "Skip"), number=True)
         if a in (None, "Skip", "Submit"):
             return (PASS if fps >= 5 else WARN), f"{fps:.1f} fps, brightness {info['brightness']}, sharpness {info['sharpness']}", info
         try:
@@ -743,10 +764,202 @@ class SelfTest:
         scale = true_r / meas
         info.update(measured=round(meas, 3), tape=true_r, scale=round(scale, 3))
         if abs(scale - 1) > 0.03:
-            new = round(self.app.cfg["vision"]["tag_size_m"] * scale, 4)
-            self.fix("vision.tag_size_m", new, rebuild=True)
-            return PASS, f"range read {meas:.2f} m vs tape {true_r:.2f} m: tag_size_m corrected to {new} (applied on Save)", info
+            cfg = self.app.cfg
+            err = f"range read {meas:.2f} m vs tape {true_r:.2f} m ({(meas / true_r - 1) * 100:+.0f} %)"
+            if cfg["camera"].get("calibration_file"):
+                return WARN, err + ". A calibration file is in use: check the tag size (vision.tag_size_m) or redo the calibration.", info
+            fx_new = core.cam.fx * scale
+            hfov_new = round(2.0 * math.atan2(core.cam.width / 2.0, fx_new), 4)
+            tag_new = round(cfg["vision"]["tag_size_m"] * scale, 4)
+            ch = self.ask(f"{err}. Range is proportional to the focal length and to the printed tag size. If you MEASURED the printed tag, the field of view is wrong: "
+                          f"set camera.hfov_rad = {hfov_new} (was {cfg['camera']['hfov_rad']}). If the tag size was only a guess, set vision.tag_size_m = {tag_new}. Which?",
+                          ("Fix the focal length", "Fix the tag size", "Neither"))
+            info.update(hfov_new=hfov_new, tag_size_new=tag_new, choice=ch)
+            if ch == "Fix the focal length":
+                self.fix("camera.hfov_rad", hfov_new)
+                return PASS, err + f": camera.hfov_rad set to {hfov_new} (applied live). Run 'Camera focal length' for a proper fit.", info
+            if ch == "Fix the tag size":
+                self.fix("vision.tag_size_m", tag_new)
+                return PASS, err + f": vision.tag_size_m set to {tag_new}. (This hides a wrong field of view at this one distance; visual odometry stays wrong if the FOV is.)", info
+            return WARN, err + ": nothing changed", info
         return PASS, f"range accurate ({meas:.2f} m vs {true_r:.2f} m), {fps:.1f} fps", info
+
+
+    # ------------------------------------------------------------------ camera model: focal length without a chessboard (A6)
+    def _collect_tag(self, tid=None, n=30, timeout=10.0):
+        """Median measurements of one tag over n FRESH frames: dict(size_px, bearing, range, x, y, n) or None."""
+        core = self.app.core
+        rows, last, t0 = [], None, self.now()
+        while len(rows) < n and self.now() - t0 < timeout:
+            if self._cancel:
+                raise Cancelled()
+            img = core.last_image
+            if img is not last:
+                last = img
+                cand = [o for o in core.obs_all if (tid is None or o.id == tid) and o.size_px > 0]
+                if cand:
+                    o = min(cand, key=lambda o: o.range_m)
+                    rows.append((o.size_px, math.atan2(o.p_robot[1], o.p_robot[0]), o.range_m, o.id))
+            self.sleep(0.02)
+        if len(rows) < max(5, n // 3):
+            return None
+        a = np.array([r[:3] for r in rows])
+        return dict(size_px=float(np.median(a[:, 0])), bearing=float(np.median(a[:, 1])), range=float(np.median(a[:, 2])), n=len(rows),
+                    id=int(rows[-1][3]), spread_pct=round(100.0 * float(np.std(a[:, 0]) / max(np.median(a[:, 0]), 1e-6)), 2))
+
+    def _number(self, text, default=None):
+        a = self.ask(text, ("Submit", "Skip"), number=True)
+        if a in (None, "Skip", "Submit"):
+            return default
+        try:
+            return float(a)
+        except (TypeError, ValueError):
+            return default
+
+    def t_cam_focal(self, s):
+        """Fit the focal length from the tag's pixel size at tape-measured distances: side_px = fx * size / (d + c). The field of view is what
+        is wrong when tag distances are wrong (NOT the tag size): this step fixes camera.hfov_rad. No chessboard needed."""
+        core = self.app.core
+        if not core.f["camera"]:
+            return SKIPPED, "camera feature off"
+        cfg = self.app.cfg
+        W = core.cam.width
+        size_cfg = float(cfg["vision"]["tag_size_m"])
+        size = self._number(f"Measure the PRINTED tag with a ruler: the edge of its BLACK square, in metres. The config says {size_cfg:.4f} m. "
+                            f"Type the measured size and press Submit, or Skip to keep {size_cfg:.4f}.", size_cfg)
+        if not (0.03 < size < 1.5):
+            return FAIL, f"tag size {size} m is not plausible", {}
+        pts = []
+        for k, hint in enumerate((1.0, 2.0, 3.0)):
+            d = self._number(f"Distance {k + 1} of 3: put the tag STRAIGHT AHEAD of the camera, facing it squarely, about {hint:.0f} m away. Measure with a tape from the "
+                             f"camera lens to the tag, horizontally, and type it in metres; press Submit. Keep the tag at least ~80 pixels wide (a 0.4 m tag: nearer than about 4 m; "
+                             f"a small tag: nearer). (Skip ends the step.)", None)
+            if d is None:
+                break
+            m = self._collect_tag()
+            if m is None:
+                return FAIL, f"no tag detected at distance {k + 1} (is it in view and sharp?)", dict(points=pts)
+            pts.append(dict(d=d, **m))
+            self.step("cam_focal")["msg"] = f"{len(pts)} point(s) measured"
+        if len(pts) < 2 or len({round(p["d"], 2) for p in pts}) < 2:
+            return FAIL, "need the tag at 2-3 different measured distances", dict(points=pts)
+        d = np.array([p["d"] for p in pts])
+        side = np.array([p["size_px"] for p in pts])
+        a_, b_ = np.polyfit(d, 1.0 / side, 1)                      # 1/side = (d + c) / (fx * size)
+        fx0 = float(np.median(side * d / size))                      # no offset: side = fx * size / d
+        offset = None
+        if len(pts) >= 3 and a_ > 0:
+            fx_free, offset = 1.0 / (a_ * size), float(b_ / a_)
+        else:
+            fx_free = fx0
+        warn = []
+        if offset is not None and abs(offset) > 0.60:
+            fx, mode = fx0, "without the offset"
+            warn.append(f"the fit wants an absurd range offset of {offset * 100:+.0f} cm: the tape distances or the tag size are wrong; using the fit without an offset")
+        else:
+            fx, mode = fx_free, "with the offset" if offset is not None else "no offset"
+            if offset is not None and abs(offset) > 0.10:
+                warn.append(f"the fit wants a range offset of {offset * 100:+.0f} cm: the distances were not measured from where the camera really is (camera.x_m wrong?), "
+                            f"or the printed tag size is wrong; the focal length is fitted WITH that offset")
+        pred = fx * size / (d + (offset if (offset is not None and mode == "with the offset") else 0.0))
+        res = [abs(float(p) - float(m)) / float(m) * 100.0 for p, m in zip(pred, side)]
+        hfov = 2.0 * math.atan2(W / 2.0, fx)
+        info = dict(points=pts, fx_px=round(fx, 1), hfov_deg=round(math.degrees(hfov), 2), offset_cm=None if offset is None else round(offset * 100, 1),
+                    residual_pct=[round(r, 2) for r in res], tag_size_m=size, image_width=W)
+        fx_now = core.cam.fx
+        if size and abs(size / size_cfg - 1.0) > 0.02:
+            self.fix("vision.tag_size_m", round(size, 4))
+            warn.append(f"the measured tag size {size:.4f} m differs from the config {size_cfg:.4f}: vision.tag_size_m set to the measured size")
+        if cfg["camera"].get("calibration_file"):
+            msg = (f"focal length fit {fx:.0f} px (hfov {math.degrees(hfov):.1f} deg); the calibration file says {fx_now:.0f} px "
+                   f"({(fx_now / fx - 1) * 100:+.1f} %). The file is used, nothing written.")
+            lvl = PASS if abs(fx_now / fx - 1) < 0.03 else WARN
+        else:
+            self.fix("camera.hfov_rad", round(hfov, 4))
+            msg = (f"focal length {fx:.0f} px -> camera.hfov_rad {hfov:.4f} ({math.degrees(hfov):.1f} deg; was {math.degrees(core.cam.hfov):.1f} deg). Applied live; "
+                   f"residuals {', '.join(f'{r:.1f}%' for r in res)} ({mode})")
+            lvl = PASS if max(res) < 3.0 else WARN
+        if max(res) >= 3.0:
+            warn.append("residuals above 3 %: repeat with a flatter, sharper tag and exact tape distances")
+        # optional 4th point: the tag off to the side checks the bearing (fx, cx and the camera yaw together)
+        lat = self._number("Optional 4th point: put the tag to the SIDE at a measured sideways offset from the camera centre line (metres, + = to the rover's LEFT), "
+                           "keeping it facing the camera, and type that offset; or Skip.", None)
+        if lat is not None:
+            dd = self._number("Now type its distance straight ahead (tape, metres).", None)
+            m = self._collect_tag() if dd else None
+            if m is not None and dd:
+                want = math.atan2(lat, dd)
+                err = math.degrees(m["bearing"] - want)
+                info["bearing_check_deg"] = round(err, 2)
+                warn.append(f"bearing check: measured {math.degrees(m['bearing']):+.1f} deg, expected {math.degrees(want):+.1f} deg ({err:+.1f} deg off)"
+                            + ("" if abs(err) < 1.5 else "; check camera.yaw_deg / the image centre"))
+        return lvl, msg + (". " + "; ".join(warn) if warn else ""), info
+
+    def t_vo_scale(self, s):
+        """Drive ~1.5 m toward a tag: visual odometry and the tag range must agree. Both scale with the focal length, so a disagreement points at
+        the camera height / pitch (VO) or the tag size (range), not the field of view."""
+        core = self.app.core
+        if core.vo is None:
+            return SKIPPED, "visual odometry off (turn it on in Sensors on / off)"
+        cc = self.app.cfg["camera"]
+        self.ask("Next: the rover drives straight FORWARD about 1.5 m toward a tag, slowly (0.12 m/s, about 12 s), and stops by itself. Put a tag STRAIGHT AHEAD "
+                 "3.5-5 m away with clear floor (2 m) in front of the rover. Press Ready.", ("Ready",))
+        t0m = self._collect_tag(n=12)
+        if t0m is None:
+            return FAIL, "no tag in view (it must be visible before and after the drive)", {}
+        vo0 = core.vo.total
+        core.override = (0.12, 0.0, 1e18)
+        t_end = self.now() + 22.0
+        try:
+            while self.now() < t_end:
+                if self._cancel:
+                    raise Cancelled()
+                tg = [o for o in core.obs_all if o.id == t0m["id"]]
+                if tg and t0m["range"] - tg[0].range_m >= 1.5:
+                    break
+                if core.vo.total - vo0 > 2.2:
+                    break
+                self.sleep(0.05)
+        finally:
+            core.override = (0.0, 0.0, 1e18)
+            self.sleep(1.0)
+            core.override = None
+        t1m = self._collect_tag(t0m["id"], n=12)
+        dvo = core.vo.total - vo0
+        if t1m is None:
+            return FAIL, "the tag was lost during the drive", dict(vo_m=round(dvo, 3))
+        dtag = t0m["range"] - t1m["range"]
+        if dtag < 0.5 or dvo < 0.2:
+            return FAIL, f"too little motion to compare (tag range changed {dtag:.2f} m, VO measured {dvo:.2f} m: {core.vo.last['reason']})", dict(vo_m=round(dvo, 3), tag_m=round(dtag, 3))
+        ratio = dvo / dtag
+        info = dict(vo_m=round(dvo, 3), tag_range_change_m=round(dtag, 3), ratio=round(ratio, 3), z_m=cc["z_m"], pitch_deg=cc["pitch_deg"],
+                    hfov_deg=round(math.degrees(core.cam.hfov), 2), tag_size_m=self.app.cfg["vision"]["tag_size_m"])
+        if abs(ratio - 1.0) <= 0.05:
+            return PASS, f"VO {dvo:.2f} m vs tag range change {dtag:.2f} m ({(ratio - 1) * 100:+.1f} %): the camera model agrees with itself", info
+        tape = self._number(f"VO measured {dvo:.2f} m, the tag range changed {dtag:.2f} m (ratio {ratio:.2f}). To see which one is wrong, measure with the tape how far the "
+                            f"rover really moved (metres), or Skip.", None)
+        z_new = round(cc["z_m"] / ratio, 3)
+        sus = []
+        if tape:
+            e_vo, e_tag = dvo / tape - 1.0, dtag / tape - 1.0
+            info.update(tape_m=tape, vo_err_pct=round(100 * e_vo, 1), tag_err_pct=round(100 * e_tag, 1))
+            if abs(e_tag) < 0.06 and abs(e_vo) >= 0.06:
+                z_new = round(cc["z_m"] * tape / dvo, 3)
+                sus.append(f"the tag range agrees with the tape; VO is {e_vo * 100:+.0f} % off: suspect camera.z_m (measure the lens height) or camera.pitch_deg")
+            elif abs(e_vo) < 0.06 and abs(e_tag) >= 0.06:
+                return WARN, (f"VO agrees with the tape ({e_vo * 100:+.0f} %) but the tag range is {e_tag * 100:+.0f} % off: the problem is the tag size or the focal length, "
+                              f"not VO. Run 'Camera focal length' and measure the printed tag."), info
+            else:
+                sus.append("both are off: check camera.hfov_rad ('Camera focal length' step) first, then camera.z_m / pitch_deg")
+        else:
+            sus.append(f"VO reads {'more' if ratio > 1 else 'less'} than the tag range: VO scales with camera.z_m (now {cc['z_m']}), the range with the printed tag size")
+        a = self.ask(f"{'; '.join(sus)}. Apply camera.z_m = {z_new} (was {cc['z_m']}), set vo.scale = {round(1.0 / ratio, 3)} instead (last resort), or keep?",
+                     ("Set camera.z_m", "Set vo.scale", "Keep"))
+        if a == "Set camera.z_m":
+            self.fix("camera.z_m", z_new)
+        elif a == "Set vo.scale":
+            self.fix("vo.scale", round(float(self.app.cfg["vo"].get("scale", 1.0)) / ratio, 4))
+        return WARN, f"VO {dvo:.2f} m vs tag {dtag:.2f} m (ratio {ratio:.2f}). " + "; ".join(sus) + (f". {a}." if a else ""), info
 
     def t_cam_intrinsics(self, s):
         """Chessboard calibration from the live camera (same maths as tools/calibrate_camera.py)."""
@@ -889,6 +1102,196 @@ class SelfTest:
             msg += ". Put the rover on the floor and run Turn calibration to verify the turn direction automatically."
         return PASS, msg, dict(a1=a1, a2=a2)
 
+
+    # ------------------------------------------------------------------ turn direction and size (A9)
+    def _yaw_tracker(self):
+        """Unwrapped measured heading (rad): IMU heading, else the camera gyro integral, else None. Returns (getter, name)."""
+        c = self.app.core
+        st = dict(last=None, acc=0.0, vg=None, vacc=0.0)
+
+        def imu():
+            y = c.imu.raw if (c.imu.raw is not None and c.imu.fresh(c.t_prev or 0.0)) else None
+            if y is None:
+                return None
+            if st["last"] is None:
+                st["last"] = y
+            st["acc"] += wrap(y - st["last"])
+            st["last"] = y
+            return st["acc"]
+
+        def cam():
+            vg = c.vg_last
+            if vg is not None and vg is not st["vg"]:
+                st["vg"] = vg
+                if vg.get("ok"):
+                    st["vacc"] += vg["dth"]
+            return st["vacc"] if c.vgyro is not None else None
+        if c.f["imu"] and c.imu.raw is not None and c.imu.fresh(c.t_prev or 0.0):
+            imu()
+            return imu, "IMU"
+        if c.vgyro is not None and c.f["camera"]:
+            return cam, "camera gyro"
+        return None, None
+
+    def _turn_pwm(self):
+        """The raw pivot PWM the search uses on the rover (so the check turns the way the search will), else None."""
+        if not self.is_hw:
+            return None
+        return self.app.cfg["search"].get("turn_pwm")
+
+    def _gyro_integrator(self):
+        """Integral of the mount-corrected gyro z (scaled by imu.gyro_scale only: not yaw_scale) since creation."""
+        c = self.app.core
+        st = dict(last=None, t=None, acc=0.0)
+
+        def read():
+            fr = self.app.last_frame
+            smp = fr.imu if fr is not None else None
+            if smp is not None and smp is not st["last"] and smp.gyro is not None:
+                z = float(c.imu.mount.vec(smp.gyro)[2]) * float(c.cfg["imu"].get("gyro_scale", 1.0))
+                if st["t"] is not None:
+                    st["acc"] += z * (fr.t - st["t"])
+                st["last"], st["t"] = smp, fr.t
+            return st["acc"]
+        return read
+
+    def _ref_tag(self):
+        """(tag id, bearing rad) of the nearest tag in view, or None."""
+        c = self.app.core
+        if not c.obs_all:
+            return None
+        o = min(c.obs_all, key=lambda x: x.range_m)
+        return o.id, math.atan2(o.p_robot[1], o.p_robot[0])
+
+    def t_turn_check(self, s):
+        c = self.app.core
+        if not c.f["motion"]:
+            return SKIPPED, "motion is off (stage 0)"
+        getter, src = self._yaw_tracker()
+        if getter is None:
+            return SKIPPED, "needs a heading that measures rotation: the IMU (stage 2+), or the camera gyro (stage 1 with a textured view)"
+        cfg = self.app.cfg
+        rate = 0.3
+        goal = math.radians(90.0)
+        pwm = self._turn_pwm()
+        have_tag = self._ref_tag() is not None
+        self.ask("Next: the rover turns LEFT 90 deg slowly (about 17 deg/s), stops, then turns RIGHT 90 deg back to where it started. "
+                 "Total rotation 180 deg at most (it stops itself if it turns the wrong way for 15 deg or more than 1.5 x the request). "
+                 "Space needed: a free circle of about 1 m around the rover, on the floor." + (" A tag in view is used as an independent angle reference." if have_tag else
+                 " Put a tag in view first for an independent angle reference (or you can type the real angle afterwards)."), ("Ready",))
+        gyro = self._gyro_integrator()
+        gyro()
+        res = {}
+        c0 = None
+        for name, sg in (("left", 1.0), ("right", -1.0)):
+            tag0 = self._ref_tag()
+            fr0 = self.app.last_frame
+            truth0 = fr0.truth[2] if (fr0 is not None and fr0.truth is not None) else None
+            g0, h0 = gyro(), c.tracks["cmd"][2]
+            y_start = getter()
+            tr = guarded_turn(lambda w: self._set_turn(w, pwm), getter, self.now, self.sleep, lambda: self._cancel, sg * goal, rate,
+                              lead_rad=math.radians(float(cfg["search"].get("turn_lead_deg", 0.0))) + stop_lead(rate, float(cfg["search"].get("turn_stop_lag_s", 0.15))),
+                              settle_s=1.4, max_extra_deg=45.0, wrong_deg=15.0, abort_factor=1.5)
+            self.app.core.override = None
+            g1 = gyro()
+            tag1 = self._ref_tag()
+            tag_turn = None
+            if tag0 is not None and tag1 is not None and tag0[0] == tag1[0]:
+                tag_turn = -wrap(tag1[1] - tag0[1])            # the tag moves the other way in the image
+            fr1 = self.app.last_frame
+            truth_turn = wrap(fr1.truth[2] - truth0) if (truth0 is not None and fr1 is not None and fr1.truth is not None) else None
+            res[name] = dict(tr=tr, gyro=g1 - g0, cmd=wrap(c.tracks["cmd"][2] - h0), tag=tag_turn, truth=truth_turn, sg=sg)
+            if tr["status"] in ("sign", "overshoot", "no_heading", "cancelled"):
+                break
+            ref_now = tag_turn if tag_turn is not None else truth_turn
+            if ref_now is not None and abs(ref_now) > 1.6 * goal:            # the heading reads far too little: do not turn that far again
+                break
+            self.sleep(0.6)
+        ans = None
+        if "right" in res and res["right"]["tag"] is None and res["left"]["tag"] is None and res["left"]["truth"] is None and not self.auto_answer:
+            ans = self.ask("Optional: how many degrees did the rover REALLY turn left (protractor / tape mark)? Enter a number, or Skip.", ("Submit", "Skip"), number=True)
+            try:
+                ans = float(ans) if ans not in (None, "Skip", "Submit") else None
+            except (TypeError, ValueError):
+                ans = None
+        info = {k: dict(status=v["tr"]["status"], measured_deg=round(math.degrees(v["tr"]["turned"]), 1), gyro_deg=round(math.degrees(v["gyro"]), 1),
+                        command_model_deg=round(math.degrees(v["cmd"]), 1), tag_deg=None if v["tag"] is None else round(math.degrees(v["tag"]), 1),
+                        truth_deg=None if v["truth"] is None else round(math.degrees(v["truth"]), 1),
+                        overshoot_deg=round(math.degrees(v["tr"]["overshoot"]), 1), stop_lag_s=round(v["tr"]["lag_s"], 2),
+                        rate_deg_s=round(math.degrees(v["tr"]["rate"]), 1)) for k, v in res.items()}
+        info["source"] = src
+        L = res["left"]
+        yaw_l, gyro_l = L["tr"]["turned"], L["gyro"]
+        msgs, level = [], PASS
+        # ---- sign: a LEFT (counter-clockwise) command must give a positive rotation
+        sign_ok = yaw_l > math.radians(5)
+        if not sign_ok:
+            level = FAIL
+            tag_says = L["tag"]
+            if src == "IMU" and abs(gyro_l) > math.radians(5) and (gyro_l > 0) != (yaw_l > 0):
+                self.fix("imu.yaw_sign", -float(cfg["imu"]["yaw_sign"]))
+                msgs.append(f"the IMU heading ({math.degrees(yaw_l):+.0f} deg) and the gyro ({math.degrees(gyro_l):+.0f} deg) disagree: imu.yaw_sign flipped")
+            elif yaw_l > -math.radians(5) or L["tr"]["status"] in ("cancelled", "no_heading"):
+                # it did not turn (stuck, motors off, cancelled): that says nothing about the wiring. Change nothing.
+                msgs.append(f"a LEFT command gave no clear rotation ({math.degrees(yaw_l):+.0f} deg measured, turn {L['tr']['status']}): "
+                            "nothing changed. Check that the motors run, the rover is not stuck, and the IMU / camera heading is live")
+            else:
+                new = not bool(cfg.get("hardware", {}).get("invert_turn", False))
+                self.fix("hardware.invert_turn", new)
+                msgs.append(f"a LEFT command turned the rover {'RIGHT' if yaw_l < 0 else 'nowhere'} ({math.degrees(yaw_l):+.0f} deg measured"
+                            + (f", tag says {math.degrees(tag_says):+.0f}" if tag_says is not None else "")
+                            + (f", ground truth {math.degrees(L['truth']):+.0f}" if L["truth"] is not None else "") + f"): hardware.invert_turn set to {new}"
+                            + ("" if self.is_hw else " (simulation: the sides are wired the other way round)"))
+        else:
+            ref = None
+            if L["tag"] is not None:
+                ref, how = L["tag"], "tag bearing"
+            elif L["truth"] is not None:
+                ref, how = L["truth"], "simulator / Webots ground truth"
+            elif ans:
+                ref, how = math.radians(ans), "typed angle"
+            if ref is not None and abs(yaw_l) > math.radians(10):
+                k = ref / yaw_l
+                info["scale_vs_reference"] = round(k, 3)
+                if abs(k - 1.0) > 0.1:
+                    new = round(float(cfg["imu"].get("yaw_scale", 1.0)) * k, 4)
+                    self.fix("imu.yaw_scale", new)
+                    level = WARN
+                    msgs.append(f"the heading reads {math.degrees(yaw_l):.0f} deg but the {how} says {math.degrees(ref):.0f} deg: imu.yaw_scale = {new}")
+            elif ref is None:
+                msgs.append("no independent angle reference (no tag in view, no typed angle): the SIZE of the turn was not verified")
+            if abs(gyro_l) > math.radians(10) and abs(yaw_l / gyro_l - 1.0) > 0.1 and src == "IMU":
+                new = round(float(cfg["imu"].get("gyro_scale", 1.0)) * yaw_l / gyro_l, 6)
+                self.fix("imu.gyro_scale", new)
+                level = WARN if level == PASS else level
+                msgs.append(f"the gyro integral ({math.degrees(gyro_l):.0f} deg) differs from the heading ({math.degrees(yaw_l):.0f} deg): imu.gyro_scale = {new}")
+            wl = L["tr"]["rate"]
+            if wl > 0.02 and pwm is None:
+                gain = round(float(np.clip(wl / rate, 0.2, 1.5)), 3)
+                if abs(gain - float(cfg["cmd_model"]["w_gain"])) > 0.05:
+                    self.fix("cmd_model.w_gain", gain)
+                    msgs.append(f"turn rate {math.degrees(wl):.0f} deg/s for a {math.degrees(rate):.0f} deg/s command: cmd_model.w_gain = {gain}")
+            lag = float(np.mean([v["tr"]["lag_s"] for v in res.values() if v["tr"]["lag_s"] > 0] or [0.0]))
+            if lag > 0:
+                lag = round(float(np.clip(lag, 0.0, 1.0)), 2)
+                self.fix("search.turn_stop_lag_s", lag)
+                msgs.append(f"the rover keeps turning {math.degrees(L['tr']['overshoot']):.0f} deg after the stop command (stop lag {lag} s): search.turn_stop_lag_s = {lag}")
+        st = L["tr"]["status"]
+        if st == "overshoot":
+            level = FAIL
+            msgs.append(f"it turned {math.degrees(L['tr']['turned']):.0f} deg for a 90 deg request (more than 1.5 x): the heading source reads too little; see imu.yaw_scale / gyro_scale")
+        if "right" in res:
+            R = res["right"]
+            if R["tr"]["turned"] > -math.radians(5) and sign_ok:
+                level = FAIL
+                msgs.append("the RIGHT turn did not give a negative rotation: the two directions are not symmetric (check the motor mapping)")
+        head = f"left {math.degrees(yaw_l):+.0f} deg" + (f", right {math.degrees(res['right']['tr']['turned']):+.0f} deg" if "right" in res else "") + f" measured by {src} (asked +-90)"
+        return level, head + (". " + "; ".join(msgs) if msgs else ". Direction and size are right."), info
+
+    def _set_turn(self, w, pwm=None):
+        """Command a pure turn through the core (safety and ramps apply); on the rover with the same raw pivot PWM the search uses."""
+        self.app.core.override = (0.0, w, 1e18, pwm if (pwm and abs(w) > 1e-3) else None)
+
     def _yaw_rate(self, sec):
         y0, t0 = self.yaw_now(), time.time()
         if y0 is None:
@@ -902,7 +1305,8 @@ class SelfTest:
         if getattr(io, "motor", None) is None:
             return SKIPPED, "no motor ESP32 attached (simulation/Webots)"
         has_imu = self.yaw_now() is not None
-        go = self.ask("Place the rover on the FLOOR with about 1 m of free space around it. It will pivot slowly in place with rising PWM until it turns. "
+        go = self.ask("Next: the rover pivots in place with rising PWM (from 40, in short pulses) and stops at the first PWM that turns it; it never turns more than "
+                      "about 150 degrees in all. Place it on the FLOOR with a free circle of 1 m around it. "
                       + ("The IMU measures the turn." if has_imu else "No IMU: press 'It is turning' as soon as it rotates."), ("Start", "Skip"))
         if go in (None, "Skip"):
             return SKIPPED, "skipped"
@@ -912,7 +1316,11 @@ class SelfTest:
         if not has_imu:
             self.prompt = dict(text="Pivot PWM is rising. Press the button the moment the rover starts turning.", options=["It is turning"], number=False)
         direction_ok = None
+        yaw_start = self.yaw_now()
         for pwm in range(40, 221, 10):
+            y_now = self.yaw_now()
+            if yaw_start is not None and y_now is not None and abs(wrap(y_now - yaw_start)) > math.radians(150):
+                break                                              # budget: this step never turns the rover more than about 150 deg in total
             cmd = DriveCommand(v=0.0, w=0.4, pwm_override=pwm)
             l, r = io.mix(cmd)
             self.app.raw_pwm = (l, r, time.time() + 1.2)
@@ -952,8 +1360,9 @@ class SelfTest:
                 msg += f", measured turn rate {abs(rate_meas):.2f} rad/s"
             if direction_ok is False or (rate_meas is not None and rate_meas < 0):
                 h = self.app.cfg["hardware"]
-                self.fix("hardware.swap_sides", not h["swap_sides"])
-                msg += ". Commanded counter-clockwise turned CLOCKWISE: left/right are swapped, swap_sides toggled and applied."
+                self.fix("hardware.invert_turn", not h.get("invert_turn", False))
+                msg += (". Commanded counter-clockwise turned CLOCKWISE: hardware.invert_turn toggled and applied (the motor mapping step decides swap_sides; "
+                        "this one only reverses the turn direction). Run 'Turn direction and size' to verify.")
         return PASS, msg, dict(start_pwm=found, rate=rate_meas)
 
     def t_watchdog(self, s):

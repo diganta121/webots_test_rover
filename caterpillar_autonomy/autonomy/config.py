@@ -79,6 +79,7 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     if y["backend"] == "auto":
         y["backend"] = "sim" if prof == "webots" else ("ultralytics" if os.path.exists(os.path.join(ROOT, y["model"])) else "none")
     # YAML integer keys stay ints; make sure marker ids are ints
+    raw["search"]["spin_cap_deg"] = min(float(raw["search"].get("spin_cap_deg", 720.0)), 720.0)     # HARD limit, whatever a file says
     raw["markers"] = {int(k): v for k, v in raw.get("markers", {}).items()}
     for m in raw["markers"].values():
         m.setdefault("sigma_m", 0.05)

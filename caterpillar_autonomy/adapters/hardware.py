@@ -12,7 +12,9 @@ import numpy as np
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autonomy.delta2c import Delta2CStream
+from autonomy.linetap import LineTap
 from autonomy.mathutil import clamp
+from autonomy.mixer import mix as mix_pwm
 from autonomy.types import DepthFrame, DriveCommand, MechStatus, SensorFrame
 
 
@@ -28,6 +30,7 @@ class LineLink:
         self.on_line = None
         self.rx_bytes = 0
         self.error = ""
+        self.tap = LineTap(name, 200)                        # last lines both ways (dashboard traffic panel)
 
     def start(self):
         self._open()
@@ -54,6 +57,7 @@ class LineLink:
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 text = line.decode("ascii", "ignore").strip("\r")
+                self.tap.rx(text)
                 if self.on_line:
                     self.on_line(text)
                 else:
@@ -62,6 +66,7 @@ class LineLink:
                         self.lines = self.lines[-500:]
 
     def write_line(self, s):
+        self.tap.tx(s)
         try:
             self._write((s + "\n").encode("ascii"))
         except Exception as e:
@@ -128,11 +133,17 @@ class TcpLink(LineLink):
         self.sock.close()
 
 
+SENSOR_DATA_PREFIXES = ("P,", "SCAN,", "IMU,", "STAT,", "ENC,")      # counted, not stored (LiDAR points / IMU samples)
+
+
 def open_link(spec, baud):
     if spec.startswith("tcp://"):
         host, port = spec[6:].split(":")
-        return TcpLink(host, int(port)).start()
-    return SerialLink(spec, baud).start()
+        link = TcpLink(host, int(port))
+    else:
+        link = SerialLink(spec, baud)
+    link.tap.data_prefixes = SENSOR_DATA_PREFIXES
+    return link.start()
 
 
 def list_serial_ports():
@@ -162,6 +173,7 @@ class MotorEsp32:
         self.sent = (0, 0)
         self.stop_flag = False
         self._run = True
+        self.sender_t = time.monotonic()          # heartbeat of the sender thread (watchdog)
         link.on_line = self._on_line
         threading.Thread(target=self._sender, daemon=True, name="motor-sender").start()
 
@@ -218,10 +230,10 @@ class MotorEsp32:
         return int(round(cur))
 
     def _sender(self):
-        period = 1.0 / self.h["cmd_hz"]
         last = time.time()
         while self._run:
-            time.sleep(period)
+            self.sender_t = time.monotonic()
+            time.sleep(1.0 / max(float(self.h["cmd_hz"]), 1.0))        # read every cycle: hardware.cmd_hz (20 / 50) can change live
             now = time.time()
             dt, last = now - last, now
             if not self.link.alive:
@@ -289,7 +301,12 @@ class MechanismEsp32:
 class Webcam:
     """USB webcam on its own thread, at the camera's full rate. Each frame is time-stamped when it is grabbed, minus
     camera.latency_s (exposure + USB transfer, measured by the auto-tuner), so the core can line it up with the IMU.
-    720p at 30 fps over USB 2 needs MJPG (raw YUY2 720p is usually limited to ~10 fps)."""
+    720p at 30 fps over USB 2 needs MJPG (raw YUY2 720p is usually limited to ~10 fps); the JPEG is decoded here, in the capture thread.
+
+    Backend (camera.backend): auto = DirectShow first on Windows (MSMF is the fallback when DirectShow cannot open the device),
+    dshow | msmf | any. Webcams in dim light with AUTO exposure drop to 8-15 fps (long exposures): a fixed exposure
+    (camera.exposure, DirectShow log2 seconds, e.g. -6) keeps 30 fps and also stops motion blur; it is applied live.
+    `actual` / `backend` / `fps` say what the camera really delivers (dashboard health panel)."""
 
     def __init__(self, cfg):
         import cv2
@@ -297,26 +314,61 @@ class Webcam:
         self.cfg = cfg
         c = cfg["camera"]
         idx = cfg["hardware"]["camera_index"]
-        self.cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if sys.platform.startswith("win") else cv2.VideoCapture(idx)
+        self.index = idx
+        self.cap, self.backend, self.tried = None, "", []
+        want = str(c.get("backend", "auto")).lower()
+        win = sys.platform.startswith("win")
+        order = [want] if want in ("dshow", "msmf", "any") else (["dshow", "msmf"] if win else ["any"])
+        ids = {"dshow": getattr(cv2, "CAP_DSHOW", 0), "msmf": getattr(cv2, "CAP_MSMF", 0), "any": 0}
+        for name in order:
+            cap = cv2.VideoCapture(idx, ids[name]) if (ids[name] and win) else cv2.VideoCapture(idx)
+            self.tried.append(name)
+            if cap.isOpened():
+                self.cap, self.backend = cap, name
+                break
+            cap.release()
+        if self.cap is None:                                  # keep an unopened capture so callers can test isOpened()
+            self.cap = cv2.VideoCapture(idx)
         if c.get("fourcc"):
             self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*str(c["fourcc"])[:4].ljust(4)))   # before the size
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, c["width"])
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, c["height"])
         if c.get("fps"):
             self.cap.set(cv2.CAP_PROP_FPS, float(c["fps"]))
-        if c.get("exposure") is not None:
-            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)                  # DirectShow / V4L2: manual exposure
-            self.cap.set(cv2.CAP_PROP_EXPOSURE, float(c["exposure"]))
+        self.set_exposure(c.get("exposure"))
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         fc = int(self.cap.get(cv2.CAP_PROP_FOURCC))
         self.actual = dict(width=int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), height=int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-                           fps=round(float(self.cap.get(cv2.CAP_PROP_FPS)), 1),
+                           fps=round(float(self.cap.get(cv2.CAP_PROP_FPS)), 1), backend=self.backend,
                            fourcc="".join(chr((fc >> 8 * i) & 0xFF) for i in range(4)) if fc > 0 else "")
         self.frame, self.id, self.ok = None, 0, False
         self.frame_t = 0.0
+        self.last_t = None                                    # monotonic time of the last good frame (heartbeat)
         self.fps = 0.0
+        self.decode_ms = 0.0
         self._run = True
         threading.Thread(target=self._loop, daemon=True, name="camera").start()
+
+    def set_exposure(self, exposure):
+        """None = automatic exposure, else a manual value (DirectShow: log2 seconds, -4 = 62 ms ... -8 = 4 ms). Safe to call live."""
+        try:
+            if exposure in (None, 0):
+                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+            else:
+                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)                  # DirectShow / V4L2: manual exposure
+                self.cap.set(self.cv2.CAP_PROP_EXPOSURE, float(exposure))
+        except Exception:
+            pass
+
+    def diagnosis(self):
+        """A sentence when the camera delivers clearly less than asked (None if fine or not measured yet)."""
+        want = float(self.cfg["camera"].get("fps") or 0)
+        if not want or self.fps <= 0 or self.fps >= 0.8 * want:
+            return None
+        hint = ("low light with automatic exposure makes webcams drop their frame rate: set the camera exposure (e.g. -6) or add light"
+                if self.cfg["camera"].get("exposure") in (None, 0) else "try another backend (dshow / msmf) or a smaller size")
+        return (f"camera delivers {self.fps:.0f} fps (asked {want:.0f}) with {self.backend or '?'} {self.actual.get('fourcc') or 'default format'} "
+                f"{self.actual.get('width')}x{self.actual.get('height')}: {hint}; camera.width / height can be lowered to 960x540 or 640x480")
 
     def _loop(self):
         n, t0 = 0, time.monotonic()
@@ -324,9 +376,11 @@ class Webcam:
             ok = self.cap.grab()
             t = time.monotonic()
             if ok:
-                ok, f = self.cap.retrieve()
+                ok, f = self.cap.retrieve()                     # MJPG decode happens here, in the capture thread
             if ok:
+                self.decode_ms += 0.1 * ((time.monotonic() - t) * 1000.0 - self.decode_ms)
                 self.frame, self.frame_t, self.id, self.ok = f, t - float(self.cfg["camera"].get("latency_s", 0.0)), self.id + 1, True
+                self.last_t = t
                 n += 1
                 if t - t0 > 2.0:
                     self.fps, n, t0 = n / (t - t0), 0, t
@@ -435,7 +489,9 @@ class HardwareIO:
                 return True
             cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
             for p in cands:
-                link = SerialLink(p, self.h["lidar_baud"]).start()
+                link = SerialLink(p, self.h["lidar_baud"])
+                link.tap.data_prefixes = SENSOR_DATA_PREFIXES
+                link.start()
                 probe = Delta2CStream(cfg)
                 link.on_line = lambda s, pr=probe: pr.feed_line(s)
                 time.sleep(1.8)
@@ -566,45 +622,39 @@ class HardwareIO:
             f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
         if self.motor is not None:
             f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
+            f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
         else:
             f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
         f.mech = self.mech.st if self.mech is not None else MechStatus("unavailable")
+        f.aux["beats"] = self.heartbeats()
         return f
+
+    def heartbeats(self):
+        """Seconds since each background piece last did its job (watchdog). Only pieces that were alive are listed: a board that never
+        sent anything is a connection problem (problems list), a board that WAS alive and went silent is a fault."""
+        now = time.monotonic()
+        b = {}
+        m = self.motor
+        if m is not None:
+            b["motor"] = now - m.sender_t
+        sl = self.sensor_link
+        if sl is not None and self.stream.last_rx:
+            b["sensor"] = now - self.stream.last_rx
+        if self.stream.scan_times:
+            b["lidar"] = now - self.stream.scan_times[-1]
+        if self._imu_last is not None:
+            # report the age as long as the IMU was alive this session (gating on imu_present, which turns false after 1 s, would
+            # hide exactly the stall the watchdog is for). A board that says it has no IMU (caps imu=0) is not watched.
+            b["imu"] = None if self.stream.caps.get("imu") == "0" else now - self._imu_last[1]
+        cam = self.cam
+        if cam is not None and getattr(cam, "last_t", None):
+            b["camera"] = now - cam.last_t
+        return {k: v for k, v in b.items() if v is not None}
 
     # ------------------------------------------------------------ actuation
     def mix(self, cmd):
         """(v, w) -> (left_pwm, right_pwm) honouring the motion fixes (hardware.swap_sides / invert_*)."""
-        h, rb = self.h, self.cfg["robot"]
-        v, w = cmd.v, cmd.w
-        if h.get("invert_forward"):
-            v = -v
-        if h["invert_turn"]:
-            w = -w
-        if cmd.pwm_override and abs(v) < 1e-3 and abs(w) > 1e-3:            # pivot with a raw PWM (search turn knob)
-            p = float(cmd.pwm_override)
-            l, r = -math.copysign(p, w), math.copysign(p, w)
-        else:
-            vl, vr = v - w * rb["track_width_m"] / 2.0, v + w * rb["track_width_m"] / 2.0
-            ul, ur = vl / h["full_pwm_speed_mps"], vr / h["full_pwm_speed_mps"]
-            m = max(abs(ul), abs(ur), 1.0)
-            ul, ur = ul / m, ur / m
-
-            def to_pwm(u):
-                if abs(u) < 0.02:
-                    return 0.0
-                return math.copysign(h["pwm_min"] + (h["pwm_max"] - h["pwm_min"]) * abs(u), u)
-            l, r = to_pwm(ul), to_pwm(ur)
-        r *= float(h.get("trim_right", 1.0))                           # straight-line trim (auto-tuner 'straight')
-        if abs(r) > h["pwm_max"]:
-            k = h["pwm_max"] / abs(r)
-            l, r = l * k, r * k
-        if h["swap_sides"]:
-            l, r = r, l
-        if h["invert_left"]:
-            l = -l
-        if h["invert_right"]:
-            r = -r
-        return l, r
+        return mix_pwm(cmd, self.h, self.cfg["robot"])
 
     def pwm_to_slots(self, l, r):
         """Slot-level PWM for bench tests: applies swap / invert_forward / invert_left / invert_right (not invert_turn)."""
@@ -657,9 +707,21 @@ class HardwareIO:
                        status=self.stream.status[-3:], net=self.stream.net[-2:]),
             camera=dict(connected=cam is not None, ok=bool(cam and cam.ok), kind=(cam.__class__.__name__ if cam else None),
                         index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None),
-                        fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None),
+                        fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None,
+                        backend=getattr(cam, "backend", None) if cam else None, decode_ms=round(getattr(cam, "decode_ms", 0.0), 1) if cam else None,
+                        requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
-            problems=list(self.problems))
+            problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else []))
+
+    def traffic(self, since_motor=0, since_sensor=0):
+        """Last lines to / from the motor and sensor boards (dashboard traffic panel)."""
+        m, sl = self.motor, self.sensor_link
+        return dict(simulated=False, motor=m.link.tap.snapshot(since_motor) if m is not None else None,
+                    sensor=sl.tap.snapshot(since_sensor) if sl is not None else None)
+
+    def last_line(self):
+        m = self.motor
+        return m.link.tap.last["TX"] if m is not None else ""
 
     def raw_scan(self):
         return self.stream.last_scan_raw

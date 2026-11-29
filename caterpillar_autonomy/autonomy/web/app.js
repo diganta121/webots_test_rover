@@ -19,7 +19,7 @@ $('mode').onchange = e => cmd('set_mode', e.target.value);
 $('stage').onchange = e => cmd('set_stage', parseInt(e.target.value));
 
 // ---------------------------------------------------------------- tabs
-const TABS = [['dash', 'Dashboard'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['log', 'Log']];
+const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['log', 'Log']];
 $('tabs').innerHTML = TABS.map(t => `<button data-t="${t[0]}" class="${t[0] == 'dash' ? 'on' : ''}">${t[1]}</button>`).join('');
 function showTab(t) {
   TAB = t;
@@ -28,6 +28,7 @@ function showTab(t) {
   if (t === 'conn') loadPorts();
   if (t === 'vis') $('vid2').src = '/video';
   if (t === 'sens') loadSigNames();
+  if (t === 'beh' && window.B) B.poll();
   if (t === 'log') renderLog();
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
@@ -60,10 +61,10 @@ function buildOnce(s) {
 }
 
 // ================================================================ MAP (dashboard + setup)
-const LAY = {grid: true, scan: true, trail: true, slam: false, crumbs: false, learned: true, sigma: true, seen: false, tags: true};
+const LAY = {grid: true, scan: true, trail: true, slam: false, crumbs: false, learned: true, sigma: true, seen: false, tags: true, wp: true};
 document.querySelectorAll('[data-layer]').forEach(c => c.onchange = () => { LAY[c.dataset.layer] = c.checked; });
 const ED = {tool: 'select', sel: null, drag: null, moved: false};
-const TOOLS = [['select', 'Select / drag'], ['rock', '+ Rock'], ['crater', '+ Crater'], ['marker', '+ Tag'], ['delete', 'Delete']];
+const TOOLS = [['select', 'Select / drag'], ['rock', '+ Rock'], ['crater', '+ Crater'], ['marker', '+ Tag'], ['wp', '+ Waypoint'], ['delete', 'Delete']];
 $('toolbar').innerHTML = TOOLS.map(t => `<button data-tool="${t[0]}" class="${t[0] == 'select' ? 'sel' : ''}">${t[1]}</button>`).join('');
 $('toolbar').onclick = e => { const t = e.target.dataset.tool; if (!t) return; ED.tool = t;
   document.querySelectorAll('#toolbar button').forEach(b => b.classList.toggle('sel', b.dataset.tool === t)); };
@@ -114,6 +115,7 @@ function drawMap(cv) {
   for (const [n, t] of Object.entries(W.tasks)) { const [x, y] = px(t.x, t.y); c.strokeStyle = '#ab47bc'; c.beginPath(); c.moveTo(x - 6, y); c.lineTo(x + 6, y); c.moveTo(x, y - 6); c.lineTo(x, y + 6); c.stroke();
     arrow(t.x, t.y, t.heading_deg, 0.35, '#ab47bc', 2); c.fillStyle = '#ce93d8'; c.font = '11px system-ui'; c.fillText(n, x + 7, y + 14);
     if (ED.sel && ED.sel[0] == 'task' && ED.sel[1] == n) { c.strokeStyle = '#4da3ff'; c.strokeRect(x - 8, y - 8, 16, 16); } }
+  if (LAY.wp && W.waypoints) drawWaypoints(c, px, sc);
   {const s = W.start; const [x, y] = px(s.x, s.y); if (LAY.sigma) { c.beginPath(); c.arc(x, y, Math.max(3, s.sigma_m * sc), 0, 7); c.strokeStyle = '#66bb6a88'; c.stroke(); }
     arrow(s.x, s.y, s.heading_deg, 0.45, '#66bb6a', 3); c.beginPath(); c.arc(x, y, 7, 0, 7); c.fillStyle = '#66bb6a'; c.fill(); c.fillStyle = '#fff'; c.fillText('start', x + 9, y - 6);
     if (ED.sel && ED.sel[0] == 'start') { c.strokeStyle = '#4da3ff'; c.strokeRect(x - 10, y - 10, 20, 20); } }
@@ -128,6 +130,7 @@ function hit(mx, my) {
   for (const [id, m] of Object.entries(W.markers)) { if (tipHit(m.x, m.y, m.facing_deg, 0.5)) return ['marker', id, 'rot']; if (d(m.x, m.y) < 12) return ['marker', id, 'pos']; }
   const s = W.start; if (tipHit(s.x, s.y, s.heading_deg, 0.45)) return ['start', 's', 'rot']; if (d(s.x, s.y) < 14) return ['start', 's', 'pos'];
   for (const [n, t] of Object.entries(W.tasks)) { if (tipHit(t.x, t.y, t.heading_deg, 0.35)) return ['task', n, 'rot']; if (d(t.x, t.y) < 12) return ['task', n, 'pos']; }
+  for (const [n, w] of Object.entries(W.waypoints || {})) { if (w.heading_deg != null && tipHit(w.x, w.y, w.heading_deg, 0.35)) return ['wp', n, 'rot']; if (d(w.x, w.y) < 11) return ['wp', n, 'pos']; }
   for (const o of W.obstacles) if (d(o.x, o.y) < Math.max(10, o.r * sc + 3)) return ['obs', o.uid, 'pos'];
   return null;
 }
@@ -138,7 +141,8 @@ msc.addEventListener('mousedown', e => {
   if (!W) return; const [mx, my] = evPos(e), [wx, wy] = toWorld(mx, my), h = hit(mx, my);
   if (ED.tool === 'rock' || ED.tool === 'crater') { world({op: 'add_obstacle', kind: ED.tool, x: wx, y: wy}); return; }
   if (ED.tool === 'marker') { const id = prompt('Tag ID to add / move here?', '3'); if (id !== null && id !== '') world({op: 'set_marker', id: +id, x: wx, y: wy, facing_deg: 0}); return; }
-  if (ED.tool === 'delete' && h) { if (h[0] === 'obs') world({op: 'del_obstacle', uid: h[1]}); else if (h[0] === 'marker') world({op: 'del_marker', id: +h[1]}); return; }
+  if (ED.tool === 'wp') { world({op: 'add_waypoint', x: wx, y: wy}); return; }
+  if (ED.tool === 'delete' && h) { if (h[0] === 'obs') world({op: 'del_obstacle', uid: h[1]}); else if (h[0] === 'marker') world({op: 'del_marker', id: +h[1]}); else if (h[0] === 'wp') world({op: 'del_waypoint', name: h[1]}); return; }
   ED.sel = h ? [h[0], h[1]] : null; ED.drag = h; ED.moved = false; showSel();
 });
 window.addEventListener('mousemove', e => {
@@ -149,6 +153,7 @@ window.addEventListener('mousemove', e => {
   else if (t === 'start') { const s = W.start; if (part === 'rot') s.heading_deg = rot(s); else { s.x = cx; s.y = cy; } }
   else if (t === 'task') { const k = W.tasks[id]; if (part === 'rot') k.heading_deg = rot(k); else { k.x = cx; k.y = cy; } }
   else if (t === 'obs') { const o = W.obstacles.find(o => o.uid == id); o.x = cx; o.y = cy; }
+  else if (t === 'wp') { const k = W.waypoints[id]; if (part === 'rot') k.heading_deg = rot(k); else { k.x = cx; k.y = cy; } }
   ED.moved = true; drawMap(msc);
 });
 window.addEventListener('mouseup', () => {
@@ -158,11 +163,12 @@ window.addEventListener('mouseup', () => {
   else if (t === 'start') { const s = W.start; world({op: 'set_start', x: s.x, y: s.y, heading_deg: s.heading_deg}); }
   else if (t === 'task') { const k = W.tasks[id]; world({op: 'set_task', name: id, x: k.x, y: k.y, heading_deg: k.heading_deg}); }
   else if (t === 'obs') { const o = W.obstacles.find(o => o.uid == id); world({op: 'move_obstacle', uid: id, x: o.x, y: o.y}); }
+  else if (t === 'wp') { const k = W.waypoints[id]; world({op: 'set_waypoint', name: id, x: k.x, y: k.y, heading_deg: k.heading_deg}); }
   setTimeout(showSel, 200);
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Delete' && ED.sel && TAB === 'setup' && document.activeElement.tagName !== 'INPUT') {
-    if (ED.sel[0] === 'obs') world({op: 'del_obstacle', uid: ED.sel[1]}); else if (ED.sel[0] === 'marker') world({op: 'del_marker', id: +ED.sel[1]}); ED.sel = null; }
+    if (ED.sel[0] === 'obs') world({op: 'del_obstacle', uid: ED.sel[1]}); else if (ED.sel[0] === 'marker') world({op: 'del_marker', id: +ED.sel[1]}); else if (ED.sel[0] === 'wp') world({op: 'del_waypoint', name: ED.sel[1]}); ED.sel = null; }
 });
 function showSel() {
   if (!W || !ED.sel) { $('selBox').innerHTML = 'Click an item on the map. Drag the square/dot to move it and the arrow tip to rotate it.'; return; }
@@ -172,6 +178,12 @@ function showSel() {
     <div class="small">x, y in metres from the top-left corner (y down). facing = where the tag points (0 = right, 90 = down). sigma = how far the real tag may be from here.</div><button class="acc" onclick="selApply()">Apply</button> <button onclick="world({op:'del_marker',id:${id}})">Delete</button>`; }
   else if (t === 'start') { const s = W.start; h = `<b>Start pose</b><div class="row">${inp('x', s.x)}${inp('y', s.y)}${inp('facing', s.heading_deg, 1)}</div><div class="row">${inp('sigma', s.sigma_m)}${inp('sigdeg', s.sigma_deg, 1)}</div><div class="small">The pose filter starts here with this uncertainty (m / deg).</div><button class="acc" onclick="selApply()">Apply</button>`; }
   else if (t === 'task') { const k = W.tasks[id]; if (!k) return; h = `<b>Task point ${id}</b><div class="row">${inp('x', k.x)}${inp('y', k.y)}${inp('facing', k.heading_deg, 1)}</div><div class="small">Use as p:${id} in the tour or roles.</div><button class="acc" onclick="selApply()">Apply</button>`; }
+  else if (t === 'wp') { const w = (W.waypoints || {})[id]; if (!w) return;
+    h = `<b>Waypoint ${id}</b><div class="row"><label class="small">name</label><input id="f_wname" type="text" size="8" value="${id}">${inp('x', w.x)}${inp('y', w.y)}</div>
+      <div class="row"><label class="small">heading (blank = any)</label><input id="f_wh" type="number" step="1" value="${w.heading_deg == null ? '' : Math.round(w.heading_deg)}" style="width:70px">${inp('tol', w.tol_m)}
+      <label class="small"><input id="f_wpass" type="checkbox" ${w.pass_through ? 'checked' : ''}> pass-through (do not stop)</label></div>
+      <div class="small">x, y in metres from the top-left corner (y down). Pass-through: the rover switches to the next waypoint when within the tolerance or past it.</div>
+      <button class="acc" onclick="selApply()">Apply</button> <button onclick="routeAddSel()">Add to route</button> <button onclick="world({op:'del_waypoint',name:'${id}'})">Delete</button>`; }
   else if (t === 'obs') { const o = W.obstacles.find(o => o.uid == id); if (!o) return; h = `<b>${o.kind} #${id}</b><div class="row">${inp('x', o.x)}${inp('y', o.y)}${inp('r', o.r)}</div><button class="acc" onclick="selApply()">Apply</button> <button onclick="world({op:'del_obstacle',uid:${id}})">Delete</button>`; }
   $('selBox').innerHTML = h;
 }
@@ -181,14 +193,49 @@ function selApply() {
   else if (t === 'start') world({op: 'set_start', x: v('x'), y: v('y'), heading_deg: v('facing'), sigma_m: v('sigma'), sigma_deg: v('sigdeg')});
   else if (t === 'task') world({op: 'set_task', name: id, x: v('x'), y: v('y'), heading_deg: v('facing')});
   else if (t === 'obs') world({op: 'move_obstacle', uid: id, x: v('x'), y: v('y'), r: v('r')});
+  else if (t === 'wp') { const nn = $('f_wname').value.trim(), hv = $('f_wh').value; world({op: 'set_waypoint', name: id, new_name: nn && nn !== id ? nn : undefined, x: v('x'), y: v('y'), heading_deg: hv === '' ? null : +hv, tol_m: v('tol'), pass_through: $('f_wpass').checked});
+    if (nn && nn !== id) ED.sel = ['wp', nn]; }
 }
+// ---- waypoints and routes (Setup tab; drawn on every map)
+const RCOL = ['#ffca28', '#4dd0e1', '#ba68c8', '#aed581', '#ff8a65'];
+function drawWaypoints(c, px, sc) {
+  const names = Object.keys(W.waypoints), idx = {}; names.forEach((n, i) => idx[n] = i + 1);
+  Object.entries(W.routes || {}).forEach(([rn, list], k) => { const pts = list.filter(n => W.waypoints[n]).map(n => px(W.waypoints[n].x, W.waypoints[n].y));
+    if (pts.length < 2) return; c.strokeStyle = RCOL[k % RCOL.length]; c.setLineDash((W.route_active && W.route_active.name === rn) ? [] : [6, 4]); c.lineWidth = (W.route_active && W.route_active.name === rn) ? 3 : 1.5; c.beginPath();
+    pts.forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.stroke(); c.setLineDash([]); c.lineWidth = 1;
+    for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], ang = Math.atan2(b[1] - a[1], b[0] - a[0]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      c.beginPath(); c.moveTo(mx + Math.cos(ang) * 6, my + Math.sin(ang) * 6); c.lineTo(mx - Math.cos(ang) * 5 - Math.sin(ang) * 4, my - Math.sin(ang) * 5 + Math.cos(ang) * 4); c.lineTo(mx - Math.cos(ang) * 5 + Math.sin(ang) * 4, my - Math.sin(ang) * 5 - Math.cos(ang) * 4); c.closePath(); c.fillStyle = RCOL[k % RCOL.length]; c.fill(); } });
+  for (const [n, w] of Object.entries(W.waypoints)) { const [x, y] = px(w.x, w.y), sel = ED.sel && ED.sel[0] === 'wp' && ED.sel[1] === n;
+    const act = W.route_active && W.route_active.wps[W.route_active.i] === n;
+    c.beginPath(); c.arc(x, y, Math.max(3, w.tol_m * sc), 0, 7); c.strokeStyle = '#26c6da66'; c.stroke();
+    c.beginPath(); if (w.pass_through) { c.moveTo(x, y - 7); c.lineTo(x + 7, y); c.lineTo(x, y + 7); c.lineTo(x - 7, y); c.closePath(); } else c.arc(x, y, 6, 0, 7);
+    c.fillStyle = act ? '#ff7043' : '#26c6da'; c.fill(); c.strokeStyle = sel ? '#fff' : '#0b6'; c.lineWidth = sel ? 2.5 : 1; c.stroke(); c.lineWidth = 1;
+    if (w.heading_deg != null) { const r = w.heading_deg * Math.PI / 180, [x1, y1] = px(w.x + Math.cos(r) * 0.35, w.y + Math.sin(r) * 0.35); c.strokeStyle = '#26c6da'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, y); c.lineTo(x1, y1); c.stroke(); c.lineWidth = 1; }
+    c.fillStyle = '#b2ebf2'; c.font = 'bold 11px system-ui'; c.fillText(idx[n] + ' ' + n, x + 8, y - 8); }
+}
+let ROUTE = '';
+function routeRender() {
+  if (!W || !W.routes) return; const names = Object.keys(W.routes), sel = $('routeSel');
+  if (document.activeElement !== sel) { sel.innerHTML = names.map(n => `<option ${n === ROUTE ? 'selected' : ''}>${n}</option>`).join(''); if (!names.includes(ROUTE)) ROUTE = names[0] || ''; sel.value = ROUTE; }
+  const list = W.routes[ROUTE] || [];
+  $('routeList').innerHTML = list.length ? list.map((n, i) => `<div>${i + 1}. ${n} <button onclick="routeMove(${i},-1)">&uarr;</button><button onclick="routeMove(${i},1)">&darr;</button><button onclick="routeRemove(${i})">&times;</button></div>`).join('') : '<span class="small">empty route: select a waypoint and press "Add selected waypoint"</span>';
+}
+$('routeSel').onchange = e => { ROUTE = e.target.value; routeRender(); };
+function routeSave(list) { if (ROUTE) world({op: 'set_route', name: ROUTE, wps: list}); }
+function routeNew() { const n = $('newRoute').value.trim(); if (!n) return; ROUTE = n; $('newRoute').value = ''; world({op: 'set_route', name: n, wps: []}); }
+function routeDel() { if (ROUTE && confirm('Delete route ' + ROUTE + '?')) world({op: 'del_route', name: ROUTE}); }
+function routeAddSel() { if (!ROUTE) { alert('Create a route first'); return; } if (!ED.sel || ED.sel[0] !== 'wp') { alert('Select a waypoint on the map first'); return; } routeSave((W.routes[ROUTE] || []).concat([ED.sel[1]])); }
+function routeMove(i, d) { const l = (W.routes[ROUTE] || []).slice(), j = i + d; if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; routeSave(l); }
+function routeRemove(i) { const l = (W.routes[ROUTE] || []).slice(); l.splice(i, 1); routeSave(l); }
+function routeDrive() { if (!ROUTE) return; if (confirm('Drive route ' + ROUTE + ' now? The rover will move (safety stays on; manual and E-STOP win). Needs stage 4+.')) cmd('drive_route', ROUTE); }
+msc.addEventListener('contextmenu', e => { e.preventDefault(); if (!W) return; const [mx, my] = evPos(e), h = hit(mx, my); if (h && h[0] === 'wp') world({op: 'del_waypoint', name: h[1]}); });
 $('flipH').onclick = () => world({op: 'flip', h: !(S.flips && S.flips.h), v: !!(S.flips && S.flips.v)});
 $('flipV').onclick = () => world({op: 'flip', h: !!(S.flips && S.flips.h), v: !(S.flips && S.flips.v)});
 async function worldLoop() {
   if (TAB === 'setup' || TAB === 'dash' || TAB === 'vis') {
     if (!ED.drag) { try { W = await getj('/api/world'); } catch (e) {} }
     if (TAB === 'dash') drawMap($('mapDash'));
-    else if (TAB === 'setup') { drawMap($('mapSetup')); const a = document.activeElement; if (!ED.drag && !(a && (a.id || '').startsWith('f_'))) showSel(); }
+    else if (TAB === 'setup') { routeRender(); drawMap($('mapSetup')); const a = document.activeElement; if (!ED.drag && !(a && (a.id || '').startsWith('f_'))) showSel(); }
   }
   setTimeout(worldLoop, TAB === 'setup' ? 300 : 600);
 }
@@ -232,7 +279,8 @@ function render(s) {
     `<label class="small">${k}</label><input data-role="${k}" type="text" size="8" value="${v}" onchange="cmd('set_role',{role:'${k}',value:this.value})">`).join('');
   s.params.forEach(q => { if (dragging !== q.path) { const r = $('r_' + q.path); if (r && document.activeElement !== r) { r.value = q.value; $('v_' + q.path).textContent = q.value; } } });
   $('flipH').classList.toggle('on', !!(s.flips && s.flips.h)); $('flipV').classList.toggle('on', !!(s.flips && s.flips.v));
-  if (TAB === 'sens') renderSens(s); if (TAB === 'vis') renderVis(s); if (TAB === 'tools') renderTools(s); if (TAB === 'conn') renderConn(s);
+  renderNarr(s); renderChain(s); renderRates(s); renderCamInfo(s);
+  if (TAB === 'sens') { renderSens(s); renderTimingTbl(s); } if (TAB === 'vis') renderVis(s); if (TAB === 'tools') renderTools(s); if (TAB === 'conn') renderConn(s);
   renderST(s.selftest);
 }
 
@@ -447,3 +495,243 @@ async function tick() { try { const r = await fetch('/api/state'); S = await r.j
 tick();
 { const h = (location.hash || '').slice(1); if (h === 'selftest') openST(); else if (TABS.some(t => t[0] === h)) showTab(h); }
 setInterval(() => { if (TAB === 'dash') $('lid').src = '/lidar.png?' + Date.now(); }, 500);
+
+// ================================================================ v5: what it is doing, command chain, ESP traffic, timing
+const esc = t => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function renderNarr(s) {
+  const n = $('narr'), k = s.narrative_key || '';
+  $('narrTxt').textContent = s.narrative || '...';
+  n.className = 'narr' + (/^(fault|estop|not_found|no_path|link)/.test(k) ? ' bad' : /^(safety|manual|search)/.test(k) ? ' warn' : '');
+  $('narrKey').textContent = (s.mission || '') + (s.nav ? '  /  ' + s.nav : '') + (s.watchdog && s.watchdog.critical && s.watchdog.critical.length ? '   WATCHDOG: ' + s.watchdog.critical.join(', ') : '')
+    + (s.watchdog && s.watchdog.vision_stalled ? '   vision stalled: tags treated as missing' : '');
+  $('narrHist').innerHTML = (s.narrative_hist || []).slice().reverse().map(h => `<div>${h[1]}  <span class="small">(${h[0]} s)</span>  ${esc(h[2])}</div>`).join('') || 'nothing yet';
+}
+function renderChain(s) {
+  const ch = s.chain || {}, n = ch.nav || {}, sf = ch.safety || {}, rp = ch.ramps || {}, mx = ch.mixer || {};
+  const f = x => (x == null ? '-' : (+x).toFixed(2)), z = (v, w) => Math.abs(v || 0) < 0.005 && Math.abs(w || 0) < 0.005;
+  const diff = (a, b) => Math.abs((a.v || 0) - (b.v || 0)) > 0.01 || Math.abs((a.w || 0) - (b.w || 0)) > 0.01;
+  const cls = (a, b) => diff(a, b) ? (z(b.v, b.w) && !z(a.v, a.w) ? 'zero' : 'chg') : '';
+  const box = (t, html, c) => `<div class="st ${c || ''}"><b>${t}</b><span>${html}</span></div>`;
+  $('chain').innerHTML = box('1 navigator wants', `v ${f(n.v)} m/s &nbsp; w ${f(n.w)} rad/s<br>${esc(n.mode || '')}${n.pwm ? '<br>pivot PWM ' + n.pwm : ''}`)
+    + box('2 after safety', `v ${f(sf.v)} &nbsp; w ${f(sf.w)}<br>${esc(sf.limit || 'clear')}${sf.clearance != null ? ' (' + f(sf.clearance) + ' m ahead)' : ''}`, cls(n, sf))
+    + box('3 after ramps', `v ${f(rp.v)} &nbsp; w ${f(rp.w)}`, cls(sf, rp))
+    + box('4 mixer (PWM)', mx.left == null ? '-' : `left ${mx.left} &nbsp; right ${mx.right}${mx.pivot ? '<br>pivot PWM override' : ''}${mx.raw ? '<br>raw PWM (self-test / tuner)' : ''}${ch.wheels ? '<br>after wheel ramps ' + ch.wheels.join(' / ') : ''}`)
+    + box('5 last line sent' + (ch.simulated ? ' (simulated)' : ''), esc(ch.line || '-'));
+  $('chainNote').textContent = ch.simulated ? 'simulated: the PWM and DRIVE line the hardware adapter WOULD send' : 'what the navigator wants -> after safety -> after the ramps -> mixer PWM -> the serial line';
+}
+const TAP = {motor: {ver: 0, ents: new Map(), wall0: 0, stat: null, paused: false}, sensor: {ver: 0, ents: new Map(), wall0: 0, stat: null, paused: false}, sim: false, health: null};
+function tapMerge(T, d) {
+  if (T.paused) return;
+  if (!d) { T.stat = null; return; }
+  if (d.reset) { T.ents.clear(); T.ver = 0; }
+  d.lines.forEach(e => T.ents.set(e.id, e)); T.ver = d.ver; T.wall0 = d.wall0; T.stat = d;
+  for (const k of [...T.ents.keys()]) if (k < d.first_id) T.ents.delete(k);
+}
+function tapTime(T, e) { const d = new Date((T.wall0 + e.t_last) * 1000); return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0'); }
+function tapHtml(T, n) {
+  return [...T.ents.values()].sort((a, b) => a.id - b.id).slice(-n).map(e => `<div class="${e.dir}">${tapTime(T, e)} ${e.dir} ${esc(e.text)}${e.n > 1 ? ` <span class="n">x${e.n}</span>` : ''}</div>`).join('');
+}
+function tapShow(el, html) { const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 8; el.innerHTML = html; if (atEnd) el.scrollTop = el.scrollHeight; }
+function tapStatsText(T, health, motor) {
+  const d = T.stat; if (!d) return 'not connected';
+  const ch5 = health && health.ch5 != null ? health.ch5 : '-';
+  if (!motor) return 'lines/s in ' + (d.rate_rx || 0) + ' &nbsp; out ' + (d.rate_tx || 0) + ' &nbsp; data lines counted (not listed): ' + Object.entries(d.data || {}).map(([k, v]) => `${k} ${v}`).join(', ');
+  return `TX ${d.rate_tx}/s &nbsp; RX ${d.rate_rx}/s &nbsp; last ACK ${d.ack_age == null ? '-' : d.ack_age + ' s ago'} &nbsp; seq sent ${d.seq_tx ?? '-'} acked ${d.seq_ack ?? '-'} &nbsp; CH5 ${ch5}`;
+}
+function tapRender() {
+  const M = TAP.motor, S2 = TAP.sensor;
+  if (TAB === 'dash') {
+    tapShow($('tapMini'), tapHtml(M, 14)); $('tapStats').innerHTML = tapStatsText(M, TAP.health, true);
+    chip($('tapMode'), TAP.sim ? 'simulated' : (M.stat ? 'live' : 'not connected'), TAP.sim ? 'warn' : (M.stat ? 'ok' : ''));
+  } else if (TAB === 'conn') {
+    tapShow($('tapFull'), tapHtml(M, 200)); $('tapStats2').innerHTML = tapStatsText(M, TAP.health, true);
+    chip($('tapMode2'), TAP.sim ? 'simulated' : (M.stat ? 'live' : 'not connected'), TAP.sim ? 'warn' : (M.stat ? 'ok' : ''));
+    tapShow($('tapSensor'), tapHtml(S2, 200)); $('tapStats3').innerHTML = tapStatsText(S2, null, false);
+  }
+}
+async function tapLoop() {
+  if (TAB === 'dash' || TAB === 'conn') {
+    try {
+      const r = await getj(`/api/traffic?since_motor=${TAP.motor.ver}&since_sensor=${TAP.sensor.ver}`);
+      tapMerge(TAP.motor, r.motor); tapMerge(TAP.sensor, r.sensor); TAP.sim = r.simulated; TAP.health = r.health; tapRender();
+    } catch (e) {}
+  }
+  setTimeout(tapLoop, 500);
+}
+tapLoop();
+function tapCopy(which) {
+  fetch('/api/traffic.txt?which=' + which).then(r => r.text()).then(t => {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).catch(() => tapFallbackCopy(t)); else tapFallbackCopy(t); });
+}
+function tapFallbackCopy(t) { const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); } catch (e) {} a.remove(); }
+[['tapPause', 'motor'], ['tapPause2', 'motor'], ['tapPause3', 'sensor']].forEach(([id, w]) => { $(id).onclick = () => { const T = TAP[w]; T.paused = !T.paused;
+  ['tapPause', 'tapPause2', 'tapPause3'].forEach(i => { if (i.endsWith('3') === (w === 'sensor') ) $(i).textContent = T.paused ? 'Resume' : 'Pause'; }); }; });
+[['tapCopy', 'motor'], ['tapCopy2', 'motor'], ['tapCopy3', 'sensor']].forEach(([id, w]) => { $(id).onclick = () => tapCopy(w); });
+
+const TSEC = ['imu', 'odometry', 'filter', 'vision_poll', 'tags', 'lidar', 'slam', 'map', 'depth', 'yolo', 'nav', 'safety', 'publish', 'total', 'tick'];
+function renderTimingTbl(s) {
+  const tt = s.timing_table || {}, hz = s.control_hz || 20;
+  $('timingNote').textContent = `last 10 s, control period ${(1000 / hz).toFixed(1)} ms (${hz} Hz); red = p95 over its budget`;
+  $('timingTbl').innerHTML = '<table class="t"><tr><th>section</th><th>median ms</th><th>p95 ms</th><th>max ms</th><th>budget ms</th></tr>' + TSEC.filter(k => tt[k]).map(k => { const r = tt[k];
+    return `<tr><td>${k}</td><td>${r.p50}</td><td class="${r.over ? 'over' : ''}">${r.p95}</td><td>${r.max}</td><td>${r.budget}</td></tr>`; }).join('') + '</table>'
+    + (s.vworker ? `<div class="small" style="margin-top:6px">vision worker: ${s.vworker.hz} /s, ${s.vworker.ms} ms per frame, dropped ${s.vworker.dropped}; parts ${Object.entries(s.vworker.parts || {}).map(([k, v]) => k + ' ' + v).join(', ')}</div>` : '');
+}
+const TIMING_SIGS = ['time.imu_ms', 'time.odometry_ms', 'time.filter_ms', 'time.vision_poll_ms', 'time.tags_ms', 'time.lidar_ms', 'time.slam_ms', 'time.map_ms', 'time.depth_ms', 'time.yolo_ms', 'time.nav_ms', 'time.safety_ms',
+  'time.total_ms', 'time.tick_ms', 'time.loop_hz', 'time.overruns', 'vision.worker_ms', 'vision.worker_hz', 'vision.dropped', 'camera.fps_actual', 'camera.age_ms', 'imu.rate_hz', 'lidar.scan_hz'];
+PRESETS.Timing = TIMING_SIGS;
+function presetTiming() { sigSel = new Set(TIMING_SIGS); $('presets').innerHTML = Object.keys(PRESETS).map(k => `<button data-p="${k}">${k}</button>`).join(''); renderSigList(); }
+$('presets').innerHTML = Object.keys(PRESETS).map(k => `<button data-p="${k}">${k}</button>`).join('');
+function renderRates(s) {
+  const fill = (el, ch, cur) => { if (document.activeElement === el) return; const key = ch.join(','); if (el.dataset.k !== key) { el.dataset.k = key; el.innerHTML = ch.map(v => `<option value="${v}">${v}</option>`).join(''); } if (cur != null) { if (![...el.options].some(o => +o.value === +cur)) el.innerHTML += `<option value="${cur}">${cur}</option>`; el.value = cur; } };
+  fill($('hzSel'), s.hz_choices || [20, 50, 100, 200], s.control_hz);
+  fill($('cmdHzSel'), s.cmd_hz_choices || [20, 50], s.cmd_hz);
+  $('cmdHzSel').disabled = s.cmd_hz == null;
+  const lp = s.loop || {}; $('hzNote').textContent = `running ${lp.hz || '-'} Hz, tick ${lp.tick_ms ?? '-'} ms, overruns ${lp.overruns ?? 0}`;
+}
+$('hzSel').onchange = e => cmd('set_hz', +e.target.value);
+$('cmdHzSel').onchange = e => cmd('set_cmd_hz', +e.target.value);
+$('ovl').onchange = e => cmd('overlay', e.target.checked);
+function renderCamInfo(s) {
+  const c = ((s.health || {}).camera) || {}, a = c.actual || {};
+  $('camInfo').textContent = `${(s.camera_size || []).join('x')}  hfov ${s.camera_hfov_deg} deg  ${s.camera_note || ''}  ` + (c.connected ? `| ${c.backend || c.kind || ''} ${a.fourcc || ''} ${a.width || ''}x${a.height || ''}  delivers ${c.fps ?? '-'} fps (asked ${c.requested_fps ?? '-'})  decode ${c.decode_ms ?? '-'} ms` : '');
+  if (document.activeElement !== $('ovl')) $('ovl').checked = !!s.overlay;
+  if (c.connected && $('camDeliv')) $('camDeliv').textContent = `now: ${c.backend || c.kind} ${a.fourcc || ''} ${a.width || ''}x${a.height || ''}, delivers ${c.fps ?? '-'} fps (asked ${c.requested_fps ?? '-'}), JPEG decode ${c.decode_ms ?? '-'} ms` + (c.diagnosis ? ' | ' + c.diagnosis : '');
+}
+function camSetup() { const [w, h] = $('camSize').value.split('x').map(Number); post('/api/cmd', {name: 'camera_setup', arg: {backend: $('camBackend').value, width: w, height: h, fps: +$('camFps').value}}); }
+
+// ================================================================ Behaviour tab: the two state machines, thresholds, mission plan
+const B = {fsm: null, plan: [], dirty: false, undoS: [], redoS: [], sel: -1, selEdge: null, selNode: null, errs: [], changed: new Set(), last: ''};
+B.snap = () => JSON.stringify(B.plan);
+B.edit = fn => { B.undoS.push(B.snap()); if (B.undoS.length > 60) B.undoS.shift(); B.redoS = []; fn(); B.dirty = true; B.errs = []; B.renderAll(); };
+B.undo = () => { if (!B.undoS.length) return; B.redoS.push(B.snap()); B.plan = JSON.parse(B.undoS.pop()); B.dirty = true; B.renderAll(); };
+B.redo = () => { if (!B.redoS.length) return; B.undoS.push(B.snap()); B.plan = JSON.parse(B.redoS.pop()); B.dirty = true; B.renderAll(); };
+B.poll = async () => {
+  try { const f = await getj('/api/fsm'); B.fsm = f; if (!B.dirty) B.plan = JSON.parse(JSON.stringify(f.plan.steps)); B.render(); } catch (e) {}
+};
+(async function behLoop() { if (TAB === 'beh') await B.poll(); setTimeout(behLoop, 500); })();
+const SVGNS = 'http://www.w3.org/2000/svg';
+B.stepNodes = () => {
+  const n = B.plan.length, cols = Math.min(Math.max(n, 1), 4), W = 210, H = 54, GX = 50, GY = 62, X0 = 24, Y0 = 34;
+  return B.plan.map((st, i) => ({i, x: X0 + (i % cols) * (W + GX), y: Y0 + Math.floor(i / cols) * (H + GY), w: W, h: H, st})).concat([]);
+};
+B.stepText = (st, i) => {
+  const t = st.target != null ? (typeof st.target === 'string' ? 'point ' + String(st.target).replace('p:', '') : 'tag ' + st.target) : '';
+  return `${i + 1}. ` + (st.kind === 'goto' ? 'go to ' + t : st.kind === 'pause' ? `pause ${st.pause_s ?? '(default)'} s` : st.kind + (t ? ' at ' + t : ''));
+};
+B.renderMission = () => {
+  const f = B.fsm; if (!f) return; const L = f.live, nodes = B.stepNodes(), svg = $('svgM'), cols = Math.min(Math.max(nodes.length, 1), 4), rows = Math.ceil(Math.max(nodes.length, 1) / cols);
+  const sideY = 34 + rows * 116 + 6, H = sideY + 70, W = 1000;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const stepStates = ['GOTO', 'PAUSE', 'EXC_ARM_DOWN', 'EXC_ADVANCE', 'EXC_ARM_UP', 'EXC_RETREAT', 'SETTLE', 'DUMP'];
+  const onStep = stepStates.includes(L.mission_state), errIdx = new Set((B.errs || []).filter(e => e.index >= 0).map(e => e.index));
+  const flash = (L.trans || []).filter(t => t.which === 'mission' && t.age < 1.6);
+  let g = '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8c99a8"/></marker></defs>';
+  nodes.forEach((a, k) => { const b = nodes[k + 1]; if (!b) return; const fl = flash.length && L.step === b.i && onStep;
+    if (b.y === a.y) g += `<line class="edge ${fl ? 'flash' : ''}" x1="${a.x + a.w}" y1="${a.y + a.h / 2}" x2="${b.x}" y2="${b.y + b.h / 2}" marker-end="url(#ah)"/>`;
+    else g += `<path class="edge ${fl ? 'flash' : ''}" d="M${a.x + a.w / 2} ${a.y + a.h} V${a.y + a.h + 20} H${b.x + b.w / 2} V${b.y}" marker-end="url(#ah)"/>`; });
+  nodes.forEach(n => { const cur = onStep && L.running && n.i === L.step, done = (L.mission_state === 'DONE') || (L.running || onStep) && n.i < L.step && L.mission_state !== 'STOPPED';
+    g += `<g class="node ${cur ? 'cur' : ''} ${done ? 'done' : ''} ${B.sel === n.i ? 'sel' : ''} ${errIdx.has(n.i) ? 'err' : ''}" data-i="${n.i}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="9"/>`
+      + `<text x="${n.x + 10}" y="${n.y + 22}" style="font-weight:600">${esc(B.stepText(n.st, n.i).slice(0, 30))}</text><text x="${n.x + 10}" y="${n.y + 40}" style="fill:#8c99a8">${cur ? esc(L.mission_state) : esc(n.st.kind)}</text></g>`; });
+  const side = ['STOPPED', 'MANUAL', 'RECOVER_ARM', 'FAULT', 'DONE'], sw = 170;
+  side.forEach((n, k) => { const x = 24 + k * (sw + 18), cur = L.mission_state === n || (n === 'MANUAL' && L.mission_state === 'MANUAL');
+    g += `<g class="node side ${cur ? 'cur' : ''}"><rect x="${x}" y="${sideY}" width="${sw}" height="40" rx="9"/><text x="${x + 10}" y="${sideY + 25}">${n}${n === 'FAULT' && cur && L.reason ? '' : ''}</text></g>`; });
+  g += `<text class="grp" x="24" y="${sideY - 8}">fixed states</text>`;
+  svg.innerHTML = g;
+  chip($('behMState'), L.mission_state + (L.running ? ' (running)' : ''), L.mission_state === 'FAULT' ? 'bad' : L.running ? 'acc' : '');
+  $('behMNote').textContent = (f.mission.note || '') + (f.plan.error ? '  Plan problem: ' + f.plan.error : '') + (L.mission_state === 'FAULT' ? '  FAULT: ' + L.reason : '');
+};
+B.edgeEnds = (a, b) => {                                    // line from the border of node a to the border of node b
+  const dx = b.x - a.x, dy = b.y - a.y, hw = 65, hh = 22;
+  const k = (ox, oy) => { const sx = Math.abs(ox) < 1e-6 ? 1e9 : hw / Math.abs(ox), sy = Math.abs(oy) < 1e-6 ? 1e9 : hh / Math.abs(oy); return Math.min(sx, sy); };
+  const ka = k(dx, dy), kb = k(-dx, -dy);
+  return [a.x + dx * ka, a.y + dy * ka, b.x - dx * kb, b.y - dy * kb];
+};
+B.fill = (t, v) => String(t).replace(/\{([^}]+)\}/g, (m, p) => v[p] == null ? '?' : v[p]);
+B.renderNav = () => {
+  const f = B.fsm; if (!f) return; const N = f.nav, L = f.live, v = f.values, svg = $('svgN'), byId = {}; N.nodes.forEach(n => byId[n.id] = n);
+  const modeNode = id => (N.nodes.find(n => n.modes.includes(id)) || {}).id;
+  const curId = modeNode(L.nav_mode);
+  const flash = new Set((L.trans || []).filter(t => t.which === 'nav' && t.age < 1.6).map(t => modeNode(t.frm) + '>' + modeNode(t.to)));
+  let g = '<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8c99a8"/></marker></defs>';
+  g += '<text class="grp" x="20" y="22">approach</text><text class="grp" x="20" y="330">search</text><line x1="10" y1="300" x2="990" y2="300" stroke="#26303c"/>';
+  let list = '';
+  N.edges.forEach((e, k) => {
+    const a = byId[e.frm], b = byId[e.to]; if (!a || !b) return; const sel = B.selEdge === e.id, fl = flash.has(e.id);
+    let mx, my;
+    if (e.frm === e.to) { g += `<path class="edge ${fl ? 'flash' : ''}" d="M${a.x - 30} ${a.y - 22} C${a.x - 40} ${a.y - 62} ${a.x + 40} ${a.y - 62} ${a.x + 30} ${a.y - 22}" marker-end="url(#ah2)"/>`; mx = a.x; my = a.y - 56; }
+    else { const [x1, y1, x2, y2] = B.edgeEnds(a, b); const off = (N.edges.some(o => o.frm === e.to && o.to === e.frm) ? 9 : 0), nx = -(y2 - y1), ny = (x2 - x1), nl = Math.hypot(nx, ny) || 1, ox = nx / nl * off, oy = ny / nl * off;
+      g += `<line class="edge ${fl ? 'flash' : ''} ${e.kind === 'to_search' ? 'fault' : ''}" x1="${x1 + ox}" y1="${y1 + oy}" x2="${x2 + ox}" y2="${y2 + oy}" marker-end="url(#ah2)"/>`; mx = (x1 + x2) / 2 + ox; my = (y1 + y2) / 2 + oy; }
+    g += `<g class="badge ${sel ? 'sel' : ''}" data-e="${e.id}"><circle cx="${mx}" cy="${my}" r="9"/><text x="${mx}" y="${my + 3.5}" text-anchor="middle">${k + 1}</text></g>`;
+    list += `<div class="${sel ? 'sel' : ''}" data-e="${e.id}"><b>${k + 1}.</b> ${e.frm === e.to ? e.frm + ' (stays)' : e.frm + ' &rarr; ' + e.to}: ${esc(B.fill(e.label, v))}</div>`;
+  });
+  N.nodes.forEach(n => { const cur = n.id === curId, sel = B.selNode === n.id;
+    g += `<g class="node ${n.group} ${cur ? 'cur' : ''} ${sel ? 'sel' : ''}" data-n="${n.id}"><title>${esc(n.desc)}</title><rect x="${n.x - 65}" y="${n.y - 22}" width="130" height="44" rx="9"/><text x="${n.x}" y="${n.y + 4}" text-anchor="middle" style="font-weight:600">${esc(n.label)}</text></g>`; });
+  svg.innerHTML = g; $('edgeList').innerHTML = list;
+  const cn = byId[curId];
+  chip($('behNState'), (L.nav_mode || '-') + (L.target != null ? '  target ' + L.target : ''), L.running ? 'acc' : '');
+  $('behNNote').textContent = N.note + (cn ? '  Now: ' + cn.desc : '');
+  const pct = Math.min(100, 100 * L.spin_deg / Math.max(L.spin_cap_deg, 1));
+  $('behSpin').innerHTML = `<span>Turning used at this spot: <b>${L.spin_deg}</b> of ${L.spin_cap_deg} deg (hard limit 720)</span><div class="bar" style="width:220px;display:inline-block;vertical-align:middle"><i style="left:0;width:${pct}%;background:${pct > 85 ? 'var(--bad)' : 'var(--acc)'}"></i></div>`
+    + `<span>recoveries ${L.recoveries}</span><span>search time ${L.search_time} s</span>${L.pivot_stall > 0 ? `<span style="color:var(--warn)">pivot without rotation ${L.pivot_stall} s</span>` : ''}`;
+};
+B.renderThr = () => {
+  const f = B.fsm; if (!f) return; let paths = [], title = '';
+  if (B.selEdge) { const e = f.nav.edges.find(x => x.id === B.selEdge); if (e) { paths = e.params; title = `${e.frm} -> ${e.to}: ${B.fill(e.label, f.values)}`; } }
+  else if (B.selNode) { const n = f.nav.nodes.find(x => x.id === B.selNode); if (n) { const s = new Set(); f.nav.edges.filter(e => e.frm === n.id).forEach(e => e.params.forEach(p => s.add(p))); paths = [...s]; title = `${n.label}: ${n.desc}`; } }
+  if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.p) return;
+  if (!title) { $('thrEd').textContent = 'Click a numbered edge or a state in the navigator diagram.'; return; }
+  $('thrEd').innerHTML = `<div style="margin-bottom:6px">${esc(title)}</div>` + (paths.length ? paths.map(p => { const d = f.nav.params[p]; if (!d) return '';
+    const v = f.values[p]; if (d.unit === 'switch') return `<div class="tg"><span>${esc(d.label)} <small>${p}</small></span><div class="sw ${v ? 'on' : ''}" onclick="B.setParam('${p}',${!v})"></div></div>`;
+    return `<div class="sl"><label><span>${esc(d.label)} <small>${p}</small></span><b>${v == null ? '-' : v} ${d.unit}</b></label><input type="range" data-p="${p}" min="${d.min}" max="${d.max}" step="${d.step}" value="${v ?? d.min}"
+      oninput="this.previousElementSibling.querySelector('b').textContent=this.value+' ${d.unit}'" onchange="B.setParam('${p}',+this.value)"></div>`; }).join('') : '<div class="small">no thresholds behind this one: it is a plain condition</div>');
+  $('thrNote').textContent = B.changed.size ? 'Changed live (not saved yet): ' + [...B.changed].join(', ') : '';
+};
+B.setParam = async (path, value) => { const r = await post('/api/fsm', {action: 'param', path, value, persist: false}); if (r.ok) { B.changed.add(path); B.fsm.values[path] = r.value; B.renderThr(); B.renderNav(); } else alert(r.error || 'refused'); };
+B.saveParams = async () => { const r = await post('/api/fsm', {action: 'save_params', paths: [...B.changed, 'search.recovery_order']}); $('thrNote').textContent = r.ok ? `saved ${r.saved} setting(s) to user_overrides.yaml` : 'save failed'; B.changed.clear(); };
+B.revertParams = async () => { if (!confirm('Put the robot.yaml values back for the settings changed here (and the recovery order)?')) return;
+  await post('/api/fsm', {action: 'revert_params', paths: [...new Set([...B.changed, ...Object.keys(B.fsm.values), 'search.recovery_order'])]}); B.changed.clear(); B.poll(); };
+B.renderRec = () => {
+  const f = B.fsm; if (!f) return; if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#recEd')) return;
+  const R = f.recovery, on = R.order, off = R.options.filter(o => !on.includes(o)), rows = on.map(o => [o, true]).concat(off.map(o => [o, false]));
+  $('recEd').innerHTML = rows.map(([o, en], k) => `<div class="tg"><span><input type="checkbox" ${en ? 'checked' : ''} onchange="B.recToggle('${o}',this.checked)"> ${esc(R.labels[o] || o)} <small>${o}</small></span>
+    <span>${en ? `<button onclick="B.recMove('${o}',-1)">&uarr;</button><button onclick="B.recMove('${o}',1)">&darr;</button>` : ''}</span></div>`).join('');
+};
+B.recPost = async order => { const r = await post('/api/fsm', {action: 'recovery_order', order, persist: false}); if (!r.ok) alert(r.error); B.changed.add('search.recovery_order'); B.poll(); };
+B.recToggle = (o, on) => { const cur = B.fsm.recovery.order.slice(); if (on) cur.push(o); else { const i = cur.indexOf(o); if (cur.length < 2) { alert('At least one option must stay on'); B.renderRec(); return; } cur.splice(i, 1); } B.recPost(cur); };
+B.recMove = (o, d) => { const cur = B.fsm.recovery.order.slice(), i = cur.indexOf(o), j = i + d; if (j < 0 || j >= cur.length) return; [cur[i], cur[j]] = [cur[j], cur[i]]; B.recPost(cur); };
+B.renderStepEd = () => {
+  const f = B.fsm; if (!f) return; if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#stepEd') && document.activeElement.tagName === 'INPUT') return;
+  const i = B.sel, st = B.plan[i];
+  const errs = B.errs || [];
+  $('planErr').innerHTML = errs.length ? errs.map(e => `${e.index >= 0 ? 'step ' + (e.index + 1) + ': ' : ''}${esc(e.msg)}`).join('<br>') : '';
+  chip($('planState'), B.dirty ? 'edited, not applied' : (f.plan.custom ? 'custom plan' : 'generated plan'), B.dirty ? 'warn' : f.plan.custom ? 'acc' : '');
+  if (!st) { $('stepEd').textContent = 'Click a step in the diagram.'; return; }
+  const fields = f.mission.fields[st.kind] || [];
+  let h = `<div class="row"><b>Step ${i + 1}</b><select onchange="B.setKind(this.value)">${f.mission.kinds.map(k => `<option ${k === st.kind ? 'selected' : ''}>${k}</option>`).join('')}</select>
+    <button onclick="B.move(-1)">&uarr;</button><button onclick="B.move(1)">&darr;</button><button onclick="B.dup()">Duplicate</button><button class="stop" onclick="B.del()">Delete</button></div>`;
+  fields.forEach(fd => { const v = st[fd.name], e = errs.find(x => x.index === i && x.field === fd.name);
+    if (fd.type === 'bool') h += `<div class="tg"><span>${fd.name}</span><input type="checkbox" ${v === false ? '' : 'checked'} onchange="B.setField('${fd.name}',this.checked)"></div>`;
+    else if (fd.type === 'target') h += `<div class="row"><label class="small" style="width:90px">${fd.name}</label><input type="text" size="12" list="tgts" value="${v ?? ''}" placeholder="tag id or p:name" onchange="B.setField('${fd.name}',this.value)"></div>`;
+    else h += `<div class="row"><label class="small" style="width:90px">${fd.name}</label><input type="number" step="any" min="${fd.min}" max="${fd.max}" value="${v ?? ''}" placeholder="default" style="width:90px" onchange="B.setField('${fd.name}',this.value)"></div>`;
+    if (e) h += `<div class="errtxt">${esc(e.msg)}</div>`; });
+  h += `<datalist id="tgts">${(f.plan.markers || []).map(m => `<option value="${m}">`).join('')}${(f.plan.tasks || []).map(t => `<option value="p:${t}">`).join('')}${(f.plan.waypoints || []).map(t => `<option value="w:${t}">`).join('')}${(f.plan.routes || []).map(t => `<option value="r:${t}">`).join('')}</datalist>`;
+  $('stepEd').innerHTML = h;
+};
+B.setField = (name, val) => B.edit(() => { const st = B.plan[B.sel]; if (val === '' || val == null) delete st[name]; else if (name === 'target') { const t = String(val).trim(); st[name] = t.startsWith('p:') ? t : (isNaN(+t) ? t : +t); } else if (typeof val === 'boolean') st[name] = val; else st[name] = +val; });
+B.setKind = k => B.edit(() => { const st = B.plan[B.sel]; const keep = {kind: k}; if (st.target != null && k !== 'pause') keep.target = st.target; B.plan[B.sel] = keep; });
+B.move = d => { const i = B.sel, j = i + d; if (j < 0 || j >= B.plan.length) return; B.edit(() => { [B.plan[i], B.plan[j]] = [B.plan[j], B.plan[i]]; B.sel = j; }); };
+B.dup = () => B.edit(() => { B.plan.splice(B.sel + 1, 0, JSON.parse(JSON.stringify(B.plan[B.sel]))); B.sel++; });
+B.del = () => B.edit(() => { B.plan.splice(B.sel, 1); B.sel = Math.min(B.sel, B.plan.length - 1); });
+B.addStep = () => { const k = $('addKind').value, P = B.fsm.plan, tgt = k === 'goto_waypoint' ? 'w:' + ((P.waypoints || [])[0] || '') : k === 'follow_route' ? 'r:' + ((P.routes || [])[0] || '') : (P.markers || [0])[0]; B.edit(() => { const st = k === 'pause' ? {kind: 'pause', pause_s: 2} : {kind: k, target: tgt}; B.plan.splice(B.sel >= 0 ? B.sel + 1 : B.plan.length, 0, st); B.sel = B.sel >= 0 ? B.sel + 1 : B.plan.length - 1; }); };
+B.send = async action => post('/api/fsm', {action, plan: B.plan});
+B.validate = async () => { const r = await B.send('plan_validate'); B.errs = r.errors || []; if (r.ok) $('planErr').innerHTML = '<span style="color:var(--ok)">the plan is valid</span>'; else B.renderAll(); };
+B.apply = async () => { const r = await B.send('plan_apply'); B.errs = r.errors || []; if (r.ok) { B.dirty = false; B.poll(); } B.renderAll(); };
+B.savePlan = async () => { const r = await B.send('plan_save'); B.errs = r.errors || []; if (r.ok) { B.dirty = false; B.poll(); $('planErr').innerHTML = '<span style="color:var(--ok)">saved' + (r.applied ? ' and applied' : '; it applies when the mission is stopped') + '</span>'; } else B.renderAll(); };
+B.revertPlan = async () => { if (!confirm('Delete the edited plan and go back to the plan generated from tour / roles / cycles (robot.yaml)?')) return; await post('/api/fsm', {action: 'plan_revert'}); B.dirty = false; B.undoS = []; B.redoS = []; B.errs = []; B.poll(); };
+B.render = () => { const ks = B.fsm ? B.fsm.mission.kinds : []; if (ks.length && $('addKind').options.length !== ks.length) $('addKind').innerHTML = ks.map(k => `<option>${k}</option>`).join(''); B.renderMission(); B.renderNav(); B.renderThr(); B.renderRec(); B.renderStepEd(); };
+B.renderAll = () => { B.render(); };
+$('addKind').innerHTML = ['goto', 'excavate', 'dump', 'pause'].map(k => `<option>${k}</option>`).join('');
+$('svgM').addEventListener('click', e => { const g = e.target.closest('.node[data-i]'); if (g) { B.sel = +g.dataset.i; B.renderMission(); B.renderStepEd(); } });
+$('svgN').addEventListener('click', e => { const b = e.target.closest('[data-e]'), n = e.target.closest('[data-n]');
+  if (b) { B.selEdge = b.dataset.e; B.selNode = null; } else if (n) { B.selNode = n.dataset.n; B.selEdge = null; } else return; B.renderNav(); B.renderThr(); });
+$('edgeList').addEventListener('click', e => { const d = e.target.closest('[data-e]'); if (d) { B.selEdge = d.dataset.e; B.selNode = null; B.renderNav(); B.renderThr(); } });

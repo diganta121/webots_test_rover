@@ -18,6 +18,8 @@ class TagObs:
     err: float
     center_px: Tuple[float, float] = (0.0, 0.0)
     view_angle: float = 0.0           # angle between tag normal and the line of sight
+    size_px: float = 0.0              # mean side length of the detected tag outline in the image (camera focal length calibration)
+    corners_px: tuple = ()            # the four detected corners (image pixels), for the dashboard overlay
 
 
 @dataclass

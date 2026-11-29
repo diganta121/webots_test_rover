@@ -21,6 +21,31 @@ def wrap_deg(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
+def clean_waypoints(d):
+    """Saved waypoints -> {name: dict(x, y, heading_deg|None, tol_m, pass_through)}; anything malformed is dropped."""
+    out = {}
+    if not isinstance(d, dict):
+        return out
+    for name, w in d.items():
+        try:
+            h = w.get("heading_deg")
+            out[str(name)] = dict(x=float(w["x"]), y=float(w["y"]), heading_deg=None if h in (None, "") else float(h),
+                                  tol_m=max(float(w.get("tol_m", 0.25)), 0.05), pass_through=bool(w.get("pass_through", False)))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def clean_routes(d, waypoints):
+    out = {}
+    if not isinstance(d, dict):
+        return out
+    for name, lst in d.items():
+        if isinstance(lst, list):
+            out[str(name)] = [str(n) for n in lst if str(n) in waypoints]
+    return out
+
+
 class WorldMap:
     def __init__(self, layout, flip_h=False, flip_v=False):
         self.L = copy.deepcopy(layout)
@@ -34,6 +59,8 @@ class WorldMap:
         L["markers"] = {int(k): v for k, v in L["markers"].items()}
         for i, o in enumerate(L["obstacles"]):
             o.setdefault("uid", i + 1)
+        L.setdefault("waypoints", {})
+        L.setdefault("routes", {})
         return L
 
     @staticmethod
@@ -58,6 +85,8 @@ class WorldMap:
                     L["markers"] = {int(k): v for k, v in saved["markers"].items()}
                 if "obstacles" in saved:
                     L["obstacles"] = saved["obstacles"]
+                L["waypoints"] = clean_waypoints(saved.get("waypoints"))          # corrupt entries are dropped, never fatal
+                L["routes"] = clean_routes(saved.get("routes"), L["waypoints"])
             except Exception as e:                       # a corrupt file must never stop the robot from starting
                 print(f"[world] could not read {p}: {e!r}; using factory layout")
         w = cfg.get("world", {})
@@ -66,7 +95,7 @@ class WorldMap:
     def save(self, cfg):
         d = self.data_dir(cfg)
         os.makedirs(d, exist_ok=True)
-        keep = {k: self.L[k] for k in ("start_pose", "tasks", "berm", "markers", "obstacles")}
+        keep = {k: self.L[k] for k in ("start_pose", "tasks", "berm", "markers", "obstacles", "waypoints", "routes")}
         with open(os.path.join(d, "layout.json"), "w", encoding="utf-8") as f:
             json.dump(keep, f, indent=1)
 
@@ -132,6 +161,19 @@ class WorldMap:
             out[name] = dict(x=x, y=y, yaw=self.yaw_from_display_heading(self.heading_l2d(t["heading_deg"])))
         return out
 
+    def waypoints_internal(self):
+        """{name: dict(x, y, yaw or None, tol_m, pass_through)} in the internal frame (flips applied like every other layout item)."""
+        out = {}
+        for name, w in self.L.get("waypoints", {}).items():
+            x, y = self.l2i(w["x"], w["y"])
+            h = w.get("heading_deg")
+            out[name] = dict(x=x, y=y, yaw=None if h is None else self.yaw_from_display_heading(self.heading_l2d(h)),
+                             tol_m=w.get("tol_m", 0.25), pass_through=bool(w.get("pass_through", False)))
+        return out
+
+    def routes_internal(self):
+        return {n: list(v) for n, v in self.L.get("routes", {}).items()}
+
     def obstacles_internal(self, kind=None):
         out = []
         for o in self.L["obstacles"]:
@@ -162,6 +204,11 @@ class WorldMap:
         for n, t in self.L.get("tasks", {}).items():
             x, y = self.l2d(t["x"], t["y"])
             tasks[n] = dict(x=x, y=y, heading_deg=self.heading_l2d(t["heading_deg"]))
+        wps = {}
+        for n, w in self.L.get("waypoints", {}).items():
+            x, y = self.l2d(w["x"], w["y"])
+            wps[n] = dict(x=x, y=y, heading_deg=None if w.get("heading_deg") is None else self.heading_l2d(w["heading_deg"]),
+                          tol_m=w.get("tol_m", 0.25), pass_through=bool(w.get("pass_through", False)))
         obs = []
         for o in self.L["obstacles"]:
             x, y = self.l2d(o["x"], o["y"])
@@ -169,7 +216,7 @@ class WorldMap:
         bx, by = self.l2d(self.L["berm"]["x"], self.L["berm"]["y"])
         return dict(W=self.W, H=self.H, flip_h=self.flip_h, flip_v=self.flip_v, zones=self.zones_display(), markers=mk,
                     start=dict(x=sx, y=sy, heading_deg=self.heading_l2d(s["heading_deg"]), sigma_m=s.get("sigma_m", 0.15), sigma_deg=s.get("sigma_deg", 8.0)),
-                    tasks=tasks, obstacles=obs, berm=dict(x=bx, y=by, w=self.L["berm"]["w"], h=self.L["berm"]["h"]))
+                    tasks=tasks, waypoints=wps, routes={n: list(v) for n, v in self.L.get("routes", {}).items()}, obstacles=obs, berm=dict(x=bx, y=by, w=self.L["berm"]["w"], h=self.L["berm"]["h"]))
 
     # ------------------------------------------------------------------ edits (arguments in the DISPLAY frame)
     def set_marker(self, mid, x=None, y=None, facing_deg=None, **extra):
@@ -206,6 +253,48 @@ class WorldMap:
         if heading_deg is not None:
             t["heading_deg"] = self.heading_d2l(heading_deg)
 
+    # ---- waypoints and routes (same frames and flips as the task points)
+    def add_waypoint(self, x, y):
+        wps = self.L.setdefault("waypoints", {})
+        n = 1
+        while f"wp{n}" in wps:
+            n += 1
+        lx, ly = self.d2l(x, y)
+        wps[f"wp{n}"] = dict(x=lx, y=ly, heading_deg=None, tol_m=0.25, pass_through=False)
+        return f"wp{n}"
+
+    def set_waypoint(self, name, x=None, y=None, heading_deg="keep", tol_m=None, pass_through=None, new_name=None):
+        """heading_deg: 'keep' = unchanged, None / '' = no heading (just arrive), a number = display heading to face."""
+        w = self.L.setdefault("waypoints", {}).get(name)
+        if w is None:
+            return None
+        if x is not None or y is not None:
+            dx, dy = self.l2d(w["x"], w["y"])
+            w["x"], w["y"] = self.d2l(dx if x is None else x, dy if y is None else y)
+        if heading_deg != "keep":
+            w["heading_deg"] = None if heading_deg in (None, "") else self.heading_d2l(float(heading_deg))
+        if tol_m is not None:
+            w["tol_m"] = max(float(tol_m), 0.05)
+        if pass_through is not None:
+            w["pass_through"] = bool(pass_through)
+        if new_name and new_name != name and new_name not in self.L["waypoints"]:
+            self.L["waypoints"][new_name] = self.L["waypoints"].pop(name)
+            for r in self.L.get("routes", {}).values():
+                r[:] = [new_name if n == name else n for n in r]
+            name = new_name
+        return name
+
+    def del_waypoint(self, name):
+        self.L.get("waypoints", {}).pop(name, None)
+        for r in self.L.get("routes", {}).values():
+            r[:] = [n for n in r if n != name]
+
+    def set_route(self, name, wps):
+        self.L.setdefault("routes", {})[name] = [n for n in wps if n in self.L.get("waypoints", {})]
+
+    def del_route(self, name):
+        self.L.get("routes", {}).pop(name, None)
+
     def add_obstacle(self, kind, x, y, r=None):
         uid = max([o.get("uid", 0) for o in self.L["obstacles"]] + [0]) + 1
         lx, ly = self.d2l(x, y)
@@ -234,6 +323,8 @@ def inject_world(raw):
     raw["start_pose"] = sp
     raw["tasks"] = w.tasks_internal()
     raw["tasks"]["start"] = dict(x=sp["x"], y=sp["y"], yaw=sp["yaw"])
+    raw["waypoints"] = w.waypoints_internal()
+    raw["routes"] = w.routes_internal()
     sim = raw.setdefault("sim", {})
     sim["arena"] = dict(cx=w.W / 2, cy=w.H / 2, w=w.W, h=w.H)
     sim["obstacles"] = w.obstacles_internal("rock")

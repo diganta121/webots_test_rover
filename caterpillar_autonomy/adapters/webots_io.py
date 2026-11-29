@@ -43,7 +43,7 @@ class WebotsIO:
         self.acc = self._opt(robot, "imu accelerometer", ts)        # optional devices: missing ones are simply not used
         self.gyro = self._opt(robot, "imu gyro", ts)
         self.depth_dev = self._opt(robot, "camera depth", period)
-        self.view = TruthView(cfg, CameraModel.from_config(cfg), np.random.default_rng(5))
+        self.view = TruthView(cfg, self._true_cam(cfg), np.random.default_rng(5))
         self.lidar = robot.getDevice("laser")
         self.lidar.enable(period)
         self.lidar.enablePointCloud()
@@ -56,13 +56,18 @@ class WebotsIO:
         self.estop = False
         self.last_key = 0
         self.keys = []
+        self.me_error = ""
         try:
             self.me = robot.getSelf()          # only works if the Robot node has supervisor TRUE
-        except Exception:
-            self.me = None
+        except Exception as e:
+            self.me, self.me_error = None, repr(e)
         self.log(f"Webots devices: camera {self.cam_w}x{self.cam_h} fov={self.cam.getFov():.2f}, "
                  f"lidar {self.lidar.getHorizontalResolution()} pts / {self.lidar.getFov():.2f} rad / {self.lidar.getMaxRange():.1f} m, "
                  f"IMU, 4 encoders, 4 motors")
+
+    def _true_cam(self, cfg):
+        """The camera Webots really renders (its fieldOfView), which the simulated YOLO projects with: not the configured hfov."""
+        return CameraModel.from_fov(self.cam_w, self.cam_h, self.cam.getFov())
 
     @staticmethod
     def _opt(robot, name, period):
@@ -90,11 +95,11 @@ class WebotsIO:
     def rebind(self, cfg):
         self.cfg = cfg
         self.mech.cfg = cfg
-        self.view = TruthView(cfg, CameraModel.from_config(cfg), np.random.default_rng(5))
+        self.view = TruthView(cfg, self._true_cam(cfg), np.random.default_rng(5))
 
     def world_changed(self, cfg):
         """Setup edits do not move objects inside Webots: regenerate the world with tools/make_world.py."""
-        self.view = TruthView(cfg, CameraModel.from_config(cfg), np.random.default_rng(5))
+        self.view = TruthView(cfg, self._true_cam(cfg), np.random.default_rng(5))
 
     def read_frame(self):
         t = self.robot.getTime()
@@ -160,6 +165,27 @@ class WebotsIO:
         if cmd.mech_action:
             self.mech.request(cmd.mech_action, cmd.mech_seq, self.robot.getTime())
 
+    def _cam_world(self):
+        """World position (x, y, z) of the camera lens (supervisor): lets calibration checks measure 'tape' distances from the lens."""
+        try:
+            tag = getattr(self.cam, "tag", None)
+            n = self.robot.getFromDevice(self.cam if tag is None else tag)
+            return [round(v, 4) for v in n.getPosition()]
+        except Exception as e:
+            self.cam_world_error = repr(e)
+            return None
+
+    def teleport(self, x, y, yaw):
+        """Put the rover at a pose (supervisor): calibration checks place it at measured distances from a tag."""
+        if self.me is None:
+            return False
+        self.me.getField("translation").setSFVec3f([float(x), float(y), self.me.getField("translation").getSFVec3f()[2]])
+        self.me.getField("rotation").setSFRotation([0.0, 0.0, 1.0, float(yaw)])
+        self.me.resetPhysics()
+        for m in self.motors:
+            m.setVelocity(0.0)
+        return True
+
     def emergency_stop(self):
         for m in self.motors:
             m.setVelocity(0.0)
@@ -169,8 +195,8 @@ class WebotsIO:
         return dict(motor=dict(connected=True, link_ok=True, ch5=None, rc_valid=False, manual=False, sent_pwm=None, acks=0, errs=0, last_err=""),
                     lidar=dict(connected=True, scan_hz=round(1000.0 / self.period, 1), imu_hz=round(1000.0 / self.ts, 1), bytes_per_s=0,
                                pts_last=self.lidar.getHorizontalResolution(), age_s=0.0, status=["webots"], net=[]),
-                    camera=dict(connected=True, ok=True, kind="webots", depth=self.depth_dev is not None),
-                    mechanism=dict(connected=True), problems=[] if self.me is not None else ["Robot has supervisor FALSE: no ground truth (run tools/make_world.py)"])
+                    camera=dict(connected=True, ok=True, kind="webots", depth=self.depth_dev is not None, world=self._cam_world(), world_error=getattr(self, "cam_world_error", "")),
+                    mechanism=dict(connected=True), problems=[] if self.me is not None else [f"no ground truth: robot.getSelf() failed ({self.me_error}); the Robot node needs supervisor TRUE (tools/make_world.py)"])
 
     def raw_scan(self):
         return None

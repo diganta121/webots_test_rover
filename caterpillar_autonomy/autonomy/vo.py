@@ -19,8 +19,8 @@ class GroundVO:
         self.cfg, self.c, self.cam = cfg, cfg["vo"], camera
         self.cam_full = camera
         self.k = 1.0 / max(int(cfg["vo"].get("downscale", 1)), 1)   # work on a smaller image (720p webcam: 2 = 640x360)
-        if self.k < 1.0:
-            self.cam = camera.scaled(self.k)
+        self._rev = None
+        self._sync()
         self.prev = None
         self.prev_t = None
         self.last = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="no frame yet")
@@ -28,10 +28,17 @@ class GroundVO:
         self.total = 0.0
         self.fail = 0
 
+    def _sync(self):
+        """Follow the one camera model (hfov slider / calibration / image size): re-derive the scaled copy when it changed."""
+        if self._rev != self.cam_full.rev:
+            self._rev = self.cam_full.rev
+            self.cam = self.cam_full.scaled(self.k) if self.k < 1.0 else self.cam_full
+            self.prev = None                      # the camera model changed: the next frame starts a new pair
+
     def _ground(self, u, v):
         cc = self.cfg["camera"]
         th = math.radians(cc["pitch_deg"])
-        xc, yc = (u - self.cam.cx) / self.cam.fx, (v - self.cam.cy) / self.cam.fy
+        xc, yc = self.cam.normalize(u, v)
         fwd = math.cos(th) - yc * math.sin(th)
         down = math.sin(th) + yc * math.cos(th)
         ok = down > 1e-3
@@ -43,6 +50,7 @@ class GroundVO:
 
     def update(self, image, t):
         c = self.c
+        self._sync()
         g = to_gray(image)
         if self.k < 1.0:
             g = cv2.resize(g, (self.cam.width, self.cam.height), interpolation=cv2.INTER_AREA)
@@ -100,6 +108,7 @@ class GroundVO:
             self._finish(g, t, out)
             return out
         R, tr = self._rigid(B[best_in], A[best_in])      # previous-frame coordinates of the new robot pose
+        tr = tr * float(c.get("scale", 1.0))             # vo.scale: last-resort correction of the metric scale (the camera model should be right first)
         dth = math.atan2(R[1, 0], R[0, 0])
         dt = max(t - self.prev_t, 1e-3)
         out.update(ok=True, dx=float(tr[0]), dy=float(tr[1]), dth=dth, inliers=int(best_in.sum()), ratio=float(best_in.mean()),
@@ -144,13 +153,21 @@ class VisualGyro:
 
     def __init__(self, cfg, camera, width=320):
         self.cfg = cfg
-        k = min(1.0, width / float(camera.width))
-        self.cam = camera.scaled(k)
+        self.cam_full, self.width = camera, width
+        self._rev = None
         self.prev = None
+        self._sync()
         self.prev_t = None
         self.last = dict(ok=False, dth=0.0, rate=0.0, n=0, reason="no frame yet")
 
+    def _sync(self):
+        if self._rev != self.cam_full.rev:
+            self._rev = self.cam_full.rev
+            self.cam = self.cam_full.scaled(min(1.0, self.width / float(self.cam_full.width)))
+            self.prev = None                      # new camera model / size: start a new frame pair
+
     def update(self, image, t):
+        self._sync()
         g = to_gray(image)
         if g.shape[1] != self.cam.width:
             g = cv2.resize(g, (self.cam.width, self.cam.height), interpolation=cv2.INTER_AREA)
@@ -180,8 +197,7 @@ class VisualGyro:
             out["reason"] = "features bunched in one spot"
             self.prev, self.prev_t, self.last = g, t, out
             return out
-        fx, cx = self.cam.fx, self.cam.cx
-        d = np.arctan((b[:, 0] - cx) / fx) - np.arctan((a[:, 0] - cx) / fx)
+        d = np.arctan(self.cam.normalize(b[:, 0], b[:, 1])[0]) - np.arctan(self.cam.normalize(a[:, 0], a[:, 1])[0])
         med = float(np.median(d))
         agree = float(np.mean(np.abs(d - med) < math.radians(0.6)))
         dt = max(t - self.prev_t, 1e-3)

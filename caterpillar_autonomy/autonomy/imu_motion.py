@@ -96,7 +96,7 @@ class ImuMotion:
         self.valid = True
         if s.q is not None:
             self.roll, self.pitch, _ = m.attitude(s.q)
-        wz = float(m.vec(s.gyro)[2]) * c.get("gyro_scale", 1.0) if s.gyro is not None else 0.0
+        wz = float(m.vec(s.gyro)[2]) * c.get("gyro_scale", 1.0) * c.get("yaw_scale", 1.0) if s.gyro is not None else 0.0
         self.wz = wz
         lin = None
         if s.lin is not None:

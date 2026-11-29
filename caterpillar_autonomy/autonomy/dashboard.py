@@ -54,6 +54,9 @@ def render_camera(app):
             col = (200, 170, 120) if d.kind == "rock" else (40, 140, 255)
             cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
             cv2.putText(out, f"{d.kind} {d.conf:.2f}", (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+    if getattr(app, "cam_overlay", False):
+        from .overlay import draw_overlay
+        draw_overlay(out, core.cam, app.cfg["camera"], core.status.get("tags", []), k, tgt)
     st = core.status
     cv2.putText(out, f"{st.get('mission', '')}  {st.get('nav', '')}", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
     return out
@@ -227,10 +230,33 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, buf.tobytes(), "image/jpeg")
             elif path == "/api/state":
                 self._send(200, app.snapshot())
+            elif path == "/api/traffic":
+                q = parse_qs(urlparse(self.path).query)
+                with app.lock:
+                    self._send(200, app.traffic(int(q.get("since_motor", ["0"])[0]), int(q.get("since_sensor", ["0"])[0])))
+            elif path == "/api/traffic.txt":
+                q = parse_qs(urlparse(self.path).query)
+                which = q.get("which", ["motor"])[0]
+                tap = None
+                if hasattr(app.io, "motor") or hasattr(app.io, "sensor_link"):
+                    link = (app.io.motor.link if (which == "motor" and app.io.motor is not None) else
+                            app.io.sensor_link if (which == "sensor" and app.io.sensor_link is not None) else None)
+                    tap = link.tap if link is not None else None
+                else:
+                    tap = app.sim_tap
+                self._send(200, tap.text_dump() if tap is not None else "", "text/plain; charset=utf-8")
+            elif path == "/api/fsm":
+                self._send(200, app.fsm_state())
             elif path == "/lidar.png":
                 self._png(render_lidar(app))
             elif path == "/map.png":
                 self._png(render_map(app))
+            elif path == "/frame_raw.png":                       # the last camera image as the vision worker got it (full size, no drawing): calibration checks
+                img = app.core.last_image
+                if img is None:
+                    self._send(404, {"error": "no image"})
+                else:
+                    self._png(img)
             elif path == "/frame.jpg":
                 ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
                 self._send(200, buf.tobytes(), "image/jpeg")
@@ -302,6 +328,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     r = False
                 self._send(200, {"ok": r})
+            elif path == "/api/fsm":
+                self._send(200, app.fsm_action(body))
             elif path == "/api/selftest":
                 st, a = app.selftest, body.get("action")
                 if a == "run":

@@ -18,6 +18,7 @@ Contents
 12. Webots and the kinematic simulator
 13. Tests
 14. Troubleshooting
+15. What is new in v5 (observability, speed, camera model, turn guards)
 
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -151,7 +152,8 @@ not reliable (for example when the organisers randomise rocks).
   camera rotate 180 / mirror left-right / flip top-bottom, LiDAR clockwise), mission mode / tour / roles,
   **sensor on/off switches** (camera, IMU, encoders, pose filter, LiDAR, mechanism, SLAM, depth, YOLO, VO), the tuning
   sliders (saved automatically) and the latest events.
-* **Setup**: section 3.
+* **Narrative and command chain** at the top of the Dashboard tab and the **Behaviour** tab (state machines, thresholds, mission plan, search order): section 15.
+* **Setup**: section 3 (also waypoints and routes, section 15).
 * **Sensors & graphs**: 3D attitude (drag to rotate the view; red face = front), BNO055 calibration bars with buttons
   to query / save calibration / re-detect the IMU, per-wheel slip from four encoders (skid front-vs-rear, encoder yaw
   rate vs gyro), odometry sources compared over the last 10 s in %, the sand-collection index, and **live graphs**:
@@ -206,13 +208,16 @@ Every step: **Run** (on its own), **Skip**, **Disable** (turns that sensor off).
 | IMU turn direction | turn by hand counter-clockwise | `imu.yaw_sign` |
 | Gyro units | it turns (or you turn it) about 90 degrees | `imu.gyro_scale` (rad/s vs deg/s) |
 | IMU heading drift | keep still 20 s | `imu.yaw_drift_deg_per_min` |
-| Camera and tag scale | tag at a tape-measured range | `vision.tag_size_m` |
+| Camera focal length (v5) | tag at 3 tape-measured distances (you measure the printed tag first) | `camera.hfov_rad` (the field of view; this is what is wrong when tag distances are wrong) |
+| Camera and tag scale | tag at a tape-measured range | reports the range error and asks: fix the focal length (recommended) or the tag size |
 | Camera intrinsics | hold a printed chessboard at ~20 positions (it captures automatically) | `config/camera_calibration_WxH.yaml`, `camera.calibration_file`, `camera.hfov_rad` |
 | Camera yaw offset | tag straight ahead on the rover's centre line, 1.5-3 m | `camera.yaw_deg` (a skewed camera makes the rover drive off to one side) |
 | Camera / LiDAR alignment | tag on a post 1-3 m away | `lidar.yaw_deg` fine offset; warns if ranges disagree |
 | Depth floor calibration | clear floor ahead | `depth.z_m`, `depth.pitch_deg` |
 | YOLO ground projection | one rock at a tape-measured distance | `camera.pitch_deg` |
 | Visual odometry scale | it drives 0.6 m | suggests `camera.z_m` |
+| Visual odometry vs tag range (v5) | it drives 1.5 m toward a tag | names the suspect (height / pitch / tag size), `camera.z_m` or `vo.scale` |
+| Turn direction and size (v5) | it turns LEFT 90 deg, then RIGHT 90 deg, slowly | `hardware.invert_turn`, `imu.yaw_sign`, `imu.yaw_scale`, `imu.gyro_scale`, `search.turn_stop_lag_s`, `cmd_model.w_gain` |
 | Motor mapping | tell it which wheels moved | `hardware.swap_sides`, `invert_left`, `invert_right` |
 | Search-turn PWM | nothing (floor) | `search.turn_pwm`, turn rate; fixes swapped steering |
 | Command watchdog | nothing | motors stop when commands stop |
@@ -233,16 +238,16 @@ the tape-measured end offset (forward, left, degrees) to get real errors. Result
 
 | Experiment | How | Result (pending until Apply / Save) |
 |---|---|---|
-| Search sweep speed | full revolutions in front of marker N at rising rates (or PWMs on the rover); a setting counts as reliable if the marker is seen in at least `search.min_frames_in_view` frames every revolution | `search.sweep_rate_rad_s`, `turn_rate_rad_s` (90 % of the fastest reliable), `search.turn_pwm` on hardware |
+| Search sweep speed | (v5) LEFT 45 deg and back RIGHT 45 deg per setting in front of marker N at rising rates (or PWMs on the rover), closed loop; a setting counts as reliable if the marker is seen in at least `search.min_frames_in_view` frames every pass | `search.sweep_rate_rad_s`, `turn_rate_rad_s` (90 % of the fastest reliable), `search.turn_pwm` on hardware |
 | Minimum drive PWM | rising forward PWM until the IMU feels motion (vibration or acceleration) | `hardware.pwm_min` |
-| Turn PID | 60-degree step turns over a (kp, kd) grid; cost = settling time + overshoot | `approach.k_w`, `approach.kd_w` |
+| Turn PID | 30-degree step turns over a (kp, kd) grid, guarded; cost = settling time + overshoot | `approach.k_w`, `approach.kd_w` |
 | Acceleration limit | forward pulses at rising acceleration, measuring the IMU slip ratio; it backs up after each | `safety.accel_mps2`, `decel_ramp_mps2` |
 | Approach trials | drives to marker N for each (v_max, k_w); returns to the start by itself at stage 4+ | `approach.v_max_mps`, `approach.k_w` |
 | Command model | drives toward / back from a tag and turns 20 degrees each way; the tag range (camera) and the IMU (or the tag bearing) measure the real motion | `cmd_model.v_gain`, `cmd_model.w_gain` |
 | Drive straight | drives straight forward and back, corrects after each run (rover only) | `hardware.trim_right` |
 | Latencies | wiggles with a tag in view (camera bearing vs IMU heading), one turn step (gyro response), IMU line gaps | `camera.latency_s`, `cmd_model.lag_s`, `safety.cmd_delay_s` (only ever raised), `imu.predict_max_s` |
 
-Edit the value lists in each experiment's row to change what is tried. Every trial is logged (category `tune`).
+Edit the value lists in each experiment's row to change what is tried. Every trial is logged (category `tune`). (v5) Every experiment announces its motion before it moves, turns closed loop, and has a declared motion budget (see CALIBRATION.md); the budget is shown in its row and enforced.
 
 ## 8. Module reference
 
@@ -424,7 +429,7 @@ positions differ from the map by `sim.marker_noise_m` / `marker_noise_deg`, like
 ## 13. Tests
 
 ```bash
-python -m unittest discover -s tests            # all 135 tests (about 15 minutes on a laptop)
+python -m unittest discover -s tests            # all 199 tests (about 9-10 minutes on a laptop)
 python -m unittest tests.test_imu -v            # one file
 python -m unittest tests.test_search.SweepTests -v                      # one class
 python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_corrects_drift   # one test
@@ -445,6 +450,13 @@ python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_cor
 | test_webots_mock | the Webots controller script against a mocked `controller` module | 40 s |
 | test_arena | SLOW: full missions across the cluttered arena (SLAM, depth + YOLO vs no perception, full cycle) | 3-4 min |
 | test_speed_search | UKF, channels / latency, IMU batch and scan timing, deskew, marker memory, planner, 720-degree spin limit, vantage search, new calibrations | 3 min |
+| test_dashboard_v5 | LineTap (collapse, O(1), data lines), traffic on a fake motor link, narrative strings, command chain, timing signals, HTTP endpoints | 15 s |
+| test_rates | same mission at 20 / 50 / 100 Hz, tick cost, `run_forever` reaches its rate, filter noise per second | 15 s |
+| test_fsm | default plan == v4 plan, invalid plans rejected, edited plan runs, recovery order, Behaviour tab API, spin cap <= 720 | 10 s |
+| test_turns | turn guards (sign / cap / lead), inverted turn faults instead of spinning, AIM ends within 10 deg of its goal, `turn_check` (direction, x0.5 / x2 heading), tuner motion budgets | 60 s |
+| test_camera_model | `cam_focal` recovers a rendered FOV that differs from the config, one model for every consumer, overlay, `vo_scale` | 20 s |
+| test_waypoints | waypoint / route validation, save / load, flips, `follow_route` order and tolerance, pass-through, narrative, Drive route now | 25 s |
+| test_watchdog | heartbeat watchdog (critical / soft), pivot stall, search time budget | 20 s |
 
 Tests never touch your `config/user_overrides.yaml` or `data/` (they use temporary folders).
 
@@ -466,3 +478,40 @@ Tests never touch your `config/user_overrides.yaml` or `data/` (they use tempora
 | Craters not seen | depth on and floor-calibrated? YOLO model loaded? A 2D LiDAR cannot see them |
 | Saved map not loaded | arena flips or grid size changed since it was saved (by design) |
 | Dashboard empty | another program owns port 8765, or the browser cached the old page (reload) |
+| Turns 180 for a 90, or keeps spinning | Self-test "Turn direction and size"; the log says "turn sign mismatch" / "pivot stalled" |
+| Tag distances wrong, VO scale wrong | "Camera focal length" self-test, camera overlay, hfov slider; measure the printed tag (CALIBRATION.md) |
+| Webcam delivers 8-15 fps | Connections: camera setup / health text; `camera.exposure` slider (-6), another backend, a smaller size |
+
+## 15. What is new in v5
+
+All of it is also in CALIBRATION.md (calibration) and FLOW.md (flow); this is the operating summary.
+
+**Dashboard**
+* **What it is doing**: a sentence at the top of the Dashboard tab ("Mission step 2/4: go to tag 1 (dump zone). Tag in view at 2.3 m, 12 deg left; ..."), and the last 20 changes of situation underneath. Calibration prompts show up there too.
+* **Command chain**: navigator wants -> after safety (with the limit reason) -> after the ramps -> mixer PWM (pivot override yes/no) -> the last serial line. Boxes turn orange where a command was changed and red where it was zeroed.
+* **Motor ESP32 traffic** (Dashboard card, full view in Connections): the last 200 lines TX / RX with time, repeats collapsed (`DRIVE,..,0,0 x37`), TX/s, RX/s, last ACK age, seq sent / acknowledged, CH5; Pause and Copy. The sensor board shows its non-data lines in full and only counts LiDAR / IMU lines. In Webots / the simulator the panel shows the lines the hardware adapter WOULD send, marked "simulated".
+* **Timing**: every section of a control tick is a graph signal `time.<section>_ms` (plus `time.tick_ms`, `time.loop_hz`, `time.overruns`, `vision.worker_ms / hz / dropped`, `camera.fps_actual`, `camera.age_ms`, `imu.rate_hz`, `lidar.scan_hz`); the **Timing** preset and a table (median / p95 / max of the last 10 s, red above its budget) are in Sensors & graphs.
+* **Behaviour tab**: the mission as a chain of steps (live highlight, done steps dimmed, the edge being taken flashes) and the navigator's approach and search states with the conditions on the edges (numbered badges; click one to edit the thresholds behind it, live like a slider, **Save** to keep, **Revert** for the robot.yaml value). The turning budget of the current spot is shown as a bar. The transitions are code and cannot be edited. The mission plan is editable (add, delete, reorder, duplicate steps; edit target, stand-off distance and lateral offset, pause, excavation advance / retreat, time-out; undo / redo; server-side validation with the error shown next to the step); **Apply now** (only while stopped), **Save** (`mission.plan` in user_overrides.yaml), **Revert to robot.yaml**. The search order after a failed look-around (`search.recovery_order`: vantage, open_space, explore, step_move) is reorderable with switches (at least one stays on).
+* **Waypoints and routes** (Setup tab): the + Waypoint tool adds one, drag moves it, right-click or Delete removes it; name, optional heading, tolerance (0.25 m) and pass-through in the selection box; routes are ordered lists of waypoints. Mission steps `goto_waypoint` (`w:wp2`) and `follow_route` (`r:to_dig`) in the Behaviour tab; **Drive route now** in Setup (refused in manual / e-stop; needs stage 4+). Saved in `data/layout.json` with the other Setup edits; flips transform them. A pass-through waypoint is not stopped at: the rover switches to the next one within its tolerance or when it has passed it.
+* **Camera check overlay** (checkbox on the camera card): detected tag outline with range and bearing, and a ground grid (0.5 m lines) projected with THE camera model. Put tape on the floor at known distances: the lines must sit on the tape.
+* **Loop rate** selector (20 / 50 / 100 / 200 Hz, live) and motor command rate (20 / 50 Hz), camera exposure slider, hfov / height / pitch / tag size sliders, camera size / backend / fps in Connections.
+
+**Speed (measured on this 16-core Windows laptop, `tools/bench_vision.py`, 300 synthetic 1280x720 frames with 1-3 tags, blur bursts, a tag-less stretch, moving textured floor, hardware profile: 4 threads, decimate 2, VO downscale 2, camera gyro on)**
+
+| vision job (what `_vision_job` does per frame) | v4 (HEAD) | v5 |
+|---|---|---|
+| median | 17.5 ms (57 Hz) | 12.0 ms (83 Hz) |
+| p95 | 38.9 ms (26 Hz) | 23.4 ms (43 Hz) |
+| max | 75.4 ms | 44.7 ms |
+| mean | 23.1 ms | 14.5 ms |
+
+What changed: one gray conversion shared by detector / VO / camera gyro; a tag seen in the previous frame is searched only in a crop around it (4.1 ms median instead of the 8.3 ms whole-frame pass) and the whole frame every `vision.full_every_n` (5) frames; extra detector passes (CLAHE / sharpen / bright) only when the rover is not turning and one whole-frame pass per frame instead of three (they cost 7-24 ms each); the camera gyro only while turning; visual odometry on every 2nd frame when the job time stays over `vision.budget_ms` (hardware: 30). JPEG decode of a 720p frame takes 3.1 ms (done in the camera thread). `python tools/bench_vision.py --label after` repeats it; `--webcam` also measures a real camera.
+
+Real webcam on this PC (index 0, 1280x720, 30 fps requested, MJPG asked, `tools/bench_vision.py --webcam`, 8-10 s each): DirectShow with automatic exposure in the dim room delivered **8-10 fps** (the driver reports YUY2, the image is dark: automatic exposure lengthens the exposure); DirectShow with a fixed exposure of -6 delivered **29.9 fps**; Media Foundation (MSMF) delivered **30 fps** with automatic or fixed exposure (JPEG decode 10 ms instead of 33 ms in the capture thread). Vision at the delivered rate: 28.6 Hz of 29.9 fps (every frame processed, job 2-3 ms on the dark, tag-less image). So 30 fps vision is reachable on this laptop; the camera driver / exposure is the limit, and the health panel now says what the camera delivers, with which backend and format, and why it is slow.
+
+Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz end the same way (arrival error 0.110 / 0.118 / 0.121 m at the same time); `core.step` p95 with the vision worker threaded: 1.5 / 1.1 / 0.9 ms; with inline vision (the camera frame processed inside the tick, worst case) 25.9 / 5.3 / 4.9 ms. `App.run_forever` against the wall clock (`--realtime`) reached 20.0 / 50.0 / 99.9 / 196.5 Hz with 0 / 0 / 0 / 67 overruns; the tick including the simulator's own rendering had p95 7.4 / 6.8 / 6.4 / 6.1 ms (the core itself 1.1-1.4 ms). Windows: 1 ms timer resolution and HIGH priority are requested (guarded), the last 2 ms of each wait is a yield-spin. Filter noise, the IMU yaw update, ramps and integrators are per second, not per cycle.
+
+**Safety / reliability**
+* **Heartbeat watchdog** (`watchdog.*`): a critical worker (motor sender, sensor-board reader, IMU stream, LiDAR stream) silent for 1 s holds the rover at zero and faults the mission with the worker's name; the camera / vision worker only empty the tag list (the navigator treats the tag as missing; the dashboard says "vision stalled").
+* **Turn guards** (`autonomy/turnguard.py`): see CALIBRATION.md. Search / aim / approach turns stop and fault with "turn sign mismatch ..." when the measured rotation has the wrong sign, never exceed |goal| + 45 degrees, and stop early by the stop lag. `search.spin_cap_deg` is clamped to 720 everywhere (config, slider, live).
+* **Pivot stall** (`search.pivot_stall_s`, 2.5 s): a pivot that produces no rotation counts the spot's turning budget as used and the rover moves on instead of turning harder. **Search time budget** (`search.max_time_s`, 0 = off).

@@ -21,6 +21,9 @@ mission:
     0: {distance_m: 1.0, lateral_m: 0.0}
     1: {distance_m: 1.0, lateral_m: 0.0}
     2: {distance_m: 1.0, lateral_m: 0.0}
+  plan: null                   # editable step list (dashboard Behaviour tab). null = generated from tour / roles / cycles_total.
+                               # [{kind: goto, target: 1, distance_m: 1.0, lateral_m: 0.0, pause_s: 1.0, timeout_s: 0},
+                               #  {kind: excavate, target: 2, advance_m: 0.3, retreat: true}, {kind: dump, target: 1}, {kind: pause, pause_s: 5}]
   arrival_tol_m: 0.12
   point_arrival_tol_m: 0.20     # map-point targets (no tag to refine against)
   heading_tol_deg: 6.0
@@ -53,7 +56,9 @@ camera:
   latency_s: 0.0               # exposure + USB delay: frames are time-stamped this much earlier. CALIBRATE: auto-tuner 'latency'
   fps: 30                      # requested camera frame rate (webcam; MJPG is needed for 720p at 30 fps over USB 2)
   fourcc: MJPG                 # MJPG | YUY2 | "" (driver default)
-  exposure: null               # null = auto. A short fixed exposure (e.g. -6 on DirectShow) stops motion blur while turning
+  exposure: null               # null = auto. A short fixed exposure (e.g. -6 on DirectShow) stops motion blur while turning AND keeps 30 fps
+                               # (a webcam with automatic exposure in dim light drops to 8-15 fps). Live slider in the dashboard.
+  backend: auto                # webcam capture backend: auto (DirectShow, then MSMF, on Windows) | dshow | msmf | any
 vision:
   backend: auto                # auto | pupil_apriltags | aruco
   family: tag36h11
@@ -68,6 +73,10 @@ vision:
   roi_tracking: true           # wanted tag missing: look again at full resolution around where it was last seen (cheap)
   roi_scale: 2.5               # crop half-size = tag size in pixels * this
   roi_max_frames: 8            # ... only for this many frames after the last sighting
+  full_every_n: 5              # a tag seen in the previous frame is searched only in a crop around it; the whole frame every N-th frame
+  fallback_every_n: 1          # extra preprocessing passes (when the wanted tag is missing and the rover is not turning): one whole-frame pass per frame
+  budget_ms: 0                 # vision time budget per frame (hardware: 30 = 30 fps). Over it, visual odometry runs on every 2nd frame. 0 = off
+  undistort: true              # remove lens distortion (only when the camera model has distortion coefficients, i.e. a calibration file)
 
 # Tag map, start pose, task points and obstacles come from the arena layout (config/arena.yaml + data/layout.json,
 # edited in the dashboard Setup tab) and are converted to the internal frame by autonomy/world.py.
@@ -108,6 +117,13 @@ search:
   explore: true                # after a failed look-around: remembered tag -> its vantage point, else open space, then explore
   vantage_from_layout: true    # also use LAYOUT tag positions for vantage points (false on the rover: only REAL, remembered ones)
   spot_speed_mps: 0.15         # driving speed between search spots
+  recovery_order: [vantage, open_space, explore, step_move]   # what to try after a failed look-around, in this order (edit in the Behaviour tab)
+  pivot_stall_s: 2.5           # a pivot that makes no rotation (IMU) for this long counts the spot's turn budget as used and moves on; 0 = off
+  max_time_s: 0                # total time one search may take before NOT_FOUND (0 = no limit; max_recoveries still applies)
+  turn_stop_lag_s: 0.15        # a turn is stopped this much EARLY (x the measured yaw rate): ramp + motor + sand keep it turning after the stop
+                               # command. The 'Turn direction and size' self-test measures it. Closed-loop turns never exceed |goal| + 45 deg
+                               # and stop at once when the rotation has the wrong sign (turnguard.py).
+  turn_lead_deg: 0.0           # extra fixed stop-early angle (the self-test proposes it)
 approach:
   k_v: 0.7
   k_w: 1.4                    # steering P
@@ -137,6 +153,7 @@ imu:
   offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
   offset_max_range_m: 4.0
   min_accel_cal: 0
+  yaw_scale: 1.0               # multiply the measured heading change (and gyro rate): the 'Turn direction and size' self-test fixes a heading that reads too little / too much
   gyro_scale: 1.0              # multiply gyro readings (use 0.017453 if your firmware sends deg/s). The IMU self-test checks it
   mount_matrix: null           # 3x3 sensor->robot rotation, written by the IMU mount calibration (self-test)
   # Magnetometer is OFF (rulebook): BNO055 runs IMUPLUS (gyro+accel), so yaw drifts; the filter is told how stale the last tag fix is.
@@ -224,6 +241,7 @@ vo:
   min_depression_deg: 4.0      # ignore image rows closer to the horizon than this
   min_texture: 3.0             # blurred grey-level std of the floor area below which VO refuses to run (featureless floor)
   speed_tau_s: 0.5             # how strongly VO speed corrects the IMU velocity estimate
+  scale: 1.0                   # multiplies the VO translation. LAST RESORT: first make camera.hfov_rad / z_m / pitch_deg right (self-tests 'Camera focal length', 'VO scale')
   downscale: 1                 # run VO on an image this many times smaller (2 for a 720p webcam)
   visual_gyro: true            # yaw rate from the camera (tracked features) when there is no IMU: counts search turns at stage 1
   visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale
@@ -344,8 +362,18 @@ explore:
 
 # ---------------------------------------------------------------- runtime (speed)
 runtime:
-  control_hz: 20               # control loop rate (rover: 50; the camera / detector / serial readers run on their own threads)
+  control_hz: 20               # control loop rate (rover: 50; 20 / 50 / 100 / 200 live in the dashboard; the camera / detector / serial readers run on their own threads)
   vision_worker: auto          # auto (thread on the rover, inline in the simulator) | thread | inline
+  status_hz: 10                # how often the dashboard status dict is rebuilt (the control loop itself runs at control_hz)
+  windows_timer: true          # Windows: 1 ms timer resolution + high priority for the control loop (guarded; never blocks start-up)
+  spin_last_ms: 2.0            # the last part of every wait is a busy-wait (exact period)
+
+# worker heartbeats (autonomy/watchdog.py): a critical worker (motor sender, sensor reader, IMU / LiDAR stream) silent this long holds the
+# rover at zero and faults the mission; the camera / vision worker only mark the tags as missing
+watchdog:
+  enabled: true
+  critical_s: 1.0
+  vision_s: 1.5
 
 # ---------------------------------------------------------------- logging
 log:
@@ -385,6 +413,11 @@ sim:
   marker_noise_deg: 1.0
   floor_texture: false         # textured floor in the rendered camera image (needed for visual odometry)
   imu_mount_deg: [0, 0, 0]     # simulated IMU mounting rotation (z, y, x degrees) to test the mount calibration
+  turn_sign: 1                 # -1 = the simulated rover turns the OPPOSITE way to the command (swapped sides): tests the turn guards
+  camera_true: {}              # the camera the simulator RENDERS when it differs from the config: {hfov_rad, z_m, pitch_deg, x_m, y_m, tag_size_m} (tests the calibrations)
+  camera_delay_s: 0.0          # frames reach the core this much late (stamped with their ARRIVAL time): tests the 'latency' tuner
+  gyro_units: rad              # 'deg' = the simulated firmware sends the gyro in deg/s (tests imu.gyro_scale)
+  imu_yaw_scale: 1.0           # simulated IMU heading / gyro that reads this much of the real rotation (0.5 = half): tests the turn check
   vib_gain: 1.2
   depth_hz: 8.0
   pole_radius_m: 0.07          # marker poles are LiDAR-visible (the board itself is above the scan plane)
@@ -422,7 +455,7 @@ profiles:
       v_max_mps: 0.15
       w_max_rad_s: 0.5
     camera: {width: 1280, height: 720, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35, fps: 30, fourcc: MJPG}
-    vision: {nthreads: 4, quad_decimate: 2.0}
+    vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30}
     vo: {downscale: 2}
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false}       # rover: only tags it has REALLY seen give vantage points; otherwise explore

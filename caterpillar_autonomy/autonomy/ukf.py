@@ -74,8 +74,10 @@ class PoseUKF(PoseEKF):
         return D
 
     # ------------------------------------------------------------ prediction
-    def predict(self, ds, dth, noise_scale=1.0):
+    def predict(self, ds, dth, noise_scale=1.0, dt=None):
+        """dt (s) scales the per-step noise FLOOR (q_*_floor are per 0.05 s step) so the filter behaves the same at any control rate."""
         c = self.c
+        k = math.sqrt(dt / 0.05) if dt else 1.0
         X = self.sigma_points()
         th = X[:, 2] + dth / 2.0
         X[:, 0] += ds * np.cos(th)
@@ -84,8 +86,8 @@ class PoseUKF(PoseEKF):
         m = self._mean_state(X)
         D = self._dev_state(X, m)
         P = (D.T * self.wc) @ D
-        sd = (c["q_ds_rel"] * abs(ds) + c["q_ds_floor"]) * noise_scale
-        st = (c["q_th_rel"] * abs(dth) + c["q_th_floor"]) * noise_scale
+        sd = (c["q_ds_rel"] * abs(ds) + c["q_ds_floor"] * k) * noise_scale
+        st = (c["q_th_rel"] * abs(dth) + c["q_th_floor"] * k) * noise_scale
         cs, sn = math.cos(m[2]), math.sin(m[2])
         G = np.array([[cs, -sn, 0], [sn, cs, 0], [0, 0, 1]])
         Qb = np.diag([sd * sd, (0.5 * sd) ** 2, st * st])

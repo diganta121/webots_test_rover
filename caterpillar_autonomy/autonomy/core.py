@@ -9,6 +9,7 @@ Per step:  IMU (attitude, velocity, slip; every sample of the batch) -> odometry
            -> depth camera (obstacles, craters) -> YOLO results -> navigator / mission -> safety + ramps -> telemetry
 Timing of every section is in status['timing'] (ms, smoothed) so slow parts show up on the dashboard.
 """
+import collections
 import dataclasses
 import math
 import time
@@ -32,14 +33,18 @@ from .mathutil import Pose2D, clamp, wrap
 from .memory import WorldMemory
 from .metrics import CollectionMetric, OdomCompare, WheelMetrics
 from .mission import Mission
+from .narrate import narrate
 from .safety import SafetySupervisor
+from .timing import Timing
+from .watchdog import Watchdog
 from .slam import Slam, detect_circles
 from .types import DriveCommand, SensorFrame
-from .vision import CameraModel, TagDetector
+from .vision import CameraModel, TagDetector, to_gray
 from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
 
 TRACKS = ["cmd", "enc", "imu", "vo", "ekf", "slam", "truth"]
+REF_DT = 0.05            # control step the filter noise settings were chosen for (20 Hz); other rates are scaled to the same noise per second
 
 
 class AutonomyCore:
@@ -57,8 +62,17 @@ class AutonomyCore:
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = make_pose_filter(cfg)
         self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
-        self.timing = {}
+        self.tm = Timing()                 # per-section timing windows (p50 / p95 / max), dashboard timing card + graphs
+        self._acc = {}                     # ms per section in the tick being run
         self._t_sec = None
+        self.wd = Watchdog(cfg)
+        self.chain = {}                    # command chain of the last tick: nav -> safety -> ramps (-> mixer -> line, filled by the App)
+        self.narr_hist = collections.deque(maxlen=20)       # (t, wall time, text) at every change of situation
+        self._narr_key = None
+        self._status_t = -1e9
+        self._ch5 = None
+        self._wd_fault = ""
+        self._vis_beat_t = None
         self.grid = self._fresh_grid() if self.f["lidar"] else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.f["lidar"]) else None
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
@@ -83,7 +97,6 @@ class AutonomyCore:
                                      lambda: [o for o in self.obstacles.confirmed() if o["src"] != "layout"])
         self.lat = dict(camera_ms=0.0, lidar_ms=0.0)
         self.yaw_src = None
-        import collections
         self.obs_log = collections.deque(maxlen=800)      # (capture t, id, raw bearing, range): latency calibration
         self.yaw_log = collections.deque(maxlen=4000)     # (t, IMU heading raw, yaw rate)
         self.safety = SafetySupervisor(cfg)
@@ -101,6 +114,11 @@ class AutonomyCore:
         self.status = {}
         self.fps_t, self.fps_n, self.fps = time.time(), 0, 0.0
         self.cam_fps, self._cam_t = 10.0, None
+        self.control_hz = float(cfg.get("runtime", {}).get("control_hz", 20.0))     # the App updates this when the rate is changed live
+        self.trans = collections.deque(maxlen=24)        # (which, t, from, to): state changes, for the Behaviour tab (flashing edge)
+        self._job_ms, self._vo_thin, self._vo_n = 0.0, False, 0       # vision budget bookkeeping (vision worker)
+        self.vparts = {}                      # EMA ms of the parts of one vision job (orient, tags, vo, gyro)
+        self.narrative, self.narrative_key = "", ""
         self.override = None          # dashboard / tuner drive: (v, w, expires_t[, pwm_override])
         self.estop = False
         self._prev_state = "STOPPED"
@@ -176,14 +194,18 @@ class AutonomyCore:
         if self.vworker is not None:
             self.vworker.close()
 
+    @property
+    def timing(self):
+        """Smoothed ms per section (status.timing, graph signals time.<section>_ms)."""
+        return self.tm.ema
+
     def _tic(self):
         self._t_sec = time.perf_counter()
 
     def _toc(self, name):
+        """Add the time since the previous lap to section `name` (a section that runs several times in a tick adds up)."""
         t1 = time.perf_counter()
-        ms = (t1 - self._t_sec) * 1000.0
-        old = self.timing.get(name)
-        self.timing[name] = ms if old is None else old + 0.1 * (ms - old)
+        self._acc[name] = self._acc.get(name, 0.0) + (t1 - self._t_sec) * 1000.0
         self._t_sec = t1
 
     # ------------------------------------------------------------------ operator API
@@ -311,15 +333,48 @@ class AutonomyCore:
         return img
 
     def _vision_job(self, job):
-        """Runs in the vision worker (thread on the rover): everything heavy that a camera frame needs."""
+        """Runs in the vision worker (thread on the rover): everything heavy that a camera frame needs, inside the vision budget
+        (vision.budget_ms, 33 ms for 30 Hz). In order of payoff: ONE gray conversion shared by the tag detector, ground VO and the
+        camera gyro; tracked tags are searched in a crop only (TagDetector.observe); the extra detector passes only when the
+        rover is not turning; the camera gyro only while turning (it is only used without an IMU, for turns); and when the
+        job time stays over the budget, visual odometry runs on every 2nd frame until it fits (logged)."""
+        pc = time.perf_counter
         t = job["t"]
+        v = self.cfg["vision"]
+        t0 = pc()
         img = self._orient(job["img"])
-        obs = self.detector.observe(img, t, want_id=job["want"])
+        gray = to_gray(img)
+        t1 = pc()
+        turning = abs(self.w_prev) > 0.25
+        obs = self.detector.observe(gray, t, want_id=job["want"], allow_fallback=not turning)
+        t2 = pc()
         out = dict(t=t, img=img, obs=obs, pass_=self.detector.last_pass, t_done=time.monotonic(), aux=job.get("aux"))
-        if self.vo:
-            out["vo"] = self.vo.update(img, t)
-        if self.vgyro is not None and not (self.f["imu"] and self.imu.fresh(job.get("t_now", t))):
-            out["vg"] = self.vgyro.update(img, t)
+        parts = dict(orient=(t1 - t0) * 1000.0, tags=(t2 - t1) * 1000.0)
+        for k, val in self.detector.prof.items():
+            parts["det_" + k] = val
+        budget = float(v.get("budget_ms", 0.0) or 0.0)
+        if budget > 0.0:
+            if self._job_ms > budget and not self._vo_thin:
+                self._vo_thin = True
+                self._event_once("vobudget", f"vision: {self._job_ms:.0f} ms per frame is over the {budget:.0f} ms budget: visual odometry now runs on every "
+                                 f"2nd frame until it fits", "WARN", "vision", 30.0)
+            elif self._job_ms < 0.8 * budget and self._vo_thin:
+                self._vo_thin = False
+                self._event_once("vobudget2", "vision: back inside the time budget: visual odometry runs on every frame again", "INFO", "vision", 30.0)
+        else:
+            self._vo_thin = False
+        self._vo_n += 1
+        if self.vo and not (self._vo_thin and self._vo_n % 2):
+            out["vo"] = self.vo.update(gray, t)
+            t3 = pc()
+            parts["vo"] = (t3 - t2) * 1000.0
+            t2 = t3
+        if self.vgyro is not None and not (self.f["imu"] and self.imu.fresh(job.get("t_now", t))) and abs(self.w_prev) > 0.03:
+            out["vg"] = self.vgyro.update(gray, t)
+            parts["gyro"] = (pc() - t2) * 1000.0
+        out["parts"] = parts
+        total = (pc() - t0) * 1000.0
+        self._job_ms += 0.1 * (total - self._job_ms)
         return out
 
     def _obs_now(self, o, delta):
@@ -336,6 +391,9 @@ class AutonomyCore:
             return
         img = r["img"]
         self.last_image = img
+        for k, v in (r.get("parts") or {}).items():
+            old = self.vparts.get(k)
+            self.vparts[k] = v if old is None else old + 0.2 * (v - old)
         if self._cam_t is not None and t - self._cam_t > 1e-3:
             self.cam_fps += 0.2 * (1.0 / (t - self._cam_t) - self.cam_fps)
         self._cam_t = t
@@ -434,6 +492,7 @@ class AutonomyCore:
         self.safety.set_scan(scan)
         if self.grid is None or not self.ekf.initialised:
             return
+        self._toc("lidar")
         lc, sc = self.cfg["lidar"], self.cfg["slam"]
         lxy = (lc["x_m"], lc["y_m"])
         self._scan_n += 1
@@ -472,6 +531,7 @@ class AutonomyCore:
             if g2 is not None:
                 g2.prior, g2.blind, g2.prior_version = self.grid.prior, self.grid.blind, self.grid.prior_version
                 self.grid = g2
+            self._toc("slam")
         # map only with a good pose and not while spinning fast (smeared, wrong-heading scans are what makes the map drift)
         lc = self.cfg["lidar"]
         wz = self.motion.wz if (self.f["imu"] and self.motion.valid) else self.w_prev
@@ -479,6 +539,7 @@ class AutonomyCore:
             self.grid.integrate(Pose2D(*self.ekf.x), scan.xy)
         else:
             self.slam_last["map_skipped"] = self.slam_last.get("map_skipped", 0) + 1
+        self._toc("map")
 
     def _landmark_update(self, xy):
         circles = detect_circles(xy)
@@ -582,52 +643,105 @@ class AutonomyCore:
             self.status["error"] = repr(e)
         return cmd
 
+    def _watch(self, frame, t):
+        """Heartbeats of the background workers (adapter beats + the vision worker). A critical worker silent for too long holds the
+        rover at zero (via safety.hold) and faults the mission; a stalled camera / vision worker just empties the tag list."""
+        beats = dict(frame.aux.get("beats") or {})
+        if self.vworker is not None and self.vworker.mode == "thread":
+            beats["vision"] = self.vworker.heartbeat_age()
+        crit, soft = self.wd.check(beats)
+        if crit:
+            txt = self.wd.text()
+            self._event_once("wd:" + ",".join(crit), txt, "ERROR", "safety", 5.0)
+            if self.mission.running:
+                self.mission.fault(txt, t)
+        elif self._wd_fault:
+            self._event("watchdog: every critical worker answers again (the mission stays in FAULT until Retry / Start)", "INFO", "safety")
+        self._wd_fault = self.wd.text()
+        if soft:
+            self._event_once("wd:soft", "watchdog: " + ", ".join(sorted(soft)) + " stalled: tags are treated as missing until it answers again",
+                             "WARN", "vision", 10.0)
+            self.obs_all = []
+
+    def _check_image_size(self, img):
+        """The camera model must describe the image that really arrives. A different size (driver gave 640x480 instead of
+        1280x720) rescales the intrinsics so range / bearing stay right, and says so once."""
+        h, w = img.shape[:2]
+        if (w, h) != (self.cam.width, self.cam.height):
+            old = (self.cam.width, self.cam.height)
+            hf = self.cam.hfov
+            self.cam.resize_to(w, h, hf)
+            self._event_once("camsize", f"camera image is {w}x{h} but the camera model was {old[0]}x{old[1]}: the intrinsics were rescaled "
+                             f"(same field of view {math.degrees(hf):.0f} deg). Set camera.width / height to what the camera delivers.",
+                             "WARN", "vision", 120.0)
+
+    def refresh_camera(self):
+        """camera.hfov_rad / size / calibration changed live (slider, calibration step): rebuild the ONE camera model IN PLACE, so
+        the tag detector, ground VO, camera gyro, YOLO projection, coverage map and the dashboard overlay all follow."""
+        self.cam.copy_from(CameraModel.from_config(self.cfg, ROOT))
+
     def _step(self, frame, t, dt):
         f = self.f
+        T0 = time.perf_counter()
+        self._acc = {}
         self._tic()
+        self._watch(frame, t)
+        if frame.aux.get("ch5") is not None:
+            self._ch5 = frame.aux["ch5"]
         if f["imu"]:
             self.imu.update_frame(frame)
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.cfg["world"]["use_start_pose"]:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
                             "INFO", "imu")
+        self._toc("imu")
         ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
         self.hist.step(t, ds, dth)
         if f["imu"] and self.imu.raw is not None:
             ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
             self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
         self.dist_total += abs(ds)
+        self._toc("odometry")
         if self.ekf.initialised:
-            self.ekf.predict(ds, dth, noise)
+            self.ekf.predict(ds, dth, noise, dt)
             if f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
-                self.ekf.update_yaw(self.imu.world_yaw, sigma=self.imu.drift_sigma(t))
+                # one yaw measurement per control step: the same information per second at any control rate (20 Hz = reference)
+                self.ekf.update_yaw(self.imu.world_yaw, sigma=self.imu.drift_sigma(t) * math.sqrt(max(REF_DT / dt, 1.0)))
             self._crumb()
             self._set_track("ekf", self.ekf.x)
         if frame.truth is not None:
             self._set_track("truth", frame.truth)
-        self._toc("odometry")
+        self._toc("filter")
         want = self.nav.target if (self.mission.running and self.mission.state == "GOTO" and self.nav.kind == "tag") else None
         active_obs = None
         if f["camera"] and frame.image is not None and frame.image_new:
+            self._check_image_size(frame.image)
             t_img = frame.image_t if frame.image_t is not None else t
             self.vworker.submit(dict(img=frame.image, t=t_img, want=want, t_now=t, aux=frame.aux))
         if self.vworker is not None:
             for r in self.vworker.poll():
+                self._toc("vision_poll")
                 self._vision(r, want)
+                self._toc("tags")
                 active_obs = next((o for o in self.obs_all if o.id == want), None) if want is not None else None
-        self._toc("vision")
+        self._toc("vision_poll")
+        if self.wd.soft:
+            active_obs = None
         if frame.lidar is not None and frame.lidar_new:
             self._lidar(frame, t)
             self._toc("lidar")
         if self.depth is not None and frame.depth is not None and frame.depth_new:
             self._depth(frame, t)
+            self._toc("depth")
         if self.yolo is not None:
             self._yolo_poll(t)
+            self._toc("yolo")
         if self.ekf.initialised:
             self.compare.update(t, cmd=ds_cmd, enc=self.odo.ds if enc_ok else None, imu=self.motion.ds if self.motion.valid else None,
                                 vo=(math.hypot(self.vo.last["dx"], self.vo.last["dy"]) if self.vo and self.vo.last["ok"] else None),
                                 ekf=(math.hypot(*(self.ekf.x[:2] - self._last_ekf[:2])) if self._last_ekf is not None else None))
             self._last_ekf = self.ekf.x.copy()
+        self._toc("odometry")
         # ---- planning context
         pose_trusted = Pose2D(*self.ekf.x) if (f["ekf"] and self.ekf.trusted) else None
         hint = None
@@ -646,7 +760,8 @@ class AutonomyCore:
                         avoid_ok=bool(f["lidar"] and pose_trusted is not None and self.grid is not None),
                         fov=self.cam.hfov, imu=bool(f["imu"]), wz=wz, cam_fps=self.cam_fps, retrace=retrace,
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
-                        search_marker=learned)
+                        search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
+                        wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled))
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -657,6 +772,7 @@ class AutonomyCore:
             raw = DriveCommand(reason="stage 0: motion disabled")
         else:
             raw = self.mission.step(c, frame.mech, frame.manual, t)
+        self._toc("nav")
         self._collect(dt)
         if f["encoders"] and self.health.state == FAULT and abs(self.v_prev) + abs(self.w_prev) > 0.02:
             self.stall_t += dt
@@ -666,7 +782,7 @@ class AutonomyCore:
             self.stall_t = 0.0
         # ---- safety (outranks everything) and trapezoidal ramps
         self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
-        self.safety.hold = "tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else ""
+        self.safety.hold = "tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else (self.wd.text() if self.wd.critical else "")
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
         out = self.safety.filter(t, dt, raw, frame)
@@ -675,9 +791,19 @@ class AutonomyCore:
             self._event_once("safe:" + lim, f"safety: {lim}" + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
                              "INFO", "safety", 3.0)
         self.v_prev, self.w_prev = out.v, out.w
-        self._toc("plan+safety")
-        self._publish(frame, t, out, raw, osrc)
-        self._toc("telemetry")
+        self._toc("safety")
+        si = self.safety.info
+        self.chain = dict(nav=dict(v=round(raw.v, 3), w=round(raw.w, 3), mode=(self.nav.mode if self.mission.state == "GOTO" else self.mission.state),
+                                   pwm=raw.pwm_override, reason=raw.reason),
+                          safety=dict(v=round(si.get("pre_v", out.v), 3), w=round(si.get("pre_w", out.w), 3), limit=lim, clearance=si.get("clearance")),
+                          ramps=dict(v=round(out.v, 3), w=round(out.w, 3), pwm=out.pwm_override))
+        self._publish(frame, t, out, raw, osrc, dt)
+        self._toc("publish")
+        total = (time.perf_counter() - T0) * 1000.0
+        acc = self._acc
+        for name, ms in acc.items():
+            self.tm.add(t, name, ms)
+        self.tm.add(t, "total", total)
         return out
 
     def _collect(self, dt):
@@ -693,19 +819,59 @@ class AutonomyCore:
                             f"{rec['resistance']:.2f}, pitch shift {rec['pitch_shift_deg']:.1f} deg", "INFO", "mission", **rec)
 
     # ------------------------------------------------------------------ telemetry
-    def _publish(self, frame, t, out, raw, osrc):
+    def _narr_inputs(self, frame, out):
+        n = self.nav
+        sr = dict(n.describe())
+        sr.update(spin_deg=math.degrees(n.guard.turned), spin_cap=math.degrees(n.guard.cap))
+        tgt = n.target
+        mm = self.markers_mem.items.get(tgt) if isinstance(tgt, int) else None
+        sr["sightings"] = mm["n"] if mm else 0
+        return dict(estop=self.estop, manual=frame.manual, ch5=self._ch5, link=frame.link_ok, mission=self.mission.state, reason=self.mission.reason,
+                    step=self.mission.idx, steps=len(self.mission.plan), step_desc=self.mission.step_text(), target=tgt,
+                    target_desc=self.mission.target_text(tgt) if tgt is not None else "", nav_mode=n.mode, nav_info=n.info,
+                    route=(dict(name=self.mission.route["name"], i=self.mission.route["i"], n=len(self.mission.route["wps"]),
+                                wp=self.mission.route["wps"][self.mission.route["i"]]) if self.mission.route else None),
+                    tags=[dict(id=o.id, range=o.range_m, bearing=math.degrees(o.bearing)) for o in self.obs_all], search=sr,
+                    safety=dict(limit=self.safety.info.get("limit", ""), clearance=self.safety.info.get("clearance")), v=out.v, w=out.w)
+
+    def _narrate(self, frame, t, out):
+        """status.narrative (what it is doing, plain language) and its history: one line per CHANGE of situation, which must last
+        0.6 s so a flickering detection does not fill the history."""
+        text, key = narrate(self._narr_inputs(frame, out))
+        self.narrative, self.narrative_key = text, key
+        pend = getattr(self, "_narr_pend", None)
+        if key == self._narr_key:
+            self._narr_pend = None
+        elif pend is None or pend[0] != key:
+            self._narr_pend = (key, t)
+        elif t - pend[1] >= 0.6:
+            self._narr_key, self._narr_pend = key, None
+            self.narr_hist.append((round(t, 1), time.strftime("%H:%M:%S"), text))
+            self._event(text, "INFO", "narrate")
+
+    def _publish(self, frame, t, out, raw, osrc, dt=0.05):
         ms = self.mission.state
         if ms != self._prev_state:
+            self.trans.append(("mission", round(t, 2), self._prev_state, ms))
             self._event(f"mission {self._prev_state} -> {ms}" + (f" ({self.mission.reason})" if self.mission.reason else ""),
                         "WARN" if ms == "FAULT" else "INFO", "mission")
             self._prev_state = ms
         nm = self.nav.mode
         if nm != self._prev_nav:
+            self.trans.append(("nav", round(t, 2), self._prev_nav, nm))
             self._event(f"nav {self._prev_nav} -> {nm}", "DEBUG", "nav", **({k: v for k, v in self.nav.info.items() if v is not None}))
             self._prev_nav = nm
         e = self.ekf
         if e.initialised and (not self.trail or math.hypot(e.x[0] - self.trail[-1][0], e.x[1] - self.trail[-1][1]) > 0.08):
             self.trail = (self.trail + [(float(e.x[0]), float(e.x[1]))])[-600:]
+        hz = max(float(self.cfg.get("runtime", {}).get("status_hz", 10.0)), 1.0)
+        if dt < 0.03 and self.status and (t - self._status_t) < 1.0 / hz:       # fast loop: the big status dict only at status_hz
+            st = self.status
+            st.update(t=round(t, 2), mission=ms, nav=nm, cmd=dict(v=round(out.v, 3), w=round(out.w, 3), want_v=round(raw.v, 3),
+                                                                  want_w=round(raw.w, 3), pwm=raw.pwm_override), chain=self.chain)
+            return
+        self._status_t = t
+        self._narrate(frame, t, out)
         scan_age = (t - self.last_scan.t) if self.last_scan is not None else None
         fwd = None
         if self.last_scan is not None:
@@ -721,7 +887,8 @@ class AutonomyCore:
             mission=ms, mission_mode=self.mission.mode, step=self.mission.idx, steps=len(self.mission.plan),
             target=self.nav.target, nav=self.nav.mode, nav_info=self.nav.info, reason=self.mission.reason or out.reason,
             tags=[dict(id=o.id, range=round(o.range_m, 2), bearing=round(math.degrees(o.bearing), 1),
-                       px=[round(o.center_px[0]), round(o.center_px[1])], q=round(o.quality, 1)) for o in self.obs_all],
+                       px=[round(o.center_px[0]), round(o.center_px[1])], q=round(o.quality, 1), size_px=round(o.size_px, 1),
+                       corners=[[round(a), round(b)] for a, b in o.corners_px]) for o in self.obs_all],
             cmd=dict(v=round(out.v, 3), w=round(out.w, 3), want_v=round(raw.v, 3), want_w=round(raw.w, 3), pwm=raw.pwm_override),
             odo=osrc, dist_total=round(self.dist_total, 2),
             pose=dict(x=round(e.x[0], 3), y=round(e.x[1], 3), yaw=round(e.x[2], 3), std=round(e.pos_std, 3),
@@ -751,8 +918,12 @@ class AutonomyCore:
             filter=dict(kind=e.kind, nis=round(getattr(e, "last_nis", 0.0), 2)),
             timing={k: round(v, 2) for k, v in self.timing.items()},
             latency=dict(camera_ms=round(self.lat["camera_ms"], 1), lidar_ms=round(self.lat["lidar_ms"], 1)),
-            vworker=(dict(mode=self.vworker.mode, ms=round(self.vworker.busy_ms, 1), dropped=self.vworker.dropped, error=self.vworker.error)
+            vworker=(dict(mode=self.vworker.mode, ms=round(self.vworker.busy_ms, 1), dropped=self.vworker.dropped, error=self.vworker.error,
+                          hz=round(self.vworker.hz, 1), parts={k: round(v, 1) for k, v in self.vparts.items()})
                      if self.vworker else None),
+            narrative=self.narrative, narrative_key=self.narrative_key, narrative_hist=list(self.narr_hist), chain=self.chain,
+            watchdog=self.wd.status(), timing_table=self.tm.table(t, 1.0 / max(self.control_hz, 1.0)),
+            control_dt_ms=round(dt * 1000.0, 1),
             yaw_src=getattr(self, "yaw_src", None),
             camera_gyro=(dict(ok=self.vg_last["ok"], rate=round(self.vg_last["rate"], 3), n=self.vg_last["n"], reason=self.vg_last["reason"])
                          if self.vg_last else None),

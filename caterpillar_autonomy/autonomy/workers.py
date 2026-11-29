@@ -21,6 +21,9 @@ class VisionWorker:
         self.results = []
         self.lock = threading.Lock()
         self.busy_ms = 0.0
+        self.hz = 0.0                 # finished jobs per second (smoothed)
+        self._t_done = None
+        self.alive_t = time.monotonic()    # last time the thread went round its loop (heartbeat; idle waits wake it every 0.2 s)
         self.n = 0
         self.dropped = 0
         self.error = ""
@@ -47,6 +50,10 @@ class VisionWorker:
             self.error = f"{e!r}"
             r = dict(error=self.error, trace=traceback.format_exc()[-600:], job=job)
         ms = (time.perf_counter() - t0) * 1000.0
+        now = time.monotonic()
+        if self._t_done is not None and now - self._t_done > 1e-3:
+            self.hz += 0.2 * (1.0 / (now - self._t_done) - self.hz)
+        self._t_done = now
         self.busy_ms += 0.2 * (ms - self.busy_ms) if self.n else ms
         self.n += 1
         r["ms"] = ms
@@ -57,9 +64,14 @@ class VisionWorker:
 
     def _loop(self):
         while self._run:
+            self.alive_t = time.monotonic()
             job = self._box.get(0.2)
             if job is not None and self._run:
                 self._do(job)
+
+    def heartbeat_age(self):
+        """Seconds since the worker thread last went round its loop (None for the inline mode: nothing to watch)."""
+        return (time.monotonic() - self.alive_t) if self.mode == "thread" else None
 
     def poll(self):
         with self.lock:

@@ -161,6 +161,8 @@ class ImuHeading:
         self.roll = self.pitch = 0.0
         self.t_zero = None            # time of the last tag-based re-zero (drift bookkeeping)
         self.sample = None
+        self._ys_prev = None
+        self._ys = 0.0
 
     def update(self, raw_yaw, ok, t):
         self.delta = 0.0
@@ -186,6 +188,12 @@ class ImuHeading:
             roll, pitch, yaw = self.mount.attitude(s.q)
             self.roll, self.pitch = roll, pitch
             yaw = wrap(self.cfg["yaw_sign"] * yaw + math.radians(self.cfg["mount_yaw_deg"]))
+            k = float(self.cfg.get("yaw_scale", 1.0))
+            # heading that reads too little / too much: scale the CHANGES (an angle itself cannot be scaled across the wrap).
+            # Always accumulate (also at k == 1), so changing yaw_scale live never makes the heading jump.
+            self._ys = yaw if self._ys_prev is None else wrap(self._ys + k * wrap(yaw - self._ys_prev))
+            self._ys_prev = yaw
+            yaw = self._ys
             ok = s.cal[1] >= self.cfg["min_gyro_cal"] and s.cal[0] >= self.cfg["min_sys_cal"] and s.cal[2] >= self.cfg.get("min_accel_cal", 0)
             self.update(yaw, ok, frame.t)
         else:

@@ -47,6 +47,30 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
 .two{display:grid;grid-template-columns:3fr 1fr;gap:12px}@media(max-width:900px){.two{grid-template-columns:1fr}.step{grid-template-columns:1fr}}
 .small{font-size:12px;color:var(--mut)}
 .fld{display:inline-flex;align-items:center;gap:4px;margin-right:6px}
+.narr{background:#10243a;border:1px solid #2c6cc0;border-radius:var(--r);padding:12px 16px;margin:12px 12px 0;font-size:18px;line-height:1.35}
+.narr small{display:block;color:var(--mut);font-size:12px;margin-top:4px}
+.narr.warn{background:#3d3010;border-color:#8a6a12}.narr.bad{background:#47191b;border-color:#8a3336}
+.hist{font-size:12px;color:var(--mut);max-height:170px;overflow:auto;margin-top:6px}.hist div{padding:1px 0;border-bottom:1px solid #1b2430}
+.chain{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:stretch}
+.chain .st{background:#10151b;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;min-width:0}
+.chain .st b{display:block;color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.chain .st.chg{border-color:var(--warn)}.chain .st.zero{border-color:var(--bad)}
+.chain .st span{font-family:ui-monospace,Consolas,monospace;word-break:break-all}
+@media(max-width:900px){.chain{grid-template-columns:1fr 1fr}}
+.tap{font:12px ui-monospace,Consolas,monospace;background:#0b0f14;border-radius:8px;padding:6px;overflow:auto}
+.tap div{white-space:pre-wrap;border-bottom:1px solid #151c24;padding:1px 0}.tap .TX{color:#7fb8ff}.tap .RX{color:#8ee0b0}.tap .n{color:var(--warn)}
+table.t td.over{color:var(--bad);font-weight:600}
+svg.fsm{width:100%;background:#10151b;border-radius:10px;border:1px solid var(--line)}
+svg.fsm text{font:12px system-ui,sans-serif;fill:#cdd6e0;pointer-events:none}svg.fsm .node{cursor:pointer}
+svg.fsm .node rect{fill:#1b2430;stroke:#3a4757;stroke-width:1.5}svg.fsm .node.approach rect{stroke:#4da3ff}svg.fsm .node.search rect{stroke:#ffca28}svg.fsm .node.end rect{stroke:#8c99a8}
+svg.fsm .node.cur rect{fill:#17427a;stroke:#fff;stroke-width:2.5}svg.fsm .node.done rect{opacity:.45}svg.fsm .node.sel rect{stroke:#3ecf8e;stroke-width:3}
+svg.fsm .node.err rect{stroke:var(--bad);stroke-width:3}svg.fsm .node.side rect{stroke-dasharray:4 3}
+svg.fsm .edge{stroke:#5a6675;stroke-width:1.5;fill:none}svg.fsm .edge.flash{stroke:#ff9800;stroke-width:4}svg.fsm .edge.fault{stroke-dasharray:5 4;stroke:#8a4a4a}
+svg.fsm .badge circle{fill:#26303c;stroke:#5a6675;cursor:pointer}svg.fsm .badge.sel circle{fill:#3ecf8e}svg.fsm .badge text{font-size:10px}
+svg.fsm .grp{fill:#667;font-size:12px;text-transform:uppercase}
+.edgelist{font-size:12px;columns:2;column-gap:20px}.edgelist div{break-inside:avoid;padding:2px 0;cursor:pointer}.edgelist div.sel{color:var(--ok)}
+.chip.mini{padding:1px 7px;font-size:11px}
+.errtxt{color:var(--bad);font-size:12px}
 </style></head><body>
 <header>
   <h1>Caterpillar rover</h1>
@@ -63,11 +87,18 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
 <nav id="tabs"></nav>
 <div id="banner" class="banner"></div>
 
-<section class="tab on" id="tab-dash"><div class="grid">
-  <div class="card"><h2>Camera <span id="camNote" class="chip"></span></h2><img id="vid" alt="camera"></div>
+<section class="tab on" id="tab-dash">
+<div class="narr" id="narr"><span id="narrTxt">...</span><small id="narrKey"></small></div>
+<details style="margin:6px 12px 0"><summary class="small" style="cursor:pointer">What happened (last 20 changes)</summary><div class="hist" id="narrHist"></div></details>
+<div class="grid" style="margin-top:10px">
+  <div class="card"><h2>Camera <span><label class="small"><input type="checkbox" id="ovl"> check overlay</label> <span id="camNote" class="chip"></span></span></h2><img id="vid" alt="camera"><div class="small" id="camInfo"></div></div>
   <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>
   <div class="card" style="grid-column:span 2;min-width:340px"><h2>World map <span class="small">cyan = estimate, white x = truth (sim), orange + = target</span></h2><canvas id="mapDash" height="330"></canvas></div>
+  <div class="card wide"><h2>Command chain <span class="small" id="chainNote">what the navigator wants -&gt; what is left after safety -&gt; after the ramps -&gt; the PWM -&gt; the line sent</span></h2>
+    <div class="chain" id="chain"></div></div>
   <div class="card"><h2>Status</h2><div class="kv" id="kv"></div></div>
+  <div class="card"><h2>Motor ESP32 traffic <span id="tapMode" class="chip mini"></span> <span><button id="tapPause">Pause</button><button id="tapCopy">Copy</button></span></h2>
+    <div class="small" id="tapStats"></div><div class="tap" id="tapMini" style="height:230px"></div></div>
   <div class="card"><h2>Drive &amp; quick fixes</h2>
     <div class="small">Hold a button to drive (goes through the safety filter). Wheels off the ground for first tests.</div>
     <div class="pad">
@@ -75,6 +106,9 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
       <button data-v="0" data-w="0.5">&#10226;</button><button class="stop" data-v="0" data-w="0">&#9632;</button><button data-v="0" data-w="-0.5">&#10227;</button>
       <span></span><button data-v="-0.1" data-w="0">&#9660;</button><span></span></div>
     <div class="grp">Motion / camera / LiDAR inversion (live)</div><div id="toggles"></div>
+    <div class="grp">Control loop</div>
+    <div class="row"><label class="small">Rate (Hz)</label><select id="hzSel"></select><label class="small">Motor commands (Hz)</label><select id="cmdHzSel"></select>
+      <span class="small" id="hzNote"></span></div>
     <div class="grp">Mission</div>
     <div class="row"><label class="small">Mode</label><select id="mode"><option>auto</option><option>tour</option><option>cycle</option></select>
       <label class="small">Tour order</label><input id="tour" type="text" size="14" placeholder="0,1,2 or p:dump"><button onclick="setTour()">Set</button></div>
@@ -84,6 +118,32 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
   <div class="card"><h2>Recent events <button onclick="showTab('log')">Full log</button></h2><div id="logTail" class="small" style="font-family:ui-monospace,Consolas,monospace;max-height:340px;overflow:auto"></div></div>
 </div></section>
 
+<section class="tab" id="tab-beh"><div class="two" style="grid-template-columns:2fr 1fr">
+  <div>
+    <div class="card"><h2>Mission <span class="chip mini" id="behMState"></span></h2>
+      <div class="small" id="behMNote"></div><svg id="svgM" class="fsm" viewBox="0 0 1000 300"></svg>
+      <div class="small">Dashed = fixed side states. The highlighted box is the step being run; dimmed boxes are done. Click a step to edit it.</div></div>
+    <div class="card" style="margin-top:12px"><h2>Navigator: approach and search <span class="chip mini" id="behNState"></span></h2>
+      <div class="small" id="behNNote"></div><svg id="svgN" class="fsm" viewBox="0 0 1000 540"></svg>
+      <div class="row small" id="behSpin"></div>
+      <div class="edgelist" id="edgeList"></div></div>
+  </div>
+  <div>
+    <div class="card"><h2>Mission plan <span id="planState" class="chip mini"></span></h2>
+      <div class="row"><button onclick="B.undo()">Undo</button><button onclick="B.redo()">Redo</button><select id="addKind"></select><button onclick="B.addStep()">Add step</button></div>
+      <div id="stepEd" class="small">Click a step in the diagram.</div>
+      <div id="planErr" class="errtxt"></div>
+      <div class="row"><button class="acc" onclick="B.apply()">Apply now</button><button class="go" onclick="B.savePlan()">Save</button>
+        <button onclick="B.validate()">Check</button><button onclick="B.revertPlan()">Revert to robot.yaml</button></div>
+      <div class="small" id="planHelp">Apply = use it now (only while the mission is stopped). Save = also keep it in user_overrides.yaml. Revert = back to the plan generated from tour / roles / cycles.</div></div>
+    <div class="card" style="margin-top:12px"><h2>Thresholds <span><button class="go" onclick="B.saveParams()">Save</button><button onclick="B.revertParams()">Revert</button></span></h2>
+      <div id="thrEd" class="small">Click a numbered edge or a state in the navigator diagram.</div>
+      <div class="small" id="thrNote"></div></div>
+    <div class="card" style="margin-top:12px"><h2>Search: what to try after a failed look-around</h2><div id="recEd"></div>
+      <div class="small">Tried top to bottom. At least one must stay on; if none gives a spot and step_move is off, the search ends with NOT_FOUND.</div></div>
+  </div>
+</div></section>
+
 <section class="tab" id="tab-setup"><div class="two">
   <div class="card"><h2>Arena setup <span class="small">drag tags (square + arrow tip), the start pose, task points and obstacles; edits save instantly</span></h2>
     <div class="row" id="toolbar"></div>
@@ -91,7 +151,7 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
     <div class="row legend small"><label><input type="checkbox" data-layer="grid" checked> LiDAR map</label><label><input type="checkbox" data-layer="scan" checked> scan</label>
       <label><input type="checkbox" data-layer="trail" checked> trail</label><label><input type="checkbox" data-layer="slam"> SLAM keyframes</label>
       <label><input type="checkbox" data-layer="crumbs"> breadcrumbs</label><label><input type="checkbox" data-layer="learned" checked> learned obstacles</label><label><input type="checkbox" data-layer="sigma" checked> uncertainty</label>
-      <label><input type="checkbox" data-layer="tags" checked> remembered tags</label><label><input type="checkbox" data-layer="seen"> camera coverage</label></div></div>
+      <label><input type="checkbox" data-layer="wp" checked> waypoints / routes</label><label><input type="checkbox" data-layer="tags" checked> remembered tags</label><label><input type="checkbox" data-layer="seen"> camera coverage</label></div></div>
   <div>
     <div class="card"><h2>Selected</h2><div id="selBox" class="small">Click an item on the map.</div></div>
     <div class="card" style="margin-top:12px"><h2>Match the real arena</h2>
@@ -103,6 +163,11 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
     <div class="card" style="margin-top:12px"><h2>Capture a tag position</h2>
       <div class="small">Put the rover on the start pose, turn it so the tag is in view, then capture: the tag's position is measured by the camera.</div>
       <div class="row"><select id="capId"></select><select id="capUse"><option value="start">rover is on the start pose</option><option value="ekf">use the current estimate</option></select><button class="acc" onclick="world({op:'capture_marker',id:+$('capId').value,use:$('capUse').value})">Capture</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Waypoints and routes <span class="small">use + Waypoint, click the map</span></h2>
+      <div class="small">Click the map with the + Waypoint tool to add one, drag it to move it, Delete / right-click removes it. A route is an ordered list of waypoints; use it in the Behaviour tab (follow_route r:name) or drive it now. Needs stage 4+.</div>
+      <div class="row"><select id="routeSel"></select><input id="newRoute" type="text" size="9" placeholder="new route"><button onclick="routeNew()">Create</button><button onclick="routeDel()">Delete route</button></div>
+      <div id="routeList" class="small"></div>
+      <div class="row"><button class="acc" onclick="routeAddSel()">Add selected waypoint to the route</button><button class="go" onclick="routeDrive()">Drive route now</button></div></div>
     <div class="card" style="margin-top:12px"><h2>Task points</h2><div class="small">Drive targets without a tag (need stage 4+). Use them as <b>p:name</b> in the tour or roles.</div>
       <div class="row"><input id="newTask" type="text" size="12" placeholder="name"><button onclick="addTask()">Add at arena centre</button></div></div>
   </div>
@@ -114,6 +179,7 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
     <div class="row"><button onclick="cmd('sensor','IMU_CAL?')">Ask status</button><button onclick="cmd('sensor','IMU_SAVE')">Save calibration on the board</button><button onclick="cmd('sensor','IMU_REINIT')">Re-detect IMU</button></div></div>
   <div class="card"><h2>Wheels (4 encoders)</h2><div id="wheelBars"></div><div class="kv" id="wheelKv" style="margin-top:8px"></div><div class="small" id="wheelNote"></div></div>
   <div class="card"><h2>Odometry: % difference vs best source <span class="small" id="odoRef"></span></h2><div id="odoBars"></div><div class="kv" id="odoKv" style="margin-top:8px"></div></div>
+  <div class="card"><h2>Timing per tick <span class="small" id="timingNote"></span> <button onclick="presetTiming()">Graph it</button></h2><div id="timingTbl"></div></div>
   <div class="card"><h2>Excavation / sand collection</h2><div class="kv" id="collKv"></div>
     <div class="row"><input id="kg" type="number" step="0.1" placeholder="weighed kg"><button onclick="cmd('collect_kg',$('kg').value)">Calibrate last pass</button></div>
     <div class="small">Rough index from the speed deficit under load and the pitch change after lifting. Enter the real mass of a pass to scale it to kg.</div></div>
@@ -174,6 +240,15 @@ table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t 
     <div class="small" id="camProbe"></div></div>
   <div class="card"><h2>Mechanism ESP32 <span id="cMech" class="chip"></span></h2>
     <div class="row"><select id="mechPort"></select><button onclick="conn('mechanism',$('mechPort').value)">Connect</button><button onclick="conn('disconnect','mechanism')">Disconnect</button></div></div>
+  <div class="card wide"><h2>Camera setup <span class="small">what the camera really delivers</span></h2>
+    <div class="row"><label class="small">backend</label><select id="camBackend"><option>auto</option><option>dshow</option><option>msmf</option><option>any</option></select>
+      <label class="small">size</label><select id="camSize"><option value="1280x720">1280x720</option><option value="960x540">960x540</option><option value="640x480">640x480</option></select>
+      <label class="small">fps</label><select id="camFps"><option>30</option><option>15</option></select>
+      <button onclick="camSetup()">Apply and reconnect the camera</button></div><div class="small" id="camDeliv"></div></div>
+  <div class="card wide"><h2>Motor ESP32 lines <span id="tapMode2" class="chip mini"></span> <span><button id="tapPause2">Pause</button><button id="tapCopy2">Copy</button></span></h2>
+    <div class="small" id="tapStats2"></div><div class="tap" id="tapFull" style="height:320px"></div></div>
+  <div class="card wide"><h2>Sensor board lines (LiDAR + IMU) <span><button id="tapPause3">Pause</button><button id="tapCopy3">Copy</button></span></h2>
+    <div class="small" id="tapStats3"></div><div class="tap" id="tapSensor" style="height:220px"></div></div>
   <div class="card"><h2>Status</h2><div id="connMsg" class="small"></div><div class="row"><button onclick="loadPorts()">Refresh port list</button></div><div id="portList" class="small"></div><div id="hwProblems" style="color:var(--warn)"></div></div>
 </div></section>
 

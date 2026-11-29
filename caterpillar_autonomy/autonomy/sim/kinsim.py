@@ -38,15 +38,34 @@ class KinSim:
         sg = s["wheel_gain_sigma"]
         self.gain_l, self.gain_r = 1 + sg * self.rng.standard_normal(), 1 + sg * self.rng.standard_normal()
         self.stall_left = self.stall_right = False
+        self.imu_yaw_acc = 0.0
+        self.yaw_start = self.yaw
         self.sync_world(cfg)
         self.crater_falls = 0
         self._in_crater = False
         self.imu_offset = math.radians(cfg.get("webots", {}).get("imu_yaw_offset_deg", 37.0))
-        self.cam = CameraModel.from_config(cfg)
+        self.cam = self._true_cam(cfg)
         self._tags = {}
         self.min_dist_to_obstacle = 1e9
         self.hidden = set()                # marker ids not rendered (tests: tag hidden / occluded)
         self.collided = False
+
+    @staticmethod
+    def _true_cam(cfg):
+        """The camera the simulator renders: the configured one unless sim.camera_true says the real lens / mount differ."""
+        ct = cfg["sim"].get("camera_true") or {}
+        c = cfg["camera"]
+        if ct.get("hfov_rad"):
+            return CameraModel.from_fov(c["width"], c["height"], float(ct["hfov_rad"]))
+        return CameraModel.from_config(cfg)
+
+    @property
+    def cam_cfg(self):
+        """camera.* as the simulator really has it (mount height / pitch / position may differ from the config: sim.camera_true)."""
+        ct = self.cfg["sim"].get("camera_true") or {}
+        cc = {**self.cfg["camera"], **{k: v for k, v in ct.items() if k in ("z_m", "pitch_deg", "x_m", "y_m")}}
+        cc["yaw_deg"] = float(ct.get("yaw_deg", 0.0))        # the simulated camera points straight ahead unless sim.camera_true says otherwise (camera.yaw_deg is the CONFIG's belief)
+        return cc
 
     # ------------------------------------------------------------ dynamics
     def step(self, dt, cmd):
@@ -55,6 +74,8 @@ class KinSim:
         T = rb["track_width_m"]
         vl_c = cmd.v - cmd.w * T / 2.0
         vr_c = cmd.v + cmd.w * T / 2.0
+        if s.get("turn_sign", 1) < 0:                      # test: the sides are wired the other way round (turns opposite to the command)
+            vl_c, vr_c = vr_c, vl_c
         a = min(1.0, dt / max(s["motor_lag_s"], 1e-3))
         self.vl += a * (vl_c - self.vl)
         self.vr += a * (vr_c - self.vr)
@@ -74,6 +95,7 @@ class KinSim:
         self.a_f = (v - self.v_true) / max(dt, 1e-3)
         self.a_l = v * w
         self.v_true, self.w_true = v, w
+        self.imu_yaw_acc += s.get("imu_yaw_scale", 1.0) * w * dt          # what a mis-scaled IMU heading would have integrated
         self.x += v * math.cos(self.yaw + w * dt / 2) * dt
         self.y += v * math.sin(self.yaw + w * dt / 2) * dt
         self.yaw = wrap(self.yaw + w * dt)
@@ -114,15 +136,16 @@ class KinSim:
         return self._tags[tag_id]
 
     def render_camera(self):
-        cam, cc = self.cam, self.cfg["camera"]
+        cam, cc = self.cam, self.cam_cfg
         img = np.full((cam.height, cam.width), 150, np.uint8)
         if self.cfg["sim"].get("floor_texture"):
             img = self.floor_texture(img)
         psi, th = self.yaw, math.radians(cc["pitch_deg"])
         C = np.array([self.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
                       self.y + math.sin(psi) * cc["x_m"] + math.cos(psi) * cc["y_m"], cc["z_m"]])
-        fwd = np.array([math.cos(psi) * math.cos(th), math.sin(psi) * math.cos(th), -math.sin(th)])
-        right = np.array([math.sin(psi), -math.cos(psi), 0.0])
+        pc = psi + math.radians(cc.get("yaw_deg", 0.0))                      # the camera points this far off the rover's front (camera.yaw_deg)
+        fwd = np.array([math.cos(pc) * math.cos(th), math.sin(pc) * math.cos(th), -math.sin(th)])
+        right = np.array([math.sin(pc), -math.cos(pc), 0.0])
         down = np.cross(fwd, right)
         for mid, m in self.truth_markers.items():
             if mid in self.hidden:
@@ -130,7 +153,7 @@ class KinSim:
             bmp, b = self._tag_bitmap(mid)
             N = bmp.shape[0]
             size_px = N - 2 * b
-            s = m.get("size_m", self.cfg["vision"]["tag_size_m"])
+            s = (self.cfg["sim"].get("camera_true") or {}).get("tag_size_m") or m.get("size_m", self.cfg["vision"]["tag_size_m"])
             nrm = np.array([math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]), 0.0])
             tx = np.array([-nrm[1], nrm[0], 0.0])
             ty = np.array([0.0, 0.0, -1.0])
@@ -224,6 +247,7 @@ class SimIO:
         self._next_depth = 0.0
         self.cam_dt, self.lidar_dt = 1.0 / s["camera_hz"], 1.0 / s["lidar_hz"]
         self.manual = False
+        self._cam_q = []
         self.last_cmd = DriveCommand()
 
     @property
@@ -244,7 +268,16 @@ class SimIO:
         f = SensorFrame(t=sm.t, manual=self.manual)
         if sm.t >= self._next_cam:
             self._next_cam = sm.t + self.cam_dt
-            f.image, f.image_new = sm.render_camera(), True
+            img = sm.render_camera()
+            dly = float(cfg["sim"].get("camera_delay_s", 0.0) or 0.0)
+            if dly > 0.0:
+                self._cam_q.append((sm.t + dly, img))                         # the frame arrives later; it is stamped with its ARRIVAL time minus camera.latency_s
+            else:
+                f.image, f.image_new = img, True
+        if self._cam_q and sm.t + 1e-9 >= self._cam_q[0][0]:
+            _, img = self._cam_q.pop(0)
+            f.image, f.image_new = img, True
+            f.image_t = sm.t - float(cfg["camera"].get("latency_s", 0.0))
         if sm.t >= self._next_lidar:
             self._next_lidar = sm.t + self.lidar_dt
             f.lidar, f.lidar_new = sm.lidar_scan(), True
@@ -273,6 +306,15 @@ def _sim_health(self):
                 camera=dict(connected=True, ok=True, kind="sim", depth=bool(self.cfg["depth"]["enabled"])), mechanism=dict(connected=self.mech is not None), problems=[])
 
 
+def _teleport(self, x, y, yaw):
+    sm = self.sim
+    sm.x, sm.y, sm.yaw = float(x), float(y), float(yaw)
+    self.last_cmd = DriveCommand()
+    sm.vl = sm.vr = 0.0
+    return True
+
+
+SimIO.teleport = _teleport
 SimIO.health = _sim_health
 SimIO.raw_scan = lambda self: None
 SimIO.raw_imu = lambda self: None
@@ -283,7 +325,7 @@ SimIO.close = lambda self: None
 def _rebind(self, cfg):
     self.cfg = cfg
     self.sim.cfg = cfg
-    self.sim.cam = CameraModel.from_config(cfg)
+    self.sim.cam = KinSim._true_cam(cfg)
     self.sim.sync_world(cfg)
     if self.mech:
         self.mech.cfg = cfg
@@ -344,14 +386,17 @@ def imu_sample(self):
     s = self.cfg["sim"]
     rz, ry, rx = (math.radians(a) for a in s.get("imu_mount_deg", [0, 0, 0]))
     R_rs = rot_zyx(rz, ry, rx)                                     # sensor -> robot
-    yaw = self.yaw + self.imu_offset + s["imu_drift_rad_s"] * self.t
+    ks = s.get("imu_yaw_scale", 1.0)
+    yaw = (self.yaw if ks == 1.0 else self.yaw_start + self.imu_yaw_acc) + self.imu_offset + s["imu_drift_rad_s"] * self.t
     R_wr = rot_zyx(yaw, -self.pitch_extra, self.roll_extra)        # robot -> world
     R_ws = R_wr @ R_rs
     q = _mat_to_quat(R_ws)
     n = self.rng.normal
     vib = 0.05 + s.get("vib_gain", 1.2) * abs(self.v_true) + 0.4 * abs(self.w_true)
     lin_r = np.array([self.a_f + 0.03, self.a_l - 0.02, 0.0]) + n(0, 0.03, 3) + n(0, vib, 3)
-    gyro_r = np.array([0.0, 0.0, self.w_true]) + n(0, 0.004, 3)
+    gyro_r = np.array([0.0, 0.0, ks * self.w_true]) + n(0, 0.004, 3)
+    if s.get("gyro_units") == "deg":                                          # a firmware that sends deg/s: imu.gyro_scale must be 0.017453
+        gyro_r = gyro_r * (180.0 / math.pi)
     lin_s = R_rs.T @ lin_r
     acc_s = lin_s + R_ws.T @ np.array([0.0, 0.0, G])
     gyro_s = R_rs.T @ gyro_r
@@ -384,8 +429,7 @@ def _ray_cyl(O, D, c, r, hmax):
 def render_depth(self, w=160, h=120):
     """Depth image (z-depth, metres) like a RealSense / Webots RangeFinder: floor, craters (lower floor), rocks, poles, walls."""
     cfg, dc = self.cfg, self.cfg["depth"]
-    hfov = cfg["camera"]["hfov_rad"]
-    fx = (w / 2.0) / math.tan(hfov / 2.0)
+    fx = (w / 2.0) / math.tan(self.cam.hfov / 2.0)
     cx, cy = w / 2.0, h / 2.0
     psi, th = self.yaw, math.radians(dc["pitch_deg"])
     C = np.array([self.x + math.cos(psi) * dc["x_m"] - math.sin(psi) * dc["y_m"],
@@ -428,7 +472,7 @@ def render_depth(self, w=160, h=120):
 @np.errstate(all="ignore")
 def floor_texture(self, img):
     """World-fixed procedural floor texture (needed by visual odometry). Replaces the flat background below the horizon."""
-    cam, cc = self.cam, self.cfg["camera"]
+    cam, cc = self.cam, self.cam_cfg
     if not hasattr(self, "_tex"):
         rs = np.random.default_rng(1234)
         tex = np.zeros((560, 960), np.float32)
@@ -440,8 +484,9 @@ def floor_texture(self, img):
     psi, th = self.yaw, math.radians(cc["pitch_deg"])
     C = np.array([self.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
                   self.y + math.sin(psi) * cc["x_m"] + math.cos(psi) * cc["y_m"], cc["z_m"]])
-    fwd = np.array([math.cos(psi) * math.cos(th), math.sin(psi) * math.cos(th), -math.sin(th)])
-    right = np.array([math.sin(psi), -math.cos(psi), 0.0])
+    pc = psi + math.radians(cc.get("yaw_deg", 0.0))
+    fwd = np.array([math.cos(pc) * math.cos(th), math.sin(pc) * math.cos(th), -math.sin(th)])
+    right = np.array([math.sin(pc), -math.cos(pc), 0.0])
     down = np.cross(fwd, right)
     uu, vv = np.meshgrid(np.arange(w2) * 2.0, np.arange(h2) * 2.0)
     xn, yn = (uu - cam.cx) / cam.fx, (vv - cam.cy) / cam.fy

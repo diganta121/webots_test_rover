@@ -6,6 +6,7 @@ the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start
 construction zone with the berm).
 
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
+* **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 

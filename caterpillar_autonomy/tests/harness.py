@@ -65,7 +65,11 @@ def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, 
         st = core.mission.state
         if prev_state == "GOTO" and st in ("PAUSE", "SETTLE"):
             tid = core.nav.target
-            S, hd = standoff_world(cfg, tid, io.sim.truth_markers) if isinstance(tid, int) else ((cfg["tasks"][tid[2:]]["x"], cfg["tasks"][tid[2:]]["y"]), cfg["tasks"][tid[2:]]["yaw"])
+            if isinstance(tid, int):
+                S, hd = standoff_world(cfg, tid, io.sim.truth_markers)
+            else:
+                pt = (cfg["waypoints"] if tid.startswith("w:") else cfg["tasks"])[tid[2:]]
+                S, hd = (pt["x"], pt["y"]), (pt["yaw"] if pt.get("yaw") is not None else io.sim.yaw)
             s = io.sim
             arrivals.append(dict(id=tid, t=round(fr.t, 1), pos_err=round(math.hypot(s.x - S[0], s.y - S[1]), 3),
                                  head_err_deg=round(math.degrees(abs(wrap(s.yaw - hd))), 1), by=core.nav.arrived_by))

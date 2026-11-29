@@ -39,7 +39,7 @@ class GroundProjector:
     def ground_point(self, u, v):
         cam = self.cam
         cx_, cy_, cz_, th = self.geom
-        xc, yc = (u - cam.cx) / cam.fx, (v - cam.cy) / cam.fy
+        xc, yc = cam.normalize(u, v)
         fwd = math.cos(th) - yc * math.sin(th)
         down = math.sin(th) + yc * math.cos(th)
         if down < 1e-3:
@@ -52,7 +52,7 @@ class GroundProjector:
         cam = self.cam
         cx_, cy_, cz_, _ = self.geom
         ang = math.atan2(cz_, max(true_forward_m - cx_, 0.05))        # depression angle of the ray
-        return math.degrees(ang - math.atan2(v_px - cam.cy, cam.fy))
+        return math.degrees(ang - math.atan(cam.normalize(cam.cx, v_px)[1]))
 
     def project_disc(self, det, nominal):
         """Detection box -> (x, y, r) in the robot frame (None if above the horizon)."""

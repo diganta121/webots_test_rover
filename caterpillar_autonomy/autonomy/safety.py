@@ -65,7 +65,7 @@ class SafetySupervisor:
 
     def filter(self, t, dt, cmd, frame):
         info = self.info
-        info.update(limit="", clearance=None, blocked=False)
+        info.update(limit="", clearance=None, blocked=False, pre_v=0.0, pre_w=0.0)
         if frame.estop:
             return self._zero("estop")
         if frame.manual:
@@ -109,6 +109,7 @@ class SafetySupervisor:
                 rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + 0.5 * self.sc["margin_m"]
                 if circle_clearance(pts, rad):
                     w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+        info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)
         # trapezoid: separate (steep) rates for speeding up and slowing down
         v = slew(self.v_prev, v, self.sc["accel_mps2"] if abs(v) > abs(self.v_prev) else self.sc["decel_ramp_mps2"], dt)

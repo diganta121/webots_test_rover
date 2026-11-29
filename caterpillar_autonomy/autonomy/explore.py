@@ -97,8 +97,17 @@ class SearchPlanner:
         return occ
 
     def clearance(self):
+        """Clearance map; the (costly) distance transform is reused for 0.5 s of wall time unless the occupancy grid changed meaningfully
+        (planning is event driven, but the search peeks at the next spot when it starts and the planner must stay cheap at 100 Hz)."""
+        import time as _t
+        g = self.grid_fn()
+        key = (id(g), getattr(g, "scans", None) if g is not None else None, len(self.obstacles_fn()))
+        c = getattr(self, "_clr", None)
+        if c is not None and c[0] == key and _t.monotonic() - c[1] < 0.5:
+            return c[2], c[3]
         occ = self.obstacle_mask()
         d = cv2.distanceTransform((1 - occ).astype(np.uint8), cv2.DIST_L2, 3).astype(np.float32) * self.cov.res
+        self._clr = (key, _t.monotonic(), d, occ)
         return d, occ
 
     def _candidates(self, step=0.4):

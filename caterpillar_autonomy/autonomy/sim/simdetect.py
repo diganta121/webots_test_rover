@@ -8,13 +8,14 @@ from ..yolo import Detection
 
 def sim_detections(sim, rng=None, drop=0.08, px_noise=3.0, false_pos=0.0, max_range=6.0, min_range=0.5):
     cfg, cam = sim.cfg, sim.cam
-    cc = cfg["camera"]
+    cc = sim.cam_cfg
     rng = rng or sim.rng
     psi, th = sim.yaw, math.radians(cc["pitch_deg"])
     C = np.array([sim.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
                   sim.y + math.sin(psi) * cc["x_m"] + math.cos(psi) * cc["y_m"], cc["z_m"]])
-    fwd = np.array([math.cos(psi) * math.cos(th), math.sin(psi) * math.cos(th), -math.sin(th)])
-    right = np.array([math.sin(psi), -math.cos(psi), 0.0])
+    pc = psi + math.radians(cc.get("yaw_deg", 0.0))
+    fwd = np.array([math.cos(pc) * math.cos(th), math.sin(pc) * math.cos(th), -math.sin(th)])
+    right = np.array([math.sin(pc), -math.cos(pc), 0.0])
     down = np.cross(fwd, right)
 
     def proj(P):
@@ -65,6 +66,10 @@ class TruthView:
         self.x = self.y = self.yaw = 0.0
         self.obstacles = [dict(o) for o in cfg["sim"]["obstacles"]]
         self.craters = [dict(o) for o in cfg["sim"]["craters"]]
+
+    @property
+    def cam_cfg(self):
+        return self.cfg["camera"]
 
     def set_pose(self, x, y, yaw):
         self.x, self.y, self.yaw = x, y, yaw

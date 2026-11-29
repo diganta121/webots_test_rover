@@ -12,7 +12,10 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
 
-from controller import Robot  # noqa: E402  (provided by Webots)
+try:
+    from controller import Supervisor as Robot  # noqa: E402  (provided by Webots; a Supervisor IS a Robot and has getSelf() for the ground truth)
+except ImportError:
+    from controller import Robot  # noqa: E402
 
 from adapters.webots_io import WebotsIO  # noqa: E402
 from autonomy.app import App  # noqa: E402
@@ -21,13 +24,22 @@ from autonomy.config import load_config  # noqa: E402
 STAGE = int(os.environ.get("CATERPILLAR_STAGE", "6"))
 AUTOSTART = os.environ.get("CATERPILLAR_AUTOSTART", "1") == "1"
 DASHBOARD = os.environ.get("CATERPILLAR_DASHBOARD", "1") == "1"
+PORT = int(os.environ.get("CATERPILLAR_PORT", "0") or 0)                 # tools/webots_calib_check.py uses its own dashboard port
+EXTRA = os.environ.get("CATERPILLAR_OVERRIDES")                          # JSON config overrides (tools/webots_calib_check.py)
 
 
 def main():
     robot = Robot()
-    cfg = load_config(profile="webots", stage=STAGE, overrides={"dashboard": {"enabled": DASHBOARD}})
+    import json
+    from autonomy.config import deep_merge
+    ov = {"dashboard": {"enabled": DASHBOARD}}
+    if PORT:
+        ov["dashboard"]["port"] = PORT
+    if EXTRA:
+        ov = deep_merge(ov, json.loads(EXTRA))
+    cfg = load_config(profile="webots", stage=STAGE, overrides=ov)
     io = WebotsIO(robot, cfg)
-    app = App(cfg, io, profile="webots", stage=STAGE, overrides={"dashboard": {"enabled": DASHBOARD}})
+    app = App(cfg, io, profile="webots", stage=STAGE, overrides=ov)
     app.start_dashboard()
     if AUTOSTART:
         app.command("start")

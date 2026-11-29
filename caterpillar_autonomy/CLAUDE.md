@@ -1,6 +1,6 @@
 # CLAUDE.md: handover for the next developer (human or AI)
 
-Read README.md (what and why) and USAGE.md (how) first. This file is about working **on** the code: architecture,
+Read README.md (what and why), USAGE.md (how) and CALIBRATION.md (calibration, measured accuracy) first; FLOW.md has the flow diagrams. This file is about working **on** the code: architecture,
 conventions, invariants that must not break, where to change things, how to test, and what is still open.
 
 ## Project in one paragraph
@@ -51,6 +51,8 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
   mapped to it). Delayed results are moved to "now" with `core.hist` (odometry-frame `PoseHistory`), never applied as
   if they were current. In the simulator / Webots / tests the worker runs inline so runs stay deterministic.
 
+**v5 additions (module map)**: `timing.py` (per-section windows, budgets), `linetap.py` (serial line ring buffer, used by `adapters/hardware.py` and the simulated panel), `mixer.py` ((v, w) -> PWM, shared by the hardware adapter and the simulated traffic panel), `narrate.py` (pure function: status pieces -> sentence + situation key), `fsm_spec.py` (static description of the two state machines + editable thresholds), `watchdog.py` (worker heartbeats), `turnguard.py` (closed-loop turn guards, `guarded_turn`), `overlay.py` (camera check overlay), `tools/bench_vision.py`, `bench_rates.py`, `webots_calib_check.py`, `sim_calib_check.py`. `App` owns the traffic tap for the simulators (`sim_tap`), `fsm_state / fsm_action`, `drive_route`, `set_control_hz`, `clear_override`.
+
 ## Frames and units (most bugs come from here)
 
 * Internal: x right, **y up**, yaw CCW radians, metres. Robot frame: x forward, y left. Webots == internal (after
@@ -87,6 +89,10 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 9. **Spin limit**: the navigator never pivots more than `search.spin_cap_deg` (720) at one spot (`SpinGuard`); over it,
    turns are wide arcs. Do not add a search state that turns on the spot without going through `Navigator.step`.
 10. Marker memory feeds the SEARCH only, never the pose filter (that would be a self-reinforcing loop).
+11. **Closed-loop turns are guarded** (`turnguard.py`): a measured rotation with the wrong sign (> 10 deg) stops and faults ("turn sign mismatch"), the total rotation of one requested turn never exceeds |goal| + 45 deg, the stop is early by the stop lag. Any new code that turns by `remaining = goal - turned` must use these guards (navigator: `_turn_bad`, `_pivot_watch`; calibration: `guarded_turn`). Calibration motions are announced, small and inside a declared budget (`autotune.motion_budget`, enforced in `AutoTuner.now()`).
+12. `search.spin_cap_deg` can never exceed 720: clamped in `load_config`, `App.set_param`, `SpinGuard.set_limits` (applied live every tick) and the Behaviour API.
+13. The worker watchdog (`core._watch`) holds the rover via `safety.hold` and faults the mission for a critical stalled worker; adapters report heartbeats in `frame.aux["beats"]` (`{name: age_s}`), only for pieces that were alive.
+14. There is ONE camera model per core (`core.cam`, `vision.CameraModel`). It is changed in place (`copy_from`, `resize_to`, bumping `rev`); scaled copies (ground VO, camera gyro) re-sync on `rev`. Every pixel -> ray conversion goes through `CameraModel.normalize` (removes distortion); never compute a focal length from a hard-coded FOV. The simulator may render a different camera (`sim.camera_true`) to test calibrations.
 
 ## Where to change things
 
@@ -106,10 +112,16 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | new tuner experiment | `autotune.EXPERIMENTS`, `DEFAULTS`, method `x_<id>(self, r)`; propose with `self.propose(path, value)` |
 | new dashboard slider / switch | `app.PARAMS` / `app.TOGGLES` |
 | new graph signal | `app.flatten_status` |
+| new timing section | `core._toc("name")` (laps add up per tick); budget share in `timing.BUDGET_SHARE` |
+| mission step kind / field | `mission.STEP_KINDS / STEP_FIELDS`, `validate_plan`, `_enter_step`; the Behaviour editor reads the fields from the API |
+| navigator threshold shown in the Behaviour tab | `fsm_spec.NAV_PARAMS` (range-checked) and the edge's `params` |
+| waypoints / routes | `world.py` (`add_waypoint`, `routes`), `app.world_edit`, `Mission._begin_wp / _after_arrival`, `Navigator.begin(point_tol, pass_through)` |
+| serial traffic tap | `LineLink.tap` in `adapters/hardware.py`; simulated lines in `App._sim_line` |
+| camera calibration | `selftest.t_cam_focal / t_vo_scale / t_camera`; the overlay in `overlay.py` |
 
 ## Testing
 
-`python -m unittest discover -s tests` (135 tests, about 15 minutes; `tests/test_arena.py` is the slow part). Each test file runs on
+`python -m unittest discover -s tests` (199 tests, about 9-10 minutes; `tests/test_arena.py` is the slow part; last full run: 2 known failures, `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.35 vs < 0.35) and the flaky `test_imu_mount_calibration_on_a_rotated_imu`; `test_slam_crosses_the_arena...` and `test_without_depth_or_yolo...` are flaky too). Each test file runs on
 its own; the table in USAGE.md section 13 lists them. Useful helpers: `tests/harness.py` (`run_mission`,
 `front_of_cfg`, `test_overrides`), `tests/apprun.py` (`SimApp`: whole App + background sim loop at N x speed),
 `tests/fakes.py` (fake motor firmware). The self-test and tuner have `auto_answer` for tests.
@@ -118,6 +130,8 @@ The simulator is deliberately simple: no rocks in the camera image (simulated YO
 sand is a few gain / slip factors, the IMU vibration is Gaussian. Do not tune real-rover numbers in it.
 
 ## History (why things are the way they are)
+
+* v5: observability (narrative, command chain, ESP traffic, timing graphs), editable mission plan + Behaviour tab, waypoints and routes, 30 fps vision budget (bench: vision job p95 38.9 -> 23.4 ms), control loop 20-200 Hz selectable with a Windows timer boost, one camera model + focal-length calibration without a chessboard (a zoomed webcam was being "fixed" through `vision.tag_size_m`), calibrations measured in Webots and the simulator, turn guards (found on the rover: the closed-loop turn had no sign check, so a swapped / inverted turn spun until a time-out), motion budgets for every calibration, worker watchdog, pivot stall abort, search time budget.
 
 * v1 (staged build from the critical review): 3-state EKF instead of the handover's UKF, single-pass tag detection with
   fallback passes only on a miss, CH5 per firmware, LiDAR bandwidth check, GPIO12 warning, mechanism `LIMITS_CONFIRMED` gate.
@@ -132,6 +146,12 @@ sand is a few gain / slip factors, the IMU vibration is Gaussian. Do not tune re
   explosion near the horizon (min depression).
 
 ## Open items / known limits
+
+* v5 is verified in the simulator and (calibration steps, `turn_check`) in headless Webots; the rover-side pieces (LineTap on real serial links, watchdog heartbeats, webcam exposure / backend, Windows timer) are covered by fake-link tests and the benchmarks on a Windows laptop but not yet by a rover run. First checks on the rover: Connections tab traffic panel (TX/RX rates, ACK age), `Turn direction and size`, `Camera focal length` (measure the printed tag first: the user's `vision.tag_size_m` 0.2683 is probably a compensation for the wrong FOV), the Timing table at 50 Hz.
+* B2 (tag-following blend, inner gyro yaw-rate loop, single ramp stage, doubtful marker state, layout-vs-learned warning, PWM-to-speed tables, detection-rate calibration, calibration report page / Start blocking on placeholders, per-frame trace + replay, local/global map split) is NOT done.
+* The IMU mount calibration is ~8-10 degrees off in the simulator at the control rate (one IMU sample per control step); the known flaky test `test_imu_mount_calibration_on_a_rotated_imu`. On the rover the 100 Hz batch is used by the motion state, not by the mount push.
+* `cam_intrinsics` (chessboard) was not verified in Webots / the simulator (no chessboard in either world).
+* Webots: the headless render is dim (tag decision margin ~24 vs the 25 gate): `tools/webots_calib_check.py` lowers `vision.min_decision_margin` for its runs; the tag boards sit ~0.24 m in front of their pole position, so tape distances must be measured to the board plane.
 
 * v4 (speed / search / UKF) is verified in the simulator only. On the rover check first: camera really delivers 1280x720
   (the problems list says if not), `status.timing` / `vworker.ms`, IMU rate ~100 Hz in the health panel.

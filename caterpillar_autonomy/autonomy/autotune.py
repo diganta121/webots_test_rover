@@ -1,8 +1,8 @@
 """Auto-tuner: guided experiments on the real rover (or the simulator) that measure instead of guess.
 
-  turn_sweep   spin full revolutions at increasing rate / PWM with a marker in view. The fastest setting whose detection
-               stays reliable (marker seen in >= min_frames_in_view camera frames EVERY revolution) becomes the search speed.
-               This automatically accounts for motion blur, vibration and the real camera frame rate.
+  turn_sweep   turn LEFT 45 deg and back RIGHT 45 deg at increasing rate / PWM with a marker straight ahead. The fastest setting
+               whose detection stays reliable (marker seen in >= min_frames_in_view camera frames every pass through the view)
+               becomes the search speed. This automatically accounts for motion blur, vibration and the real camera frame rate.
   deadband     (hardware) ramp forward PWM until the IMU feels the rover move -> hardware.pwm_min
   heading_pid  60-degree step turns for a grid of (kp, kd); cost = settling time + overshoot -> approach.k_w / kd_w
   ramps        forward pulses at increasing acceleration; keep the highest one with little slip (IMU slip ratio) -> safety.accel_mps2
@@ -14,6 +14,9 @@
                a turn step: the delay until the gyro responds -> cmd_model.lag_s, safety.cmd_delay_s;
                IMU line gaps -> imu.predict_max_s (how long a gap may be bridged by prediction)
 Results stay PENDING until you press Apply (live) or Save (written to config/user_overrides.yaml, like the self-test).
+Every experiment ANNOUNCES what it will do (prompt + dashboard narrative), moves in small steps, never turns without a measured
+stop (turnguard.guarded_turn: wrong sign / more than |goal| + 45 deg / stop lead) and has a declared MOTION BUDGET (max turning,
+max distance, see EXPERIMENT_MOTION): when the measured motion exceeds it the experiment stops and says so.
 Needs: IMU data (stage >= 2) for turn_sweep / heading_pid / ramps, a visible marker for turn_sweep / approach, clear floor.
 """
 import math
@@ -23,6 +26,7 @@ import time
 import numpy as np
 
 from .mathutil import wrap
+from .turnguard import SIGN_MESSAGE, guarded_turn, stop_lead
 
 EXPERIMENTS = [
     ("turn_sweep", "Search sweep speed", "Spins full revolutions at rising speed with a marker in view; keeps the fastest speed that still sees it every revolution."),
@@ -36,18 +40,69 @@ EXPERIMENTS = [
 ]
 
 DEFAULTS = dict(
-    turn_sweep=dict(rates=[0.3, 0.45, 0.6, 0.8, 1.0, 1.3], pwms=[70, 85, 100, 120, 140, 170, 200], revs=2, marker=0, reliable=0.95),
+    turn_sweep=dict(rates=[0.3, 0.45, 0.6, 0.8, 1.0, 1.3], pwms=[70, 85, 100, 120, 140, 170, 200], revs=2, marker=0, reliable=0.95, arc_deg=45.0),
     deadband=dict(start=30, stop=170, step=5, hold_s=0.9),
-    heading_pid=dict(kp=[0.8, 1.2, 1.8, 2.6], kd=[0.0, 0.2, 0.4], step_deg=60, settle_deg=4.0),
-    ramps=dict(accel=[0.3, 0.6, 1.0, 1.6], dist_m=0.6, speed=0.15, min_slip_ratio=0.8),
+    heading_pid=dict(kp=[0.8, 1.4, 2.2], kd=[0.0, 0.3], step_deg=30, settle_deg=4.0),
+    ramps=dict(accel=[0.3, 0.6, 1.0, 1.6], dist_m=0.4, speed=0.15, min_slip_ratio=0.8),
     approach=dict(v_max=[0.12, 0.2, 0.3], k_w=[1.0, 1.5, 2.2], marker=0, max_s=60.0),
-    cmd_model=dict(speeds=[0.08, 0.14], drive_s=2.0, turn_rate=0.35, turn_deg=20.0, marker=0),
+    cmd_model=dict(speeds=[0.10, 0.15], drive_s=3.0, turn_rate=0.35, turn_deg=20.0, marker=0),
     straight=dict(speed=0.12, drive_s=3.0, rounds=2),
-    latency=dict(marker=0, cycles=4, wiggle_rate=0.35, wiggle_s=0.8, max_lag_s=0.4),
+    latency=dict(marker=0, cycles=3, wiggle_rate=0.35, wiggle_deg=15.0, step_deg=30.0, max_lag_s=0.4),
 )
 
 
+def motion_budget(exp, st, hw=False):
+    """Declared motion of one experiment: dict(rot_deg, dist_m, text). rot_deg = total turning (all turns added), dist_m = total path
+    length. None = not bounded by a number (the approach trials drive a real mission: they are bounded by max_s per trial and the
+    720 deg spin limit per spot). The tuner enforces these numbers (BudgetExceeded) and announces `text` before moving."""
+    sw = st["turn_sweep"]
+    if exp == "turn_sweep":
+        n = len(sw["pwms"] if hw else sw["rates"])
+        arc = float(sw.get("arc_deg", 45.0))
+        return dict(rot_deg=n * int(sw["revs"]) * arc * 1.3 + 30, dist_m=0.1,
+                    text=f"turns LEFT {arc:.0f} deg and back RIGHT {arc:.0f} deg at each of up to {n} speeds (about {n * 2 * arc:.0f} deg of turning in all), "
+                         f"with the tag straight ahead. Space: a free circle of 1 m")
+    if exp == "deadband":
+        d = st["deadband"]
+        return dict(rot_deg=25, dist_m=0.5, text="creeps FORWARD with rising PWM until it moves (at most 0.5 m). Space: 1 m clear ahead")
+    if exp == "heading_pid":
+        h = st["heading_pid"]
+        n = len(h["kp"]) * len(h["kd"]) * 2
+        return dict(rot_deg=n * float(h["step_deg"]) * 1.4 + 30, dist_m=0.1,
+                    text=f"makes {n} short turns of {h['step_deg']:.0f} deg, alternately LEFT and RIGHT (about {n * h['step_deg']:.0f} deg of turning in all). Space: a free circle of 1 m")
+    if exp == "ramps":
+        r = st["ramps"]
+        return dict(rot_deg=25, dist_m=len(r["accel"]) * r["dist_m"] * 2 * 1.3 + 0.3,
+                    text=f"makes {len(r['accel'])} short pulses FORWARD of {r['dist_m']} m, each followed by the same distance BACK (about {len(r['accel']) * r['dist_m'] * 2:.1f} m in all). Space: 1 m clear ahead")
+    if exp == "approach":
+        return dict(rot_deg=None, dist_m=None, text=f"drives a normal mission step to the tag for {len(st['approach']['v_max']) * len(st['approach']['k_w'])} settings, "
+                                                    f"at most {st['approach']['max_s']:.0f} s each; the 720 deg limit per spot applies")
+    if exp == "cmd_model":
+        c = st["cmd_model"]
+        d = sum(c["speeds"]) * c["drive_s"] * 2
+        return dict(rot_deg=4 * c["turn_deg"] * 1.5 + 30, dist_m=d * 1.3 + 0.3,
+                    text=f"drives FORWARD {d / 2:.1f} m toward the tag and back, then turns LEFT {c['turn_deg']:.0f} deg and RIGHT {c['turn_deg']:.0f} deg. Space: 1 m ahead and around")
+    if exp == "straight":
+        r = st["straight"]
+        d = r["speed"] * (r["drive_s"] + 0.6 + 1.0) * 2 * r["rounds"]
+        return dict(rot_deg=30, dist_m=d * 1.3 + 0.3, text=f"drives straight FORWARD and BACK {int(r['rounds'])} times, {r['speed'] * r['drive_s']:.1f} m each way. Space: {r['speed'] * r['drive_s'] + 0.5:.1f} m clear ahead")
+    if exp == "latency":
+        c = st["latency"]
+        rot = c["cycles"] * 2 * c["wiggle_deg"] + c["step_deg"]
+        return dict(rot_deg=rot * 1.5 + 20, dist_m=0.1, text=f"makes {c['cycles']} small wiggles of {c['wiggle_deg']:.0f} deg LEFT and RIGHT, then one {c['step_deg']:.0f} deg turn "
+                                                              f"(about {rot:.0f} deg of turning). Tag straight ahead. Space: a free circle of 1 m")
+    return dict(rot_deg=None, dist_m=None, text="")
+
+
 class Cancelled(Exception):
+    pass
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+class TurnProblem(Exception):
     pass
 
 
@@ -63,11 +118,14 @@ class AutoTuner:
         self._cancel = False
         self.current = None
         self.pending = {}
+        self.last_prompt = None
+        self.budget = None               # the running experiment's motion budget (see motion_budget)
         self.auto_answer = None          # tests: answer every prompt automatically
 
     # ------------------------------------------------------------------ API
     def snapshot(self):
-        return dict(experiments=[dict(id=i, title=t, desc=d, **self.results[i]) for i, t, d in EXPERIMENTS], settings=self.settings,
+        hw = self.hardware()
+        return dict(experiments=[dict(id=i, title=t, desc=d, motion=motion_budget(i, self.settings, hw), **self.results[i]) for i, t, d in EXPERIMENTS], settings=self.settings,
                     prompt=self.prompt, busy=bool(self.thread and self.thread.is_alive()), current=self.current, pending=self.pending)
 
     def set_setting(self, exp, key, value):
@@ -114,7 +172,67 @@ class AutoTuner:
         return self.app.core
 
     def now(self):
-        return self.core.t_prev or 0.0
+        """Control-loop time. Also the motion-budget meter: every loop of every experiment calls this, so the declared budget is
+        enforced everywhere without each experiment having to remember."""
+        t = self.core.t_prev or 0.0
+        b = self.budget
+        if b is not None:
+            self._account(b, t)
+        return t
+
+    def begin_budget(self, exp, hw=None):
+        m = motion_budget(exp, self.settings, self.hardware() if hw is None else hw)
+        c = self.core
+        self.budget = dict(exp=exp, rot=None if m["rot_deg"] is None else math.radians(m["rot_deg"]), dist=m["dist_m"], rot_used=0.0, yl=None, t=None,
+                           d0=c.track_dist["cmd"], text=m["text"], rot_deg=m["rot_deg"])
+        return m
+
+    def rebase_budget(self):
+        """After a prompt the user may have carried the rover somewhere: start counting again."""
+        b = self.budget
+        if b is not None:
+            b.update(rot_used=0.0, yl=None, t=None, d0=self.core.track_dist["cmd"])
+
+    def _account(self, b, t):
+        c = self.core
+        if c.imu.raw is not None and c.imu.fresh(t):
+            y = c.imu.raw
+            if b["yl"] is not None:
+                b["rot_used"] += abs(wrap(y - b["yl"]))
+            b["yl"] = y
+        elif b["t"] is not None and c.override is not None and t < c.override[2]:
+            b["rot_used"] += abs(c.override[1]) * (t - b["t"])          # no heading measurement: the commanded rotation is the bound
+        b["t"] = t
+        if b["rot"] is not None and b["rot_used"] > b["rot"] + math.radians(5):
+            raise BudgetExceeded(f"motion budget exceeded: turned {math.degrees(b['rot_used']):.0f} deg, declared at most {b['rot_deg']:.0f} deg")
+        moved = (c.track_dist["cmd"] - b["d0"]) / max(c.cfg["cmd_model"]["v_gain"], 0.2)         # commanded path (the IMU speed noise of a pivot is not distance)
+        if b["dist"] is not None and moved > b["dist"] + 0.1:
+            raise BudgetExceeded(f"motion budget exceeded: commanded {moved:.2f} m of driving, declared at most {b['dist']:.1f} m")
+
+    def turn(self, goal_deg, rate=0.35, pwm=None, on_sleep=None, lead=True):
+        """ONE guarded closed-loop turn (turnguard.guarded_turn): stops on a wrong sign (TurnProblem), never more than |goal| + 45 deg,
+        stops early by the stop lag. Returns the result dict (turned, overshoot, lag_s, rate, status)."""
+        def setw(w):
+            self.core.override = (0.0, w, 1e18, pwm if (pwm and abs(w) > 1e-3) else None)
+
+        def sl(sec):
+            end = self.now() + sec
+            while self.now() < end:
+                if self._cancel:
+                    raise Cancelled()
+                if on_sleep:
+                    on_sleep()
+                time.sleep(0.004)
+        cfg = self.core.cfg["search"]
+        lead_rad = (stop_lead(rate, float(cfg.get("turn_stop_lag_s", 0.15))) + math.radians(float(cfg.get("turn_lead_deg", 0.0)))) if lead else 0.0
+        r = guarded_turn(setw, lambda: self._yaw_meas()[0], self.now, sl, lambda: self._cancel, math.radians(goal_deg), rate, lead_rad=lead_rad,
+                         settle_s=0.8)
+        self.core.override = None
+        if r["status"] == "sign":
+            raise TurnProblem(SIGN_MESSAGE)
+        if r["status"] == "no_heading":
+            raise TurnProblem("no heading source that measures rotation (IMU or camera gyro)")
+        return r
 
     def wait(self, sec):
         t0 = self.now()
@@ -124,7 +242,12 @@ class AutoTuner:
             time.sleep(0.005)
 
     def ask(self, text, options=("Ready",), timeout=600):
+        b = self.budget
+        if b is not None and b["text"] and "Next:" not in text:
+            text = text + " Next: it " + b["text"] + "."
+        self.last_prompt = text
         if self.auto_answer is not None:
+            self.rebase_budget()
             return self.auto_answer
         self._answer = None
         self._ev.clear()
@@ -137,6 +260,7 @@ class AutoTuner:
         self.prompt = None
         if self._cancel:
             raise Cancelled()
+        self.rebase_budget()
         return self._answer
 
     def cmd(self, v=0.0, w=0.0, pwm=None):
@@ -181,19 +305,27 @@ class AutoTuner:
                 self.current = i
                 r = self.results[i]
                 r.update(status="running", msg="", table=[], best=None, proposal={})
-                self.log(f"auto-tune '{i}' started")
+                m = self.begin_budget(i)
+                self.log(f"auto-tune '{i}' started; it will {m['text']}", "INFO", rot_deg=m["rot_deg"], dist_m=m["dist_m"])
                 try:
                     getattr(self, "x_" + i)(r)
                     if r["status"] == "running":
                         r["status"] = "done"
                 except Cancelled:
                     r["status"], r["msg"] = "cancelled", "cancelled"
+                except BudgetExceeded as e:
+                    r["status"], r["msg"] = "error", str(e)
+                    self.log(f"auto-tune {i} stopped: {e}", "ERROR")
+                except TurnProblem as e:
+                    r["status"], r["msg"] = "error", str(e)
+                    self.log(f"auto-tune {i} stopped: {e}", "ERROR")
                 except Exception as e:
                     r["status"], r["msg"] = "error", f"{e!r}"
                     self.log(f"auto-tune {i} failed: {e!r}", "ERROR")
                 finally:
                     self.core.override = None
                     self.app.raw_pwm = None
+                    self.budget = None
                 self.log(f"auto-tune '{i}': {r['status']} {r['msg']}", "INFO" if r["status"] == "done" else "WARN", proposal=r["proposal"])
         finally:
             self.current = None
@@ -202,48 +334,41 @@ class AutoTuner:
     # ------------------------------------------------------------------ experiments
     def x_turn_sweep(self, r):
         s = self.settings["turn_sweep"]
-        if self.yaw() is None:
-            r.update(status="error", msg="needs the IMU (stage >= 2 with IMU data) to count revolutions")
+        if self._yaw_meas()[0] is None:
+            r.update(status="error", msg="needs a heading that measures rotation (IMU, stage >= 2, or the camera gyro) to stop the turns")
             return
         hw = self.hardware()
         mk = int(s["marker"])
-        self.ask(f"Place the rover 1.5-3 m in front of marker {mk}, facing it, with room to spin. Press Ready.")
+        self.ask(f"Place the rover 1.5-3 m in front of marker {mk}, facing it squarely, with room to turn. Press Ready.")
         cand = s["pwms"] if hw else s["rates"]
         min_frames = int(self.core.cfg["search"]["min_frames_in_view"])
+        arc = float(s.get("arc_deg", 45.0))
         best = None
         for val in cand:
-            self.reset_yaw()
-            self.yaw()
-            revs, rates = [], []
-            for _ in range(int(s["revs"])):
-                y0 = self.yaw()
-                t0, last_img, frames, seen = self.now(), None, 0, 0
-                if hw:
-                    self.cmd(0.0, 0.5, int(val))
-                else:
-                    self.cmd(0.0, float(val))
-                while abs(self.yaw() - y0) < 2 * math.pi:
-                    if self._cancel:
-                        raise Cancelled()
-                    if self.now() - t0 > 45:
-                        break
+            passes, rates = [], []
+            for k in range(int(s["revs"])):
+                sign = 1.0 if k % 2 == 0 else -1.0                                  # LEFT then back RIGHT: the rover ends where it began
+                st = dict(last=None, frames=0, seen=0, out=False)
+
+                def count():
                     img = self.core.last_image
-                    if img is not None and img is not last_img:
-                        last_img = img
-                        frames += 1
+                    if img is not None and img is not st["last"]:
+                        st["last"] = img
                         if any(o.id == mk for o in self.core.obs_all):
-                            seen += 1
-                    time.sleep(0.002)
-                T = self.now() - t0
-                revs.append(dict(T=T, frames=frames, seen=seen))
-                rates.append(2 * math.pi / max(T, 1e-3))
+                            st["seen"] += 1
+                            st["frames"] += 1
+                        elif st["seen"] == 0:
+                            pass                                                     # tag not yet seen: not counted as a frame in view
+                r_ = self.turn(sign * arc, rate=(0.5 if hw else float(val)), pwm=(int(val) if hw else None), on_sleep=count)
+                rates.append(r_["rate"])
+                passes.append(dict(seen=st["seen"], turned=r_["turned"]))
             self.halt()
-            rate = float(np.mean(rates))
-            reliab = float(np.mean([x["seen"] >= min_frames for x in revs]))
+            rate = float(np.mean(rates)) if rates else 0.0
+            reliab = float(np.mean([x["seen"] >= min_frames for x in passes]))
             row = dict(setting=val, rate_rad_s=round(rate, 3), deg_per_s=round(math.degrees(rate)), reliability=round(reliab, 2),
-                       seen_frames=[x["seen"] for x in revs], rev_time_s=round(float(np.mean([x["T"] for x in revs])), 1))
+                       seen_frames=[x["seen"] for x in passes], turned_deg=[round(math.degrees(x["turned"])) for x in passes])
             r["table"].append(row)
-            self.log(f"turn_sweep: setting {val}: {row['deg_per_s']} deg/s, tag in {row['seen_frames']} frames per revolution, reliability {reliab:.2f}")
+            self.log(f"turn_sweep: setting {val}: {row['deg_per_s']} deg/s, tag in {row['seen_frames']} frames per pass, reliability {reliab:.2f}")
             if reliab >= s["reliable"] and (best is None or rate > best["rate_rad_s"]):
                 best = row
             if reliab < 0.5 and best is not None:
@@ -269,7 +394,7 @@ class AutoTuner:
         if not self.core.motion.valid:
             r.update(status="error", msg="needs IMU acceleration data (19-field IMU line)")
             return
-        self.ask("Rover on the FLOOR with 1 m clear ahead. It will creep forward with rising PWM until it moves. Press Ready.")
+        self.ask("Rover on the FLOOR with 1 m clear ahead. Press Ready.")
         found = None
         for pwm in range(int(s["start"]), int(s["stop"]) + 1, int(s["step"])):
             l, rr = io.pwm_to_slots(pwm, pwm)
@@ -304,7 +429,7 @@ class AutoTuner:
         if self.yaw() is None:
             r.update(status="error", msg="needs the IMU (stage >= 2 with IMU data)")
             return
-        self.ask("Rover on the floor with room to turn on the spot. It will turn back and forth by 60 degrees. Press Ready.")
+        self.ask(f"Rover on the floor with room to turn on the spot. It will turn back and forth by {s['step_deg']:.0f} degrees. Press Ready.")
         best = None
         for kp in s["kp"]:
             for kd in s["kd"]:
@@ -319,6 +444,12 @@ class AutoTuner:
                         if self._cancel:
                             raise Cancelled()
                         y = self.yaw()
+                        if sign * (y - y0) < -math.radians(10):                     # measured rotation opposite to the command: stop
+                            self.halt()
+                            raise TurnProblem(SIGN_MESSAGE)
+                        if abs(y - y0) > math.radians(s["step_deg"]) + math.radians(45):
+                            self.halt()
+                            raise TurnProblem(f"the turn went {math.degrees(abs(y - y0)):.0f} deg for a {s['step_deg']:.0f} deg step (cap |goal| + 45 deg): the loop gain or the heading scale is wrong")
                         e = target - y
                         wz = self.core.motion.wz if self.core.motion.valid else 0.0
                         w = max(-a["w_turn_max_rad_s"], min(a["w_turn_max_rad_s"], kp * e - kd * wz))
@@ -353,7 +484,7 @@ class AutoTuner:
         if not self.core.motion.valid:
             r.update(status="error", msg="needs IMU acceleration data")
             return
-        self.ask("Rover with at least 1.5 m clear ahead. It makes short forward pulses at rising acceleration and backs up after each. Press Ready.")
+        self.ask("Rover with at least 1.5 m clear ahead. Press Ready.")
         sc = self.core.cfg["safety"]
         old = sc["accel_mps2"]
         best = None
@@ -478,8 +609,7 @@ class AutoTuner:
         core = self.core
         mk = int(s["marker"])
         cm = core.cfg["cmd_model"]
-        self.ask(f"Place the rover 2.5-3.5 m straight in front of tag {mk}, facing it, with free floor between. It drives toward the tag "
-                 f"and back, then turns a little left and right. Press Ready.")
+        self.ask(f"Place the rover 2.5-3.5 m straight in front of tag {mk}, facing it, with free floor between. Press Ready.")
         if self._tag(mk) is None:
             r.update(status="error", msg=f"tag {mk} is not visible")
             return
@@ -531,6 +661,8 @@ class AutoTuner:
                 r["table"].append(dict(test=f"turn {'left' if sign > 0 else 'right'}", result="no heading reference"))
                 continue
             g = real / cmd_th if abs(cmd_th) > 1e-3 else float("nan")
+            if math.isfinite(g) and g < -0.2 and abs(real) > math.radians(5):
+                raise TurnProblem(SIGN_MESSAGE)
             if math.isfinite(g):
                 wg.append(g)
             r["table"].append(dict(test=f"turn {'left' if sign > 0 else 'right'}", commanded_deg=round(math.degrees(cmd_th), 1),
@@ -562,8 +694,7 @@ class AutoTuner:
             return
         h = core.cfg["hardware"]
         T = core.cfg["robot"]["track_width_m"]
-        self.ask(f"Rover on the floor with {s['speed'] * s['drive_s'] + 0.5:.1f} m clear ahead. It drives straight forward and back "
-                 f"{int(s['rounds'])} times and corrects the left/right balance after each run. Press Ready.")
+        self.ask(f"Rover on the floor with {s['speed'] * s['drive_s'] + 0.5:.1f} m clear ahead. Press Ready.")
         trim = float(h.get("trim_right", 1.0))
         for k in range(int(s["rounds"])):
             for direction in (+1, -1):
@@ -607,15 +738,13 @@ class AutoTuner:
         if not has_imu:
             r["table"].append(dict(test="camera / motor latency", result="needs the IMU"))
         else:
-            self.ask(f"Rover 1.5-3 m in front of tag {mk}, facing it, room to turn. It wiggles left/right a few times, then makes one "
-                     f"turn step. Press Ready.")
+            self.ask(f"Rover 1.5-3 m in front of tag {mk}, facing it, room to turn. Press Ready.")
             # ---- camera latency: world bearing of the tag = heading + camera bearing must stay constant while turning
             core.obs_log.clear()
             core.yaw_log.clear()
             for k in range(int(s["cycles"])):
                 for sign in (+1, -1):
-                    self.cmd(0.0, sign * float(s["wiggle_rate"]))
-                    self.wait(float(s["wiggle_s"]))
+                    self.turn(sign * float(s["wiggle_deg"]), rate=float(s["wiggle_rate"]))
             self.halt(0.8)
             obs = [(t, b) for (t, i, b, rg) in list(core.obs_log) if i == mk]
             yl = list(core.yaw_log)
@@ -649,8 +778,7 @@ class AutoTuner:
             self.wait(0.5)
             yl0 = len(core.yaw_log)
             t_cmd = self.now()
-            self.cmd(0.0, float(s["wiggle_rate"]))
-            self.wait(1.5)
+            self.turn(float(s["step_deg"]), rate=float(s["wiggle_rate"]), lead=False)
             self.halt(0.8)
             seg = [x for x in list(core.yaw_log)[yl0:] if x[0] >= t_cmd - 0.2]
             if len(seg) > 20:

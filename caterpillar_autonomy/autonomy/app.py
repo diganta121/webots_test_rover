@@ -1,8 +1,10 @@
 """App: owns config, IO adapter, core, logger, self-test, pattern test, auto-tuner and dashboard.
 The same object runs the Webots controller, the real rover (main_real.py) and the kinematic simulator (main_sim.py)."""
+import collections
 import copy
 import math
 import os
+import sys
 import threading
 import time
 
@@ -11,8 +13,53 @@ import yaml
 
 from .config import ROOT, load_config, user_config_dir
 from .core import AutonomyCore
+from .linetap import LineTap
 from .logger import RunLogger, SeriesBuffer
 from .mathutil import Pose2D, clamp, wrap
+from .mixer import mix as mix_pwm, sim_hw
+from .mission import default_plan, normalize_plan, validate_plan
+from .navigator import RECOVERY_OPTIONS
+
+CONTROL_HZ_CHOICES = [20, 50, 100, 200]
+CMD_HZ_CHOICES = [20, 50]
+
+
+class RateBoost:
+    """Windows: 1 ms timer resolution and a high process priority for the control loop (guarded: every failure is ignored).
+    Elsewhere it does nothing."""
+
+    def __init__(self, enabled=True):
+        self.on, self.notes = False, []
+        if not (enabled and sys.platform.startswith("win")):
+            return
+        try:
+            import ctypes
+            ctypes.windll.winmm.timeBeginPeriod(1)
+            self.on = True
+            self.notes.append("timer 1 ms")
+        except Exception as e:
+            self.notes.append(f"timer: {e!r}")
+        try:
+            import psutil
+            psutil.Process().nice(psutil.HIGH_PRIORITY_CLASS)
+            self.notes.append("priority HIGH (psutil)")
+        except Exception:
+            try:
+                import ctypes
+                k = ctypes.windll.kernel32
+                if k.SetPriorityClass(k.GetCurrentProcess(), 0x00000080):
+                    self.notes.append("priority HIGH (ctypes)")
+            except Exception as e:
+                self.notes.append(f"priority: {e!r}")
+
+    def release(self):
+        if self.on:
+            try:
+                import ctypes
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+            self.on = False
 
 # Live sliders: (path, label, group, min, max, step, hint, profiles)
 PARAMS = [
@@ -49,13 +96,22 @@ PARAMS = [
     ("search.spin_cap_deg", "Max turning on one spot (deg, hard limit)", "Search", 180, 720, 30, "Pivots dig the tracks into sand: above this the rover only arcs and then moves to a new spot.", "both"),
     ("approach.turn_exit_frac", "Stop pivoting below (x turn-on-spot angle)", "Driving", 0.3, 0.95, 0.05, "Hysteresis: pivot starts above the turn-on-the-spot angle and stops below this fraction of it.", "both"),
     ("camera.yaw_deg", "Camera yaw on the robot (deg)", "Calibration", -15, 15, 0.1, "Set by the 'Camera yaw offset' self-test.", "both"),
+    ("camera.hfov_rad", "Camera horizontal field of view (rad)", "Calibration", 0.5, 2.0, 0.005, "For quick tries: tag distances and visual odometry follow at once (not with a calibration file). The 'Camera focal length' self-test measures it.", "both"),
+    ("camera.z_m", "Camera height above the floor (m)", "Calibration", 0.05, 0.8, 0.005, "Sets the scale of visual odometry and of the ground grid in the camera overlay.", "both"),
+    ("camera.pitch_deg", "Camera pitch, + = down (deg)", "Calibration", -30, 40, 0.5, "Match the ground grid in the camera overlay to tape marks on the floor.", "both"),
+    ("vision.tag_size_m", "Printed tag size, black square (m)", "Calibration", 0.05, 0.6, 0.001, "MEASURE it with a ruler. Do not use it to correct distances (that is the field of view).", "both"),
     ("camera.latency_s", "Camera latency (s)", "Calibration", 0.0, 0.4, 0.005, "Set by the auto-tuner 'latency' run.", "both"),
+    ("camera.exposure", "Camera exposure (0 = automatic; -4 long ... -9 short)", "Speed", -9, 0, 1, "A fixed short exposure keeps a webcam at 30 fps in dim light and stops motion blur (darker image: add light). Live.", "hardware"),
     ("hardware.trim_right", "Right side PWM trim", "Calibration", 0.7, 1.3, 0.01, "Set by the auto-tuner 'straight' run so straight is straight.", "hardware"),
     ("cmd_model.v_gain", "Command model speed gain", "Calibration", 0.2, 1.5, 0.01, "Real / commanded speed. Auto-tuner 'cmd_model'.", "both"),
     ("cmd_model.w_gain", "Command model turn gain", "Calibration", 0.2, 1.5, 0.01, "Real / commanded turn rate. Auto-tuner 'cmd_model'.", "both"),
     ("lidar.occ_thresh", "Map: evidence for an obstacle cell", "SLAM", 0.3, 4.0, 0.1, "Higher = more hits needed (fewer ghost walls from drift).", "both"),
     ("lidar.map_max_std_m", "Map only while pose std below (m)", "SLAM", 0.1, 2.0, 0.05, "", "both"),
     ("vision.quad_decimate", "Tag detector decimation", "Speed", 1.0, 4.0, 0.5, "2 at 720p: about 3x faster; the wanted tag is re-checked at full resolution near where it was seen.", "both"),
+    ("vision.full_every_n", "Full-frame tag search every N frames (tracking)", "Speed", 1, 15, 1, "While a tag is being tracked only a crop around it is searched; the whole frame is searched every N-th frame.", "both"),
+    ("vision.budget_ms", "Vision time budget per frame (ms, 0 = off)", "Speed", 0, 100, 1, "Above it the worker skips visual odometry on every 2nd frame until it fits (logged).", "both"),
+    ("search.pivot_stall_s", "Pivot stall abort (s, 0 = off)", "Search", 0, 10, 0.5, "A pivot without rotation for this long counts the spot's turn budget as used and the rover moves on.", "both"),
+    ("search.max_time_s", "Search time budget (s, 0 = unlimited)", "Search", 0, 600, 5, "Total search time before 'not found'.", "both"),
 ]
 TOGGLES = [
     ("hardware.swap_sides", "Swap left/right", "hardware"),
@@ -161,12 +217,25 @@ def flatten_status(st, health):
     put("safety.scale", sf.get("scale"))
     put("loop.hz", st.get("fps"))
     for k, v in (st.get("timing") or {}).items():
-        put("ms." + k, v)
+        put(f"time.{k}_ms", v)
+    lp = st.get("loop") or {}
+    put("time.tick_ms", lp.get("tick_ms"))
+    put("time.loop_hz", lp.get("hz"))
+    put("time.overruns", lp.get("overruns"))
     lat = st.get("latency") or {}
     put("latency.camera_ms", lat.get("camera_ms"))
     put("latency.lidar_ms", lat.get("lidar_ms"))
+    put("camera.age_ms", lat.get("camera_ms"))
     vw = st.get("vworker") or {}
     put("vision.ms", vw.get("ms"))
+    put("vision.worker_ms", vw.get("ms"))
+    put("vision.worker_hz", vw.get("hz"))
+    put("vision.dropped", vw.get("dropped"))
+    for k, v in (vw.get("parts") or {}).items():
+        put(f"vision.{k}_ms", v)
+    wd = st.get("watchdog") or {}
+    put("watchdog.critical", len(wd.get("critical") or []))
+    put("watchdog.vision_stalled", wd.get("vision_stalled"))
     se = st.get("search") or {}
     put("search.spin_deg", se.get("spin_deg"))
     put("search.seen", se.get("seen"))
@@ -174,6 +243,7 @@ def flatten_status(st, health):
     put("camera_gyro.rate_deg", math.degrees(cg["rate"]) if cg.get("rate") is not None else None)
     put("filter.nis", (st.get("filter") or {}).get("nis"))
     put("camera.fps", st.get("cam_fps"))
+    put("camera.fps_actual", ((health or {}).get("camera") or {}).get("fps") or st.get("cam_fps"))
     put("dist.total", st.get("dist_total"))
     co = st.get("collect") or {}
     put("collect.index", co.get("index"))
@@ -185,6 +255,8 @@ def flatten_status(st, health):
     lh = (health or {}).get("lidar") or {}
     for k in ("link_load", "scan_hz", "imu_hz", "bytes_per_s"):
         put("hw." + k, lh.get(k))
+    put("imu.rate_hz", lh.get("imu_hz"))
+    put("lidar.scan_hz", lh.get("scan_hz"))
     tr = st.get("truth")
     if tr and p:
         put("truth.pos_err", math.hypot(tr[0] - p.get("x", 0), tr[1] - p.get("y", 0)))
@@ -207,6 +279,11 @@ class App:
         self._health_t = 0.0
         self.last_frame = None
         self.loop_hz = 0.0
+        self.overruns = 0
+        self.cam_overlay = False                      # camera check overlay (tag outline + range, ground grid) on the dashboard video
+        self.control_hz = float(cfg.get("runtime", {}).get("control_hz", 20.0))
+        self.sim_tap = LineTap("motor (simulated)", 200, simulated=True)
+        self._sim_tx_t, self._sim_seq = -1e9, 0
         self._run = False
         self.notes = []
         self.series = SeriesBuffer(int(cfg["log"]["series_len"]))
@@ -226,15 +303,18 @@ class App:
 
     # ------------------------------------------------------------------ loop
     def tick(self):
+        t_wall0 = time.perf_counter()
         with self.lock:
             frame = self.io.read_frame()
             self.last_frame = frame
             cmd = self.core.step(frame)
-            if self.raw_pwm and time.time() < self.raw_pwm[2] and not frame.manual and getattr(self.io, "motor", None):
+            raw_active = bool(self.raw_pwm and time.time() < self.raw_pwm[2] and not frame.manual and getattr(self.io, "motor", None))
+            if raw_active:
                 self.io.motor.set_pwm(self.raw_pwm[0], self.raw_pwm[1])           # self-test / tuner: slot-level PWM, bypasses mixer
                 cmd.mech_action = None
             else:
                 self.io.apply(cmd)
+            self._chain_tail(frame, cmd, raw_active)
             if frame.t - self._series_t >= 0.1:
                 self._series_t = frame.t
                 try:
@@ -251,30 +331,114 @@ class App:
                     self.health = self.io.health()
                 except Exception as e:
                     self.health = {"problems": [repr(e)]}
+            ms = (time.perf_counter() - t_wall0) * 1000.0
+            self.core.tm.add(frame.t, "tick", ms)
+            self.core.status["loop"] = dict(hz=round(self.loop_hz, 1), tick_ms=round(ms, 3), overruns=self.overruns, target_hz=self.control_hz)
         return cmd
 
-    def run_forever(self, hz=None):
-        """Fixed-rate control loop (runtime.control_hz). Deadline scheduling: the next tick is planned from the previous
-        deadline, not from 'now', so the rate stays steady; if a tick overruns, the schedule restarts instead of
-        bursting to catch up. Cameras, serial readers and the tag detector run on their own threads at their own rates."""
-        self._run = True
-        hz = float(hz or self.cfg.get("runtime", {}).get("control_hz", 20.0))
-        period = 1.0 / hz
-        n, t0 = 0, time.monotonic()
-        nxt = time.monotonic()
-        self.overruns = 0
-        while self._run:
-            self.tick()
-            n += 1
-            now = time.monotonic()
-            if now - t0 > 2:
-                self.loop_hz, n, t0 = n / (now - t0), 0, now
-            nxt += period
-            if nxt < now:
-                self.overruns += 1
-                nxt = now
+    # ------------------------------------------------------------------ command chain / traffic (dashboard)
+    def _chain_tail(self, frame, cmd, raw_active):
+        """Mixer and last line of the command chain (nav -> safety -> ramps are filled by the core). On Webots / the simulator the
+        mixer output and the DRIVE line are the EQUIVALENT of what the hardware adapter would send (marked simulated)."""
+        ch = self.core.chain
+        io = self.io
+        hw = hasattr(io, "connect_motor")
+        try:
+            pivot = bool(cmd.pwm_override and abs(cmd.v) < 1e-3 and abs(cmd.w) > 1e-3)
+            if raw_active:
+                l, r = self.raw_pwm[0], self.raw_pwm[1]
+                pivot = False
+            elif hw:
+                l, r = io.mix(cmd)
             else:
-                time.sleep(nxt - now)
+                l, r = mix_pwm(cmd, sim_hw(self.cfg), self.cfg["robot"])
+            ch["mixer"] = dict(left=int(round(l)), right=int(round(r)), pivot=pivot, raw=bool(raw_active))
+            if hw:
+                m = getattr(io, "motor", None)
+                ch["wheels"] = list(m.sent) if m is not None else None
+                ch["line"] = io.last_line() if hasattr(io, "last_line") else ""
+            else:
+                ch["line"] = self._sim_line(frame, l, r)
+                ch["wheels"] = [int(round(l)), int(round(r))]
+            ch["simulated"] = not hw
+        except Exception as e:                                   # the chain panel must never disturb the control loop
+            ch["error"] = repr(e)
+
+    def _sim_line(self, frame, l, r):
+        """The DRIVE / STOP line the motor sender would write at hardware.cmd_hz, tapped for the traffic panel (simulated)."""
+        h = sim_hw(self.cfg)
+        if frame.t - self._sim_tx_t >= 1.0 / max(float(h.get("cmd_hz", 20)), 1.0) or frame.t < self._sim_tx_t:
+            self._sim_tx_t = frame.t
+            self._sim_seq += 1
+            li, ri = int(round(l)), int(round(r))
+            stop = li == 0 and ri == 0
+            self.sim_tap.tx(f"STOP,{self._sim_seq}" if stop else f"DRIVE,{self._sim_seq},{li},{ri}")
+            self.sim_tap.rx(f"ACK,STOP,{self._sim_seq}" if stop else f"ACK,DRIVE,{self._sim_seq},{li},{ri}")
+            if self._sim_seq % 10 == 1:
+                self.sim_tap.rx("RC,0,0,0")
+        return self.sim_tap.last["TX"]
+
+    def traffic(self, since_motor=0, since_sensor=0):
+        """Lines to / from the motor and sensor boards for the dashboard (hardware: the real serial lines; else the simulated ones)."""
+        if hasattr(self.io, "traffic"):
+            try:
+                out = self.io.traffic(since_motor, since_sensor)
+            except Exception as e:
+                out = dict(simulated=False, motor=None, sensor=None, error=repr(e))
+        else:
+            out = dict(simulated=True, motor=self.sim_tap.snapshot(since_motor), sensor=None)
+        out["chain"] = self.core.chain
+        out["health"] = (self.health or {}).get("motor")
+        return out
+
+    # ------------------------------------------------------------------ rates
+    def set_control_hz(self, hz, persist=True):
+        """Control loop rate, live (20 / 50 / 100 / 200 in the dashboard; anything 5-250 works). The loop reads it every cycle."""
+        hz = float(clamp(float(hz), 5.0, 250.0))
+        self.control_hz = hz
+        self.cfg.setdefault("runtime", {})["control_hz"] = hz
+        self.core.control_hz = hz
+        if persist:
+            self._persist("runtime.control_hz", hz)
+        self.core._event(f"control loop rate set to {hz:g} Hz", "INFO", "core")
+        return hz
+
+    def run_forever(self, hz=None):
+        """Fixed-rate control loop. Deadline scheduling: the next tick is planned from the previous deadline, not from 'now', so the
+        rate stays steady; if a tick overruns, the schedule restarts instead of bursting to catch up. The period is read every
+        cycle (live rate change). The last runtime.spin_last_ms of each wait is a busy-wait, because sleep() alone is only
+        accurate to ~1 ms on Windows. Cameras, serial readers and the tag detector run on their own threads at their own rates."""
+        self._run = True
+        rt = self.cfg.get("runtime", {})
+        if hz:
+            self.set_control_hz(hz, persist=False)
+        boost = RateBoost(bool(rt.get("windows_timer", True)))
+        if boost.notes:
+            self.core._event("loop boost: " + ", ".join(boost.notes), "INFO", "core")
+        spin = float(rt.get("spin_last_ms", 2.0)) / 1000.0
+        pc = time.perf_counter
+        n, t0 = 0, pc()
+        nxt = pc()
+        self.overruns = 0
+        try:
+            while self._run:
+                self.tick()
+                n += 1
+                now = pc()
+                if now - t0 > 2:
+                    self.loop_hz, n, t0 = n / (now - t0), 0, now
+                nxt += 1.0 / self.control_hz
+                if nxt < now:
+                    self.overruns += 1
+                    nxt = now
+                else:
+                    slack = nxt - now - spin
+                    if slack > 0:
+                        time.sleep(slack)
+                    while pc() < nxt:
+                        time.sleep(0)                      # yield the GIL to the camera / serial / vision threads
+        finally:
+            boost.release()
 
     def _save_memory(self, quiet=False):
         try:
@@ -363,6 +527,23 @@ class App:
                 ok = hasattr(self.io, "sensor_cmd") and self.io.sensor_cmd(str(arg))
                 c._event(f"sensor board command {arg}: {'sent' if ok else 'no sensor board connected'}", "INFO", "hw")
                 return ok
+            elif name == "camera_setup":
+                for k in ("backend", "width", "height", "fps", "exposure"):
+                    if arg.get(k) is not None:
+                        self.set_param(f"camera.{k}", arg[k])
+                return self.connect_async({"kind": "camera"})
+            elif name == "drive_route":
+                return self.drive_route(str(arg))
+            elif name == "teleport":
+                ok = hasattr(self.io, "teleport") and self.io.teleport(float(arg["x"]), float(arg["y"]), float(arg["yaw"]))
+                c._event(f"teleport to ({arg['x']}, {arg['y']}) {'done' if ok else 'not available here'}", "INFO", "config")
+                return bool(ok)
+            elif name == "overlay":
+                self.cam_overlay = bool(arg)
+            elif name == "set_hz":
+                self.set_control_hz(float(arg))
+            elif name == "set_cmd_hz":
+                self.set_param("hardware.cmd_hz", float(arg))
             elif name == "collect_kg":
                 k = c.collect.calibrate(float(arg))
                 c._event(f"collection metric calibrated with {arg} kg: k = {k}", "INFO", "mission")
@@ -381,12 +562,57 @@ class App:
                 value = float(value)
             elif old is None and isinstance(value, (int, float)):
                 value = int(value) if float(value).is_integer() else float(value)
-            if path == "search.turn_pwm" and value == 0:
+            if path in ("search.turn_pwm", "camera.exposure") and value == 0:
                 value = None
+            if path == "search.spin_cap_deg":
+                value = min(float(value), 720.0)                         # HARD limit
             set_path(self.cfg, path, value)
             if persist:
                 self._persist(path, value)
+            self._after_param(path, value)
             return value
+
+    def _after_param(self, path, value):
+        """Things that must follow a changed setting at once (not at the next rebuild)."""
+        try:
+            if path in ("camera.hfov_rad", "camera.width", "camera.height", "camera.calibration_file"):
+                self.core.refresh_camera()
+                if path == "camera.hfov_rad" and self.cfg["camera"].get("calibration_file"):
+                    self.core._event("camera.hfov_rad changed, but a calibration file is in use: it takes precedence (clear camera.calibration_file to use hfov)",
+                                     "WARN", "config")
+            elif path == "camera.exposure":
+                cam = getattr(self.io, "cam", None)
+                if cam is not None and hasattr(cam, "set_exposure"):
+                    cam.set_exposure(value)
+            elif path == "runtime.control_hz":
+                self.control_hz = float(value)
+                self.core.control_hz = float(value)
+            elif path in ("vision.quad_decimate", "vision.nthreads") and self.core.detector is not None:
+                self.core.detector.reconfigure()
+        except Exception as e:
+            self.core._event(f"applying {path} live failed: {e!r}", "WARN", "config")
+
+    def clear_override(self, path):
+        """Remove `path` from user_overrides.yaml (this profile) and put the robot.yaml / profile default back live."""
+        f = os.path.join(user_config_dir(), "user_overrides.yaml")
+        if os.path.exists(f):
+            with open(f, "r", encoding="utf-8") as fh:
+                data = yaml.safe_load(fh) or {}
+            cur = data.get(self.profile, {})
+            ks = path.split(".")
+            node = cur
+            for k in ks[:-1]:
+                node = node.get(k, {}) if isinstance(node, dict) else {}
+            if isinstance(node, dict) and ks[-1] in node:
+                del node[ks[-1]]
+                with open(f, "w", encoding="utf-8") as fh:
+                    fh.write("# written by the dashboard; one block per profile. Delete a line to go back to robot.yaml defaults.\n")
+                    yaml.safe_dump(data, fh, sort_keys=True)
+        base = load_config(profile=self.profile, stage=self.cfg["stage"], overrides=self.overrides)
+        v = get_path(base, path)
+        set_path(self.cfg, path, copy.deepcopy(v))
+        self._after_param(path, v)
+        return v
 
     def _persist(self, path, value):
         d = user_config_dir()
@@ -421,9 +647,12 @@ class App:
             self.logger = self._new_logger()
             self.logger.events.extend(old_events)                 # keep the on-screen history across rebuilds
             self.logger.next_id = (old_events[-1]["id"] + 1) if old_events else 1
-            self.core.close()
+            old_core = self.core
+            old_core.close()
             self.core = AutonomyCore(self.cfg, logger=self.logger)
             self.core.estop = False
+            self.core.narr_hist.extend(old_core.narr_hist)
+            self.core.control_hz = self.control_hz
 
     # ------------------------------------------------------------------ world editing (Setup tab)
     def refresh_world(self):
@@ -436,6 +665,8 @@ class App:
         self.cfg["tasks"].update(w.tasks_internal())
         sp = self.cfg["start_pose"]
         self.cfg["tasks"]["start"] = dict(x=sp["x"], y=sp["y"], yaw=sp["yaw"])
+        self.cfg["waypoints"] = w.waypoints_internal()
+        self.cfg["routes"] = w.routes_internal()
         if not get_path(self.overrides, "sim.obstacles"):
             self.cfg["sim"]["obstacles"] = w.obstacles_internal("rock")
             self.cfg["sim"]["craters"] = w.obstacles_internal("crater")
@@ -461,6 +692,16 @@ class App:
             w.set_start(a.get("x"), a.get("y"), a.get("heading_deg"), a.get("sigma_m"), a.get("sigma_deg"))
         elif op == "set_task":
             w.set_task(a["name"], a.get("x"), a.get("y"), a.get("heading_deg"))
+        elif op == "add_waypoint":
+            a = dict(a, name=w.add_waypoint(a["x"], a["y"]))
+        elif op == "set_waypoint":
+            w.set_waypoint(a["name"], a.get("x"), a.get("y"), a.get("heading_deg", "keep"), a.get("tol_m"), a.get("pass_through"), a.get("new_name"))
+        elif op == "del_waypoint":
+            w.del_waypoint(a["name"])
+        elif op == "set_route":
+            w.set_route(a["name"], a.get("wps", []))
+        elif op == "del_route":
+            w.del_route(a["name"])
         elif op == "add_obstacle":
             w.add_obstacle(a["kind"], a["x"], a["y"], a.get("r"))
         elif op == "move_obstacle":
@@ -508,6 +749,23 @@ class App:
         self.refresh_world()
         c._event(f"tag {mid} captured at ({dx:.2f}, {dy:.2f}) facing {w.display_heading_from_yaw(nyaw):.0f} deg "
                  f"(seen at {obs.range_m:.2f} m; rover assumed at {use})", "INFO", "config")
+        return True
+
+    def drive_route(self, name):
+        """'Drive route now': run ONE follow_route step. Refused in manual / e-stop / without a trusted setup; safety stays last."""
+        c = self.core
+        fr = self.last_frame
+        if c.estop or (fr is not None and fr.manual):
+            c._event(f"drive route {name}: refused (manual control or e-stop is active)", "WARN", "mission")
+            return False
+        plan = [dict(kind="follow_route", target=f"r:{name}")]
+        errs = validate_plan(self.cfg, plan)
+        if errs:
+            c._event(f"drive route {name}: refused: " + "; ".join(e["msg"] for e in errs), "WARN", "mission")
+            return False
+        c.mission.stop()
+        c.mission.plan_once = plan
+        c.start(c.t_prev or 0.0)
         return True
 
     def memory_action(self, a):
@@ -579,6 +837,8 @@ class App:
             x, y = w.i2d(tr[0], tr[1])
             d["truth"] = dict(x=x, y=y, heading_deg=w.display_heading_from_yaw(tr[2]))
         d["trail"] = [list(w.i2d(*p)) for p in c.trail[-300:]]
+        rt = c.mission.route
+        d["route_active"] = dict(name=rt["name"], i=rt["i"], wps=rt["wps"]) if rt else None
         if c.last_scan is not None and c.ekf.initialised and len(c.last_scan.xy):
             pts = c.last_scan.xy[:: max(1, len(c.last_scan.xy) // 300)]
             cs, sn = math.cos(c.ekf.x[2]), math.sin(c.ekf.x[2])
@@ -610,6 +870,93 @@ class App:
         d["seen"] = dict(res=cov.res * 2, cells=[[round(cov.x0 + (a + 0.5) * cov.res * 2, 2), round(H - (cov.y0 + (b + 0.5) * cov.res * 2), 2)]
                                                  for a, b in zip(ix, iy)])
         return d
+
+    # ------------------------------------------------------------------ Behaviour tab: state machines, thresholds, mission plan
+    def fsm_state(self):
+        """Everything the Behaviour tab draws: both diagrams (static spec), the live state, the current threshold values, the recovery
+        order and the mission plan (the generated one and the edited one)."""
+        from .fsm_spec import NAV_PARAMS, RECOVERY_LABELS, mission_spec, nav_spec
+        with self.lock:
+            c, cfg = self.core, self.cfg
+            now = c.t_prev or 0.0
+            g = c.nav.guard
+            order = [o for o in (cfg["search"].get("recovery_order") or []) if o in RECOVERY_OPTIONS]
+            live = dict(mission_state=c.mission.state, step=c.mission.idx, running=c.mission.running, reason=c.mission.reason,
+                        nav_mode=c.nav.mode, nav_info=c.nav.info, target=c.nav.target, spin_deg=round(math.degrees(g.turned)),
+                        spin_cap_deg=round(math.degrees(g.cap)), spin_moved_m=round(g.moved, 2), recoveries=c.nav.recoveries,
+                        search_time=round(c.nav.search_time, 1), pivot_stall=round(c.nav.pivot_stall_t, 1),
+                        trans=[dict(which=w, t=t, frm=a, to=b, age=round(now - t, 2)) for (w, t, a, b) in list(c.trans)[-12:]], now=now)
+            return dict(nav=nav_spec(), mission=mission_spec(c.mission), live=live,
+                        values={p: get_path(cfg, p) for p in NAV_PARAMS},
+                        recovery=dict(order=order or list(RECOVERY_OPTIONS), options=list(RECOVERY_OPTIONS), labels=RECOVERY_LABELS),
+                        plan=dict(waypoints=sorted(cfg.get("waypoints", {})), routes=sorted(cfg.get("routes", {})), steps=copy.deepcopy(c.mission.plan), custom=bool(cfg["mission"].get("plan")), generated=default_plan(cfg, c.mission.mode, c.mission.mech_on),
+                                  error=c.mission.plan_error, running=c.mission.running, markers=sorted(cfg["markers"]), tasks=sorted(cfg["tasks"])))
+
+    def fsm_action(self, a):
+        """POST /api/fsm. Returns a dict with ok (+ errors / value). Thresholds are range-checked; the transitions themselves are not editable."""
+        from .fsm_spec import NAV_PARAMS
+        act = a.get("action")
+        with self.lock:
+            cfg = self.cfg
+            if act == "param":
+                path = a["path"]
+                if path not in NAV_PARAMS:
+                    return dict(ok=False, error=f"{path} is not an editable threshold")
+                _, lo, hi, _, unit = NAV_PARAMS[path]
+                v = a["value"]
+                if unit == "switch":
+                    v = bool(v)
+                else:
+                    try:
+                        v = float(v)
+                    except (TypeError, ValueError):
+                        return dict(ok=False, error="not a number")
+                    if not (lo <= v <= hi):
+                        return dict(ok=False, error=f"{path} must be between {lo} and {hi}")
+                return dict(ok=True, value=self.set_param(path, v, persist=bool(a.get("persist", False))))
+            if act == "recovery_order":
+                order = list(a.get("order") or [])
+                if not order or any(o not in RECOVERY_OPTIONS for o in order) or len(set(order)) != len(order):
+                    return dict(ok=False, error="the recovery order needs at least one of: " + ", ".join(RECOVERY_OPTIONS) + " (no repeats)")
+                self.set_param("search.recovery_order", order, persist=bool(a.get("persist", False)))
+                return dict(ok=True, value=order)
+            if act == "save_params":
+                n = 0
+                for p in a.get("paths", []):
+                    if p in NAV_PARAMS or p == "search.recovery_order":
+                        self._persist(p, get_path(cfg, p))
+                        n += 1
+                return dict(ok=True, saved=n)
+            if act == "revert_params":
+                for p in a.get("paths", []):
+                    if p in NAV_PARAMS or p == "search.recovery_order":
+                        self.clear_override(p)
+                return dict(ok=True)
+            if act in ("plan_validate", "plan_save", "plan_apply"):
+                plan = a.get("plan")
+                errs = validate_plan(cfg, plan)
+                if errs or act == "plan_validate":
+                    return dict(ok=not errs, errors=errs)
+                plan = normalize_plan(plan)
+                if act == "plan_save":
+                    set_path(cfg, "mission.plan", plan)
+                    self._persist("mission.plan", plan)
+                    ok = self.core.mission.reload_plan()
+                    self.core._event(f"mission plan saved ({len(plan)} steps)" + ("" if ok else "; it takes effect when the mission is stopped"), "INFO", "config")
+                    return dict(ok=True, applied=ok)
+                if self.core.mission.running:
+                    return dict(ok=False, errors=[dict(index=-1, field="", msg="the mission is running: press Stop first, then Apply")])
+                set_path(cfg, "mission.plan", plan)
+                self.core.mission.reload_plan()
+                self.core._event(f"mission plan applied ({len(plan)} steps, not saved)", "INFO", "config")
+                return dict(ok=True, applied=True)
+            if act == "plan_revert":
+                self.clear_override("mission.plan")
+                set_path(cfg, "mission.plan", None)
+                ok = self.core.mission.reload_plan()
+                self.core._event("mission plan reverted to the generated one (tour / roles / cycles)", "INFO", "config")
+                return dict(ok=True, applied=ok)
+        return dict(ok=False, error=f"unknown action {act!r}")
 
     # ------------------------------------------------------------------ connections (hardware)
     def connect_async(self, a):
@@ -674,5 +1021,22 @@ class App:
                   memory=self.core.memory.info(), flips=dict(h=self.cfg["world"]["flip_h"], v=self.cfg["world"]["flip_v"]),
                   hw_cfg={k: hc.get(k) for k in ("motor_port", "lidar_port", "mechanism_port", "camera_index", "motor_baud", "lidar_baud")},
                   camera_source=self.cfg["camera"].get("source"), tasks=sorted(self.cfg["tasks"].keys()), yolo_model=self.cfg["yolo"]["model"],
-                  yolo_conf=self.cfg["yolo"]["conf"])
+                  yolo_conf=self.cfg["yolo"]["conf"], control_hz=self.control_hz, hz_choices=CONTROL_HZ_CHOICES, cmd_hz=get_path(self.cfg, "hardware.cmd_hz"),
+                  cmd_hz_choices=CMD_HZ_CHOICES, camera_size=[self.core.cam.width, self.core.cam.height], camera_note=self.core.cam.note,
+                  camera_hfov_deg=round(math.degrees(self.core.cam.hfov), 2), overlay=self.cam_overlay)
+        # while a calibration step / experiment is announcing or doing a motion, the narrative says exactly that
+        try:
+            stt, tn = self.selftest, self.tuner
+            if stt.prompt:
+                st["narrative"], st["narrative_key"] = "Self-test asks: " + str(stt.prompt["text"]), "calib:prompt"
+            elif tn.prompt:
+                st["narrative"], st["narrative_key"] = "Auto-tune asks: " + str(tn.prompt["text"]), "calib:prompt"
+            elif stt.current:
+                step = stt.step(stt.current)
+                st["narrative"], st["narrative_key"] = f"Self-test running: {step['title']}. {step.get('msg') or ''}", "calib:run"
+            elif tn.current:
+                b = tn.budget
+                st["narrative"], st["narrative_key"] = (f"Auto-tune running: {tn.current}" + (f" (it {b['text']}; used {math.degrees(b['rot_used']):.0f} deg of turning)" if b else "")), "calib:run"
+        except Exception:
+            pass
         return st
