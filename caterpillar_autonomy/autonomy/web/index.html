@@ -70,6 +70,27 @@ svg.fsm .badge circle{fill:#26303c;stroke:#5a6675;cursor:pointer}svg.fsm .badge.
 svg.fsm .grp{fill:#667;font-size:12px;text-transform:uppercase}
 .edgelist{font-size:12px;columns:2;column-gap:20px}.edgelist div{break-inside:avoid;padding:2px 0;cursor:pointer}.edgelist div.sel{color:var(--ok)}
 .chip.mini{padding:1px 7px;font-size:11px}
+svg.fsm .edge.sel{stroke:#3ecf8e;stroke-width:3}svg.fsm .edge.dead{stroke-dasharray:3 4;opacity:.6}
+svg.fsm .sbox{fill:#131a22;stroke:#6a5a1a;stroke-dasharray:6 4;stroke-width:1.5}svg.fsm .sbox.cur{stroke:#ffca28;stroke-width:2.5}
+svg.fsm .node.pill rect{fill:#161d26;stroke:#5a6675;stroke-dasharray:3 3}svg.fsm .node.pill.cur rect{stroke:#fff}
+svg.fsm .node.virtual rect{stroke-dasharray:3 3;fill:#161d26}svg.fsm .node.step rect{stroke:#4da3ff}svg.fsm .node.start rect{stroke:#4da3ff}
+svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;fill:#cdd6e0}
+.now{margin-top:6px;padding:6px 8px;background:#10243a;border:1px solid #2c6cc0;border-radius:8px;color:var(--tx);font-size:13px}.now i{color:var(--mut)}
+.gz-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin:8px 0}
+.gz{background:#10151b;border:1px solid var(--line);border-radius:8px;padding:6px 8px;opacity:.6}.gz.act{opacity:1;border-color:#2c6cc0}.gz.alert{border-color:var(--bad)}
+.gz .gl{display:flex;justify-content:space-between;font-size:12px;gap:6px}.gz .gb{position:relative;height:10px;background:#1d2631;border-radius:5px;margin:5px 0}
+.gz .gb i{position:absolute;left:0;top:0;bottom:0;background:var(--acc);border-radius:5px}.gz.alert .gb i{background:var(--bad)}
+.gz .gb u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--warn);text-decoration:none}
+.gz .gt{font-size:11px;color:var(--mut)}.gz .lg{color:#6b7886}
+.fstep{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:#0e1319}.fstep .ft{font-weight:600;margin-bottom:2px}
+.fbr{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.pill2{display:inline-block;padding:2px 9px;border-radius:99px;background:#1b2430;border:1px solid var(--line);font-size:12px;color:var(--mut)}
+.pill2.on{background:#17427a;color:#fff;border-color:#4da3ff}.pill2.used{text-decoration:line-through}
+.tlbox{max-height:340px;overflow:auto;font-size:12.5px;border:1px solid var(--line);border-radius:8px;background:#0b0f14}
+.tle{padding:3px 8px;border-bottom:1px solid #151c24;cursor:pointer}.tle:hover{background:#151c24}.tle.pin{background:#143056}.tle.now{background:#3d3010}.tle.jump{border-left:3px solid var(--bad)}
+.tle .tt{color:var(--mut);display:inline-block;width:56px}.tle .tw{display:inline-block;width:58px;font-size:11px;text-transform:uppercase;color:#7fb8ff}.tle .tw.mission{color:#e0b060}
+.edgelist div.dead{opacity:.6;text-decoration:line-through}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}.tbl td,.tbl th{padding:2px 6px;text-align:left;border-bottom:1px solid #222b36;vertical-align:top}.tbl .ok{color:var(--ok)}.tbl .bad{color:var(--bad)}
 .errtxt{color:var(--bad);font-size:12px}
 </style></head><body>
 <header>
@@ -122,11 +143,20 @@ svg.fsm .grp{fill:#667;font-size:12px;text-transform:uppercase}
   <div>
     <div class="card"><h2>Mission <span class="chip mini" id="behMState"></span></h2>
       <div class="small" id="behMNote"></div><svg id="svgM" class="fsm" viewBox="0 0 1000 300"></svg>
-      <div class="small">Dashed = fixed side states. The highlighted box is the step being run; dimmed boxes are done. Click a step to edit it.</div></div>
-    <div class="card" style="margin-top:12px"><h2>Navigator: approach and search <span class="chip mini" id="behNState"></span></h2>
-      <div class="small" id="behNNote"></div><svg id="svgN" class="fsm" viewBox="0 0 1000 540"></svg>
-      <div class="row small" id="behSpin"></div>
-      <div class="edgelist" id="edgeList"></div></div>
+      <div class="small">The plan: the highlighted box is the step being run; dimmed boxes are done. Click a step to edit it. Below: the states the mission goes through (every step kind ends in one of them).</div>
+      <svg id="svgS" class="fsm" viewBox="0 0 1000 335" style="margin-top:8px"></svg></div>
+    <div class="card" style="margin-top:12px"><h2>Navigator: overview <span class="chip mini" id="behNState"></span></h2>
+      <div class="small" id="behNNote"></div><svg id="svgN" class="fsm" viewBox="0 0 1000 590"></svg>
+      <details open><summary class="small">Every arrow, with its condition and the live threshold values (click one)</summary><div class="edgelist" id="edgeList"></div></details></div>
+    <div class="card" style="margin-top:12px"><h2>Timeline: every state change, in order
+        <span><label class="small"><input type="checkbox" id="tlReplay" checked> replay new changes in the diagrams</label> <button onclick="B.live()">Live</button></span></h2>
+      <div class="small" id="tlNote"></div><div id="tlBox" class="tlbox"></div>
+      <div class="small">Recorded where the change happens (not sampled), so fast changes between two screen updates are there too. Click a line: its arrow lights up in the diagrams and its thresholds show on the right.</div></div>
+    <div class="card" style="margin-top:12px"><h2>Search: how it looks for the tag</h2>
+      <svg id="svgR" class="fsm" viewBox="0 0 1000 530"></svg>
+      <div class="gz-grid" id="gSearch"></div><div id="spotBox" class="small"></div></div>
+    <div class="card" style="margin-top:12px"><h2>Approach and align: how it steers to the stand-off point</h2>
+      <div id="flowBox"></div><div class="small errtxt" id="flowNote"></div></div>
   </div>
   <div>
     <div class="card"><h2>Mission plan <span id="planState" class="chip mini"></span></h2>
@@ -136,8 +166,8 @@ svg.fsm .grp{fill:#667;font-size:12px;text-transform:uppercase}
       <div class="row"><button class="acc" onclick="B.apply()">Apply now</button><button class="go" onclick="B.savePlan()">Save</button>
         <button onclick="B.validate()">Check</button><button onclick="B.revertPlan()">Revert to robot.yaml</button></div>
       <div class="small" id="planHelp">Apply = use it now (only while the mission is stopped). Save = also keep it in user_overrides.yaml. Revert = back to the plan generated from tour / roles / cycles.</div></div>
-    <div class="card" style="margin-top:12px"><h2>Thresholds <span><button class="go" onclick="B.saveParams()">Save</button><button onclick="B.revertParams()">Revert</button></span></h2>
-      <div id="thrEd" class="small">Click a numbered edge or a state in the navigator diagram.</div>
+    <div class="card" style="margin-top:12px"><h2>State / arrow / thresholds <span><button class="go" onclick="B.saveParams()">Save</button><button onclick="B.revertParams()">Revert</button></span></h2>
+      <div id="thrEd" class="small">Click a state or a numbered arrow in any diagram.</div>
       <div class="small" id="thrNote"></div></div>
     <div class="card" style="margin-top:12px"><h2>Search: what to try after a failed look-around</h2><div id="recEd"></div>
       <div class="small">Tried top to bottom. At least one must stay on; if none gives a spot and step_move is off, the search ends with NOT_FOUND.</div></div>
@@ -190,10 +220,22 @@ svg.fsm .grp{fill:#667;font-size:12px;text-transform:uppercase}
 </div></section>
 
 <section class="tab" id="tab-vis"><div class="grid">
+  <div class="card" style="grid-column:1/-1"><h2>Pose filters (EKF / UKF / particle filter)</h2>
+    <div class="row"><label class="small">mode</label><select id="fMode"><option value="single">single: only the driver runs</option><option value="shadow">shadow: the others run for comparison</option><option value="fuse">fuse: covariance-intersection of all ticked</option><option value="chain">chain: first healthy one drives</option></select>
+      <label class="small">driver</label><select id="fKind"><option>ukf</option><option>ekf</option><option>pf</option></select>
+      <label class="small">also run / fuse</label><label class="small"><input type="checkbox" id="fB_ekf">ekf</label><label class="small"><input type="checkbox" id="fB_ukf">ukf</label><label class="small"><input type="checkbox" id="fB_pf">pf</label>
+      <label class="small">chain order</label><input type="text" id="fChain" size="12" placeholder="ukf,pf"><button onclick="filtersApply()">Apply</button></div>
+    <div id="fTable" style="margin:6px 0"></div>
+    <div class="row"><button onclick="post('/api/filters',{action:'apply_calibration'})">Apply suggested noise scales</button><button onclick="post('/api/filters',{action:'reset_calibration'})">Reset statistics</button><button onclick="stPost('run','filter_cal');openST()">Tag scatter self-test</button></div>
+    <div class="small">Every tag fix is compared with each filter's pose BEFORE the fix: error against the tag and NIS (3 = consistent; above 4.5 the filter is too confident, below 1.5 too cautious). The suggested scale multiplies that filter's process noise. Chain: the head drives until its tag gate rejects <b>ekf.chain_lost_rejects</b> close-range fixes in a row; the next healthy filter takes over and the lost one is re-seeded from it (the particle filter recovers from a wrong start pose in two fixes).</div></div>
   <div class="card"><h2>Camera + tags + YOLO boxes</h2><img id="vid2" alt="camera"></div>
   <div class="card"><h2>Depth camera</h2><img id="depthImg" alt="depth"><div class="kv" id="depthKv" style="margin-top:6px"></div>
     <div class="row"><button onclick="stPost('run','depth_floor');openST()">Floor calibration</button></div></div>
-  <div class="card"><h2>YOLO (rocks / craters)</h2><div class="kv" id="yoloKv"></div>
+  <div class="card"><h2>Where am I (arena zone)</h2><div class="kv" id="zoneKv"></div>
+    <div class="small">Zone from the pose estimate and the layout; the percentage is the share of the pose uncertainty that lies inside the zone. "Pose doubtful" = the tags / LiDAR walls disagree with the pose.</div></div>
+  <div class="card"><h2>Tag detector passes</h2><div class="kv" id="passKv"></div>
+    <div class="small">Switch "Tag detector: ALL preprocessing passes" in the Live tab. Hits = tags found by that pass; best = times it gave the winning measurement; "x3" on the camera view = 3 passes agree.</div></div>
+  <div class="card"><h2>YOLO models (rocks / craters / potholes / objects)</h2><div class="kv" id="yoloKv"></div><div id="yoloModels" class="small" style="margin:6px 0"></div>
     <div class="row"><label class="small">model</label><input type="text" id="yoloModel" size="26" placeholder="models/rocks_craters.pt"><button onclick="setParamText('yolo.model',$('yoloModel').value)">Set</button></div>
     <div class="sl"><label><span>Confidence</span><b id="v_yolo.conf"></b></label><input type="range" id="r_yolo.conf" min="0.1" max="0.95" step="0.05"></div>
     <div class="row"><button onclick="stPost('run','yolo_cal');openST()">Ground-projection calibration</button></div>

@@ -4,7 +4,10 @@ pyyaml
 pyserial
 # optional, faster/more accurate tag decoding (falls back to OpenCV's AprilTag support if missing):
 # pupil-apriltags
-# optional, YOLO rock/crater detection (needs your trained model at models/rocks_craters.pt, see USAGE.md section 9):
+# optional, YOLO detection: pothole -> crater and COCO objects (weights are in models/, see models/README.md), plus your own rock / crater model
+# (models/rocks_craters.pt, USAGE.md section 9). Pulls torch (the CPU build; about 200 MB). Without it the models are reported as unavailable and skipped.
 # ultralytics
+# optional, NVIDIA GPU for YOLO (about 2.5 GB, replaces the CPU torch):  pip uninstall -y torch torchvision
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 # optional, Intel RealSense colour + depth:
 # pyrealsense2

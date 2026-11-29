@@ -41,7 +41,7 @@ Optional packages (everything works without them; the matching feature reports w
 | Package | For |
 |---|---|
 | `pupil-apriltags` | faster and more accurate tag decoding (otherwise OpenCV's AprilTag detector is used) |
-| `ultralytics` | YOLO rock / crater detection (plus your trained model, section 9) |
+| `ultralytics` (+ `torch`) | YOLO: pothole -> crater, COCO objects (weights supplied in `models/`), your own rock / crater model (section 9); `pip install torch --index-url https://download.pytorch.org/whl/cu130` for the NVIDIA GPU (section 9a) |
 | `pyrealsense2` | Intel RealSense colour + depth |
 
 For Webots, install the same packages into the Python that Webots uses (Webots > Preferences > Python command).
@@ -342,8 +342,8 @@ Outranks everything: e-stop, manual, dead link, stale LiDAR, tilt -> stop. The f
 leading edge) is checked against the LiDAR scan **and** fresh depth / YOLO / crater points; speed is reduced to what
 can stop within the measured clearance. Then the IMU slip scale and the trapezoidal ramps.
 
-### depth.py, yolo.py, vo.py
-Sections 10, 9 and below. Visual odometry tracks floor features (Lucas-Kanade, forward-backward check), projects them
+### depth.py, yolo.py, vo.py, zones.py, filters.py, potential.py
+Sections 10, 9 and below. `yolo.py`: several models, one thread each (section 9a). `zones.py`: zone readout + pose plausibility (9a). `filters.py`: particle filter, filter bank, tag calibration (9b). `potential.py`: the potential-field map for planning (9c). Visual odometry tracks floor features (Lucas-Kanade, forward-backward check), projects them
 onto the floor using the camera height and pitch (that is where its scale comes from) and fits the planar motion with
 RANSAC. It refuses a featureless floor. It always measures (for the pattern test and graphs); it drives the filter only
 with `vo.use_for_odometry` (dashboard switch).
@@ -378,6 +378,140 @@ No model is supplied. A small one trained on your own arena photos works far bet
 
 Detections are projected to the floor from the camera height and pitch (rocks from the bottom edge of the box,
 craters from the lower part); boxes whose floor point is too close to the horizon are ignored (`yolo.min_depression_deg`).
+
+## 9a. Vision models, multi-pass tags and the zone readout
+
+### YOLO models (three, each on its own thread)
+
+| Name | What | Weights | Becomes |
+|---|---|---|---|
+| `rocks` (`yolo.model`) | your own rock / crater model | `models/rocks_craters.pt` (not supplied, section 9) | rock, crater |
+| `pothole` (`yolo.models.pothole`) | YOLOv8s pothole detector (Apache-2.0, trained on road photos) | `models/pothole_yolov8s.pt` (supplied) | its class `0` -> **crater** |
+| `objects` (`yolo.models.objects`) | COCO YOLOv8n, 80 classes (AGPL-3.0) | `models/yolov8n.pt` (supplied) | **person -> obstacle**; any other class -> obstacle only when it is **in the path** (ahead, within half the rover width + `yolo.path_margin_m`, closer than `yolo.path_max_m`), else just a label |
+
+Sources, licences, checksums and the AGPL note: `models/README.md`. Install: `pip install ultralytics` (already installed on this laptop; its torch is the
+**CPU** build). To use the RTX 4050: `pip uninstall -y torch torchvision` then
+`pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130` (about 2.5 GB; `cu126` also works), check with
+`python -c "import torch; print(torch.cuda.is_available())"`. Without CUDA the CPU path is used automatically with the smaller input size.
+
+* Turn YOLO on in Sensors on / off (`yolo.enabled`); every model also has its own switch in the Live tab (`yolo.rocks_enabled`,
+  `yolo.models.pothole.enabled`, `yolo.models.objects.enabled`), a confidence slider and a rate limit slider ("Vision models" group). A model is loaded
+  the first time it is switched on (in its own thread: switching on never stalls the control loop).
+* `device: ""` = CUDA when torch sees one, else CPU; `imgsz` (640) is used on a GPU, `imgsz_cpu` (416) on the CPU; FP16 on the GPU.
+* **Results are moved to now**: a detection carries the capture time of its frame; the odometry history (`core.hist`) tells how far the rover moved since,
+  and the object is placed on the map from where the camera WAS (exactly like a tag sighting). People are `dyn` landmarks: they leave the obstacle map
+  `yolo.dynamic_ttl_s` (6 s) after the last sighting and are never saved. Each model has its own safety-corridor source (`yolo:<name>`).
+* **Where to see it**: camera view (box + class + confidence, colours: rock grey-blue, crater orange, obstacle / unknown red, label green; a crater
+  from the pothole model says `crater (pothole)`), the narrative ("Camera sees: person 1.5 m ahead, ..."), Vision tab > "YOLO models" table (state,
+  device, input size, ms per image, images per second, detections now, error text), Connections > problems (missing package / weights are listed
+  there for the models that are switched on), graph signals `yolo.<name>_ms`.
+* **Nothing installed / no weights**: the table says "ultralytics is not installed. Install: pip install ultralytics" or "weights not found: ..." and that
+  model is skipped; the others, the tag detector and the whole core keep running (tests: `tests/test_vision_models.py`). Your own rock model
+  missing is not reported as a problem.
+* **Honest limits**: the pothole weights were trained on asphalt road photos; lunar-sand craters look different, expect misses and some false alarms until
+  you fine-tune on your own arena photos (section 9 applies, start from `models/pothole_yolov8s.pt`). COCO has no "rock" or "crater" class; a rock
+  may be called "sports ball" or "cake" and, if it is in the path, becomes an obstacle (that is the intent). The simulator and Webots run only the simulated
+  detector (the shipped models never run there: their camera images have no real rocks).
+
+### Multi-pass AprilTag detection
+
+`vision.pass_mode: fallback` (default) = the v5 behaviour: one tuned pass, the extra passes only after a miss. `vision.pass_mode: all` (Live tab switch
+"Tag detector: ALL preprocessing passes ...") = every pass of `vision.passes` (default `gray, clahe, sharpen, morph, gamma`; also available: `bright`,
+`dark` for over-exposed images, `adaptive`) on every search, concurrently in a thread pool. Each pass has its own detector object
+(`vision.pass_nthreads` threads inside each). The detections are **merged by tag id**: the highest decision margin wins, but within 10 % of it the lowest
+pose error; the number of passes that found the tag at about the same place is its confidence (`x3` on the camera view, `agree` in the status). ROI tracking
+works as before (the passes run on the crops; full-resolution ROI re-checks use the tag-size decimation so five passes stay cheap). The Vision tab shows
+per pass: hits / searches, how often it gave the winning measurement and its ms.
+
+**Measured** on this 16-thread laptop (`python tools/bench_vision.py --pass-mode all [--yolo]`, 300 synthetic 1280x720 frames, hardware profile: 4 threads, decimate 2,
+VO and camera gyro on; the machine was shared with other work, so repeat runs moved by 30 %: ranges are given):
+
+| vision job per frame (all of `_vision_job`) | `fallback` (default) | `all` (5 passes, threads) | `all` + the two YOLO models on the CPU |
+|---|---|---|---|
+| median | 19-21 ms (48-52 Hz) | 19-35 ms (28-52 Hz) | 35-44 ms (23-28 Hz) |
+| p95 | 46-126 ms (the 126 is the 100 ms fallback passes after a miss) | 48-76 ms | 86-90 ms |
+| tag found in the frames where it was in view | 216 / 276 | 216 / 276 | 216 / 276 |
+
+* **Verdict: `fallback` stays the default, `all` is opt-in** (the plan said: `all` by default only if 30 fps is kept; the median fits, the p95 does not,
+  and next to CPU YOLO it does not). The vision worker drops frames instead of queueing, so a slow job costs vision rate, never control latency.
+* **Why threads scale badly**: the pupil_apriltags detector holds the GIL for part of each call: 5 detectors in 5 threads finish in 52 ms where one takes
+  23 ms (2.2x throughput on 16 threads), whereas 5 PROCESSES take 26 ms each (linear). A process pool for the passes would make `all` cheap enough for
+  30 fps next to YOLO; it is not built (the plan asked for threads).
+* Median cost per search at decimation 2: whole frame 14-16 ms single pass, 29-55 ms `all`; a tracked tag (crop only) 6-8 ms single, 10-18 ms `all`; the ROI re-check
+  uses the tag-size decimation in `all` mode (5 passes at full resolution cost 130 ms).
+* **Real webcam, end to end** (`--webcam-run`, index 0, DirectShow, 1280x720 MJPG asked): the camera delivered 19.4 fps in this room (automatic exposure,
+  dim light: see the exposure slider, 30 fps needs a short fixed exposure), job median 19.1 ms / p95 26.9 ms in `fallback`, 28.1 / 40.5 ms in `all`
+  (no tag in view, so every frame is a whole-frame search): both keep up with 19 fps; at 30 fps (33 ms per frame) `all` fits the median only.
+* **YOLO cost** (`--yolo`, CPU, input 416): YOLOv8n alone 14 ms, the pothole YOLOv8s alone 30 ms; with both running on their own threads next to the tag
+  detector 100-170 ms per image each (the CPU is shared; `torch_threads` 4). Each model takes at most one image per `every_s` (0.3 s), so this is still
+  about 3 images per second per model. With a CUDA torch the models drop to a few ms (not measured here: this laptop's torch is the CPU build).
+* `agree` (passes that found the tag) is on every tag in the status and `xN` on the camera view.
+
+### Where am I: the zone readout and "pose doubtful"
+
+Vision tab > "Where am I", and one sentence in the narrative ("Position: Obstacle zone (87 % sure)."): the zone of the pose estimate (start /
+construction / obstacle / excavation, "between the zones", "outside the arena"; the layout and its flips from the Setup tab), and the confidence = the
+share of the pose uncertainty (position std) that lies inside that zone. It is advisory, it never drives anything. **Pose doubtful** appears when the
+sensors disagree with the pose although the filter is confident: a seen tag is further than its gate (`plausibility.tag_gate_m`, 3 x pose std,
+12 % of the range) from where the pose says it is (checked BEFORE the tag corrects the filter); a tag that should be in view (close, near the camera axis, facing it) was not seen for
+`plausibility.missing_s`; LiDAR beams pass through the arena walls (measured beyond the wall the pose predicts) in more than half of the beams for
+`plausibility.lidar_hold_s`. Switch the wall check off (`plausibility.lidar_walls`) when the real room is not the layout size / has no walls.
+
+## 9b. Pose filters: EKF, UKF and particle filter, swap or chain, calibrate with the tags
+
+`ekf.kind` is the filter that drives the rover: `ukf` (default), `ekf` or `pf` (particle filter, 300 particles). All three have the same API and
+the same motion model and measurement sigmas (`ekf.q_*`, `ekf.tag_sigma_*`, the IMU yaw sigma): the comparison is fair. `ekf.mode`:
+
+| mode | what runs | output |
+|---|---|---|
+| `single` (default) | only `ekf.kind`; the plain filter object, zero overhead | that filter |
+| `shadow` | `ekf.kind` plus `ekf.bank` on the same inputs | `ekf.kind` (the others only for comparison: error, NIS, distance to the output) |
+| `fuse` | every filter in `ekf.bank` (ukf, ekf, pf when empty) | covariance intersection, weights 1 / trace(P): never more certain than the best member (they share their inputs, so a plain product of Gaussians would be over-confident) |
+| `chain` | every filter in `ekf.chain` (default `[ukf, pf]`) | the first healthy one; LOST = its tag gate rejected the last `ekf.chain_lost_rejects` (2) close-range fixes in a row, or its position std is above `ekf.chain_lost_std_m` (1.5): the next healthy one takes over and the lost ones are re-seeded from it |
+
+Change it live (nothing is rebuilt, the estimate is kept): Vision tab > **Pose filters** (mode, driver, which filters also run, chain order, noise scales
+in the Live tab "Pose filter" group), or `GET / POST /api/filters` (`{action: set, mode, kind, bank, chain, noise_scale, pf_particles}`,
+`apply_calibration`, `reset_calibration`), or `ekf.*` in `config/robot.yaml`. The Behaviour tab can use the same API.
+
+**Particle filter**: systematic resampling when N_eff < `ekf.pf_resample_frac` x N, kernel roughening (Silverman bandwidth), a tag fix is accepted when ANY
+particle supports it, and a rejected close-range fix injects `ekf.pf_inject_frac` of the particles around it: a wrong start pose or a lifted rover is
+recovered by two consistent tag fixes (the Kalman re-initialisation rule needs three). `tools/bench_filters.py`: all three are below 0.2 ms per tick
+(300 particles), the bank modes 0.3-1 ms; on the synthetic run (5 % odometry bias, a tag fix every 8th tick) the position error is 0.077 m EKF / UKF,
+0.063 m PF, and the wrong-start recovery takes 3 / 3 / 2 fixes.
+
+**Calibration with the markers** (what to do on the rover):
+1. Drive normally (or just stand in view of a tag). The bank compares EVERY tag fix with each filter's pose before the update: RMS error in position and
+   yaw against the tags and the mean NIS (normalised innovation squared; 3 = consistent). Vision tab > Pose filters shows the table and the verdict:
+   mean NIS above 4.5 = too confident (the filter trusts its odometry too much), below 1.5 = too cautious; **Suggested scale** is the multiplier
+   of that filter's process noise (`ekf.noise_scale.<name>`) that would bring the NIS to 3. At least 8 fixes within 3.5 m are needed for a verdict.
+   **Apply suggested noise scales** writes them (live, saved) and starts a fresh window; repeat once.
+2. Self-test **Pose filter calibration (tag scatter)** (`filter_cal`): rover standing still 1.5-3 m from a tag, 10 s: the scatter of the tag fixes is the
+   tag measurement noise; it is compared with `ekf.tag_sigma_pos0 + tag_sigma_pos_k * range` (same for yaw) and, when it is more than a factor 2 off,
+   sets `ekf.tag_sigma_pos0` / `tag_sigma_yaw0`. The scatter contains no bias: a bias (all fixes off in the same direction) is the tag size / FOV
+   calibration (CALIBRATION.md) or the tag position in Setup.
+3. The tag fixes are only a reference near the tag (`ekf.calibration_max_range_m`, 3.5 m): far fixes are noisy.
+
+## 9c. The potential-field map (replaces the binary map for planning)
+
+Inspired by the potential-field map construction of ShisatoYano's AutonomousVehicleControlBeginnersGuide (attractive potential to a goal, repulsive
+potential around obstacles, gains `zeta`, `eta`, influence distance `rho`); written from the textbook method, no code copied (that file only wires a
+mapper class from another module together, and the repository states no licence).
+
+The LiDAR occupancy grid (log-odds hits, arena prior, craters) stays the sensor model: scan matching, SLAM and the saved map use it unchanged.
+`lidar.map_mode: potential` (default; Live tab switch "Map for planning") changes what the planner sees:
+
+* **lethal** cells: closer to an obstacle than the body radius + margin (+ the avoidance extra): exactly the cells the old binary inflation blocked (within one
+  cell), so the rover is never allowed closer than before;
+* outside them a **repulsive potential** `0.5 eta (1/c - 1/rho0)^2` over the clearance `c` up to the influence distance `lidar.field.rho0_m` (0.6 m);
+* **A\*** (the global route; never gradient descent) uses `1 + cost_gain * U_rep / U_rep(rho_min)` as the step cost: in a corridor the route runs in the
+  middle, through a gap it still squeezes; the line-of-sight pruning refuses shortcuts that cost more than the route they replace;
+* the **path follower** can add a repulsive steering vector (away from the nearest obstacle, weighted by the potential, `lidar.field.apf_gain`) to the pure-pursuit
+  heading, limited to `lidar.field.apf_max_deg` (35 deg). It is OFF by default (`apf_gain` 0): with it on (1.0) the cluttered-arena mission took 150-200 s of simulated time instead of
+  100 s, because the rover keeps turning away from rocks it has to pass; the A* clearance cost alone keeps routes off the obstacles (105 s). Try 0.3-1 in tight, winding gaps;
+* the dashboard map card shows the field as a heat map (blue low, red high, white = forbidden) with the planned path; goal fields: `PotentialField.image(goal)`.
+
+Sliders (Live tab, group "Planner"): `cost_gain` (0 = shortest path), `rho0_m`, `eta`, `apf_gain`, `apf_max_deg`. `lidar.map_mode: binary` is the old behaviour.
+The safety supervisor does not use the field: it reads the LiDAR corridor directly, as before.
 
 ## 10. Depth camera (RealSense)
 
@@ -429,7 +563,7 @@ positions differ from the map by `sim.marker_noise_m` / `marker_noise_deg`, like
 ## 13. Tests
 
 ```bash
-python -m unittest discover -s tests            # all 199 tests (about 9-10 minutes on a laptop)
+python -m unittest discover -s tests            # all 283 tests (about 20 minutes on a laptop)
 python -m unittest tests.test_imu -v            # one file
 python -m unittest tests.test_search.SweepTests -v                      # one class
 python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_corrects_drift   # one test
@@ -452,11 +586,15 @@ python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_cor
 | test_speed_search | UKF, channels / latency, IMU batch and scan timing, deskew, marker memory, planner, 720-degree spin limit, vantage search, new calibrations | 3 min |
 | test_dashboard_v5 | LineTap (collapse, O(1), data lines), traffic on a fake motor link, narrative strings, command chain, timing signals, HTTP endpoints | 15 s |
 | test_rates | same mission at 20 / 50 / 100 Hz, tick cost, `run_forever` reaches its rate, filter noise per second | 15 s |
-| test_fsm | default plan == v4 plan, invalid plans rejected, edited plan runs, recovery order, Behaviour tab API, spin cap <= 720 | 10 s |
+| test_fsm | default plan == v4 plan, invalid plans rejected, edited plan runs, recovery order, Behaviour tab API, spin cap <= 720; **spec completeness** (every state constant / string state / assigned state of navigator.py and mission.py is a node with an edge into it), a hidden-tag search records a timeline in which every pair is an edge, the cursor API | 40 s |
 | test_turns | turn guards (sign / cap / lead), inverted turn faults instead of spinning, AIM ends within 10 deg of its goal, `turn_check` (direction, x0.5 / x2 heading), tuner motion budgets | 60 s |
 | test_camera_model | `cam_focal` recovers a rendered FOV that differs from the config, one model for every consumer, overlay, `vo_scale` | 20 s |
 | test_waypoints | waypoint / route validation, save / load, flips, `follow_route` order and tolerance, pass-through, narrative, Drive route now | 25 s |
+| test_potential | A12: distance transform, repulsive / attractive potential, lethal mask == old inflation, A* clearance and gap, binary mode unchanged, repulsive steering, map picture | 3 s |
+| test_filters | A13: particle filter convergence / consistency / wrong-start recovery, bank API parity, single / shadow / fuse / chain, live reconfigure, calibration verdicts, `/api/filters`, chain mission, tag-scatter self-test | 20 s |
+| test_vision_models | A11: multi-model YOLO (mocked: class map, projection to the obstacle map, moved to now, per-model switch / rate / confidence, threads, degradation without ultralytics / weights, device choice), zone readout, pose plausibility, tag multi-pass merge and detector | 15 s |
 | test_watchdog | heartbeat watchdog (critical / soft), pivot stall, search time budget | 20 s |
+| test_review_fixes | regressions from the v5 review: turn check on a stuck rover, retry time-outs, waypoint retry, yaw-scale jump, IMU heartbeat, ArUco distortion | 15 s |
 
 Tests never touch your `config/user_overrides.yaml` or `data/` (they use temporary folders).
 
@@ -491,7 +629,15 @@ All of it is also in CALIBRATION.md (calibration) and FLOW.md (flow); this is th
 * **Command chain**: navigator wants -> after safety (with the limit reason) -> after the ramps -> mixer PWM (pivot override yes/no) -> the last serial line. Boxes turn orange where a command was changed and red where it was zeroed.
 * **Motor ESP32 traffic** (Dashboard card, full view in Connections): the last 200 lines TX / RX with time, repeats collapsed (`DRIVE,..,0,0 x37`), TX/s, RX/s, last ACK age, seq sent / acknowledged, CH5; Pause and Copy. The sensor board shows its non-data lines in full and only counts LiDAR / IMU lines. In Webots / the simulator the panel shows the lines the hardware adapter WOULD send, marked "simulated".
 * **Timing**: every section of a control tick is a graph signal `time.<section>_ms` (plus `time.tick_ms`, `time.loop_hz`, `time.overruns`, `vision.worker_ms / hz / dropped`, `camera.fps_actual`, `camera.age_ms`, `imu.rate_hz`, `lidar.scan_hz`); the **Timing** preset and a table (median / p95 / max of the last 10 s, red above its budget) are in Sensors & graphs.
-* **Behaviour tab**: the mission as a chain of steps (live highlight, done steps dimmed, the edge being taken flashes) and the navigator's approach and search states with the conditions on the edges (numbered badges; click one to edit the thresholds behind it, live like a slider, **Save** to keep, **Revert** for the robot.yaml value). The turning budget of the current spot is shown as a bar. The transitions are code and cannot be edited. The mission plan is editable (add, delete, reorder, duplicate steps; edit target, stand-off distance and lateral offset, pause, excavation advance / retreat, time-out; undo / redo; server-side validation with the error shown next to the step); **Apply now** (only while stopped), **Save** (`mission.plan` in user_overrides.yaml), **Revert to robot.yaml**. The search order after a failed look-around (`search.recovery_order`: vantage, open_space, explore, step_move) is reorderable with switches (at least one stays on).
+* **Behaviour tab** (every state of the code is drawn; the page is made from `autonomy/fsm_spec.py`, which a test compares with `navigator.py` / `mission.py`):
+  * *Mission*: the plan as a chain of steps (live highlight, done steps dimmed) and, below it, the **mission states** (STOPPED, GOTO, PAUSE, EXC_ARM_DOWN ... DUMP, SETTLE, MANUAL, RECOVER_ARM, FAULT, DONE) with the arrows between them.
+  * *Navigator: overview*: the approach states (START, VISUAL, MAP, BLIND, ALIGN, AVOID), the end states (ARRIVED, NO_PATH, TURN_FAULT, NOT_FOUND) and one box SEARCH holding the eight search states as chips (RETRACE, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RECOVER_MOVE, GOTO_SPOT). The lit state is the real one (the same name the log and the narrative use). **Click a state**: one line of what the rover does there, when it is entered and left, and the thresholds behind it. Numbered arrows: click one for its condition and its thresholds (live like a slider, **Save** to keep, **Revert** for the robot.yaml value). The list under the diagram has every arrow with the live values in its text.
+  * *Timeline*: every change of the mission state and of the navigator state, with the time and the reason ("SWEEP -> GOTO_SPOT: 360 deg looked at (search.max_sweep_deg 360), no tag: recovery 1: driving to vantage point ..."). It is recorded where the change happens, so changes between two screen updates are there too (200 entries). **The diagrams replay the new entries one after the other** (switch off with the check box), so the highlight never skips a state; **Live** goes back to the current state. Click a line: its arrow lights up in the diagrams and its thresholds show on the right. A red mark means "not an edge of the diagram" (a bug).
+  * *Search* diagram with live values: degrees looked at of `max_sweep_deg`, turning used at this spot of the 720 cap, recoveries n of `max_recoveries`, search time left of `max_time_s`, the aim turn, the dwell, the step of a step recovery, the chosen spot with its kind (vantage / open_space / explore / step_move) and the reason, the recovery order with the used ones struck out.
+  * *Approach and align*: the decision of every control cycle in order (where is the target: VISUAL / MAP / BLIND / search; blocked: AVOID; close enough: ALIGN / ARRIVED; pivot or drive; turn guard) with the live values: target age against `hold_s` / `max_blind_s`, distance against the arrival tolerance, heading error against its tolerance, |bearing| against the pivot start / stop marks, blocked time, turn-guard rotation. The branch the rover is in is lit.
+  * VISUAL means "the tag was seen in this frame or within `approach.hold_s`": the camera is slower than the control loop, so before this the mode flickered VISUAL / BLIND / MAP every other cycle.
+  * The transitions are code and cannot be edited. The mission plan is editable (add, delete, reorder, duplicate steps; edit target, stand-off distance and lateral offset, pause, excavation advance / retreat, time-out; undo / redo; server-side validation with the error shown next to the step); **Apply now** (only while stopped), **Save** (`mission.plan` in user_overrides.yaml), **Revert to robot.yaml**. The search order after a failed look-around (`search.recovery_order`: vantage, open_space, explore, step_move) is reorderable with switches (at least one stays on).
+  * Open the tab directly with `http://127.0.0.1:<port>/#beh`. API: `GET /api/fsm?since=<seq>&epoch=<epoch>` returns the timeline entries after the cursor.
 * **Waypoints and routes** (Setup tab): the + Waypoint tool adds one, drag moves it, right-click or Delete removes it; name, optional heading, tolerance (0.25 m) and pass-through in the selection box; routes are ordered lists of waypoints. Mission steps `goto_waypoint` (`w:wp2`) and `follow_route` (`r:to_dig`) in the Behaviour tab; **Drive route now** in Setup (refused in manual / e-stop; needs stage 4+). Saved in `data/layout.json` with the other Setup edits; flips transform them. A pass-through waypoint is not stopped at: the rover switches to the next one within its tolerance or when it has passed it.
 * **Camera check overlay** (checkbox on the camera card): detected tag outline with range and bearing, and a ground grid (0.5 m lines) projected with THE camera model. Put tape on the floor at known distances: the lines must sit on the tape.
 * **Loop rate** selector (20 / 50 / 100 / 200 Hz, live) and motor command rate (20 / 50 Hz), camera exposure slider, hfov / height / pitch / tag size sliders, camera size / backend / fps in Connections.
@@ -515,3 +661,18 @@ Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz
 * **Heartbeat watchdog** (`watchdog.*`): a critical worker (motor sender, sensor-board reader, IMU stream, LiDAR stream) silent for 1 s holds the rover at zero and faults the mission with the worker's name; the camera / vision worker only empty the tag list (the navigator treats the tag as missing; the dashboard says "vision stalled").
 * **Turn guards** (`autonomy/turnguard.py`): see CALIBRATION.md. Search / aim / approach turns stop and fault with "turn sign mismatch ..." when the measured rotation has the wrong sign, never exceed |goal| + 45 degrees, and stop early by the stop lag. `search.spin_cap_deg` is clamped to 720 everywhere (config, slider, live).
 * **Pivot stall** (`search.pivot_stall_s`, 2.5 s): a pivot that produces no rotation counts the spot's turning budget as used and the rover moves on instead of turning harder. **Search time budget** (`search.max_time_s`, 0 = off).
+
+## 16. What is new after v5 (A11 - A13)
+
+* **Vision models** (section 9a): pothole -> crater and COCO objects (people / unknown things in the path -> obstacles, labels everywhere) next to your own rock model,
+  one thread each, per-model switch / confidence / rate sliders, CUDA when available (else CPU at a smaller input), results moved to now, health table, graceful
+  without ultralytics / weights. Weights and licences: `models/README.md`. `pip install ultralytics`; GPU: the torch command in section 9a.
+* **Where am I**: arena zone with confidence in the Vision tab and the narrative; "pose doubtful" when tags or LiDAR walls disagree with the pose.
+* **Tag multi-pass** (`vision.pass_mode: all`, opt-in): raw / CLAHE / sharpen / morph / gamma in parallel threads, merged by tag id, per-pass hit counts; numbers in 9a.
+* **Pose filters** (section 9b): EKF, UKF and particle filter behind one API; single / shadow / fuse / chain, live; calibrated with the tag fixes (error, NIS,
+  suggested noise scale) and a tag-scatter self-test; `GET/POST /api/filters`; `tools/bench_filters.py`.
+* **Potential-field map** (section 9c): the planner, the path follower and the dashboard map use a potential field built from the LiDAR evidence; the forbidden
+  zone is the same as before; `lidar.map_mode: binary` is the old behaviour.
+* Dashboard: camera view drawn at 6 Hz in the HTTP threads only (`dashboard.overlay_hz`); Live tab groups "Vision models", "Pose filter", "Planner".
+* `tools/bench_vision.py --pass-mode all --yolo --webcam-run`, `tools/bench_filters.py`; new tests `test_vision_models`, `test_potential`, `test_filters`.
+* `tools/vision_accuracy.py`: tag range / detection rate and YOLO object distance on rendered images with known distances; `--photo pic.jpg --dist 2.5` calibrates `camera.pitch_deg` from one real photo (CALIBRATION.md). Boxes cut off by the image bottom (`yolo.cut_frac`) are placed by their width, never at the cut edge.

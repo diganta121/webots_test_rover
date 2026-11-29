@@ -8,6 +8,8 @@ construction zone with the berm).
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
+* **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
+* **PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 
 ```
@@ -19,7 +21,10 @@ autonomy/            the core (pure Python + NumPy + OpenCV)
   channels.py workers.py  time-stamped samples, pose history (latency compensation), vision worker thread
   marker_memory.py explore.py  remembered tag positions; camera coverage map and search-spot planner
   lidar_proc.py        occupancy grid (+ prior and crater layers), A*, path follower
-  depth.py yolo.py vo.py   depth camera, YOLO rocks/craters, visual odometry
+  depth.py yolo.py vo.py   depth camera, YOLO (several models, one thread each: rocks, potholes -> craters, COCO objects), visual odometry
+  zones.py             arena zone readout with confidence, pose plausibility check (tags / LiDAR walls)
+  filters.py           particle filter + filter bank (EKF / UKF / PF: single, shadow, fuse, chain) + calibration against the tag fixes
+  potential.py         potential-field map for planning (repulsive / attractive field built from the occupancy grid)
   navigator.py mission.py safety.py    search / approach / avoidance, the mission, the safety supervisor
   metrics.py pattern.py autotune.py selftest.py   wheel slip & odometry %, pattern test, auto-tuner, self-test
   app.py dashboard.py web/   the orchestrator and the browser dashboard
@@ -29,7 +34,7 @@ firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + 
 config/robot.yaml    every setting, commented     config/arena.yaml   the arena drawing (factory layout)
 data/                persistent memory: setup edits, LiDAR map, learned obstacles, last pose (created at run time)
 tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
-tests/               135 automated tests, each file runnable on its own
+tests/               282 automated tests, each file runnable on its own
 main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
 ```
 
@@ -42,7 +47,7 @@ python main_sim.py                                   # simulator: rulebook arena
 python main_real.py                                  # REAL rover, stage 1 (camera); open http://127.0.0.1:8765
 python main_real.py --stage 5 --lidar tcp://192.168.4.1:8888 --motor-port COM7
 python tools/run_part.py imu                         # one part on its own (lidar, imu, camera, depth, map, motors, calibrate, pattern, tune)
-python -m unittest discover -s tests                 # all 113 tests (about 7 minutes; tests/test_arena.py alone is 3-4)
+python -m unittest discover -s tests                 # all 283 tests (about 20 minutes; 1-2 known failures, see CLAUDE.md)
 ```
 
 The rover never moves until you press **Start** (or pass `--autostart`). CH5 > 1500 (manual, as in your firmware) and
@@ -58,9 +63,15 @@ Ports and the camera can be picked in the dashboard **Connections** tab and are 
 | Memory | The LiDAR map, YOLO/depth-learned rocks and craters, the last pose and setup edits persist across restarts (`data/`), only for the same arena and flips. |
 | IMU | New sensor firmware: Delta2C LiDAR + **BNO055 in IMUPLUS mode (magnetometer off)** with HELLO/CAPS handshake, ACK/NACK replies, hot-plug detection and **LiDAR-only fallback** if the IMU is missing. Mount-orientation calibration, BNO055 calibration stored on the board, gyro units check, drift measurement. Attitude, acceleration, velocity, distance, **slip / stall / tilt / impact** detection, and a small automatic slow-down while slipping. |
 | SLAM | Scan-to-map matching against the learned map **plus a prior map** (walls, known rocks, tag poles), rocks and poles as **landmarks**, keyframe **pose graph with loop closure** and map rebuild. Far LiDAR returns count less and the map sharpens as the rover gets closer. |
-| Perception | **YOLO** rocks/craters (ultralytics, your model; a simulated detector for testing) projected onto the floor; **RealSense depth** (and the Webots depth camera) for obstacles and **craters the 2D LiDAR cannot see**; optional **visual odometry**. All switchable in the dashboard. |
+| Perception | **YOLO** on up to three models, each on its own thread with its own switch, confidence and rate: your rock / crater weights, a **pothole** model (potholes become craters) and a general **COCO** model (people and unknown things in the path become obstacles; every object is labelled on the camera view and in the narrative); GPU when torch sees one, else CPU at a smaller input size; a simulated detector for testing; projected onto the floor (a box cut off by the image bottom is placed by its width, never at the cut edge; `tools/vision_accuracy.py` measures object / tag distance on rendered images and calibrates the camera pitch from one photo); **RealSense depth** (and the Webots depth camera) for obstacles and **craters the 2D LiDAR cannot see**; optional **visual odometry**. All switchable in the dashboard. |
+| Tag detector | Optional **multi-pass** AprilTag search: raw, CLAHE, sharpened, morphologically cleaned and gamma passes run in parallel threads every frame and are merged by tag id (best margin, passes agreeing = confidence); per-pass hit counts on the dashboard. Numbers in USAGE.md. |
+| Pose filters | **EKF, UKF and a particle filter** behind one API: swap the driver live, run the others in shadow for comparison, fuse them (covariance intersection) or **chain** them (the first healthy one drives; a lost one hands over and is re-seeded; the PF recovers from a wrong start pose in two tag fixes). **Calibrated with the markers**: every tag fix is compared with each filter's pose before the update (error, NIS, verdict, suggested noise scale), plus a tag-scatter self-test. Vision tab card and `/api/filters`. |
+| Planning map | A **potential field** (repulsive around obstacles, attractive to a goal) built from the LiDAR occupancy evidence replaces the binary inflated map for the A* clearance cost, the dashboard map and (optional, off by default) path steering; the forbidden zone is unchanged and the old binary mode is one switch away (`lidar.map_mode`). |
+| Where am I | The arena **zone** (start / obstacle / excavation / construction) from the pose and the layout with its confidence, on the dashboard and in the narrative, plus a **"pose doubtful"** warning when tags or LiDAR walls disagree with the pose. |
 | Tools | **Pattern test** (square, figure 8 ...) comparing command model, encoders, IMU, VO, filter, SLAM and truth. **Auto-tuner** that finds the search sweep speed, minimum PWM, turn PID, acceleration limit and approach gains on the real rover. New self-test steps for IMU, camera/LiDAR alignment, depth floor, YOLO projection and VO scale. |
 | Dashboard | Tabs: Dashboard · Setup · Sensors & graphs (3D attitude, 4-wheel slip, odometry % error, sand-collection index, live graphs of ~70 signals with CSV export) · Vision/SLAM · Tools · Connections (ports, camera index, RealSense) · Log (5000 events, filters, search, download). Camera and motion inversion switches. |
+| v4 | Multi-rate threads with time-stamped data, UKF pose filter, faster tag detection and scan matching, LiDAR deskew, every 100 Hz IMU sample, camera gyro, sand-safe search (720 deg cap per spot, vantage point / open space / explore), marker memory. |
+| v5 | Dashboard: what-it-is-doing text, command chain, ESP serial traffic, timing graphs. Behaviour tab (editable mission plan, thresholds, search order). Waypoints and routes. 30 fps vision, 20-200 Hz control loop. Camera focal-length calibration without a chessboard, turn check and turn guards, budgeted calibration motions, worker watchdog. |
 | Webots | `tools/make_world.py` builds `worlds/lunar_arena.wbt` from the layout (rocks, craters, zones, tags, supervisor truth). The adapter now reads the accelerometer, gyro and the `camera depth` RangeFinder of your world. |
 
 ## The arena and coordinates (short version)
@@ -98,14 +109,15 @@ Depth, YOLO and visual odometry are switches on top of any stage (Dashboard > Se
 * **IMU**: magnetometer off as the rulebook requires, so yaw drifts slowly; the filter re-zeroes it on every tag and
   is told how stale that is. Mount it anyhow: the mount calibration finds its orientation.
 * **RealSense**: `pip install pyrealsense2`, pick "Intel RealSense" in Connections (or `--camera-source realsense --depth`).
-* **YOLO**: `pip install ultralytics` and put your trained weights at `models/rocks_craters.pt` (or set the path in the
-  Vision tab). No model is supplied; how to train one is in USAGE.md section 9.
+* **YOLO**: `pip install ultralytics`. The pothole (Apache-2.0) and COCO YOLOv8n (AGPL-3.0) weights are in `models/` (sources, licences and
+  checksums in `models/README.md`); your own rock / crater weights go to `models/rocks_craters.pt` (not supplied, USAGE.md section 9).
+  For the NVIDIA GPU install a CUDA build of torch (command in `models/README.md`); without it the CPU is used.
 * **Encoders**: your firmware has `USE_ENCODERS=false`; the code accepts `ENC,ts,fl,fr,rl,rr` lines when you add them.
 * **Mechanism**: `firmware/mechanism_esp32` NACKs every action until you set real servo angles and `LIMITS_CONFIRMED = true`.
 
 ## What was and was not verified
 
-**Verified here** (113 tests in `tests/`, all passing): unit tests of every module; the motor protocol against a fake of
+**Verified here** (283 tests in `tests/`; 1-2 known failures listed in CLAUDE.md). v5 calibration steps were also checked in headless Webots (CALIBRATION.md has the accuracy table). Earlier list: unit tests of every module; the motor protocol against a fake of
 your firmware; the sensor-board protocol parser; IMU mount calibration on simulated IMUs mounted at several
 orientations; slip, stall and tilt detection; depth obstacle/crater/floor processing; the YOLO ground projection and
 pitch calibration with a simulated detector; visual odometry on a textured floor (and refusing a featureless one); SLAM
@@ -115,7 +127,7 @@ self-test steps running on the simulator; the dashboard HTTP API and every tab r
 script errors; full missions across the cluttered arena (no collisions, SLAM pose error under 0.2 m, and with depth +
 YOLO no crater falls versus two without them); and the real Webots controller script against a mocked `controller` module.
 
-**Not verified**: real Webots, both new ESP32 sketches (not compiled), the BNO055, RealSense, any YOLO model, your
+**Not verified**: v4 / v5 on the real rover, both new ESP32 sketches (not compiled), the BNO055, RealSense, any YOLO model on the rover (the pothole model was trained on road photos), your
 camera and LiDAR, and sand. The simulator's sand, vibration and camera are simplified (rocks are not drawn in the
 simulated camera image; the simulated YOLO uses ground truth). Tune speeds, `pwm_min`, slip thresholds and stopping
 distances on the real floor, ideally with the auto-tuner and the pattern test.

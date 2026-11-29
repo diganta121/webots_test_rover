@@ -32,6 +32,7 @@ function showTab(t) {
   if (t === 'log') renderLog();
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
+if (TABS.some(t => t[0] === location.hash.slice(1))) showTab(location.hash.slice(1));      // /#beh opens that tab
 
 // ---------------------------------------------------------------- hold-to-drive
 let drv = null;
@@ -378,6 +379,16 @@ function renderVis(s) {
   if (s.depth && Date.now() - depthT > 400) { depthT = Date.now(); $('depthImg').src = '/depth.jpg?' + depthT; }
   const d = s.depth; $('depthKv').innerHTML = d ? kvRows([['Nearest', fmt(d.min_range) + ' m'], ['Valid pixels', Math.round(d.valid * 100) + '%'], ['Obstacle bins', d.obstacles], ['Crater cells', d.craters], ['Floor residual', fmt(d.floor, 3) + ' m (0 = calibrated)']]) : '<span class="small">depth camera off (Sensors on / off)</span>';
   const y = s.yolo; $('yoloKv').innerHTML = y ? kvRows([['Backend', y.backend], ['Rate', `${y.fps} /s (${y.ms} ms)`], ['Detections now', y.n], ['Learned landmarks', y.landmarks], ['Error', y.error || '-']]) : '<span class="small">YOLO off (Sensors on / off)</span>';
+  $('yoloModels').innerHTML = y && y.models ? '<table class="tbl"><tr><th>model</th><th>state</th><th>device</th><th>size</th><th>ms</th><th>/s</th><th>now</th></tr>' + y.models.map(m =>
+    `<tr title="${esc(m.model || '')}"><td>${esc(m.name)} <span class="small">(${m.role})</span></td><td class="${m.state === 'ok' ? 'ok' : m.problem ? 'bad' : ''}">${esc(m.state)}${m.error ? ': ' + esc(m.error) : ''}</td><td>${esc(m.device || '-')}</td><td>${m.imgsz || '-'}</td><td>${m.ms}</td><td>${m.hz}</td><td>${m.n}</td></tr>`).join('') + '</table>'
+    + (y.seen && y.seen.length ? '<div>Sees: ' + y.seen.map(o => `${esc(o.label)} (${o.x}, ${o.y}) ${Math.round(o.conf * 100)}%`).join(', ') + '</div>' : '') : '';
+  const z = s.zone, pc = s.plausibility;
+  $('zoneKv').innerHTML = z ? kvRows([['Zone', `${esc(z.label)} (${Math.round(z.conf * 100)} % sure)`], ['Pose', `(${z.x}, ${z.y}) +- ${z.std} m`], ['Other candidates', Object.entries(z.probs || {}).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(', ')],
+    ['Pose check', pc ? (pc.doubtful ? '<b style="color:#e07070">DOUBTFUL</b>: ' + esc(pc.reasons.join('; ')) : 'ok') : '-'], ['Tags in view / expected', pc ? `${(pc.seen || []).join(',') || '-'} / ${(pc.expected || []).join(',') || '-'}` : '-'],
+    ['LiDAR vs walls', pc && pc.lidar != null ? Math.round(pc.lidar * 100) + ' % match' : '-']]) : '<span class="small">no pose yet</span>';
+  renderFilters(s);
+  const tp = s.tag_passes; $('passKv').innerHTML = tp ? kvRows([['Mode', tp.mode === 'all' ? 'ALL passes, in parallel' : 'one pass, extra passes only after a miss'],
+    ...(tp.passes || []).map(p => [p.name, `hits ${p.hits || 0} / ${p.frames || 0} searches, best ${p.wins || 0}, ${p.ms ?? '-'} ms`]), ['Passes agreeing (last)', Object.entries(tp.agree || {}).map(([k, v]) => 'tag ' + k + ': ' + v).join(', ') || '-']]) : '<span class="small">no camera</span>';
   const sl = s.slam; $('slamKv').innerHTML = sl ? kvRows([['Last match score', sl.score ?? '-'], ['Accepted / tried', `${sl.n_accepted} / ${sl.matches}`], ['Search window / jump', `${sl.window ?? '-'} / ${sl.jump ?? '-'} m`], ['Keyframes', sl.nodes], ['Loop closures', sl.loops], ['Optimisations', sl.optimisations], ['Landmarks used', sl.landmarks ?? 0]]) : '<span class="small">SLAM off (needs stage 5)</span>';
   const v = s.vo; $('voKv').innerHTML = v ? kvRows([['Working', v.ok], ['Inliers', v.inl], ['Speed', v.speed + ' m/s'], ['Distance', v.total + ' m'], ['Status', v.reason]]) : '<span class="small">visual odometry off</span>';
   if ($('tagsLearned')) $('tagsLearned').innerHTML = W && W.markers_learned && W.markers_learned.length ? W.markers_learned.map(m =>
@@ -497,6 +508,25 @@ tick();
 setInterval(() => { if (TAB === 'dash') $('lid').src = '/lidar.png?' + Date.now(); }, 500);
 
 // ================================================================ v5: what it is doing, command chain, ESP traffic, timing
+function filtersApply() {
+  const bank = ['ekf', 'ukf', 'pf'].filter(k => $('fB_' + k).checked), chain = $('fChain').value.split(/[ ,]+/).filter(k => k);
+  post('/api/filters', {action: 'set', mode: $('fMode').value, kind: $('fKind').value, bank, chain});
+}
+function renderFilters(s) {
+  const f = s.filters, el = $('fTable'); if (!el) return;
+  if (!f) { el.innerHTML = '<span class="small">no pose filter</span>'; return; }
+  const ae = document.activeElement && document.activeElement.id;
+  if (!['fMode', 'fKind', 'fChain'].includes(ae)) {
+    $('fMode').value = f.mode; $('fKind').value = f.kind; $('fChain').value = (f.chain || []).join(',');
+    ['ekf', 'ukf', 'pf'].forEach(k => { if (document.activeElement !== $('fB_' + k)) $('fB_' + k).checked = (f.bank || []).includes(k); });
+  }
+  const col = v => v === 'consistent' ? 'ok' : (v === 'collecting' || !v) ? '' : 'bad';
+  el.innerHTML = '<table class="tbl"><tr><th>filter</th><th>role</th><th>x, y (m)</th><th>yaw</th><th>std</th><th>err vs tags</th><th>NIS</th><th>verdict</th><th>noise scale</th><th>vs output</th><th></th></tr>' +
+    f.members.map(m => `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.role)}${m.lost ? ' <span class="bad">LOST</span>' : ''}</td><td>${m.x != null ? m.x + ', ' + m.y : '-'}</td><td>${m.yaw_deg ?? '-'}</td><td>${m.std ?? '-'}</td>` +
+      `<td>${m.rms_pos_m != null ? m.rms_pos_m + ' m / ' + m.rms_yaw_deg + ' deg (' + m.n + ')' : '-'}</td><td>${m.nis_mean ?? '-'}</td><td class="${col(m.verdict)}">${esc(m.verdict || '-')}</td>` +
+      `<td>${m.scale ?? '-'}${m.suggested_scale != null && m.suggested_scale !== m.scale ? ' &rarr; ' + m.suggested_scale : ''}</td><td>${m.dist_to_output_m ?? '-'}</td><td>${m.particles ? m.particles + ' particles, N_eff ' + m.n_eff : ''}</td></tr>`).join('') +
+    `</table><div class="small">output: ${esc(f.mode === 'fuse' ? 'fusion' : f.head)}; hand-overs ${f.handovers}; tag fixes in the window: ${f.calibration_samples}</div>`;
+}
 const esc = t => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function renderNarr(s) {
   const n = $('narr'), k = s.narrative_key || '';
@@ -605,10 +635,44 @@ B.snap = () => JSON.stringify(B.plan);
 B.edit = fn => { B.undoS.push(B.snap()); if (B.undoS.length > 60) B.undoS.shift(); B.redoS = []; fn(); B.dirty = true; B.errs = []; B.renderAll(); };
 B.undo = () => { if (!B.undoS.length) return; B.redoS.push(B.snap()); B.plan = JSON.parse(B.undoS.pop()); B.dirty = true; B.renderAll(); };
 B.redo = () => { if (!B.redoS.length) return; B.undoS.push(B.snap()); B.plan = JSON.parse(B.redoS.pop()); B.dirty = true; B.renderAll(); };
+// Poll with a cursor: the server keeps every state change (timeline, 200 entries) and sends the ones after `B.cursor`, so nothing that
+// happens between two polls is lost. The entries are replayed in order, one after the other, as the highlight of the diagrams.
+B.tl = []; B.cursor = 0; B.epoch = 0; B.queue = []; B.shown = {nav: null, mission: null}; B.flash = {nav: null, mission: null};
+B.pin = null; B.replay = true; B.pumping = false; B.settle = 0;
 B.poll = async () => {
-  try { const f = await getj('/api/fsm'); B.fsm = f; if (!B.dirty) B.plan = JSON.parse(JSON.stringify(f.plan.steps)); B.render(); } catch (e) {}
+  try {
+    const f = await getj(`/api/fsm?since=${B.cursor}&epoch=${B.epoch}`);
+    if (f.timeline.epoch !== B.epoch) { B.epoch = f.timeline.epoch; B.tl = []; B.queue = []; B.cursor = 0; B.shown = {nav: null, mission: null}; B.flash = {nav: null, mission: null}; B.pin = null; }
+    f.timeline.entries.forEach(e => { if (e.seq > B.cursor) { B.tl.push(e); B.queue.push(e); B.cursor = e.seq; } });
+    if (B.tl.length > f.timeline.max) B.tl.splice(0, B.tl.length - f.timeline.max);
+    if (B.queue.length > 80) B.queue.splice(0, B.queue.length - 80);
+    B.fsm = f; if (!B.dirty) B.plan = JSON.parse(JSON.stringify(f.plan.steps));
+    B.pump(); B.render();
+  } catch (e) { console.error('behaviour poll', e); }
 };
-(async function behLoop() { if (TAB === 'beh') await B.poll(); setTimeout(behLoop, 500); })();
+(async function behLoop() { if (TAB === 'beh') await B.poll(); setTimeout(behLoop, 300); })();
+// replay: every recorded change becomes the highlight for a short moment, in order; when the queue is empty the live state shows again
+B.pump = () => {
+  if (B.pumping || !B.queue.length) return;
+  if (!B.replay) { B.queue.forEach(e => { B.shown[e.which] = e.to; B.flash[e.which] = e; }); B.queue = []; B.settle = Date.now() + 900; return; }
+  B.pumping = true;
+  const step = () => {
+    const e = B.queue.shift();
+    if (!e) { B.pumping = false; B.settle = Date.now() + 700; B.render(); return; }
+    B.shown[e.which] = e.to; B.flash[e.which] = e;
+    B.render();
+    setTimeout(step, Math.max(110, Math.min(450, 2600 / (B.queue.length + 1))));
+  };
+  step();
+};
+// what the diagrams highlight now: a pinned timeline entry, else the replay, else the live state
+B.view = () => {
+  const L = B.fsm.live, pe = B.pin != null ? B.tl.find(e => e.seq === B.pin) : null;
+  if (pe) { const v = {nav: L.nav_node, mission: L.mission_state, flash: {nav: null, mission: null}}; v[pe.which] = pe.to; v.flash[pe.which] = pe; return v; }
+  const replaying = B.pumping || Date.now() < B.settle;
+  return {nav: replaying && B.shown.nav ? B.shown.nav : L.nav_node, mission: replaying && B.shown.mission ? B.shown.mission : L.mission_state,
+          flash: replaying ? B.flash : {nav: null, mission: null}};
+};
 const SVGNS = 'http://www.w3.org/2000/svg';
 B.stepNodes = () => {
   const n = B.plan.length, cols = Math.min(Math.max(n, 1), 4), W = 210, H = 54, GX = 50, GY = 62, X0 = 24, Y0 = 34;
@@ -619,71 +683,233 @@ B.stepText = (st, i) => {
   return `${i + 1}. ` + (st.kind === 'goto' ? 'go to ' + t : st.kind === 'pause' ? `pause ${st.pause_s ?? '(default)'} s` : st.kind + (t ? ' at ' + t : ''));
 };
 B.renderMission = () => {
-  const f = B.fsm; if (!f) return; const L = f.live, nodes = B.stepNodes(), svg = $('svgM'), cols = Math.min(Math.max(nodes.length, 1), 4), rows = Math.ceil(Math.max(nodes.length, 1) / cols);
+  const f = B.fsm; if (!f) return; const L = f.live, V = B.view(), nodes = B.stepNodes(), svg = $('svgM'), cols = Math.min(Math.max(nodes.length, 1), 4), rows = Math.ceil(Math.max(nodes.length, 1) / cols);
   const sideY = 34 + rows * 116 + 6, H = sideY + 70, W = 1000;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const stepStates = ['GOTO', 'PAUSE', 'EXC_ARM_DOWN', 'EXC_ADVANCE', 'EXC_ARM_UP', 'EXC_RETREAT', 'SETTLE', 'DUMP'];
-  const onStep = stepStates.includes(L.mission_state), errIdx = new Set((B.errs || []).filter(e => e.index >= 0).map(e => e.index));
-  const flash = (L.trans || []).filter(t => t.which === 'mission' && t.age < 1.6);
+  const onStep = stepStates.includes(V.mission), errIdx = new Set((B.errs || []).filter(e => e.index >= 0).map(e => e.index));
+  const flash = V.flash.mission ? [V.flash.mission] : [];
   let g = '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8c99a8"/></marker></defs>';
   nodes.forEach((a, k) => { const b = nodes[k + 1]; if (!b) return; const fl = flash.length && L.step === b.i && onStep;
     if (b.y === a.y) g += `<line class="edge ${fl ? 'flash' : ''}" x1="${a.x + a.w}" y1="${a.y + a.h / 2}" x2="${b.x}" y2="${b.y + b.h / 2}" marker-end="url(#ah)"/>`;
     else g += `<path class="edge ${fl ? 'flash' : ''}" d="M${a.x + a.w / 2} ${a.y + a.h} V${a.y + a.h + 20} H${b.x + b.w / 2} V${b.y}" marker-end="url(#ah)"/>`; });
-  nodes.forEach(n => { const cur = onStep && L.running && n.i === L.step, done = (L.mission_state === 'DONE') || (L.running || onStep) && n.i < L.step && L.mission_state !== 'STOPPED';
+  nodes.forEach(n => { const cur = onStep && L.running && n.i === L.step, done = (V.mission === 'DONE') || (L.running || onStep) && n.i < L.step && V.mission !== 'STOPPED';
     g += `<g class="node ${cur ? 'cur' : ''} ${done ? 'done' : ''} ${B.sel === n.i ? 'sel' : ''} ${errIdx.has(n.i) ? 'err' : ''}" data-i="${n.i}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="9"/>`
-      + `<text x="${n.x + 10}" y="${n.y + 22}" style="font-weight:600">${esc(B.stepText(n.st, n.i).slice(0, 30))}</text><text x="${n.x + 10}" y="${n.y + 40}" style="fill:#8c99a8">${cur ? esc(L.mission_state) : esc(n.st.kind)}</text></g>`; });
+      + `<text x="${n.x + 10}" y="${n.y + 22}" style="font-weight:600">${esc(B.stepText(n.st, n.i).slice(0, 30))}</text><text x="${n.x + 10}" y="${n.y + 40}" style="fill:#8c99a8">${cur ? esc(V.mission) : esc(n.st.kind)}</text></g>`; });
   const side = ['STOPPED', 'MANUAL', 'RECOVER_ARM', 'FAULT', 'DONE'], sw = 170;
-  side.forEach((n, k) => { const x = 24 + k * (sw + 18), cur = L.mission_state === n || (n === 'MANUAL' && L.mission_state === 'MANUAL');
+  side.forEach((n, k) => { const x = 24 + k * (sw + 18), cur = V.mission === n || (n === 'MANUAL' && V.mission === 'MANUAL');
     g += `<g class="node side ${cur ? 'cur' : ''}"><rect x="${x}" y="${sideY}" width="${sw}" height="40" rx="9"/><text x="${x + 10}" y="${sideY + 25}">${n}${n === 'FAULT' && cur && L.reason ? '' : ''}</text></g>`; });
   g += `<text class="grp" x="24" y="${sideY - 8}">fixed states</text>`;
   svg.innerHTML = g;
   chip($('behMState'), L.mission_state + (L.running ? ' (running)' : ''), L.mission_state === 'FAULT' ? 'bad' : L.running ? 'acc' : '');
   $('behMNote').textContent = (f.mission.note || '') + (f.plan.error ? '  Plan problem: ' + f.plan.error : '') + (L.mission_state === 'FAULT' ? '  FAULT: ' + L.reason : '');
 };
-B.edgeEnds = (a, b) => {                                    // line from the border of node a to the border of node b
-  const dx = b.x - a.x, dy = b.y - a.y, hw = 65, hh = 22;
-  const k = (ox, oy) => { const sx = Math.abs(ox) < 1e-6 ? 1e9 : hw / Math.abs(ox), sy = Math.abs(oy) < 1e-6 ? 1e9 : hh / Math.abs(oy); return Math.min(sx, sy); };
-  const ka = k(dx, dy), kb = k(-dx, -dy);
-  return [a.x + dx * ka, a.y + dy * ka, b.x - dx * kb, b.y - dy * kb];
-};
+// ---------------------------------------------------------------- drawing helpers (SVG made from the spec of the server)
+const NW = 124, NH = 44;
+const GROUP_NAMES = {'@ANY': 'any state', '@SEARCH': 'any search state', '@APPROACH': 'any approach state', '@RUNNING': 'any running state'};
 B.fill = (t, v) => String(t).replace(/\{([^}]+)\}/g, (m, p) => v[p] == null ? '?' : v[p]);
-B.renderNav = () => {
-  const f = B.fsm; if (!f) return; const N = f.nav, L = f.live, v = f.values, svg = $('svgN'), byId = {}; N.nodes.forEach(n => byId[n.id] = n);
-  const modeNode = id => (N.nodes.find(n => n.modes.includes(id)) || {}).id;
-  const curId = modeNode(L.nav_mode);
-  const flash = new Set((L.trans || []).filter(t => t.which === 'nav' && t.age < 1.6).map(t => modeNode(t.frm) + '>' + modeNode(t.to)));
-  let g = '<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8c99a8"/></marker></defs>';
-  g += '<text class="grp" x="20" y="22">approach</text><text class="grp" x="20" y="330">search</text><line x1="10" y1="300" x2="990" y2="300" stroke="#26303c"/>';
-  let list = '';
-  N.edges.forEach((e, k) => {
-    const a = byId[e.frm], b = byId[e.to]; if (!a || !b) return; const sel = B.selEdge === e.id, fl = flash.has(e.id);
-    let mx, my;
-    if (e.frm === e.to) { g += `<path class="edge ${fl ? 'flash' : ''}" d="M${a.x - 30} ${a.y - 22} C${a.x - 40} ${a.y - 62} ${a.x + 40} ${a.y - 62} ${a.x + 30} ${a.y - 22}" marker-end="url(#ah2)"/>`; mx = a.x; my = a.y - 56; }
-    else { const [x1, y1, x2, y2] = B.edgeEnds(a, b); const off = (N.edges.some(o => o.frm === e.to && o.to === e.frm) ? 9 : 0), nx = -(y2 - y1), ny = (x2 - x1), nl = Math.hypot(nx, ny) || 1, ox = nx / nl * off, oy = ny / nl * off;
-      g += `<line class="edge ${fl ? 'flash' : ''} ${e.kind === 'to_search' ? 'fault' : ''}" x1="${x1 + ox}" y1="${y1 + oy}" x2="${x2 + ox}" y2="${y2 + oy}" marker-end="url(#ah2)"/>`; mx = (x1 + x2) / 2 + ox; my = (y1 + y2) / 2 + oy; }
-    g += `<g class="badge ${sel ? 'sel' : ''}" data-e="${e.id}"><circle cx="${mx}" cy="${my}" r="9"/><text x="${mx}" y="${my + 3.5}" text-anchor="middle">${k + 1}</text></g>`;
-    list += `<div class="${sel ? 'sel' : ''}" data-e="${e.id}"><b>${k + 1}.</b> ${e.frm === e.to ? e.frm + ' (stays)' : e.frm + ' &rarr; ' + e.to}: ${esc(B.fill(e.label, v))}</div>`;
-  });
-  N.nodes.forEach(n => { const cur = n.id === curId, sel = B.selNode === n.id;
-    g += `<g class="node ${n.group} ${cur ? 'cur' : ''} ${sel ? 'sel' : ''}" data-n="${n.id}"><title>${esc(n.desc)}</title><rect x="${n.x - 65}" y="${n.y - 22}" width="130" height="44" rx="9"/><text x="${n.x}" y="${n.y + 4}" text-anchor="middle" style="font-weight:600">${esc(n.label)}</text></g>`; });
-  svg.innerHTML = g; $('edgeList').innerHTML = list;
-  const cn = byId[curId];
-  chip($('behNState'), (L.nav_mode || '-') + (L.target != null ? '  target ' + L.target : ''), L.running ? 'acc' : '');
-  $('behNNote').textContent = N.note + (cn ? '  Now: ' + cn.desc : '');
-  const pct = Math.min(100, 100 * L.spin_deg / Math.max(L.spin_cap_deg, 1));
-  $('behSpin').innerHTML = `<span>Turning used at this spot: <b>${L.spin_deg}</b> of ${L.spin_cap_deg} deg (hard limit 720)</span><div class="bar" style="width:220px;display:inline-block;vertical-align:middle"><i style="left:0;width:${pct}%;background:${pct > 85 ? 'var(--bad)' : 'var(--acc)'}"></i></div>`
-    + `<span>recoveries ${L.recoveries}</span><span>search time ${L.search_time} s</span>${L.pivot_stall > 0 ? `<span style="color:var(--warn)">pivot without rotation ${L.pivot_stall} s</span>` : ''}`;
+B.frmText = e => (Array.isArray(e.frm) ? e.frm : [e.frm]).map(x => GROUP_NAMES[x] || x).join(', ');
+B.toText = e => (Array.isArray(e.to) ? e.to : [e.to]).map(x => GROUP_NAMES[x] || x).join(', ');
+B.border = (c, tx, ty) => {                                  // point on the border of box c (x, y, w, h) on the way to (tx, ty)
+  const dx = tx - c.x, dy = ty - c.y; if (!dx && !dy) return [c.x, c.y];
+  const k = Math.min(dx ? (c.w / 2) / Math.abs(dx) : 1e9, dy ? (c.h / 2) / Math.abs(dy) : 1e9); return [c.x + dx * k, c.y + dy * k];
 };
+B.arrowPath = (A, T, bend) => {                              // quadratic arrow from the border of A to the border of T; bend moves the middle sideways
+  const mx = (A.x + T.x) / 2, my = (A.y + T.y) / 2, nx = -(T.y - A.y), ny = T.x - A.x, nl = Math.hypot(nx, ny) || 1;
+  const cx = mx + nx / nl * bend, cy = my + ny / nl * bend, [x1, y1] = B.border(A, cx, cy), [x2, y2] = B.border(T, cx, cy);
+  return {d: `M${x1.toFixed(1)} ${y1.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+          mx: 0.25 * x1 + 0.5 * cx + 0.25 * x2, my: 0.25 * y1 + 0.5 * cy + 0.25 * y2};
+};
+B.edgeNo = (e, list) => list.indexOf(e) + 1;
+// arrows of a diagram: map every (frm, to) pair of every edge through `at(id, role)` (a drawn box or null), one arrow per distinct pair of boxes
+B.collect = (edges, at, skipKinds) => {
+  const out = new Map();
+  edges.forEach(e => {
+    if (skipKinds.includes(e.kind)) return;
+    e.pairs.forEach(([a, b]) => {
+      const A = at(a, 'from'), T = at(b, 'to'); if (!A || !T || A.id === T.id) return;
+      const k = A.id + '>' + T.id; if (!out.has(k)) out.set(k, {k, A, T, edges: [], kind: e.kind}); out.get(k).edges.push(e);
+    });
+  });
+  return out;
+};
+B.drawArrows = (arrows, marker, o) => {
+  let g = '';
+  arrows.forEach(a => {
+    const opp = arrows.has(a.T.id + '>' + a.A.id), row = Math.abs(a.A.y - a.T.y) < 10, dx = Math.abs(a.A.x - a.T.x);
+    let bend = a.A.bend ?? a.T.bend ?? 0;
+    if (!bend) bend = row && dx > 200 ? -(26 + 0.07 * dx) : (opp ? -22 : 0);
+    let p;
+    if (a.A.fixed || a.T.fixed) p = B.fixedPath(a, opp);
+    else p = B.arrowPath(a.A, a.T, bend);
+    const sel = a.edges.some(e => e.id === B.selEdge), fl = o.flash && o.flash(a), first = a.edges[0], no = B.edgeNo(first, o.edges);
+    g += `<path class="edge ${fl ? 'flash' : ''} ${sel ? 'sel' : ''} ${a.kind === 'unreachable' ? 'dead' : ''} ${a.kind === 'to_search' ? 'fault' : ''}" d="${p.d}" marker-end="url(#${marker})"/>`
+      + `<g class="badge ${sel ? 'sel' : ''}" data-e="${first.id}"><title>${esc(a.edges.map(e => B.fill(e.label, B.fsm.values)).join('\n'))}</title><circle cx="${p.mx.toFixed(1)}" cy="${p.my.toFixed(1)}" r="9"/><text x="${p.mx.toFixed(1)}" y="${(p.my + 3.5).toFixed(1)}" text-anchor="middle">${no}</text></g>`;
+  });
+  return g;
+};
+// an arrow to / from a big box (the SEARCH frame): straight, attached at the x of the other box so that it does not cross the others
+B.fixedPath = (a, opp) => {
+  const F = a.A.fixed ? a.A : a.T, O = a.A.fixed ? a.T : a.A, out = a.A.fixed, sh = opp ? (out ? 9 : -9) : 0;
+  const side = O.y < F.y - F.h / 2 ? 'top' : O.y > F.y + F.h / 2 ? 'bottom' : 'side';
+  if (side === 'side') { const y = Math.min(Math.max(O.y, F.y - F.h / 2 + 12), F.y + F.h / 2 - 12), xf = O.x > F.x ? F.x + F.w / 2 : F.x - F.w / 2, [xo, yo] = B.border(O, xf, y);
+    const s = out ? [xf, y] : [xo, yo], t = out ? [xo, yo] : [xf, y]; return {d: `M${s[0]} ${s[1]} L${t[0]} ${t[1]}`, mx: (s[0] + t[0]) / 2, my: (s[1] + t[1]) / 2 - 9}; }
+  const above = side === 'top', yf = above ? F.y - F.h / 2 : F.y + F.h / 2, xf = Math.min(Math.max(O.x, F.x - F.w / 2 + 25), F.x + F.w / 2 - 25) + sh, [xo, yo] = B.border(O, xf, yf);
+  const s = out ? [xf, yf] : [xo, yo], t = out ? [xo, yo] : [xf, yf]; return {d: `M${s[0]} ${s[1]} L${t[0]} ${t[1]}`, mx: (s[0] + t[0]) / 2, my: (s[1] + t[1]) / 2};
+};
+B.nodeG = (n, b, cls, label) => `<g class="node ${cls}" data-n="${n.id}"><title>${esc(n.desc || '')}</title><rect x="${b.x - b.w / 2}" y="${b.y - b.h / 2}" width="${b.w}" height="${b.h}" rx="${b.h < 36 ? 8 : 10}"/>`
+  + `<text x="${b.x}" y="${b.y + 4}" text-anchor="middle" style="font-weight:600">${esc(label || n.label)}</text></g>`;
+B.defs = id => `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8c99a8"/></marker></defs>`;
+B.flashKey = (fl, map) => fl ? map(fl.frm) + '>' + map(fl.to) : null;
+
+// ---------------------------------------------------------------- the navigator overview: approach states, end states, and the SEARCH box with its states as chips
+const OV_SEARCH = {id: '@S', x: 410, y: 460, w: 760, h: 200, fixed: true};
+B.renderNav = () => {
+  const f = B.fsm; if (!f) return; const N = f.nav, L = f.live, V = B.view(), byId = {}; N.nodes.forEach(n => byId[n.id] = n);
+  const inSearch = id => (byId[id] || {}).group === 'search';
+  const at = id => { if (inSearch(id)) return OV_SEARCH; const n = byId[id]; return n && n.x != null ? {id, x: n.x, y: n.y, w: NW, h: NH} : null; };
+  const arrows = B.collect(N.edges, at, ['any', 'guard']);
+  const fl = V.flash.nav, fk = fl ? (at(fl.frm) || {}).id + '>' + (at(fl.to) || {}).id : null;
+  let g = B.defs('ahN') + '<text class="grp" x="14" y="22">approach</text>';
+  g += `<rect class="sbox ${inSearch(V.nav) ? 'cur' : ''}" x="${OV_SEARCH.x - OV_SEARCH.w / 2}" y="${OV_SEARCH.y - OV_SEARCH.h / 2}" width="${OV_SEARCH.w}" height="${OV_SEARCH.h}" rx="12"/>`
+    + `<text class="grp" x="${OV_SEARCH.x - OV_SEARCH.w / 2 + 14}" y="${OV_SEARCH.y - OV_SEARCH.h / 2 + 22}">search: the target is not usable (details in the search diagram below)</text>`;
+  g += B.drawArrows(arrows, 'ahN', {flash: a => a.k === fk, edges: N.edges});
+  N.nodes.forEach(n => { if (n.x == null) return; const cur = n.id === V.nav, sel = B.selNode === n.id;
+    g += B.nodeG(n, {x: n.x, y: n.y, w: NW, h: NH}, `${n.group} ${cur ? 'cur' : ''} ${sel ? 'sel' : ''}`); });
+  // the states of the search as chips inside the box (every state is drawn, the current one is lit)
+  const chips = N.nodes.filter(n => n.group === 'search'), cw = 172, ch = 30, x0 = OV_SEARCH.x - OV_SEARCH.w / 2 + 16, y0 = OV_SEARCH.y - OV_SEARCH.h / 2 + 38;
+  chips.forEach((n, i) => { const x = x0 + (i % 4) * (cw + 10) + cw / 2, y = y0 + Math.floor(i / 4) * (ch + 10) + ch / 2, cur = n.id === V.nav, sel = B.selNode === n.id;
+    g += B.nodeG(n, {x, y, w: cw, h: ch}, `search ${cur ? 'cur' : ''} ${sel ? 'sel' : ''}`, n.label); });
+  const gz = (L.nav.gauges || []).reduce((m, q) => (m[q.id] = q, m), {}), s = L.nav;
+  const line = (i, t) => `<text class="sline" x="${x0}" y="${y0 + 2 * (ch + 10) + 16 + i * 17}">${esc(t)}</text>`;
+  g += line(0, `looked around ${fmt(gz.swept && gz.swept.value, 0)} of ${fmt(gz.swept && gz.swept.max, 0)} deg   |   turning at this spot ${fmt(gz.spin && gz.spin.value, 0)} of ${fmt(gz.spin && gz.spin.max, 0)} deg   |   recoveries ${gz.recov ? gz.recov.text : '-'}`)
+    + line(1, `search time ${fmt(gz.time && gz.time.value, 0)} s   (${gz.time ? gz.time.text : ''})   |   ${s.spot ? (s.spot.going ? 'going to: ' : 'next spot: ') + (s.spot.kind || '') + ' ' + s.spot.why : 'no spot planned yet'}`);
+  g += `<text class="note" x="990" y="172" text-anchor="end">from any state: a new target gives START</text><text class="note" x="990" y="396" text-anchor="end">TURN_FAULT: from every pivot (turn guard)</text>`;
+  const svg = $('svgN'); svg.innerHTML = g;
+  const cn = byId[V.nav]; chip($('behNState'), (V.nav || '-') + (L.target != null ? '  target ' + L.target : ''), L.running ? 'acc' : '');
+  const last = B.tl.filter(e => e.which === 'nav').slice(-1)[0];
+  $('behNNote').innerHTML = esc(N.note) + (cn ? `<div class="now"><b>Now: ${esc(cn.label)}.</b> ${esc(cn.desc)}${last && last.to === V.nav ? ` <i>Why: ${esc(last.why)}</i>` : ''}</div>` : '');
+  let list = '';
+  N.edges.forEach((e, k) => { const sel = B.selEdge === e.id;
+    list += `<div class="${sel ? 'sel' : ''} ${e.kind === 'unreachable' ? 'dead' : ''}" data-e="${e.id}"><b>${k + 1}.</b> ${esc(B.frmText(e))} &rarr; ${esc(B.toText(e))}: ${esc(B.fill(e.label, f.values))}</div>`; });
+  $('edgeList').innerHTML = list;
+};
+
+// ---------------------------------------------------------------- the search sub-diagram with live values
+const SV_ENTRY = {id: 'ENTRY', x: 500, y: 34, w: 330, h: 32, label: 'target not usable: from START / the approach', pill: true, bend: 0};
+const SV_PILLS = {P_AP: {id: 'P_AP', x: 935, y: 215, w: 110, h: 44, label: 'back to the approach', pill: true, ids: ['VISUAL', 'MAP', 'ALIGN', 'ARRIVED', 'AVOID']},
+                  P_NF: {id: 'P_NF', x: 935, y: 345, w: 110, h: 36, label: 'NOT_FOUND', pill: true, ids: ['NOT_FOUND']},
+                  P_TF: {id: 'P_TF', x: 935, y: 440, w: 110, h: 36, label: 'TURN_FAULT', pill: true, ids: ['TURN_FAULT']}};
+const SV_FRAME = {id: 'FRAME', x: 440, y: 280, w: 830, h: 430, fixed: true};
+B.renderSearch = () => {
+  const f = B.fsm; if (!f) return; const N = f.nav, L = f.live, V = B.view(), byId = {}; N.nodes.forEach(n => byId[n.id] = n);
+  const inSearch = id => (byId[id] || {}).group === 'search', sub = id => { const n = byId[id]; return {id, x: n.sx, y: n.sy, w: 128, h: 46}; };
+  const at = (id, role) => {
+    if (inSearch(id)) return sub(id);
+    if (role === 'from') return ['START', 'VISUAL', 'MAP', 'BLIND', 'ALIGN', 'AVOID'].includes(id) ? SV_ENTRY : null;
+    return Object.values(SV_PILLS).find(p => p.ids.includes(id)) || null;
+  };
+  // an arrow that leaves the search is drawn from the frame (it can start in any search state)
+  const edges = N.edges.map(e => e), arrows = new Map();
+  B.collect(edges, (id, role) => at(id, role), ['any', 'guard']).forEach((a, k) => {
+    if (a.A.pill && a.T.pill) return;
+    if (inSearch(a.A.id) && a.T.pill) { const fa = Object.assign({}, SV_FRAME, {y: a.T.y}); const key = 'FRAME>' + a.T.id; if (!arrows.has(key)) arrows.set(key, {k: key, A: fa, T: a.T, edges: [], kind: a.kind}); arrows.get(key).edges.push(...a.edges); }
+    else arrows.set(k, a);
+  });
+  const fl = V.flash.nav;
+  const flk = fl ? (inSearch(fl.frm) && !inSearch(fl.to) ? 'FRAME>' + (at(fl.to, 'to') || {}).id : (at(fl.frm, 'from') || {id: fl.frm}).id + '>' + (at(fl.to, 'to') || {id: fl.to}).id) : null;
+  const flkIn = fl ? ((inSearch(fl.frm) ? fl.frm : (at(fl.frm, 'from') || {}).id) + '>' + (inSearch(fl.to) ? fl.to : (at(fl.to, 'to') || {}).id)) : null;
+  let g = B.defs('ahR') + `<rect class="sbox ${inSearch(V.nav) ? 'cur' : ''}" x="${SV_FRAME.x - SV_FRAME.w / 2}" y="${SV_FRAME.y - SV_FRAME.h / 2}" width="${SV_FRAME.w}" height="${SV_FRAME.h}" rx="14"/>`;
+  g += B.drawArrows(arrows, 'ahR', {flash: a => a.k === flk || a.k === flkIn, edges: N.edges});
+  [SV_ENTRY].concat(Object.values(SV_PILLS)).forEach(p => { const cur = p.ids ? p.ids.includes(V.nav) : ['START', 'VISUAL', 'MAP', 'BLIND', 'ALIGN', 'AVOID'].includes(V.nav) && false;
+    g += `<g class="node pill ${cur ? 'cur' : ''}"><rect x="${p.x - p.w / 2}" y="${p.y - p.h / 2}" width="${p.w}" height="${p.h}" rx="16"/><text x="${p.x}" y="${p.y + 4}" text-anchor="middle" style="font-size:11px">${esc(p.label)}</text></g>`; });
+  N.nodes.filter(n => n.group === 'search').forEach(n => { const cur = n.id === V.nav, sel = B.selNode === n.id; g += B.nodeG(n, sub(n.id), `search ${cur ? 'cur' : ''} ${sel ? 'sel' : ''}`); });
+  $('svgR').innerHTML = g;
+  const gz = L.nav.gauges.filter(q => q.group === 'search');
+  $('gSearch').innerHTML = gz.map(q => B.gaugeHtml(q, V.nav)).join('');
+  // the chosen spot, its kind and reason, and the order the recoveries are tried in
+  const s = L.nav, sp = s.spot, pl = s.planner || {}, tried = s.tried || {};
+  const stepMove = V.nav === 'MOVE_TURN' || V.nav === 'RECOVER_MOVE';
+  $('spotBox').innerHTML = `<div><b>Recovery order</b> (tried top to bottom after a failed look-around): ` + (s.order || []).map(o => `<span class="pill2 ${tried[o] ? 'used' : ''}" title="${tried[o] ? 'already used on this leg' : ''}">${esc(o)}</span>`).join(' ') + '</div>'
+    + `<div style="margin-top:4px">` + (stepMove ? `<b>Now: step_move</b> (no spot was available): turn, then move a short way, then look again.`
+      : sp ? `<b>${sp.going ? 'Driving to' : 'Next spot if this look-around fails'}:</b> <span class="pill2 on">${esc(sp.kind || '?')}</span> ${esc(sp.why)} at (${sp.x}, ${sp.y}), ${sp.dist} m`
+        : `<b>No spot planned yet.</b> The first recovery picks one in the order above.`) + '</div>'
+    + (pl.kind ? `<div class="small">last planner result: ${esc(pl.kind)} (${Object.entries(pl).filter(([k]) => !['kind', 'x', 'y'].includes(k)).map(([k, v]) => k + ' ' + v).join(', ')})</div>` : '');
+};
+B.gaugeHtml = (q, node) => {
+  const act = (q.nodes || []).includes(node), mx = q.max, pct = mx ? Math.max(0, Math.min(100, 100 * (q.value || 0) / mx)) : 0;
+  const marks = (q.marks || []).filter(m => mx && m[0] > 0 && m[0] <= mx * 1.0001).map(m => `<u style="left:${Math.min(100, 100 * m[0] / mx)}%" title="${esc(m[1])} ${m[0]}"></u>`).join('');
+  const legend = (q.marks || []).filter(m => m[0] > 0).map(m => `${esc(m[1])} ${m[0]}`).join(' | ');
+  return `<div class="gz ${act ? 'act' : ''} ${q.alert ? 'alert' : ''}"><div class="gl"><span>${esc(q.label)}</span><b>${q.value == null ? '-' : fmt(q.value, q.unit === 'deg' || q.unit === '' ? 0 : 2)} ${esc(q.unit || '')}${mx ? ` / ${fmt(mx, q.unit === 'deg' || q.unit === '' ? 0 : 1)}` : ''}</b></div>`
+    + `<div class="gb"><i style="width:${pct}%"></i>${marks}</div><div class="gt">${esc(q.text || '')}${legend ? `<span class="lg"> ${legend}</span>` : ''}</div></div>`;
+};
+
+// ---------------------------------------------------------------- the approach / align decision, step by step, with live values
+B.renderFlow = () => {
+  const f = B.fsm; if (!f) return; const L = f.live, V = B.view(), cur = V.nav, gz = L.nav.gauges.reduce((m, q) => (m[q.id] = q, m), {}), v = f.values;
+  const near = ['VISUAL', 'MAP', 'BLIND'].includes(cur), search = f.nav.nodes.some(n => n.id === cur && n.group === 'search');
+  const active = (st, br) => {
+    if (br.node === 'SEARCH') return search;
+    if (br.node === 'PIVOT') return near && !!L.nav.pivoting;
+    if (br.node === 'DRIVE') return near && !L.nav.pivoting;
+    if (br.node === null) return st.id === 'avoid' ? ['VISUAL', 'MAP', 'BLIND', 'ALIGN'].includes(cur) : near;
+    return br.node === cur;
+  };
+  $('flowBox').innerHTML = f.nav.flow.map(st => `<div class="fstep"><div class="ft">${esc(st.title)}</div><div class="small">${esc(st.text)}</div>`
+    + `<div class="fbr">${st.branches.map(br => `<span class="pill2 ${active(st, br) ? 'on' : ''}" ${br.node && f.nav.nodes.some(n => n.id === br.node) ? `data-n="${br.node}"` : ''}>${br.node && !['SEARCH', 'PIVOT', 'DRIVE'].includes(br.node) ? '<b>' + br.node + '</b> ' : br.node ? '<b>' + br.node + '</b> ' : ''}${esc(br.text)}</span>`).join('')}</div>`
+    + `<div class="gz-grid">${st.gauges.map(id => gz[id] ? B.gaugeHtml(gz[id], cur) : '').join('')}</div></div>`).join('');
+  const g = L.nav.fault; $('flowNote').textContent = g ? 'TURN_FAULT: ' + g : '';
+};
+
+// ---------------------------------------------------------------- the mission states
+B.renderMStates = () => {
+  const f = B.fsm; if (!f) return; const S = f.mission.states, V = B.view(), byId = {}; S.nodes.forEach(n => byId[n.id] = n);
+  const at = id => { const n = byId[id]; return n ? {id, x: n.x, y: n.y, w: n.kind === 'virtual' ? 96 : 128, h: 40} : null; };
+  const arrows = B.collect(S.edges, at, ['any']);
+  const fl = V.flash.mission, fk = fl ? fl.frm + '>' + fl.to : null, via = fl && fl.edges && fl.edges.length === 2;
+  let g = B.defs('ahS');
+  g += B.drawArrows(arrows, 'ahS', {flash: a => a.k === fk || (via && a.k === fl.frm + '>ENTER_STEP') || (via && a.k === 'ENTER_STEP>' + fl.to), edges: S.edges});
+  S.nodes.forEach(n => { const b = at(n.id), cur = n.id === V.mission; g += `<g class="node ${n.kind} ${cur ? 'cur' : ''}" data-m="${n.id}"><title>${esc(n.desc)}</title><rect x="${b.x - b.w / 2}" y="${b.y - 20}" width="${b.w}" height="40" rx="${n.kind === 'virtual' ? 20 : 9}"/><text x="${b.x}" y="${b.y + 4}" text-anchor="middle" style="font-weight:600">${esc(n.label)}</text></g>`; });
+  g += '<text class="note" x="500" y="318">from every running state: CH5 on manual gives MANUAL; any failure gives FAULT; Stop gives STOPPED</text>';
+  $('svgS').innerHTML = g;
+};
+
+// ---------------------------------------------------------------- the transition timeline
+B.renderTl = () => {
+  const f = B.fsm; if (!f) return;
+  const rows = B.tl.slice().reverse().map(e => `<div class="tle ${e.edges.length ? '' : 'jump'} ${B.pin === e.seq ? 'pin' : ''} ${(B.flash[e.which] || {}).seq === e.seq && (B.pumping || Date.now() < B.settle) ? 'now' : ''}" data-seq="${e.seq}">`
+    + `<span class="tt">${e.t.toFixed(1)} s</span><span class="tw ${e.which}">${e.which === 'nav' ? 'nav' : 'mission'}</span><b>${esc(e.frm)}</b> &rarr; <b>${esc(e.to)}</b> <span class="small">${esc(e.why)}</span>${e.edges.length ? '' : ' <span class="errtxt">not an edge of the diagram</span>'}</div>`).join('');
+  const el = $('tlBox'); if (el.dataset.n !== String(B.cursor) + ':' + B.pin) { el.innerHTML = rows || '<div class="small">no state change yet</div>'; el.dataset.n = String(B.cursor) + ':' + B.pin; }
+  $('tlNote').textContent = `${B.tl.length} of the last ${f.timeline.max} state changes` + (f.timeline.lost ? ` (${f.timeline.lost} older ones were dropped)` : '') + (B.queue.length ? `, replaying ${B.queue.length} ...` : '') + (B.pin != null ? '  | pinned: click it again or Live to go back' : '');
+};
+B.tlClick = seq => {
+  B.pin = B.pin === seq ? null : seq; const e = B.tl.find(x => x.seq === B.pin);
+  if (e && e.edges.length) { B.selEdge = e.edges[0]; B.selNode = null; } B.render();
+};
+B.live = () => { B.pin = null; B.queue = []; B.settle = 0; B.render(); };
+B.edgeById = id => { const f = B.fsm; return f.nav.edges.find(x => x.id === id) || f.mission.states.edges.find(x => x.id === id); };
 B.renderThr = () => {
-  const f = B.fsm; if (!f) return; let paths = [], title = '';
-  if (B.selEdge) { const e = f.nav.edges.find(x => x.id === B.selEdge); if (e) { paths = e.params; title = `${e.frm} -> ${e.to}: ${B.fill(e.label, f.values)}`; } }
-  else if (B.selNode) { const n = f.nav.nodes.find(x => x.id === B.selNode); if (n) { const s = new Set(); f.nav.edges.filter(e => e.frm === n.id).forEach(e => e.params.forEach(p => s.add(p))); paths = [...s]; title = `${n.label}: ${n.desc}`; } }
+  const f = B.fsm; if (!f) return; let paths = [], head = '', extra = '';
+  if (B.selEdge) { const e = B.edgeById(B.selEdge); if (e) { paths = e.params; head = `<b>${esc(B.frmText(e))} &rarr; ${esc(B.toText(e))}</b>: ${esc(B.fill(e.label, f.values))}`; if (e.kind === 'unreachable') head += ' <i class="errtxt">(not reachable at the moment)</i>'; } }
+  else if (B.selNode) {
+    const n = f.nav.nodes.find(x => x.id === B.selNode) || f.mission.states.nodes.find(x => x.id === B.selNode);
+    if (n) {
+      const edges = f.nav.nodes.some(x => x.id === n.id) ? f.nav.edges : f.mission.states.edges;
+      const inc = edges.filter(e => e.kind !== 'any' && e.pairs.some(p => p[1] === n.id)), out = edges.filter(e => e.kind !== 'any' && e.pairs.some(p => p[0] === n.id));
+      const anyIn = edges.filter(e => e.kind === 'any' && (e.to === n.id));
+      const s = new Set(); inc.concat(out).forEach(e => e.params.forEach(p => s.add(p))); paths = [...s];
+      head = `<b>${esc(n.label)}</b>: ${esc(n.desc)}`;
+      const li = (e, dir) => `<div class="small" data-e="${e.id}" style="cursor:pointer">${dir === 'in' ? esc(B.frmText(e)) + ' &rarr; here' : 'here &rarr; ' + esc(B.toText(e))}: ${esc(B.fill(e.label, f.values))}</div>`;
+      extra = (inc.length || anyIn.length ? '<div class="grp">entered when</div>' + anyIn.map(e => li(e, 'in')).join('') + inc.map(e => li(e, 'in')).join('') : '')
+        + (out.length ? '<div class="grp">left when</div>' + out.map(e => li(e, 'out')).join('') : '');
+    }
+  }
   if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.p) return;
-  if (!title) { $('thrEd').textContent = 'Click a numbered edge or a state in the navigator diagram.'; return; }
-  $('thrEd').innerHTML = `<div style="margin-bottom:6px">${esc(title)}</div>` + (paths.length ? paths.map(p => { const d = f.nav.params[p]; if (!d) return '';
+  if (!head) { $('thrEd').textContent = 'Click a state or a numbered arrow in any diagram: what the rover does there, when it enters / leaves it, and the thresholds behind it.'; return; }
+  $('thrEd').innerHTML = `<div style="margin-bottom:6px">${head}</div>` + extra + (paths.length ? '<div class="grp">thresholds (live)</div>' + paths.map(p => { const d = f.nav.params[p]; if (!d) return '';
     const v = f.values[p]; if (d.unit === 'switch') return `<div class="tg"><span>${esc(d.label)} <small>${p}</small></span><div class="sw ${v ? 'on' : ''}" onclick="B.setParam('${p}',${!v})"></div></div>`;
     return `<div class="sl"><label><span>${esc(d.label)} <small>${p}</small></span><b>${v == null ? '-' : v} ${d.unit}</b></label><input type="range" data-p="${p}" min="${d.min}" max="${d.max}" step="${d.step}" value="${v ?? d.min}"
-      oninput="this.previousElementSibling.querySelector('b').textContent=this.value+' ${d.unit}'" onchange="B.setParam('${p}',+this.value)"></div>`; }).join('') : '<div class="small">no thresholds behind this one: it is a plain condition</div>');
+      oninput="this.previousElementSibling.querySelector('b').textContent=this.value+' ${d.unit}'" onchange="B.setParam('${p}',+this.value)"></div>`; }).join('') : '<div class="small">no thresholds behind this: it is a plain condition</div>');
   $('thrNote').textContent = B.changed.size ? 'Changed live (not saved yet): ' + [...B.changed].join(', ') : '';
 };
 B.setParam = async (path, value) => { const r = await post('/api/fsm', {action: 'param', path, value, persist: false}); if (r.ok) { B.changed.add(path); B.fsm.values[path] = r.value; B.renderThr(); B.renderNav(); } else alert(r.error || 'refused'); };
@@ -728,10 +954,13 @@ B.validate = async () => { const r = await B.send('plan_validate'); B.errs = r.e
 B.apply = async () => { const r = await B.send('plan_apply'); B.errs = r.errors || []; if (r.ok) { B.dirty = false; B.poll(); } B.renderAll(); };
 B.savePlan = async () => { const r = await B.send('plan_save'); B.errs = r.errors || []; if (r.ok) { B.dirty = false; B.poll(); $('planErr').innerHTML = '<span style="color:var(--ok)">saved' + (r.applied ? ' and applied' : '; it applies when the mission is stopped') + '</span>'; } else B.renderAll(); };
 B.revertPlan = async () => { if (!confirm('Delete the edited plan and go back to the plan generated from tour / roles / cycles (robot.yaml)?')) return; await post('/api/fsm', {action: 'plan_revert'}); B.dirty = false; B.undoS = []; B.redoS = []; B.errs = []; B.poll(); };
-B.render = () => { const ks = B.fsm ? B.fsm.mission.kinds : []; if (ks.length && $('addKind').options.length !== ks.length) $('addKind').innerHTML = ks.map(k => `<option>${k}</option>`).join(''); B.renderMission(); B.renderNav(); B.renderThr(); B.renderRec(); B.renderStepEd(); };
+B.render = () => { if (!B.fsm) return; const ks = B.fsm.mission.kinds; if (ks.length && $('addKind').options.length !== ks.length) $('addKind').innerHTML = ks.map(k => `<option>${k}</option>`).join('');
+  B.renderMission(); B.renderMStates(); B.renderNav(); B.renderSearch(); B.renderFlow(); B.renderTl(); B.renderThr(); B.renderRec(); B.renderStepEd(); };
 B.renderAll = () => { B.render(); };
 $('addKind').innerHTML = ['goto', 'excavate', 'dump', 'pause'].map(k => `<option>${k}</option>`).join('');
 $('svgM').addEventListener('click', e => { const g = e.target.closest('.node[data-i]'); if (g) { B.sel = +g.dataset.i; B.renderMission(); B.renderStepEd(); } });
-$('svgN').addEventListener('click', e => { const b = e.target.closest('[data-e]'), n = e.target.closest('[data-n]');
-  if (b) { B.selEdge = b.dataset.e; B.selNode = null; } else if (n) { B.selNode = n.dataset.n; B.selEdge = null; } else return; B.renderNav(); B.renderThr(); });
-$('edgeList').addEventListener('click', e => { const d = e.target.closest('[data-e]'); if (d) { B.selEdge = d.dataset.e; B.selNode = null; B.renderNav(); B.renderThr(); } });
+const pick = e => { const b = e.target.closest('[data-e]'), n = e.target.closest('[data-n]'), ms = e.target.closest('[data-m]');
+  if (b) { B.selEdge = b.dataset.e; B.selNode = null; } else if (n) { B.selNode = n.dataset.n; B.selEdge = null; } else if (ms) { B.selNode = ms.dataset.m; B.selEdge = null; } else return; B.render(); };
+['svgN', 'svgR', 'svgS', 'edgeList', 'flowBox', 'thrEd'].forEach(id => $(id).addEventListener('click', pick));
+$('tlBox').addEventListener('click', e => { const d = e.target.closest('[data-seq]'); if (d) B.tlClick(+d.dataset.seq); });
+$('tlReplay').onchange = e => { B.replay = e.target.checked; if (!B.replay) { B.queue = []; B.pumping = false; } };

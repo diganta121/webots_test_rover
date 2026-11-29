@@ -5,7 +5,7 @@ hardware:
     kd_w: 0.2
   camera:
     source: webcam
-    z_m: 0.366                   # camera height above ground, metres (was 36.563: cm typed as m)
+    z_m: 0.366
   depth:
     enabled: false
   features:
@@ -52,3 +52,11 @@ hardware:
     conf: 0.15
     enabled: false
     model: models/rocks_craters.pt
+webots:
+  camera:
+    backend: auto
+    fps: 30
+    height: 720
+    width: 1280
+  runtime:
+    control_hz: 50.0

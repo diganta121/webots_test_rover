@@ -23,6 +23,33 @@ def _default(o):
     return str(o)
 
 
+def det_label(d):
+    """Text on a YOLO box: the model's class name (a bare number is the single class of a one-class model: say what the map calls it)."""
+    name = d.name if (d.name and not str(d.name).isdigit()) else d.kind
+    if d.kind == "crater" and d.model and d.model != "rocks" and name == "crater":
+        name = f"crater ({d.model})"
+    return f"{name} {d.conf:.2f}"
+
+
+BOX_COLORS = {"rock": (200, 170, 120), "crater": (40, 140, 255), "obstacle": (60, 60, 240), "unknown": (60, 60, 240), "label": (90, 200, 90)}
+
+
+def camera_jpeg(app):
+    """The rendered + encoded camera view. Drawing and JPEG encoding happen at most `dashboard.overlay_hz` times a second and are shared by
+    every browser tab: the dashboard can be slow, the vision and control threads never wait for it (they do not call this)."""
+    hz = max(float(app.cfg["dashboard"].get("overlay_hz", 6.0)), 0.5)
+    lock = app.__dict__.setdefault("_cam_lock", threading.Lock())
+    with lock:
+        c = app.__dict__.get("_cam_cache")
+        now = time.monotonic()
+        if c is not None and now - c[0] < 1.0 / hz:
+            return c[1]
+        ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
+        data = buf.tobytes()
+        app.__dict__["_cam_cache"] = (now, data)
+        return data
+
+
 def render_camera(app):
     core = app.core
     img = core.last_image
@@ -47,13 +74,15 @@ def render_camera(app):
         u, v = int(t["px"][0] * k), int(t["px"][1] * k)
         col = (0, 255, 0) if t["id"] == tgt else (0, 200, 255)
         cv2.circle(out, (u, v), 14, col, 2)
-        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg", (max(u - 40, 2), max(v - 22, 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
-    if core.yolo is not None and core.t_prev is not None and core.t_prev - core.yolo.last.get("t", -9) < 1.5:
-        for d in core.yolo.last.get("dets", []):                     # YOLO boxes: rocks grey-blue, craters orange
+        ag = t.get("agree", 1)
+        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg" + (f" x{ag}" if ag > 1 else ""), (max(u - 40, 2), max(v - 22, 14)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
+    if core.yolo is not None and core.t_prev is not None:
+        for d in core.yolo.recent_dets(core.t_prev):                 # YOLO boxes of every model: rocks grey-blue, craters orange, obstacles red, labels green
             x1, y1, x2, y2 = (int(v * k) for v in d.box)
-            col = (200, 170, 120) if d.kind == "rock" else (40, 140, 255)
+            col = BOX_COLORS.get(d.kind, (200, 200, 200))
             cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
-            cv2.putText(out, f"{d.kind} {d.conf:.2f}", (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+            cv2.putText(out, det_label(d), (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
     if getattr(app, "cam_overlay", False):
         from .overlay import draw_overlay
         draw_overlay(out, core.cam, app.cfg["camera"], core.status.get("tags", []), k, tgt)
@@ -97,6 +126,22 @@ def render_lidar(app, size=420, rng=None):
     return img
 
 
+def _paint_field(img, g, px, size, core):
+    """Blend the potential-field heat map of the occupancy grid into the map picture (same world -> pixel mapping)."""
+    w, h = size
+    fi = g.field().image(None)
+    u0, v1 = px(g.ox, g.oy)
+    u1, v0 = px(g.ox + g.nx * g.res, g.oy + g.ny * g.res)
+    if u1 - u0 < 4 or v1 - v0 < 4:
+        return
+    big = cv2.resize(cv2.flip(fi, 0), (u1 - u0, v1 - v0), interpolation=cv2.INTER_NEAREST)
+    xa, ya, xb, yb = max(u0, 0), max(v0, 0), min(u1, w), min(v1, h)
+    if xb <= xa or yb <= ya:
+        return
+    sub = big[ya - v0:yb - v0, xa - u0:xb - u0]
+    img[ya:yb, xa:xb] = cv2.addWeighted(img[ya:yb, xa:xb], 0.25, sub, 0.75, 0)
+
+
 def render_map(app, w=560, h=360):
     core, cfg = app.core, app.cfg
     img = np.full((h, w, 3), 22, np.uint8)
@@ -113,7 +158,9 @@ def render_map(app, w=560, h=360):
     def px(x, y):
         return int(10 + (x - x0) * sc), int(h - 10 - (y - y0) * sc)
     g = core.grid
-    if g is not None and g.scans:
+    if g is not None and g.scans and g.map_mode == "potential":
+        _paint_field(img, g, px, (w, h), core)
+    elif g is not None and g.scans:
         occ = (g.L > g.thresh).astype(np.uint8)
         ys_, xs_ = np.nonzero(occ)
         for iy, ix in zip(ys_[::2], xs_[::2]):
@@ -132,6 +179,9 @@ def render_map(app, w=560, h=360):
         cv2.putText(img, str(mid), px(m["x"] + 0.1, m["y"] + 0.1), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
     for i in range(1, len(core.trail)):
         cv2.line(img, px(*core.trail[i - 1]), px(*core.trail[i]), (120, 90, 40), 1)
+    path = list(getattr(getattr(core.nav, "follower", None), "path", None) or [])
+    for a_, b_ in zip(path[:-1], path[1:]):                      # the planned path (A* over the potential field)
+        cv2.line(img, px(*a_), px(*b_), (60, 220, 255), 2)
     e = core.ekf
     if e.initialised:
         p = px(e.x[0], e.x[1])
@@ -142,7 +192,8 @@ def render_map(app, w=560, h=360):
     if tr:
         p = px(tr[0], tr[1])
         cv2.drawMarker(img, p, (255, 255, 255), cv2.MARKER_TILTED_CROSS, 10, 1)
-    cv2.putText(img, "world map (cyan = estimated pose, white x = simulator truth)", (8, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (160, 160, 160), 1)
+    cv2.putText(img, "potential field (blue low .. red high, white = forbidden); cyan = estimated pose, white x = truth" if (g is not None and g.map_mode == "potential")
+                else "world map (cyan = estimated pose, white x = simulator truth)", (8, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (160, 160, 160), 1)
     return img
 
 
@@ -246,7 +297,10 @@ class Handler(BaseHTTPRequestHandler):
                     tap = app.sim_tap
                 self._send(200, tap.text_dump() if tap is not None else "", "text/plain; charset=utf-8")
             elif path == "/api/fsm":
-                self._send(200, app.fsm_state())
+                q = parse_qs(urlparse(self.path).query)
+                self._send(200, app.fsm_state(since=int(q.get("since", ["0"])[0]), epoch=int(q.get("epoch", ["0"])[0])))
+            elif path == "/api/filters":
+                self._send(200, app.filters_state())
             elif path == "/lidar.png":
                 self._png(render_lidar(app))
             elif path == "/map.png":
@@ -258,16 +312,15 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._png(img)
             elif path == "/frame.jpg":
-                ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
-                self._send(200, buf.tobytes(), "image/jpeg")
+                self._send(200, camera_jpeg(app), "image/jpeg")
             elif path == "/video":
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.end_headers()
                 period = 1.0 / max(app.cfg["dashboard"]["video_fps"], 1)
                 while True:
-                    ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
-                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(buf)).encode() + b"\r\n\r\n" + buf.tobytes() + b"\r\n")
+                    buf = camera_jpeg(app)
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(buf)).encode() + b"\r\n\r\n" + buf + b"\r\n")
                     time.sleep(period)
             else:
                 self._send(404, {"error": "not found"})
@@ -293,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
                     app.tuner.cancel()
                     app.pattern.cancel()
                 self._send(200, {"ok": ok})
+            elif path == "/api/filters":
+                self._send(200, app.filters_action(body))
             elif path == "/api/param":
                 v = app.set_param(body["path"], body["value"], persist=body.get("persist", True))
                 self._send(200, {"ok": True, "value": v})

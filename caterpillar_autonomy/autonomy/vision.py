@@ -1,4 +1,8 @@
-"""AprilTag detection: one tuned pass first, extra preprocessing passes only on a miss (review item 9).
+"""AprilTag detection. Two modes (vision.pass_mode):
+  fallback  one tuned pass first, extra preprocessing passes only on a miss (review item 9)
+  all       EVERY pass (vision.passes: gray, clahe, sharpen, morph, gamma, ...) on every search, concurrently in a thread pool (the C detector
+            and OpenCV release the GIL, each pass has its own detector object); detections are merged by tag id (best margin / lowest pose
+            error wins, the number of passes that agree is the confidence). ROI tracking works as before: the passes run on the crops.
 
 Pose convention for both backends: tag frame x right, y down, z INTO the tag (apriltag3 convention),
 camera frame x right, y down, z forward.  The outward tag normal in camera coordinates is -R[:, 2].
@@ -6,6 +10,7 @@ camera frame x right, y down, z forward.  The outward tag normal in camera coord
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -142,9 +147,22 @@ def to_gray(img):
     return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
 
+def _gamma_lut(g):
+    return np.array([((i / 255.0) ** g) * 255.0 for i in range(256)], np.uint8)
+
+
+_LUTS = {"gamma": _gamma_lut(0.6), "dark": _gamma_lut(1.7)}       # gamma < 1 lifts shadows, > 1 tames an over-exposed (washed-out) tag
+PASS_NAMES = ("gray", "clahe", "sharpen", "morph", "gamma", "bright", "dark", "adaptive")
+
+
 def _pass_image(gray, name):
     if name == "gray":
         return gray
+    if name == "morph":                       # edge cleaning: median + open / close removes salt-and-pepper and ragged module corners
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        return cv2.morphologyEx(cv2.morphologyEx(cv2.medianBlur(gray, 3), cv2.MORPH_OPEN, k), cv2.MORPH_CLOSE, k)
+    if name in _LUTS:
+        return cv2.LUT(gray, _LUTS[name])
     if name == "clahe":
         return cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
     if name == "sharpen":
@@ -158,12 +176,33 @@ def _pass_image(gray, name):
 
 
 class _Raw:
-    __slots__ = ("id", "R", "t", "center", "quality", "err", "size_px", "corners")
+    __slots__ = ("id", "R", "t", "center", "quality", "err", "size_px", "corners", "passes")
 
     def __init__(self, id, R, t, center, quality, err, size_px=0.0, corners=()):
         self.id, self.R, self.t, self.center, self.quality, self.err = id, R, np.asarray(t, float).reshape(3), center, quality, err
         self.size_px = size_px
         self.corners = corners
+        self.passes = ()                  # names of the passes that found this tag (the winner first); filled by merge_detections
+
+
+def merge_detections(results):
+    """results: [(pass name, [_Raw])] -> {tag id: _Raw}. Per id the BEST detection wins: the highest decision margin, but within 10 % of it the
+    lowest pose error (a slightly lower margin with a clearly smaller reprojection error is the better measurement). The winner carries
+    `passes` = the names of every pass that found the same tag at (about) the same place, winner first: len(passes) is the confidence."""
+    by_id = {}
+    for name, dets in results:
+        for r in dets:
+            by_id.setdefault(r.id, []).append((name, r))
+    out = {}
+    for tid, lst in by_id.items():
+        qmax = max(r.quality for _, r in lst)
+        near = [(n, r) for n, r in lst if r.quality >= 0.9 * qmax]
+        wn, win = min(near, key=lambda a: (a[1].err, -a[1].quality))
+        tol = max(8.0, 0.4 * win.size_px)
+        agree = [wn] + [n for n, r in lst if n != wn and math.hypot(r.center[0] - win.center[0], r.center[1] - win.center[1]) <= tol]
+        win.passes = tuple(agree)
+        out[tid] = win
+    return out
 
 
 class TagDetector:
@@ -199,6 +238,11 @@ class TagDetector:
         self.frame_no = 0
         self.roi_hits = 0
         self.prof = {}                    # ms of the parts of the last observe(): gray, full, roi, fallback
+        self._pass_dets = {}              # (pass name, decimation) -> its own detector object (a detector is not safe to share between threads)
+        self._pool = None                 # thread pool of the multi-pass mode
+        self._pool_n = 0
+        self.pass_stats = {}              # pass name -> dict(frames, hits, wins, ms): the dashboard shows the hit counts
+        self.agree_last = {}              # tag id -> how many passes found it in the last search
 
     @property
     def size(self):
@@ -213,22 +257,99 @@ class TagDetector:
                                                    quad_sigma=0.0, refine_edges=1, decode_sharpening=0.25)
         return d
 
+    # ---------------------------------------------------------- multi-pass
+    def pass_list(self):
+        """The preprocessing passes of the multi-pass mode (vision.passes, unknown names dropped; 'gray' is always first)."""
+        names = [n for n in self.cfg["vision"].get("passes", ["gray", "clahe", "sharpen", "morph", "gamma"]) if n in PASS_NAMES]
+        if "gray" in names:
+            names.remove("gray")
+        return ["gray"] + names
+
+    @property
+    def multi(self):
+        return str(self.cfg["vision"].get("pass_mode", "fallback")).lower() == "all"
+
+    def _detector_for(self, name, dec):
+        """The detector object of one pass (created on first use): pupil detectors take the per-pass thread count vision.pass_nthreads."""
+        key = (name, float(dec))
+        d = self._pass_dets.get(key)
+        if d is None:
+            if self.backend == "pupil_apriltags":
+                v = self.cfg["vision"]
+                d = self._Detector(families=v["family"], nthreads=max(int(v.get("pass_nthreads", 1)), 1), quad_decimate=float(dec),
+                                   quad_sigma=0.0, refine_edges=1, decode_sharpening=0.25)
+            else:
+                p = cv2.aruco.DetectorParameters()
+                p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+                dd = getattr(cv2.aruco, _ARUCO_DICTS.get(self.cfg["vision"]["family"], "DICT_APRILTAG_36h11"))
+                d = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(dd), p)
+            self._pass_dets[key] = d
+        return d
+
+    def _detect_multi(self, src, off=(0, 0), fine=False, dec=None):
+        """Every pass of pass_list() on `src` at once; returns the merged {id: _Raw}. The first pass runs on the calling thread, the rest in the pool."""
+        names = self.pass_list()
+        if dec is None:
+            dec = 1.0 if fine else self.decimate
+        pc = time.perf_counter
+
+        def job(name):
+            t0 = pc()
+            img = _pass_image(src, name)
+            r = self._detect(img, off, fine, dec, det=self._detector_for(name, dec))
+            return name, r, (pc() - t0) * 1000.0
+        if len(names) > 1:
+            if self._pool is None or self._pool_n != len(names):
+                if self._pool is not None:
+                    self._pool.shutdown(wait=False)
+                self._pool = ThreadPoolExecutor(max_workers=len(names) - 1, thread_name_prefix="tagpass")
+                self._pool_n = len(names)
+            futs = [self._pool.submit(job, n) for n in names[1:]]
+            res = [job(names[0])] + [f.result() for f in futs]
+        else:
+            res = [job(names[0])]
+        merged = merge_detections([(n, r) for n, r, _ in res])
+        for n, r, ms in res:
+            st = self.pass_stats.setdefault(n, dict(frames=0, hits=0, wins=0, ms=0.0))
+            st["frames"] += 1
+            st["hits"] += len(r)
+            st["ms"] += 0.1 * (ms - st["ms"]) if st["frames"] > 1 else (ms - st["ms"])
+        for tid, r in merged.items():
+            self.pass_stats[r.passes[0]]["wins"] += 1
+            self.agree_last[tid] = len(r.passes)
+        self.prof["multi"] = self.prof.get("multi", 0.0) + max(ms for _, _, ms in res)
+        return merged
+
+    def pass_report(self):
+        """For the dashboard: mode, the passes and their hit counts (detections found / searches / times it gave the best result)."""
+        names = self.pass_list() if self.multi else list(self.pass_stats.keys())
+        return dict(mode="all" if self.multi else "fallback",
+                    passes=[dict(name=n, **{k: (round(v, 1) if k == "ms" else v) for k, v in self.pass_stats.get(n, {}).items()}) for n in names],
+                    agree={int(k): v for k, v in self.agree_last.items()})
+
+    def close(self):
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
+
     def reconfigure(self):
         """vision.quad_decimate / nthreads changed live: new detector objects (the old ones go when the worker is done with them)."""
         v = self.cfg["vision"]
         self.nthreads = int(v.get("nthreads", 2))
         self.decimate = float(v.get("quad_decimate", 1.0))
+        self._pass_dets = {}
         if self.backend == "pupil_apriltags":
             self._pupils = {}
             self._pupil = self._get_pupil(self.decimate)
 
     # ---------------------------------------------------------- raw detection
-    def _detect_pupil(self, gray, off=(0, 0), fine=False, dec=None):
+    def _detect_pupil(self, gray, off=(0, 0), fine=False, dec=None, det=None):
         out = []
         K = self.cam.K
         if dec is None:
             dec = 1.0 if fine else self.decimate
-        det = self._get_pupil(dec) if dec != self.decimate else self._pupil
+        if det is None:
+            det = self._get_pupil(dec) if dec != self.decimate else self._pupil
         ox, oy = off
         for d in det.detect(gray, estimate_tag_pose=True,
                             camera_params=(K[0, 0], K[1, 1], K[0, 2] - ox, K[1, 2] - oy), tag_size=self.size):
@@ -245,8 +366,8 @@ class TagDetector:
                             (float(d.center[0]) + ox, float(d.center[1]) + oy), float(d.decision_margin), float(d.pose_err), size, cor))
         return out
 
-    def _detect_aruco(self, gray, off=(0, 0), fine=False, dec=None):
-        corners, ids, _ = self._aruco.detectMarkers(gray)
+    def _detect_aruco(self, gray, off=(0, 0), fine=False, dec=None, det=None):
+        corners, ids, _ = (det or self._aruco).detectMarkers(gray)
         if ids is not None and off != (0, 0):               # PnP uses the full-frame K: shift the crop corners back
             corners = [c + np.array(off, np.float32) for c in corners]
         return self._aruco_pose(corners, ids)
@@ -275,8 +396,14 @@ class TagDetector:
             out.append(_Raw(int(i), R @ flip, tvec.reshape(3), tuple(pts.mean(axis=0)), 100.0 - err, err, size, tuple((float(p[0]), float(p[1])) for p in pts)))
         return out
 
-    def _detect(self, gray, off=(0, 0), fine=False, dec=None):
-        return self._detect_pupil(gray, off, fine, dec) if self.backend == "pupil_apriltags" else self._detect_aruco(gray, off, fine, dec)
+    def _detect(self, gray, off=(0, 0), fine=False, dec=None, det=None):
+        return (self._detect_pupil(gray, off, fine, dec, det) if self.backend == "pupil_apriltags" else self._detect_aruco(gray, off, fine, dec, det))
+
+    def _search(self, img, off=(0, 0), fine=False, dec=None):
+        """[_Raw] of one search: the single tuned pass, or every pass at once and merged (vision.pass_mode: all)."""
+        if self.multi:
+            return list(self._detect_multi(img, off, fine, dec).values())
+        return self._detect(img, off, fine, dec)
 
     @staticmethod
     def _dec_for(size_px):
@@ -345,7 +472,7 @@ class TagDetector:
                 cr = self._crop(gray, tr)
                 if cr is None:
                     continue
-                for r in self._detect(cr[0], cr[1], dec=self._dec_for(tr[1])):
+                for r in self._search(cr[0], cr[1], dec=self._dec_for(tr[1])):
                     if r.id not in found:
                         found[r.id] = r
             if all(i in found for i in prev):
@@ -354,7 +481,7 @@ class TagDetector:
                 self.prof["track"] = (pc() - t1) * 1000.0
         if full_done:
             t2 = pc()
-            for r in self._detect(gray):
+            for r in self._search(gray):
                 if r.id not in found:                       # a crop result (higher resolution) wins over the decimated full pass
                     found[r.id] = r
             self.prof["full"] = (pc() - t2) * 1000.0
@@ -362,7 +489,8 @@ class TagDetector:
         if want_id is not None and want_id not in found:
             roi = self._roi(gray, want_id) if use_roi else None
             if roi is not None:
-                for r in self._detect(roi[0], roi[1], fine=True):
+                dec = self._dec_for(self.track[want_id][1]) if self.multi else None       # every pass at full resolution is slow: big tags are found decimated
+                for r in self._search(roi[0], roi[1], fine=True, dec=dec):
                     if r.id not in found:
                         found[r.id] = r
                         self.last_pass = "roi"
@@ -370,7 +498,7 @@ class TagDetector:
                 t3 = pc()
                 self.prof["roi"] = (t3 - t2) * 1000.0
                 t2 = t3
-            if want_id not in found and allow_fallback and self.frame_no - self._last_fallback >= max(int(v.get("fallback_every_n", 1)), 1):
+            if want_id not in found and allow_fallback and not self.multi and self.frame_no - self._last_fallback >= max(int(v.get("fallback_every_n", 1)), 1):
                 self._last_fallback = self.frame_no
                 src, off = (roi[0], roi[1]) if roi is not None else (gray, (0, 0))
                 names = self.fallback
@@ -385,6 +513,10 @@ class TagDetector:
                     if want_id in found:
                         break
                 self.prof["fallback"] = (pc() - t2) * 1000.0
+        if self.multi:
+            self.last_pass = "all"
+            if want_id in found and found[want_id].passes:
+                self.last_pass = "+".join(found[want_id].passes)
         for r in found.values():
             self.track[r.id] = (r.center, r.size_px, self.frame_no)
         rng = v["max_range_m"]
@@ -415,7 +547,8 @@ class TagDetector:
         nh = math.atan2(nl, nf)
         view = abs(wrap(nh + math.pi - los))           # 0 when the tag faces the camera squarely
         return TagObs(id=r.id, t=t, p_robot=(fwd, left), normal_heading=nh, range_m=rng, bearing=los,
-                      quality=r.quality, err=r.err, center_px=r.center, view_angle=view, size_px=r.size_px, corners_px=r.corners)
+                      quality=r.quality, err=r.err, center_px=r.center, view_angle=view, size_px=r.size_px, corners_px=r.corners,
+                      agree=max(len(r.passes), 1))
 
 
 def render_tag_image(tag_id, size_px=200, family="tag36h11", border_modules=1):

@@ -17,7 +17,13 @@ IDLE, DWELL, TURN, RMOVE, VISUAL, BLIND, MAP, ALIGN, AVOID, ARRIVED, NOT_FOUND, 
     "ARRIVED", "NOT_FOUND", "NO_PATH")
 TURN_FAULT = "TURN_FAULT"       # a closed-loop turn went the wrong way / far too far (turnguard.py): the mission faults
 AIM, SWEEP, RETRACE = "SEARCH_AIM", "SEARCH_SWEEP", "RETRACE"
-GOTO_SPOT = "GOTO_SPOT"
+GOTO_SPOT, MOVE_TURN, START = "GOTO_SPOT", "MOVE_TURN", "START"
+# Node ids of the Behaviour tab (fsm_spec.py). The navigator is in exactly one of them at any time; `Navigator.node()` says which:
+#   mode      IDLE VISUAL BLIND MAP ALIGN AVOID ARRIVED NO_PATH NOT_FOUND TURN_FAULT   (the approach and the end states)
+#   search    RETRACE SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT   (self.search["state"])
+#   START     a target was just given (begin()) and nothing has been decided yet
+SEARCH_NODES = (RETRACE, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT)
+END_MODES = (ARRIVED, NOT_FOUND, NO_PATH, TURN_FAULT)
 RECOVERY_OPTIONS = ("vantage", "open_space", "explore", "step_move")      # search.recovery_order: tried in this order
 
 
@@ -174,7 +180,11 @@ class Navigator:
         self.pwm_override = None
         self.info = {}
         self.guard = SpinGuard(self.s.get("spin_cap_deg", 720.0), self.s.get("spot_reset_m", 0.8))   # survives new targets
+        self.tl = None                # transition timeline (timeline.Timeline), set by the core
+        self._t_now = 0.0             # time of the last step (for the dwell gauge)
+        self._node = IDLE             # the node id the timeline last saw
         self.reset()
+        self.search = None
 
     @property
     def tol(self):
@@ -190,12 +200,13 @@ class Navigator:
     # ------------------------------------------------------------------ control API
     def reset(self):
         self.tr.reset()
-        self.mode = IDLE
+        self.mode = IDLE              # no timeline entry: begin() follows at once (new target) and records the change from the OLD node
         self.aligning = False
         self.search = None
         self.recoveries = 0
         self.creep = 0.0
         self.seen_once = False        # target seen at least once on this leg (enables retracing)
+        self._seen_t = -1e9           # time of the last frame that showed the tag (VISUAL lasts approach.hold_s after it: no flicker)
         self.retraced = False
         self.ki_state = 0.0
         self.blocked_t = 0.0
@@ -221,7 +232,7 @@ class Navigator:
         self.goal = None              # the look-around spot being driven to
         self._plan_t = -1e9           # last obstacle-avoid plan attempt (rate limit)
 
-    def begin(self, target, offset, keep_hint=True, point=None, point_tol=None, pass_through=False):
+    def begin(self, target, offset, keep_hint=True, point=None, point_tol=None, pass_through=False, retrying=False):
         """target = tag id (int), or a name like 'p:dump' / 'w:wp1' together with point=(x, y, yaw) in the world frame (yaw None = any
         heading). point_tol: this point's own arrival tolerance (waypoints); pass_through: do not stop, switch to the next as soon as
         the rover is within the tolerance or has passed the point."""
@@ -232,20 +243,60 @@ class Navigator:
         self.point_tol, self.pass_through = point_tol, bool(pass_through)
         self.kind = "point" if point is not None else "tag"
         self.mode = DWELL
+        self._sync(f"new target {target}" + (" (retry)" if retrying else ""))
         self.log(f"new target {target}", "INFO", "nav")
 
     def retry(self):
         self.search = None
         self.begin(self.target, self.offset, keep_hint=True, point=self.point,
-                   point_tol=getattr(self, "point_tol", None), pass_through=getattr(self, "pass_through", False))
+                   point_tol=getattr(self, "point_tol", None), pass_through=getattr(self, "pass_through", False), retrying=True)
 
     @staticmethod
     def log(*a, **k):                 # replaced by the core's event logger
         pass
 
+    # ------------------------------------------------------------------ the state, and its timeline
+    def node(self):
+        """The one node of the Behaviour diagram the navigator is in (see the comment at the top of this file)."""
+        if self.mode in END_MODES:
+            return self.mode
+        if self.search is not None:
+            return self.search["state"]
+        return START if self.mode == DWELL else self.mode
+
+    def _sync(self, why=None):
+        """Record a timeline entry when the node changed since the last call. why: text, or a function making the text (so the
+        per-cycle calls do not format strings that nobody reads). Without why the change was not annotated at its place."""
+        n = self.node()
+        if n == self._node:
+            return
+        old, self._node = self._node, n
+        if self.tl is not None:
+            if callable(why):
+                why = why()
+            self.tl.add("nav", old, n, why or "(change not annotated in navigator.py)")
+
+    def _pre(self):
+        return "target found again: " if self._node in SEARCH_NODES else ""
+
+    def _go(self, mode, why=None):
+        """Set the navigator mode and record the change, with its reason, where it happens."""
+        self.mode = mode
+        self._sync(why)
+
+    def _sub(self, state, why=None, **fields):
+        """Change the search sub-state (and fields of it) and record the change."""
+        self.search.update(state=state, **fields)
+        self._sync(why)
+
     # ------------------------------------------------------------------ main step
     def step(self, c):
         """Returns (v, w). Sets self.mode / self.info / self.pwm_override."""
+        out = self._run(c)
+        self._sync()                  # a change nobody annotated is still recorded (a test fails on those)
+        return out
+
+    def _run(self, c):
         self.pwm_override = None
         tr = self.tr
         self.guard.set_limits(self.s.get("spin_cap_deg", 720.0), self.s.get("spot_reset_m", 0.8))
@@ -304,7 +355,8 @@ class Navigator:
             return v, w
         self.pivot_stall_t = 0.0
         if self.mode == ALIGN:
-            self.mode, self.arrived_by = ARRIVED, "align-stalled"
+            self.arrived_by = "align-stalled"
+            self._go(ARRIVED, f"final turn made no rotation for {stall_s:.1f} s (search.pivot_stall_s): heading accepted as it is")
             self.log(f"approach: the final turn made no rotation for {stall_s:.1f} s; accepting the heading as it is", "WARN", "nav")
             return 0.0, 0.0
         self.guard.turned = self.guard.cap
@@ -335,7 +387,7 @@ class Navigator:
         else:
             self.fault_reason = (f"turn went too far: {math.degrees(turned or 0):.0f} deg for a {math.degrees(requested or 0):.0f} deg request "
                                  f"(cap |goal| + {EXTRA_DEG:.0f} deg). Check imu.yaw_scale / gyro_scale and run the 'Turn direction and size' self-test")
-        self.mode = TURN_FAULT
+        self._go(TURN_FAULT, self.fault_reason)
         self.log(self.fault_reason, "ERROR", "search")
         return 0.0, 0.0
 
@@ -346,8 +398,83 @@ class Navigator:
                     max_recoveries=self.s.get("max_recoveries"), goal=self.goal if s.get("state") == GOTO_SPOT else self.next_plan,
                     search_time=round(self.search_time, 1), pivot_stall=round(self.pivot_stall_t, 1))
 
+    def live(self):
+        """Live values for the Behaviour tab (approach / align and search sub-diagrams). Every gauge is
+        dict(id, group, label, value, max, marks=[(at, text)], unit, text, nodes=[node ids it belongs to], alert)."""
+        tr, a, sc, g, s = self.tr, self.a, self.s, self.guard, self.search
+        lc = self.cfg["lidar"]
+        D = math.degrees
+        out = []
+
+        def gauge(id, group, label, value, mx, unit, nodes, marks=(), text="", alert=False):
+            out.append(dict(id=id, group=group, label=label, value=None if value is None else round(float(value), 2),
+                            max=None if mx is None else round(float(mx), 2), unit=unit, marks=[(round(float(at), 2), t) for at, t in marks],
+                            text=text, nodes=list(nodes), alert=bool(alert)))
+        valid = bool(tr.valid)
+        d = tr.dist if valid else None
+        e = abs(wrap(tr.nh + math.pi)) if valid else None
+        turn_only = float(a["turn_only_deg"])
+        exit_deg = turn_only * float(a.get("turn_exit_frac", 0.6))
+        # ---- approach / align
+        src = ("VISUAL" if valid and tr.src == "vision" and tr.age < 0.15 else "MAP" if valid and tr.src in ("map", "point")
+               else "BLIND" if valid else "none")
+        gauge("src", "approach", "Target source", tr.age if valid and tr.src == "vision" else None, max(float(a["max_blind_s"]), 1.0), "s",
+              (VISUAL, MAP, BLIND), [(float(a["hold_s"]), "hold_s"), (float(a["max_blind_s"]), "max_blind_s")],
+              text=(f"{src}: " + (f"{tr.src}, last update {tr.age:.1f} s ago, {tr.dist_at_sight:.1f} m away when last seen" if valid and tr.src == "vision"
+                                  else f"{tr.src} target (no camera needed)" if valid else "no usable target")))
+        gauge("dist", "approach", "Distance to the stand-off point", d, max(2.0, (d or 0.0)), "m", (VISUAL, MAP, BLIND, ALIGN),
+              [(self.tol, "arrival tolerance")], text=f"arrives below {self.tol:.2f} m")
+        gauge("heading", "approach", "Heading error (facing the tag)", None if e is None else D(e), 180.0, "deg", (ALIGN,),
+              [(D(self.htol), "tolerance")], text=f"aligned when below {D(self.htol):.0f} deg")
+        gauge("bearing", "approach", "Bearing to the stand-off |beta|", None if not valid else D(abs(tr.beta)), 90.0, "deg", (VISUAL, MAP, BLIND),
+              [(exit_deg, "stop pivoting"), (turn_only, "start pivoting")],
+              text=("PIVOT on the spot (power override on hardware)" if self.pivoting else "DRIVE (trapezoid speed, PID on the bearing)") if valid else "")
+        gauge("blocked", "approach", "Path blocked for", self.blocked_t, max(float(lc["avoid_trigger_s"]) * 1.5, 0.5), "s", (VISUAL, MAP, BLIND, ALIGN),
+              [(float(lc["avoid_trigger_s"]), "avoid_trigger_s")], text="above the mark: plan a way around (A*)")
+        gauge("avoid", "approach", "Avoiding for", self.avoid_t if self.mode == AVOID else 0.0, float(lc["avoid_timeout_s"]) * 4, "s", (AVOID,),
+              [(float(lc["avoid_timeout_s"]), "avoid_timeout_s")],
+              text=(f"backing off, {self.backoff:.2f} m to go" if self.backoff > 0 else f"blocked at close range {self.block_t:.1f} s (back off after "
+                    f"{lc.get('avoid_backoff_after_s', 1.5):g} s)"))
+        pv_goal = D(self._pv_goal)
+        gauge("guard", "approach", "Turn guard (rotation of this pivot)", D(self._pv_tot) if self._pv_sign else 0.0,
+              max(pv_goal + EXTRA_DEG, 60.0), "deg", (VISUAL, MAP, BLIND, ALIGN), [(pv_goal + EXTRA_DEG, "cap: goal + 45")],
+              text=("no pivot in progress" if not self._pv_sign else
+                    f"wanted {pv_goal:.0f} deg, turned {D(self._pv_tot):.0f} deg, net direction {D(self._pv_acc):+.0f} deg (fault below -{WRONG_DEG:g})"),
+              alert=self.mode == TURN_FAULT)
+        # ---- search
+        swept = D(s["sweep_turned"]) if s else 0.0
+        gauge("swept", "search", "Looked around (this look-around)", swept, float(sc["max_sweep_deg"]), "deg", (AIM, DWELL, SWEEP, TURN),
+              [(float(sc["max_sweep_deg"]), "max_sweep_deg")], text=f"direction {'CCW' if (s or {}).get('dir', 1.0) > 0 else 'CW'}" if s else "")
+        gauge("spin", "search", "Turning used at this spot", D(g.turned), D(g.cap), "deg", (AIM, DWELL, SWEEP, TURN, MOVE_TURN),
+              [(D(g.cap), "spin_cap_deg (max 720)")], text=f"moved {g.moved:.2f} m of {g.reset_m:.1f} m needed to reset", alert=g.exceeded)
+        mr = sc.get("max_recoveries") or 0
+        gauge("recov", "search", "Recoveries", self.recoveries, mr if mr else max(self.recoveries, 1), "", SEARCH_NODES,
+              [(mr, "max_recoveries")] if mr else [], text=f"{self.recoveries} of {mr}" if mr else f"{self.recoveries} (no limit)")
+        mt = float(sc.get("max_time_s", 0.0) or 0.0)
+        gauge("time", "search", "Search time", self.search_time, mt if mt > 0 else max(self.search_time, 1.0), "s", SEARCH_NODES,
+              [(mt, "max_time_s")] if mt > 0 else [], text=(f"{max(mt - self.search_time, 0.0):.0f} s left" if mt > 0 else "no time limit"))
+        if s:
+            goal = s.get("goal", 0.0)
+            gauge("aim", "search", "Aim turn", D(abs(s.get("turned", 0.0))), max(D(abs(goal)), 1.0), "deg", (AIM,), [(D(abs(goal)), "goal")],
+                  text=f"{D(abs(goal) - abs(s.get('turned', 0.0))):.0f} deg to go")
+            look = sc["look_s"] if sc["mode"] == "continuous" else sc["dwell_s"]
+            gauge("dwell", "search", "Standing still to look", max(min(self._t_now - s.get("t0", 0.0), look), 0.0) if s.get("state") == DWELL else 0.0,
+                  max(look, 0.1), "s", (DWELL,), [(look, "look_s / dwell_s")])
+            gauge("move", "search", "Move of this recovery", s.get("moved", 0.0) if s.get("state") == RMOVE else 0.0, max(s.get("move_len", 0.0), 0.1), "m",
+                  (MOVE_TURN, RMOVE), [(s.get("move_len", 0.0), "step length")], text=f"step {s.get('move_len', 0.0):.1f} m")
+            if s.get("state") == GOTO_SPOT:
+                gauge("goto", "search", "Time to reach the spot", s.get("move_t", 0.0), s.get("move_timeout", 1.0), "s", (GOTO_SPOT,),
+                      [(s.get("move_timeout", 1.0), "time-out")], text=f"{(self.goal or {}).get('dist', 0)} m to drive")
+        spot = self.goal if (s and s.get("state") == GOTO_SPOT) else self.next_plan
+        return dict(node=self.node(), mode=self.mode, sub=(s or {}).get("state"), kind=self.kind, target=self.target, gauges=out,
+                    spot=dict(spot, going=bool(s and s.get("state") == GOTO_SPOT)) if spot else None,
+                    order=self.recovery_order(), tried=dict(vantage=self.vantage_tried, open_space=self.open_tried), spots_done=len(self.spots),
+                    search_dir=(s or {}).get("dir"), src=tr.src if valid else "", fault=self.fault_reason if self.mode == TURN_FAULT else "",
+                    pivoting=bool(self.pivoting), aligning=bool(self.aligning))
+
     def _step(self, c):
         tr = self.tr
+        self._t_now = c.t
 
         if self.kind == "point":
             if c.map_ok and c.pose is not None:
@@ -358,6 +485,7 @@ class Navigator:
         elif c.obs is not None:
             tr.set_vision(c.obs, self.offset, c.dth)
             self.seen_once = True
+            self._seen_t = c.t
         elif c.map_ok and c.pose is not None and c.marker is not None:
             tr.set_map(c.pose, c.marker, self.offset)
         else:
@@ -397,11 +525,13 @@ class Navigator:
             if self.mode != AVOID and self.blocked_t > lc["avoid_trigger_s"] and c.t - self._plan_t >= 0.2:     # A* at most 5 Hz
                 self._plan_t = c.t
                 if self._plan_avoid(c):
-                    self.mode, self.avoid_t = AVOID, 0.0
+                    self.avoid_t = 0.0
+                    self._go(AVOID, f"path to the stand-off blocked for {self.blocked_t:.1f} s (lidar.avoid_trigger_s {lc['avoid_trigger_s']:g}): planned a way around")
                 elif c.blocked and self.mode != NO_PATH and self.blocked_t > lc.get("avoid_backoff_after_s", 1.5):
                     # nose inside an obstacle's safety margin: A* cannot start from here. Back off first, then plan again
                     # (before v4 the rover could stand here forever)
-                    self.mode, self.avoid_t = AVOID, 0.0
+                    self.avoid_t = 0.0
+                    self._go(AVOID, f"blocked {self.blocked_t:.1f} s and no path from here: backing off first, then planning again")
                     self.backoff, self.backoff_t0, self.block_t = lc.get("avoid_backoff_m", 0.25), 0.0, 0.0
                     self.follower.set_path([])
                     self.log("avoid: blocked and no path from here; backing off, then replanning", "INFO", "nav")
@@ -409,24 +539,33 @@ class Navigator:
             return self._avoid(c)
 
         if self.pass_through and self.kind == "point" and (d < self.tol or (tr.S[0] < 0.0 and d < max(3.0 * self.tol, 0.6))):
-            self.mode, self.arrived_by = ARRIVED, "pass-through"          # no stop: the mission switches to the next waypoint at once
+            self.arrived_by = "pass-through"                              # no stop: the mission switches to the next waypoint at once
+            self._go(ARRIVED, f"pass-through point reached ({d:.2f} m, tolerance {self.tol:.2f} m, or already passed it)")
             return 0.0, 0.0
         if self.aligning and d > 2.0 * self.tol:
             self.aligning = False
         if d < self.tol:
             self.aligning = True
         if self.aligning:
-            self.mode = ALIGN
             e = wrap(tr.nh + math.pi)           # heading error to face the tag squarely
+            self._go(ALIGN, lambda: self._pre() + f"{d:.2f} m from the stand-off, inside the arrival tolerance {self.tol:.2f} m: turning to face it")
             if abs(e) < self.htol:
-                self.mode, self.arrived_by = ARRIVED, tr.src if fresh else "dead-reckoning" if tr.src == "vision" else tr.src
+                self.arrived_by = tr.src if fresh else "dead-reckoning" if tr.src == "vision" else tr.src
+                self._go(ARRIVED, f"heading error {math.degrees(abs(e)):.1f} deg inside the tolerance {math.degrees(self.htol):.0f} deg")
                 return 0.0, 0.0
             w = clamp(a["k_w"] * e, -a["w_turn_max_rad_s"], a["w_turn_max_rad_s"])
             if abs(w) < a["w_min_rad_s"]:
                 w = math.copysign(a["w_min_rad_s"], e)
             return 0.0, w
 
-        self.mode = VISUAL if fresh else (MAP if tr.src in ("map", "point") else BLIND)
+        # VISUAL = the tag was seen in this frame or within hold_s (the camera is slower than the control loop and a detection flickers:
+        # without this the mode flipped VISUAL / BLIND / MAP every other cycle)
+        if fresh or c.t - self._seen_t < a["hold_s"]:
+            self._go(VISUAL, lambda: self._pre() + f"tag {self.target} seen: steering to the stand-off point")
+        elif tr.src in ("map", "point"):
+            self._go(MAP, lambda: self._pre() + f"tag not in view; steering to the stand-off point known from the {'map' if tr.src == 'map' else 'task / waypoint point'}")
+        else:
+            self._go(BLIND, lambda: f"tag not detected in this frame: steering on the estimate (last seen {tr.age:.1f} s ago; hold_s {a['hold_s']:g}, blind up to {a['max_blind_s']:g} s)")
         half = c.fov / 2.0
         beta_c = beta
         if fresh:      # keep the tag in view while steering to the standoff point
@@ -461,6 +600,8 @@ class Navigator:
         S_w = c.pose.to_world(self.tr.S)
         path = astar(c.grid, (c.pose.x, c.pose.y), S_w)
         if path is None:
+            # NOTE (found while building the Behaviour tab): both callers set the mode again in the same cycle, so NO_PATH never
+            # reaches the mission today. The state machine drawing keeps the edge, marked "not reachable at the moment".
             self.mode = NO_PATH if self.blocked_t > self.cfg["lidar"]["avoid_timeout_s"] else self.mode
             return False
         self.follower.set_path(path)
@@ -468,7 +609,7 @@ class Navigator:
 
     def _avoid(self, c):
         if c.pose is None or c.grid is None:              # lost the trusted pose: give the decision back to the approach logic
-            self.mode = VISUAL
+            self._go(VISUAL, "avoidance needs the trusted pose and the map: handing the decision back to the approach")
             c.grid is not None and c.grid.set_extra(0.0)
             return 0.0, 0.0
         self.avoid_t += c.dt
@@ -498,10 +639,10 @@ class Navigator:
         if self.replan_t > 1.0:
             self.replan_t = 0.0
             if not self._plan_avoid(c):
-                self.mode = AVOID
+                self.mode = AVOID           # (no path: _plan_avoid may have said NO_PATH; this line overwrites it, the avoidance goes on)
         v, w, done = self.follower.step(c.pose, self.a["v_max_mps"], c.grid)
         if done or self.avoid_t > lc["avoid_timeout_s"] * 4:
-            self.mode = VISUAL
+            self._go(VISUAL, "went around the obstacle (path finished)" if done else f"avoidance took longer than 4 x lidar.avoid_timeout_s ({self.avoid_t:.0f} s): back to the approach")
             self.blocked_t = 0.0
             c.grid.set_extra(0.0)
         return v, w
@@ -547,27 +688,33 @@ class Navigator:
         lim = 0.7 * c.fov * max(c.cam_fps, 3.0) / max(sc["min_frames_in_view"], 1)
         return min(sc["sweep_rate_rad_s"], lim)
 
-    def _new_search(self, c):
+    def _new_search(self, c, why=""):
         sc = self.s
         h = self._hint(c) if self.kind == "tag" else None
         st = dict(state=DWELL, t0=c.t, turned=0.0, goal=0.0, dir=1.0, sweep_turned=0.0, sweep_signed=0.0, moved=0.0, move_len=0.0, turn_t=0.0, aim_t=0.0)
+        why = (why + ": ") if why else ("no tag in view yet: " if self.mode == DWELL else "target lost: ")
         path = c.retrace if (self.seen_once and not self.retraced and sc.get("retrace", True) and c.retrace) else None
         if path and len(path) >= 2:
             self.retraced = True
             self.follower.set_path(path)
             st["state"] = RETRACE
             self.log(f"search: target {self.target} lost; retracing {len(path)} breadcrumbs to where it was last seen", "INFO", "search")
+            why += f"seen on this leg: retracing {len(path)} breadcrumbs to where it was last seen"
         elif sc["mode"] == "continuous" and h is not None:
             W = clamp(0.25 + 0.05 * min(h[1], 6.0), 0.5 * c.fov, 1.6)        # start this far before the expected bearing
             d = 1.0 if h[0] >= 0 else -1.0
             st.update(state=AIM, goal=wrap(h[0] - d * W), dir=d)
             self.log(f"search: map says tag {self.target} is at {math.degrees(h[0]):+.0f} deg, {h[1]:.1f} m; aiming, then sweeping "
                      f"{'CCW' if d > 0 else 'CW'}", "INFO", "search")
+            why += (f"map / memory says the tag is {h[1]:.1f} m away at {math.degrees(h[0]):+.0f} deg: aiming there first, "
+                    f"then sweeping {'CCW' if d > 0 else 'CW'}")
         else:
             d = 1.0 if self.tr.last_bearing >= 0 else -1.0
             st.update(state=SWEEP if sc["mode"] == "continuous" else TURN, dir=d)
             self.log(f"search: no hint for {self.target}; {sc['mode']} sweep {'CCW' if d > 0 else 'CW'} (last seen side)", "INFO", "search")
+            why += f"no hint where it is: {sc['mode']} look-around {'CCW' if d > 0 else 'CW'} (side where it was last seen)"
         self.search = st
+        self._sync(why)
         self.next_plan = None
         try:
             pose = c.pose or c.hint_pose
@@ -575,14 +722,15 @@ class Navigator:
         except Exception:
             sp = None
         if sp is not None:
-            self.next_plan = dict(why=sp[2], x=round(sp[0], 2), y=round(sp[1], 2), dist=round(math.hypot(sp[0] - pose.x, sp[1] - pose.y), 1))
+            self.next_plan = dict(why=sp[2], x=round(sp[0], 2), y=round(sp[1], 2), dist=round(math.hypot(sp[0] - pose.x, sp[1] - pose.y), 1),
+                                  kind=(c.planner.last or {}).get("kind") if c.planner is not None else None)
 
     def _search(self, c):
         sc = self.s
         self.search_time += c.dt
         mt = float(sc.get("max_time_s", 0.0) or 0.0)
         if mt > 0.0 and self.search_time > mt:
-            self.mode = NOT_FOUND
+            self._go(NOT_FOUND, f"searched {self.search_time:.0f} s, longer than search.max_time_s {mt:g}")
             self.log(f"search: target {self.target} not found within the {mt:.0f} s search budget (search.max_time_s)", "ERROR", "search")
             return 0.0, 0.0
         if self.search is None:
@@ -593,11 +741,11 @@ class Navigator:
             self.mode = RETRACE
             pose = c.hint_pose or c.pose
             if pose is None:
-                s.update(state=DWELL, t0=c.t)
+                self._sub(DWELL, "retrace needs a pose and there is none: looking around here", t0=c.t)
                 return 0.0, 0.0
             v, w, done = self.follower.step(pose, 0.2)
             if done or c.blocked:
-                s.update(state=DWELL, t0=c.t)
+                self._sub(DWELL, "retrace finished: looking around here" if done else "retrace blocked (safety stop ahead): looking around here", t0=c.t)
                 self.log("search: retrace finished, looking around", "INFO", "search")
                 return 0.0, 0.0
             return v, w
@@ -611,12 +759,13 @@ class Navigator:
                 return self._turn_fault("sign", c)
             if bad == "cap":
                 self.log(f"search: aim turn stopped at the cap ({math.degrees(s['turned']):.0f} deg for a {math.degrees(s['goal']):.0f} deg request)", "WARN", "search")
-                s.update(state=DWELL, t0=c.t)
+                self._sub(DWELL, f"aim turn stopped at the cap ({math.degrees(s['turned']):.0f} deg for a {math.degrees(s['goal']):.0f} deg request)", t0=c.t)
                 return 0.0, 0.0
             if self.guard.exceeded:
-                return self._recover(c)
+                return self._recover(c, "turning budget of this spot used up "
+                                        f"({math.degrees(self.guard.turned):.0f} of {math.degrees(self.guard.cap):.0f} deg)")
             if abs(rem) < math.radians(sc["heading_tol_deg"]) + self._lead(c) or s["aim_t"] > 12.0:
-                s.update(state=DWELL, t0=c.t)
+                self._sub(DWELL, f"facing the expected bearing (within {sc['heading_tol_deg']:g} deg)" if s["aim_t"] <= 12.0 else "aim turn took 12 s: looking from here", t0=c.t)
                 return 0.0, 0.0
             self.pwm_override = self._turn_pwm()
             return 0.0, self._turn_cmd(rem, sc["aim_rate_rad_s"])
@@ -625,7 +774,9 @@ class Navigator:
             look = sc["look_s"] if sc["mode"] == "continuous" else sc["dwell_s"]
             if c.t - s["t0"] < look:
                 return 0.0, 0.0
-            s.update(state=SWEEP if sc["mode"] == "continuous" else TURN, goal=0.0, turned=0.0, turn_t=0.0)
+            self._sub(SWEEP if sc["mode"] == "continuous" else TURN,
+                      f"looked for {look:g} s without seeing the tag: " + ("sweeping on" if sc["mode"] == "continuous" else "next turning step"),
+                      goal=0.0, turned=0.0, turn_t=0.0)
             st = s["state"]
         if st == GOTO_SPOT:
             return self._goto_spot(c, s)
@@ -636,7 +787,7 @@ class Navigator:
             if c.measured and not c.wheel_fault and s["sweep_signed"] < -math.radians(WRONG_DEG):
                 return self._turn_fault("sign", c)
             if s["sweep_turned"] >= math.radians(sc["max_sweep_deg"]) or self.guard.exceeded:
-                return self._recover(c)
+                return self._recover(c, self._why_done(s))
             self.pwm_override = self._turn_pwm()
             return (sc["arc_speed_mps"] if sc["turn_style"] == "arc" else 0.0), s["dir"] * self._sweep_rate(c)
         if st == TURN:                                   # stepped mode: one direction, short dwells, no oscillation
@@ -651,14 +802,15 @@ class Navigator:
             if bad == "sign":
                 return self._turn_fault("sign", c)
             if s["sweep_turned"] >= math.radians(sc["max_sweep_deg"]) or self.guard.exceeded:
-                return self._recover(c)
+                return self._recover(c, self._why_done(s))
             timeout = abs(s["goal"]) / max(sc["turn_rate_rad_s"], 0.05) * sc["turn_timeout_factor"] + 2.0
             if bad == "cap" or abs(rem) < math.radians(sc["heading_tol_deg"]) + self._lead(c) or s["turn_t"] > timeout:
-                s.update(state=DWELL, t0=c.t, goal=0.0)
+                self._sub(DWELL, "step turn stopped at the cap" if bad == "cap" else "step turn timed out" if s["turn_t"] > timeout
+                          else "step turn done: looking", t0=c.t, goal=0.0)
                 return 0.0, 0.0
             self.pwm_override = self._turn_pwm()
             return (sc["arc_speed_mps"] if sc["turn_style"] == "arc" else 0.0), self._turn_cmd(rem, sc["turn_rate_rad_s"])
-        if st == "MOVE_TURN":
+        if st == MOVE_TURN:
             self.mode = TURN
             s["turned"] += c.dth
             s["turn_t"] += c.dt
@@ -668,9 +820,9 @@ class Navigator:
                 return self._turn_fault("sign", c)
             if bad == "cap" or abs(rem) < math.radians(sc["heading_tol_deg"]) + self._lead(c) or s["turn_t"] > 14.0:
                 if s["move_len"] > 0.05:
-                    s.update(state=RMOVE, moved=0.0)
+                    self._sub(RMOVE, f"turned toward the new direction: moving {s['move_len']:.1f} m", moved=0.0)
                 else:
-                    s.update(state=DWELL, t0=c.t, sweep_turned=0.0)
+                    self._sub(DWELL, "turned to the new direction (no move needed): looking again", t0=c.t, sweep_turned=0.0)
                 return 0.0, 0.0
             self.pwm_override = self._turn_pwm()
             return 0.0, self._turn_cmd(rem, sc["aim_rate_rad_s"])
@@ -678,7 +830,8 @@ class Navigator:
             self.mode = RMOVE
             s["moved"] += c.ds
             if s["moved"] >= s["move_len"] or c.blocked:
-                s.update(state=DWELL, t0=c.t, sweep_turned=0.0)
+                self._sub(DWELL, f"moved {s['moved']:.2f} m of {s['move_len']:.1f} m" + (" (blocked)" if c.blocked else "") + ": looking around again",
+                          t0=c.t, sweep_turned=0.0)
                 return 0.0, 0.0
             return 0.10, 0.0
         return 0.0, 0.0
@@ -734,16 +887,23 @@ class Navigator:
         if done:
             why = "blocked" if c.blocked else ("time-out" if s["move_t"] > s["move_timeout"] else "arrived")
             self.log(f"search: at the new spot ({why}); looking around", "INFO", "search")
-            self.search = None                    # a fresh look-around: aims at the expected bearing first if known
+            self._new_search(c, f"at the new spot ({why})")        # a fresh look-around: aims at the expected bearing first if known
             return 0.0, 0.0
         return v, w
 
-    def _recover(self, c):
+    def _why_done(self, s):
+        sc = self.s
+        if s["sweep_turned"] >= math.radians(sc["max_sweep_deg"]):
+            return f"{math.degrees(s['sweep_turned']):.0f} deg looked at (search.max_sweep_deg {sc['max_sweep_deg']:g})"
+        return f"turning budget of this spot used up ({math.degrees(self.guard.turned):.0f} of {math.degrees(self.guard.cap):.0f} deg)"
+
+    def _recover(self, c, why_done=""):
         """A full look-around found nothing: reposition and look again instead of giving up. TUNE: strategy."""
         sc = self.s
         self.recoveries += 1
+        why_done = (why_done + ", no tag: ") if why_done else "no tag: "
         if sc["max_recoveries"] and self.recoveries > sc["max_recoveries"]:
-            self.mode = NOT_FOUND
+            self._go(NOT_FOUND, why_done + f"recovery {self.recoveries} is more than search.max_recoveries ({sc['max_recoveries']})")
             self.log(f"search: target {self.target} not found after {sc['max_recoveries']} recoveries", "ERROR", "search")
             return 0.0, 0.0
         pose = c.pose or c.hint_pose
@@ -759,13 +919,14 @@ class Navigator:
                 path = [(pose.x, pose.y), (x, y)]
             self.follower.set_path(path)
             L = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path[:-1], path[1:]))
-            self.search.update(state=GOTO_SPOT, move_t=0.0, move_timeout=L / 0.05 + 15.0, face=face)
-            self.goal = dict(why=why, x=round(x, 2), y=round(y, 2), dist=round(L, 1))
+            kind = (c.planner.last or {}).get("kind") if c.planner is not None else None
+            self.goal = dict(why=why, x=round(x, 2), y=round(y, 2), dist=round(L, 1), kind=kind)
+            self._sub(GOTO_SPOT, why_done + f"recovery {self.recoveries}: driving to {why} ({L:.1f} m)", move_t=0.0, move_timeout=L / 0.05 + 15.0, face=face)
             self.log(f"search: recovery {self.recoveries}: going to {why} at ({x:.2f}, {y:.2f}), {L:.1f} m away", "INFO", "search")
             self.mode = RMOVE
             return 0.0, 0.0
         if "step_move" not in self.recovery_order():
-            self.mode = NOT_FOUND
+            self._go(NOT_FOUND, why_done + "no look-around spot is left and the step_move recovery is switched off")
             self.log(f"search: target {self.target} not found: no look-around spot is left and the 'step_move' recovery is switched off", "ERROR", "search")
             return 0.0, 0.0
         length = sc["recover_step_m"] * min(1.0 + 0.3 * self.recoveries, 2.5)
@@ -778,6 +939,7 @@ class Navigator:
         else:
             bearing = math.radians(90.0 if self.recoveries % 2 else -90.0)     # no idea: zig-zag outward
         self.log(f"search: recovery {self.recoveries}: turn {math.degrees(bearing):+.0f} deg, move {length:.1f} m, look again", "INFO", "search")
-        self.search.update(state="MOVE_TURN", goal=bearing if abs(bearing) > math.radians(5) else 0.0, turned=0.0, turn_t=0.0, move_len=length)
+        self._sub(MOVE_TURN, why_done + f"recovery {self.recoveries}: no spot to drive to, so a step: turn {math.degrees(bearing):+.0f} deg, move {length:.1f} m",
+                  goal=bearing if abs(bearing) > math.radians(5) else 0.0, turned=0.0, turn_t=0.0, move_len=length)
         self.mode = TURN
         return 0.0, 0.0

@@ -66,6 +66,7 @@ class SelfTest:
         ("cam_focal", "Camera focal length (tag at known distances)", "No chessboard: a tag at 3 tape-measured distances gives the focal length, i.e. camera.hfov_rad. Tag distances and visual odometry depend on it.", "camera"),
         ("cam_intrinsics", "Camera intrinsics (chessboard)", "Hold a printed chessboard in front of the camera at many positions; computes the lens model. Sets camera.calibration_file.", "camera"),
         ("cam_yaw", "Camera yaw offset", "A tag straight ahead on the rover's centre line: its bearing must be 0. Fixes camera.yaw_deg (a skewed camera makes the rover drive off to one side).", "camera"),
+        ("filter_cal", "Pose filter calibration (tag scatter)", "Rover standing 1.5-3 m from a tag for 10 s: the scatter of its fixes is the tag measurement noise (ekf.tag_sigma_pos0 / yaw0); also shows each pose filter error against the tag.", "ekf"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
         ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
         ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
@@ -664,6 +665,47 @@ class SelfTest:
         lvl = PASS if rms < 0.015 else WARN
         return lvl, f"floor plane: camera height {z} m, pitch {p} deg down, flatness {rms * 1000:.0f} mm RMS. Applied.", dict(fits=fits)
 
+    def t_filter_cal(self, s):
+        """Stationary rover, tag in view: scatter of the tag fixes = measurement noise. Compares it with the configured tag sigma and fixes
+        ekf.tag_sigma_pos0 / ekf.tag_sigma_yaw0; the per-filter error against the tags comes from the passive statistics (Vision tab)."""
+        core = self.app.core
+        if not core.f["ekf"] or not core.ekf.initialised:
+            return SKIPPED, "needs the pose filter (stage 4+) with a pose"
+        self.ask("Put the rover STILL, 1.5-3 m in front of a tag with the tag in view, and do not touch it. It measures for 10 s. Press Ready.", ("Ready",))
+        t0, d0 = self.now(), core.dist_total
+        self.sleep(10.0)
+        if core.dist_total - d0 > 0.05:
+            return FAIL, f"the rover moved {core.dist_total - d0:.2f} m during the measurement", {}
+        fx = [f for f in list(core.tag_fixes) if f[0] >= t0]
+        ids = {}
+        for f in fx:
+            ids.setdefault(f[5], []).append(f)
+        if not ids:
+            return FAIL, "no tag fix was produced (tag out of view, too far, or at a steep angle)", {}
+        tid, smp = max(ids.items(), key=lambda kv: len(kv[1]))
+        if len(smp) < 20:
+            return FAIL, f"only {len(smp)} fixes of tag {tid} (need 20): move closer / improve the light", dict(n=len(smp))
+        a = np.array([[f[1], f[2], f[3]] for f in smp])
+        sx, sy = float(np.std(a[:, 0])), float(np.std(a[:, 1]))
+        syaw = float(np.std(np.unwrap(a[:, 2])))
+        rng = float(np.mean([f[4] for f in smp]))
+        sp = math.hypot(sx, sy) / math.sqrt(2.0)
+        c = self.app.cfg["ekf"]
+        model_pos = c["tag_sigma_pos0"] + c["tag_sigma_pos_k"] * rng
+        model_yaw = c["tag_sigma_yaw0"] + c["tag_sigma_yaw_k"] * rng
+        new_p = round(max(sp - c["tag_sigma_pos_k"] * rng, 0.01), 4)
+        new_y = round(max(syaw - c["tag_sigma_yaw_k"] * rng, 0.01), 4)
+        info = dict(tag=tid, n=len(smp), range_m=round(rng, 2), scatter_pos_m=round(sp, 4), scatter_yaw_deg=round(math.degrees(syaw), 2),
+                    model_pos_m=round(model_pos, 4), model_yaw_deg=round(math.degrees(model_yaw), 2), filters=core.filters_status().get("members"))
+        if 0.5 * model_pos <= sp <= 2.0 * model_pos and 0.5 * model_yaw <= syaw <= 2.0 * model_yaw:
+            return PASS, (f"tag {tid} at {rng:.1f} m: fix scatter {sp * 100:.1f} cm / {math.degrees(syaw):.1f} deg vs the filter tag model "
+                          f"{model_pos * 100:.1f} cm / {math.degrees(model_yaw):.1f} deg: consistent"), info
+        self.fix("ekf.tag_sigma_pos0", new_p)
+        self.fix("ekf.tag_sigma_yaw0", new_y)
+        return WARN, (f"tag {tid} at {rng:.1f} m: fix scatter {sp * 100:.1f} cm / {math.degrees(syaw):.1f} deg, the filter assumed {model_pos * 100:.1f} cm / "
+                      f"{math.degrees(model_yaw):.1f} deg. Applied ekf.tag_sigma_pos0 = {new_p}, tag_sigma_yaw0 = {new_y} (the scatter does not include a bias: "
+                      f"check the tag size / FOV calibration and the tag positions in Setup)"), info
+
     def t_yolo_cal(self, s):
         c = self.app.core
         if c.yolo is None:
@@ -680,7 +722,7 @@ class SelfTest:
         t0 = self.now()
         while self.now() - t0 < 6.0 and len(vs) < 8:
             self.sleep(0.4)
-            dets = [x for x in c.yolo.last.get("dets", []) if x.kind == "rock"]
+            dets = [x for r in list(c.yolo.last_by.values()) for x in r.get("dets", []) if x.kind == "rock"]       # any model that finds rocks
             if dets:
                 cam = c.cam
                 best = min(dets, key=lambda x: abs((x.box[0] + x.box[2]) / 2 - cam.cx))

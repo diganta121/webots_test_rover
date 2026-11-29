@@ -116,7 +116,8 @@ class YoloTests(unittest.TestCase):
         self.assertAlmostEqual(rocks[0]["y"], 1.6, delta=0.12)
 
     def test_missing_model_disables_cleanly(self):
-        cfg = load_config(profile="hardware", overrides={"yolo": {"enabled": True, "backend": "auto", "model": "models/none.pt"}})
+        off = {"pothole": {"enabled": False}, "objects": {"enabled": False}}       # the shipped extra models would find their weights in models/
+        cfg = load_config(profile="hardware", overrides={"yolo": {"enabled": True, "backend": "auto", "model": "models/none.pt", "models": off}})
         self.assertEqual(cfg["yolo"]["backend"], "none")
         ym = YoloManager(cfg, KinSim(cfg_()).cam)
         ym.submit(np.zeros((10, 10, 3), np.uint8), 0.0, (0, 0, 0))

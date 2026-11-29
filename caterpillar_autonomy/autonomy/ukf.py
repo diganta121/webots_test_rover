@@ -151,7 +151,12 @@ class PoseUKF(PoseEKF):
         return self._unscented(h, np.array([rng, bearing], float), np.diag([s_r ** 2, s_b ** 2]), (1,), gate)
 
 
-def make_pose_filter(cfg):
-    """ekf.kind: ukf (default) | ekf."""
-    kind = str(cfg["ekf"].get("kind", "ukf")).lower()
+def make_pose_filter(cfg, log=None):
+    """ekf.kind: ukf (default) | ekf | pf. ekf.mode single (default) returns the plain filter (no overhead); shadow / fuse / chain, or a particle
+    filter, return autonomy.filters.FilterBank (the same API, several filters inside)."""
+    c = cfg["ekf"]
+    kind = str(c.get("kind", "ukf")).lower()
+    if str(c.get("mode", "single")).lower() != "single" or kind == "pf":
+        from .filters import FilterBank
+        return FilterBank(cfg, log)
     return PoseEKF(cfg) if kind == "ekf" else PoseUKF(cfg)

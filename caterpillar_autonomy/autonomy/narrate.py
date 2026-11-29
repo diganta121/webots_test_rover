@@ -129,3 +129,23 @@ def narrate(n):
         return (s + (f"driving to {g.get('why') or 'a new look-around spot'}" + (f" at ({g['x']:.1f}, {g['y']:.1f})" if g.get("x") is not None else "")
                      if g else "moving to a new spot") + "." + rec, "search:move")
     return pre + f"({mode})", "nav:" + str(mode)
+
+
+def narrate_context(n):
+    """Extra sentences that follow the mission sentence: where in the arena (zone + confidence), a pose-doubt warning with its reasons, and
+    what the YOLO models see. n: dict(zone=dict(label, conf), plaus=dict(doubtful, reasons), objects=[dict(label, x, y, conf)]). '' when nothing to say."""
+    parts = []
+    z = n.get("zone")
+    if z:
+        parts.append(f"Position: {z['label']} ({z['conf'] * 100:.0f} % sure).")
+    pc = n.get("plaus")
+    if pc and pc.get("doubtful"):
+        parts.append("Pose doubtful: " + "; ".join(pc.get("reasons") or ["unknown"]) + ".")
+    obs = sorted((n.get("objects") or []), key=lambda o: math.hypot(o["x"], o["y"]))[:3]
+    if obs:
+        bits = []
+        for o in obs:
+            d, b = math.hypot(o["x"], o["y"]), math.degrees(math.atan2(o["y"], o["x"]))
+            bits.append(f"{o['label']} {'within ' if o.get('cut') else ''}{d:.1f} m " + ("ahead" if abs(b) < 10 else f"{abs(b):.0f} deg {_side(b)}"))
+        parts.append("Camera sees: " + ", ".join(bits) + ".")
+    return " ".join(parts)

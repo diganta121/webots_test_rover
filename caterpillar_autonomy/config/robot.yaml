@@ -77,6 +77,22 @@ vision:
   fallback_every_n: 1          # extra preprocessing passes (when the wanted tag is missing and the rover is not turning): one whole-frame pass per frame
   budget_ms: 0                 # vision time budget per frame (hardware: 30 = 30 fps). Over it, visual odometry runs on every 2nd frame. 0 = off
   undistort: true              # remove lens distortion (only when the camera model has distortion coefficients, i.e. a calibration file)
+  pass_mode: fallback          # fallback = one tuned pass, the extra passes only on a miss | all = EVERY pass of `passes` on every search, in parallel threads,
+                               # merged by tag id (best margin / lowest error; passes agreeing = confidence). The hardware profile sets its own default.
+  passes: [gray, clahe, sharpen, morph, gamma]   # multi-pass list: gray clahe sharpen morph (edge cleaning) gamma (bright) bright dark (over-exposed) adaptive
+  pass_nthreads: 1             # detector threads inside EACH pass (the passes themselves run in parallel)
+
+# Pose plausibility (warns "pose doubtful", never drives): tags expected / seen against the map, LiDAR against the arena walls.
+plausibility:
+  tag_gate_m: 0.6              # a seen tag further than this (and 3 x the pose std + 12 % of the range) from where the pose predicts it = mismatch
+  lidar_walls: true            # compare LiDAR ranges with the arena walls from the pose (turn off if the real arena has no walls / the layout size is a placeholder)
+  wall_tol_m: 0.15
+  lidar_min_score: 0.45        # share of wall-consistent beams below which the pose is doubtful (after lidar_hold_s)
+  lidar_hold_s: 1.5
+  expect_range_m: 4.5          # a tag closer than this, near the camera axis and facing it should be seen ...
+  missing_s: 8.0               # ... within this many seconds, else it is reported (the pose filter must be confident, std < max_std_m)
+  max_std_m: 0.5
+  hold_s: 4.0
 
 # Tag map, start pose, task points and obstacles come from the arena layout (config/arena.yaml + data/layout.json,
 # edited in the dashboard Setup tab) and are converted to the internal frame by autonomy/world.py.
@@ -182,7 +198,19 @@ encoders:
   slip_window_s: 2.0
   slip_yaw_tol_rad: 0.12
 ekf:                           # pose filter (the section keeps its old name)
-  kind: ukf                    # ukf (unscented, default) | ekf (the previous extended filter)
+  kind: ukf                    # the filter that drives the rover: ukf (unscented, default) | ekf (extended) | pf (particle filter)
+  mode: single                 # single = only `kind` runs | shadow = `kind` drives, the filters in `bank` run on the same inputs for comparison |
+                               # fuse = covariance-intersection fusion of `bank` | chain = the first healthy filter of `chain` drives, a lost one hands over
+  bank: [ekf, pf]              # shadow / fuse members (ukf = `kind` in shadow mode; fuse uses exactly this list, or ukf ekf pf when empty)
+  chain: [ukf, pf]             # chain order: the head drives; the next healthy one takes over when the head is LOST, the lost ones are re-seeded from it
+  chain_lost_rejects: 2        # LOST = its tag gate rejected this many close-range fixes in a row (the particle filter recovers from a wrong pose in two fixes) ...
+  chain_lost_std_m: 1.5        # ... or its position std is above this
+  noise_scale: {ukf: 1.0, ekf: 1.0, pf: 1.0}   # per-filter multiplier of the process noise (calibrated from the tag fixes: Vision tab > Pose filters)
+  pf_particles: 300            # particle filter: number of particles (cost grows linearly; 300 is well under 1 ms per tick here)
+  pf_resample_frac: 0.5        # resample (systematic + kernel roughening) when N_eff < this * N
+  pf_inject_frac: 0.25         # share of particles re-drawn around a REJECTED close-range tag fix (wrong start pose / kidnapped recovery)
+  calibration_window: 60       # tag fixes kept per filter for the consistency statistics
+  calibration_max_range_m: 3.5 # only fixes closer than this count as the reference (a far tag is noisy)
   ukf_alpha: 1.0               # sigma-point spread (1.0 with kappa 0 is the robust choice for 3 states)
   ukf_beta: 2.0
   ukf_kappa: 0.0
@@ -278,24 +306,53 @@ slam:
   range_weighted_hits: true    # far hits add less occupancy; the map sharpens as the rover gets closer
   rebuild_after_loop: true
 
-# ---------------------------------------------------------------- YOLO (rocks / craters)
+# ---------------------------------------------------------------- YOLO (several models, each on its own thread)
+# Layer 1 (arena hazards): `model` below = your own rock / crater weights (rocks), and models.pothole (potholes -> craters).
+# Layer 2 (what is this object): models.objects = a general COCO detector; people and unknown things IN THE PATH become obstacles,
+# every detection gets a label on the camera view and in the narrative. A model whose weights / package are missing says so on the
+# dashboard (YOLO card, Connections > problems) and is skipped; the others keep running. Weights and licences: models/README.md.
 yolo:
-  enabled: false               # toggle in the dashboard
-  backend: auto                # auto = ultralytics if the model file exists, else none (webots profile uses 'sim')
-  model: models/rocks_craters.pt   # your trained weights (not supplied). pip install ultralytics
-  class_map: {rock: rock, rocks: rock, boulder: rock, crater: crater, craters: crater}   # model class name -> kind
+  enabled: false               # toggle in the dashboard (Sensors on / off). Needs: pip install ultralytics
+  backend: auto                # auto = ultralytics if any enabled model file exists, else none (webots profile uses 'sim': then ONLY the simulated detector runs)
+  rocks_enabled: true          # switch of the first model (`model`, `conf`, `class_map` just below)
+  model: models/rocks_craters.pt   # your trained rock / crater weights (not supplied)
+  class_map: {rock: rock, rocks: rock, boulder: rock, crater: crater, craters: crater}   # model class name -> kind (rock | crater | obstacle | label | unknown | ignore)
   conf: 0.45
-  imgsz: 640
-  device: ""                   # "" = auto, "cpu", "0" (GPU)
-  every_s: 0.35                # submit an image at most this often
+  imgsz: 640                   # input size on a GPU (a multiple of 32)
+  imgsz_cpu: 416               # input size on the CPU (smaller = faster, finds fewer far / small things)
+  device: ""                   # "" = auto (CUDA if torch sees a GPU, else CPU) | "cpu" | "0" (first GPU)
+  torch_threads: 4             # CPU inference threads (shared by all models; leaves cores for the tag detector and the control loop)
+  every_s: 0.35                # each model takes at most one image per this many seconds (its own rate limit)
   min_range_m: 0.5
   max_range_m: 5.0
-  nominal_r: {rock: 0.15, crater: 0.28}
+  nominal_r: {rock: 0.15, crater: 0.28, obstacle: 0.25}
+  cut_frac: 0.02               # box bottom within this share of the image height from the bottom (YOLO boxes stop 3-12 px short) = the floor contact is cut off: range from the box width, never farther than the nearest visible floor
   merge_gate_m: 0.25
   min_hits: 2                  # sightings before a landmark is trusted
   min_depression_deg: 4.0      # ignore detections whose floor contact is closer than this to the horizon (range too uncertain)
+  path_margin_m: 0.25          # an UNKNOWN object is an obstacle when it is ahead (0 .. path_max_m) and within half the rover width + this
+  path_max_m: 2.5
+  dynamic_ttl_s: 6.0           # people / moving things are forgotten this long after the last sighting
   use_layout_prior: true       # rocks/craters from the arena layout are known from the start (position variance applies)
   avoid_craters: true
+  models:                      # more models: any name; each has its own enabled / model / conf / every_s / imgsz / imgsz_cpu / device / class_map
+    pothole:                   # layer 1b: https://github.com/PeterHdd/pothole-detection-yolo (Apache-2.0), weights on Hugging Face peterhdd/pothole-detection-yolov8
+      enabled: true
+      role: hazard
+      model: models/pothole_yolov8s.pt
+      class_map: {"*": crater}     # the only class is named "0" = pothole -> a crater
+      conf: 0.40
+      every_s: 0.30
+    objects:                   # layer 2: COCO YOLOv8n (80 classes: person, chair, suitcase, ...)
+      enabled: true
+      role: objects
+      model: models/yolov8n.pt
+      class_map: {person: obstacle}    # always an obstacle (and moving: forgotten after dynamic_ttl_s)
+      unknown: obstacle_in_path        # every other class: an obstacle only when it is in the path, otherwise just a label
+      label_all: true                  # (labels for classes that are ignored too)
+      dynamic: true
+      conf: 0.35
+      every_s: 0.30
   sim: {drop: 0.08, px_noise: 3.0, false_pos: 0.0}
 
 # ---------------------------------------------------------------- LiDAR / mapping
@@ -317,6 +374,18 @@ lidar:
   hit_logodds: 0.9
   free_logodds: -0.35
   occ_thresh: 0.6              # one solid hit marks a cell (free-space beams clear stale hits)
+  map_mode: potential          # potential = the planner / follower / dashboard use a POTENTIAL FIELD built from the occupancy evidence (autonomy/potential.py);
+                               # binary = the old occupied / inflated mask. The occupancy evidence itself (SLAM, memory) is the same in both.
+  field:                       # potential field: repulsive 0.5*eta*(1/c - 1/rho0)^2 for the clearance c beyond the lethal (inflation) radius, attractive 0.5*zeta*d^2
+    eta: 1.0                   # repulsive gain (only the SHAPE matters: the A* cost is normalised to cost_gain)
+    rho0_m: 0.6                # influence distance beyond the lethal radius (m)
+    rho_min_m: 0.05            # clearance floor (avoids the singularity)
+    zeta: 0.5                  # attractive gain (dashboard goal field)
+    d_star_m: 2.0              # quadratic -> conic attraction switch distance
+    cost_gain: 6.0             # A* step cost = 1 + cost_gain * U_rep / U_rep(rho_min): larger = paths keep more clearance
+    apf_gain: 0.0              # weight of the repulsive vector in the path follower's heading. 0 = off (default): in the cluttered-arena test it made the mission 1.5-2x slower
+                               # (100 s -> 150-200 s); the A* clearance cost already keeps routes off obstacles. Try 0.3-1 for tight, winding gaps.
+    apf_max_deg: 35.0          # the repulsion never turns the heading by more than this
   avoid_stuck_s: 3.0           # no progress this long while avoiding: inflate obstacles a bit more and replan
   avoid_extra_step_m: 0.08
   avoid_extra_max_m: 0.40
@@ -399,6 +468,7 @@ dashboard:
   port: 8765
   jpeg_quality: 70
   video_fps: 8
+  overlay_hz: 6                # the camera view (boxes, labels, overlay) is drawn + JPEG-encoded at most this often, shared by all browser tabs
 
 # ---------------------------------------------------------------- mechanism
 mechanism:

@@ -90,6 +90,43 @@ BNO055 calibration (gyro 3/3, accelerometer 2+, stored on the board), IMU mounti
 ### LiDAR group
 LiDAR axes (`lidar.yaw_deg`, `lidar.mirror`), Camera / LiDAR alignment (`lidar.yaw_deg` fine offset), bandwidth and rate checks.
 
+### Pose filter calibration with the tags (`filter_cal` + the Pose filters card) -- NEW
+**Fixes / symptom when wrong**: a pose that jumps at every tag (filter too confident: it trusts odometry too much) or that lags behind reality for a long time
+(too cautious); tag fixes rejected by the gate although the tag is right (tag sigma too small). **Needs**: stage 4+, a tag in view. **Tag noise (10 s, rover still)**:
+put the rover 1.5-3 m from a tag and run the step: the scatter of ~100 tag fixes is the measurement noise; compared with `ekf.tag_sigma_pos0 + tag_sigma_pos_k * range`
+(and yaw), set when more than a factor 2 off (`ekf.tag_sigma_pos0`, `ekf.tag_sigma_yaw0`). **Check**: run it again: PASS. A bias (every fix off the same way) is NOT in the
+scatter: that is the focal length / tag size (above) or the tag position in Setup. **Process noise (passive, while driving)**: Vision tab > Pose filters: per filter the RMS
+error against the tag fixes and the mean NIS; 3 = consistent. Above 4.5 = too confident, below 1.5 = too cautious; "Apply suggested noise scales" writes `ekf.noise_scale.<ukf|ekf|pf>`
+(a multiplier of the process noise `q_*`), then collect a fresh window (8+ fixes closer than 3.5 m) and check the verdict is "consistent". Typical on sand with encoder slip: the
+suggested scale is above 1. **Which filter**: `ekf.mode shadow` shows all three next to each other for one run; `chain [ukf, pf]` is the safe choice when the start pose may be wrong.
+
+### YOLO models, ground projection (`yolo_cal`) and the pothole / object models
+The ground projection (camera height, pitch, field of view) is shared by all models: the **YOLO ground projection** step (one rock at a measured distance, any model that
+finds rocks) fixes `camera.pitch_deg`. A pothole becomes a crater at the floor point of the lower part of its box, a person or unknown object at the bottom edge of its box (feet),
+so a wrong pitch shifts all of them along the viewing direction: check one object at a tape-measured distance after the calibration. Confidence and rate per model: Live tab
+"Vision models". The pothole weights were trained on road photos: expect to raise `yolo.models.pothole.conf` or fine-tune on photos of your own arena (`models/README.md`).
+
+**Object distance from one photo (no rock model needed)**: stand a person (or any COCO object) 2-3 m in front of the rover with the feet fully in view, save a camera frame and run
+`python tools/vision_accuracy.py --photo pic.jpg --dist 2.5` (`--lat` for a side offset, `--model pothole|objects`, `--cls chair`). It prints the distance the code gets and
+the `camera.pitch_deg` that makes it right. Set `camera.z_m` first. **Measured on rendered images** (`python tools/vision_accuracy.py`, person cut-out on a rendered sand floor,
+1280x720): geometry right -> 1-5 % error at 1.5-8 m (median 0.05-0.08 m); config pitch 3 deg off -> 20-330 % too far, lost past ~6 m; one sample at 2.5 m recovered the pitch to
+0.01 deg. The pitch matters more than anything else for object distance. **Your rover still has the profile's -10 deg (tilted up), never measured**: with it at 0.366 m the
+camera does not see floor closer than ~2.9 m.
+
+**Cut-off boxes** (`yolo.cut_frac`, 0.02): when a box reaches the bottom 2 % of the image the floor contact is not visible, and projecting the cut edge put a person at 1 m at
+2.9 m. Such a box is now placed at the range where the nominal width (2 x `yolo.nominal_r`) looks that wide, never farther than the nearest visible floor, and is marked
+`cut` (narrative: "person within 1.2 m"). Rendered test: errors at 1-3 m went from +40..+190 % to mostly -25..+5 % (reads closer: the safe side); a box that is also cut at the
+side can still read too far (one case in the table). Tags: rendered 0.8-6 m under blur / dark / low contrast / noise, both pass modes: found every time, range error < 0.1 %.
+
+### Tag multi-pass (`vision.pass_mode`)
+No calibration; check it with `python tools/bench_vision.py --pass-mode all --webcam-run`: the per-pass table says which preprocessing finds tags on YOUR camera (`best` column);
+drop passes that never win from `vision.passes` to save time. Keep `fallback` when the job time at your camera rate exceeds the frame period.
+
+### Potential field (`lidar.field.*`)
+Look at the map card: the white zone is where the body may never go (radius from `robot.length_m / width_m` and `safety.margin_m`: CALIBRATE those first), the colours outside it
+the repulsive potential. Too close to rocks while driving: raise `cost_gain` or `rho0_m`; paths too long / refuses narrow gaps: lower `cost_gain` (0 = shortest path);
+slow or zig-zag near obstacles: keep `apf_gain` at 0 (default) or lower `apf_max_deg`.
+
 ### Auto-tune experiments
 Search sweep speed (`search.sweep_rate_rad_s`, `turn_pwm`), Minimum drive PWM (`hardware.pwm_min`), Turn PID (`approach.k_w`, `kd_w`), Acceleration limit (`safety.accel_mps2`), Approach trials, Command model (`cmd_model.v_gain`, `w_gain`), Drive straight (`hardware.trim_right`), Latencies (`camera.latency_s`, `cmd_model.lag_s`, `imu.predict_max_s`). Results are pending until Apply / Save.
 

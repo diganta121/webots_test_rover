@@ -112,6 +112,22 @@ PARAMS = [
     ("vision.budget_ms", "Vision time budget per frame (ms, 0 = off)", "Speed", 0, 100, 1, "Above it the worker skips visual odometry on every 2nd frame until it fits (logged).", "both"),
     ("search.pivot_stall_s", "Pivot stall abort (s, 0 = off)", "Search", 0, 10, 0.5, "A pivot without rotation for this long counts the spot's turn budget as used and the rover moves on.", "both"),
     ("search.max_time_s", "Search time budget (s, 0 = unlimited)", "Search", 0, 600, 5, "Total search time before 'not found'.", "both"),
+    ("yolo.every_s", "Rock / crater model: one image per (s)", "Vision models", 0.05, 3.0, 0.05, "Rate limit of the first model (yolo.model). Each model has its own.", "both"),
+    ("yolo.models.pothole.conf", "Pothole model confidence", "Vision models", 0.1, 0.95, 0.05, "A pothole above this becomes a crater on the map and in the safety corridor.", "both"),
+    ("yolo.models.pothole.every_s", "Pothole model: one image per (s)", "Vision models", 0.05, 3.0, 0.05, "Rate limit (own thread). The CPU needs ~30-50 ms per image.", "both"),
+    ("yolo.models.objects.conf", "Object model (COCO) confidence", "Vision models", 0.1, 0.95, 0.05, "People and unknown things in the path become obstacles; everything gets a label.", "both"),
+    ("yolo.models.objects.every_s", "Object model: one image per (s)", "Vision models", 0.05, 3.0, 0.05, "Rate limit (own thread).", "both"),
+    ("yolo.dynamic_ttl_s", "Forget people / moving things after (s)", "Vision models", 1, 30, 1, "How long a person stays on the obstacle map after the last sighting.", "both"),
+    ("lidar.field.cost_gain", "Potential field: path clearance cost", "Planner", 0.0, 20.0, 0.5, "A* step cost = 1 + this * normalised repulsive potential: larger = paths keep more distance from obstacles (0 = shortest path).", "both"),
+    ("lidar.field.rho0_m", "Potential field: influence distance (m)", "Planner", 0.1, 1.5, 0.05, "How far beyond the forbidden zone an obstacle still repels.", "both"),
+    ("lidar.field.eta", "Potential field: repulsive gain", "Planner", 0.1, 10.0, 0.1, "Shape of the field (the A* cost is normalised, the dashboard colours are too).", "both"),
+    ("lidar.field.apf_gain", "Potential field: steering repulsion", "Planner", 0.0, 3.0, 0.1, "Weight of the push away from the nearest obstacle in the path follower's heading. 0 = pure pursuit (default: above 0 it slowed the cluttered-arena test).", "both"),
+    ("lidar.field.apf_max_deg", "Potential field: max heading change (deg)", "Planner", 0, 90, 5, "The repulsion never turns the heading by more than this.", "both"),
+    ("ekf.noise_scale.ukf", "UKF process-noise scale", "Pose filter", 0.2, 4.0, 0.05, "Multiplier of the process noise of this filter. The tag calibration (Vision tab > Pose filters) suggests it.", "both"),
+    ("ekf.noise_scale.ekf", "EKF process-noise scale", "Pose filter", 0.2, 4.0, 0.05, "", "both"),
+    ("ekf.noise_scale.pf", "Particle filter process-noise scale", "Pose filter", 0.2, 4.0, 0.05, "", "both"),
+    ("ekf.pf_particles", "Particle filter: number of particles", "Pose filter", 50, 1000, 10, "Cost grows linearly; 300 is well under 1 ms per tick on the laptop.", "both"),
+    ("vision.pass_nthreads", "Tag multi-pass: threads inside each pass", "Speed", 1, 4, 1, "Used when the passes run in parallel (tag detector: all passes). Applies at the next detector rebuild.", "both"),
 ]
 TOGGLES = [
     ("hardware.swap_sides", "Swap left/right", "hardware"),
@@ -131,6 +147,12 @@ TOGGLES = [
     ("search.vantage_from_layout", "Search: also trust LAYOUT tag positions for vantage points", "both"),
     ("vision.roi_tracking", "Tag detector: full-resolution re-check near the last sighting", "both"),
     ("vo.visual_gyro", "Camera gyro (turn rate from the camera when there is no IMU)", "both"),
+    ("vision.pass_mode", "Tag detector: ALL preprocessing passes on every frame, in parallel (off = extra passes only after a miss)", "both"),
+    ("yolo.rocks_enabled", "YOLO model: rocks / craters (your weights)", "both"),
+    ("yolo.models.pothole.enabled", "YOLO model: potholes -> craters", "both"),
+    ("yolo.models.objects.enabled", "YOLO model: objects (COCO): people / unknown in the path = obstacles, labels", "both"),
+    ("lidar.map_mode", "Map for planning: POTENTIAL FIELD (off = the old binary inflated map)", "both"),
+    ("plausibility.lidar_walls", "Pose check: compare LiDAR with the arena walls", "both"),
 ]
 FEATURES = ["camera", "imu", "encoders", "ekf", "lidar", "mechanism", "slam", "depth", "yolo", "vo"]
 FEATURE_PATH = {"slam": "slam.enabled", "depth": "depth.enabled", "yolo": "yolo.enabled", "vo": "vo.enabled"}
@@ -200,6 +222,16 @@ def flatten_status(st, health):
     y = st.get("yolo") or {}
     for k in ("n", "fps", "ms", "landmarks"):
         put("yolo." + k, y.get(k))
+    for m in y.get("models") or []:
+        put(f"yolo.{m['name']}_ms", m.get("ms") if m.get("state") == "ok" else None)
+        put(f"yolo.{m['name']}_n", m.get("n") if m.get("state") == "ok" else None)
+    zn = st.get("zone") or {}
+    put("zone.conf", zn.get("conf"))
+    pl = st.get("plausibility") or {}
+    put("pose.doubtful", pl.get("doubtful") if pl else None)
+    put("pose.wall_match", pl.get("lidar"))
+    for pp in (st.get("tag_passes") or {}).get("passes", []):
+        put(f"tagpass.{pp['name']}_ms", pp.get("ms"))
     vo = st.get("vo") or {}
     put("vo.speed", vo.get("speed"))
     put("vo.inliers", vo.get("inl"))
@@ -331,6 +363,10 @@ class App:
                     self.health = self.io.health()
                 except Exception as e:
                     self.health = {"problems": [repr(e)]}
+                if self.core.yolo is not None:                                  # missing ultralytics / torch / weights: said on the health panel
+                    ym = self.core.yolo.problems()
+                    if ym:
+                        self.health = dict(self.health, problems=list(self.health.get("problems") or []) + ym)
             ms = (time.perf_counter() - t_wall0) * 1000.0
             self.core.tm.add(frame.t, "tick", ms)
             self.core.status["loop"] = dict(hz=round(self.loop_hz, 1), tick_ms=round(ms, 3), overruns=self.overruns, target_hz=self.control_hz)
@@ -554,6 +590,8 @@ class App:
     def set_param(self, path, value, persist=True):
         with self.lock:
             old = get_path(self.cfg, path)
+            if path in ("vision.pass_mode", "lidar.map_mode"):
+                old = None
             if isinstance(old, bool) or isinstance(value, bool):
                 value = bool(value)
             elif isinstance(old, int) and not isinstance(old, bool) and isinstance(value, (int, float)):
@@ -562,6 +600,10 @@ class App:
                 value = float(value)
             elif old is None and isinstance(value, (int, float)):
                 value = int(value) if float(value).is_integer() else float(value)
+            if path == "vision.pass_mode":                                # toggle (bool) <-> "all" | "fallback"
+                value = "all" if value in (True, "all", 1) else "fallback"
+            elif path == "lidar.map_mode":                                # toggle (bool) <-> "potential" | "binary"
+                value = "potential" if value in (True, "potential", 1) else "binary"
             if path in ("search.turn_pwm", "camera.exposure") and value == 0:
                 value = None
             if path == "search.spin_cap_deg":
@@ -587,7 +629,9 @@ class App:
             elif path == "runtime.control_hz":
                 self.control_hz = float(value)
                 self.core.control_hz = float(value)
-            elif path in ("vision.quad_decimate", "vision.nthreads") and self.core.detector is not None:
+            elif path.startswith(("ekf.noise_scale", "ekf.kind", "ekf.mode", "ekf.bank", "ekf.chain", "ekf.pf_particles")):
+                self.core.apply_filter_config()
+            elif path in ("vision.quad_decimate", "vision.nthreads", "vision.pass_nthreads") and self.core.detector is not None:
                 self.core.detector.reconfigure()
         except Exception as e:
             self.core._event(f"applying {path} live failed: {e!r}", "WARN", "config")
@@ -824,6 +868,52 @@ class App:
                  "INFO" if n else "WARN", "config")
         return n > 0
 
+    # ------------------------------------------------------------------ pose filter bank (EKF / UKF / PF)
+    FILTER_MODES = ("single", "shadow", "fuse", "chain")
+
+    def filters_state(self):
+        """Members, roles, errors against the tags, calibration verdicts + the settings (dashboard card, GET /api/filters)."""
+        from .filters import KINDS
+        c = self.cfg["ekf"]
+        st = dict(self.core.filters_status())
+        st.update(config=dict(kind=c.get("kind", "ukf"), mode=c.get("mode", "single"), bank=list(c.get("bank") or []), chain=list(c.get("chain") or []),
+                              noise_scale=dict(c.get("noise_scale") or {}), pf_particles=int(c.get("pf_particles", 300))),
+                  kinds=list(KINDS), modes=list(self.FILTER_MODES))
+        return st
+
+    def filters_action(self, body):
+        """POST /api/filters: {action: set, kind?, mode?, bank?, chain?, noise_scale?, pf_particles?} | apply_calibration | reset_calibration."""
+        from .filters import KINDS
+        body = body or {}
+        act = body.get("action", "set")
+        with self.lock:
+            if act == "set":
+                if body.get("kind") in KINDS:
+                    self.set_param("ekf.kind", body["kind"])
+                if body.get("mode") in self.FILTER_MODES:
+                    self.set_param("ekf.mode", body["mode"])
+                for key in ("bank", "chain"):
+                    if isinstance(body.get(key), list):
+                        names = [n for n in body[key] if n in KINDS]
+                        if key == "chain" and not names:
+                            continue
+                        self.set_param("ekf." + key, list(dict.fromkeys(names)))
+                for n, v in (body.get("noise_scale") or {}).items():
+                    if n in KINDS:
+                        self.set_param("ekf.noise_scale." + n, float(min(max(float(v), 0.1), 10.0)))
+                if "pf_particles" in body:
+                    self.set_param("ekf.pf_particles", int(min(max(int(body["pf_particles"]), 50), 2000)))
+                self.core.apply_filter_config()
+            elif act == "apply_calibration":
+                if hasattr(self.core.ekf, "apply_calibration"):
+                    for n, v in self.core.ekf.apply_calibration().items():
+                        self._persist("ekf.noise_scale." + n, v)
+                        self.core._event("pose filter noise scale of " + n + " set to " + str(v) + " from the tag statistics", "INFO", "ekf")
+            elif act == "reset_calibration":
+                if hasattr(self.core.ekf, "reset_calibration"):
+                    self.core.ekf.reset_calibration()
+        return self.filters_state()
+
     def world_json(self):
         """Everything the map views draw, in the DISPLAY frame (x right, y down, metres)."""
         c, w = self.core, self.cfg["_world"]
@@ -863,7 +953,7 @@ class App:
                                      views=[[v["x"], H - v["y"]] for v in m["views"]]) for m in c.markers_mem.as_list()]
         d["search_spots"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.nav.spots]
         pl = c.planner.last
-        if pl and "x" in pl and c.nav.mode == "RECOVER_MOVE":
+        if pl and "x" in pl and c.nav.node() == "GOTO_SPOT":
             d["search_goal"] = dict(x=pl["x"], y=H - pl["y"], kind=pl.get("kind"))
         cov = c.coverage
         iy, ix = np.nonzero(cov.seen[::2, ::2])
@@ -872,22 +962,33 @@ class App:
         return d
 
     # ------------------------------------------------------------------ Behaviour tab: state machines, thresholds, mission plan
-    def fsm_state(self):
-        """Everything the Behaviour tab draws: both diagrams (static spec), the live state, the current threshold values, the recovery
-        order and the mission plan (the generated one and the edited one)."""
-        from .fsm_spec import NAV_PARAMS, RECOVERY_LABELS, mission_spec, nav_spec
+    def fsm_state(self, since=0, epoch=0):
+        """Everything the Behaviour tab draws: the diagrams (static spec), the live state and the live values of the sub-diagrams, the
+        current threshold values, the recovery order, the mission plan and the transition timeline.
+
+        Timeline: the entries after the cursor `since` (the `seq` of the last entry the page has); a cursor from another `epoch` (the
+        core was rebuilt) starts again from the beginning. Every entry carries `edges`: the spec edges that explain it ([] = a jump)."""
+        from .fsm_spec import NAV_PARAMS, RECOVERY_LABELS, label_paths, mission_spec, nav_spec, resolve
         with self.lock:
             c, cfg = self.core, self.cfg
+            tl = c.timeline
             now = c.t_prev or 0.0
             g = c.nav.guard
             order = [o for o in (cfg["search"].get("recovery_order") or []) if o in RECOVERY_OPTIONS]
+            if int(epoch or 0) != tl.epoch:
+                since = 0
+            entries, lost = tl.since(since)
+            entries = [dict(e, edges=resolve(e["which"], e["frm"], e["to"])) for e in entries]
+            nav_live = c.nav.live()
+            nav_live["planner"] = c.planner.last
             live = dict(mission_state=c.mission.state, step=c.mission.idx, running=c.mission.running, reason=c.mission.reason,
-                        nav_mode=c.nav.mode, nav_info=c.nav.info, target=c.nav.target, spin_deg=round(math.degrees(g.turned)),
+                        nav_mode=c.nav.mode, nav_node=nav_live["node"], nav_info=c.nav.info, target=c.nav.target, spin_deg=round(math.degrees(g.turned)),
                         spin_cap_deg=round(math.degrees(g.cap)), spin_moved_m=round(g.moved, 2), recoveries=c.nav.recoveries,
-                        search_time=round(c.nav.search_time, 1), pivot_stall=round(c.nav.pivot_stall_t, 1),
-                        trans=[dict(which=w, t=t, frm=a, to=b, age=round(now - t, 2)) for (w, t, a, b) in list(c.trans)[-12:]], now=now)
+                        search_time=round(c.nav.search_time, 1), pivot_stall=round(c.nav.pivot_stall_t, 1), nav=nav_live, now=now)
+            paths = list(NAV_PARAMS) + [p for p in label_paths() if p not in NAV_PARAMS]
             return dict(nav=nav_spec(), mission=mission_spec(c.mission), live=live,
-                        values={p: get_path(cfg, p) for p in NAV_PARAMS},
+                        timeline=dict(epoch=tl.epoch, seq=tl.seq, entries=entries, lost=lost, max=tl.ring.maxlen),
+                        values={p: get_path(cfg, p) for p in paths},
                         recovery=dict(order=order or list(RECOVERY_OPTIONS), options=list(RECOVERY_OPTIONS), labels=RECOVERY_LABELS),
                         plan=dict(waypoints=sorted(cfg.get("waypoints", {})), routes=sorted(cfg.get("routes", {})), steps=copy.deepcopy(c.mission.plan), custom=bool(cfg["mission"].get("plan")), generated=default_plan(cfg, c.mission.mode, c.mission.mech_on),
                                   error=c.mission.plan_error, running=c.mission.running, markers=sorted(cfg["markers"]), tasks=sorted(cfg["tasks"])))
@@ -1007,7 +1108,9 @@ class App:
                 continue
             v = get_path(self.cfg, path)
             out.append(dict(path=path, label=label, group=group, min=lo, max=hi, step=step, hint=hint, value=0 if v is None else v))
-        tg = [dict(path=p, label=lab, value=bool(get_path(self.cfg, p))) for p, lab, prof in TOGGLES if prof in ("both", self.profile)]
+        tg = [dict(path=p, label=lab, value=(get_path(self.cfg, p) == "all") if p == "vision.pass_mode" else (get_path(self.cfg, p) == "potential") if p == "lidar.map_mode"
+                   else bool(get_path(self.cfg, p)))
+              for p, lab, prof in TOGGLES if prof in ("both", self.profile)]
         return out, tg
 
     def snapshot(self):

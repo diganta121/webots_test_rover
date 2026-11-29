@@ -162,6 +162,7 @@ class Mission:
         self.route = None            # follow_route in progress: dict(name, wps, i)
         self.plan_once = None        # 'Drive route now': a one-step plan used by the next start() only
         self.step_t0 = 0.0
+        self.tl = None               # transition timeline (timeline.Timeline), set by the core
         self.log = lambda *a, **k: None
 
     # -------------------------------------------------------------- plan
@@ -228,11 +229,12 @@ class Mission:
             self.route = None
             self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
             self.running = True
-            self._enter_step(t)
+            self._enter_step(t, "Start")
 
     def stop(self):
         self.running = False
-        self.state, self.reason = STOPPED, "stopped by operator"
+        self.reason = "stopped by operator"
+        self._to(STOPPED, "stopped by the operator")
 
     def retry(self, t):
         if self.state in (FAULT,) or self.nav.mode in (nv.NOT_FOUND, nv.NO_PATH):
@@ -240,24 +242,35 @@ class Mission:
             self.running = True
             self.nav.retry()
             self.step_t0 = t                     # a fresh time budget, or a step time-out faults again at once
-            self._set(GOTO, t)
+            self._set(GOTO, t, f"Retry: searching / approaching again ({self.step_text()})")
 
     def fault(self, why, t):
-        self.state, self.reason, self.running = FAULT, why, False
+        self.reason, self.running = why, False
+        self._to(FAULT, why)
 
     # -------------------------------------------------------------- internals
-    def _set(self, state, t):
-        self.state, self.t_state, self._dist = state, t, 0.0
+    def _to(self, state, why="", force=False):
+        """Change the mission state and record it in the timeline (force: also when the state stays the same, a new step began)."""
+        old, self.state = self.state, state
+        if self.tl is not None and (force or old != state):
+            self.tl.add("mission", old, state, why or "(change not annotated in mission.py)", step=self.idx)
 
-    def _enter_step(self, t):
+    def _set(self, state, t, why=""):
+        self.t_state, self._dist = t, 0.0
+        self._to(state, why, force=True)
+
+    def _enter_step(self, t, why=""):
+        why = (why + ": ") if why else ""
         if self.idx >= len(self.plan):
             if self.mode == "tour" and self.cfg["mission"]["tour_loop"]:
                 self.idx = 0
             else:
-                self.state, self.running = DONE, False
+                self.running = False
+                self._to(DONE, why + "every step of the plan is done", force=True)
                 return
         step = self.plan[self.idx]
         kind, tid = step["kind"], step.get("target")
+        why += f"step {self.idx + 1}/{len(self.plan)}: {self.step_text()}"
         if kind == "goto":
             if isinstance(tid, str) and tid.startswith("p:"):
                 task = self.cfg["tasks"].get(tid[2:])
@@ -275,13 +288,13 @@ class Mission:
                 self.nav.begin(int(tid), off)
             self.log(f"mission step {self.idx + 1}/{len(self.plan)}: go to {tid}", "INFO", "mission")
             self.step_t0 = t
-            self._set(GOTO, t)
+            self._set(GOTO, t, why)
         elif kind == "excavate":
-            self._set(ARM_DOWN, t)
+            self._set(ARM_DOWN, t, why)
         elif kind == "dump":
-            self._set(DUMP, t)
+            self._set(DUMP, t, why)
         elif kind == "pause":
-            self._set(PAUSE, t)
+            self._set(PAUSE, t, why)
         elif kind == "goto_waypoint":
             self.route = None
             self._begin_wp(str(tid)[2:], t, f"mission step {self.idx + 1}/{len(self.plan)}: go to waypoint {str(tid)[2:]}")
@@ -303,7 +316,7 @@ class Mission:
                        pass_through=bool(wp["pass_through"]) and not last)
         self.log(msg, "INFO", "mission")
         self.step_t0 = t if not self.route or self.route["i"] == 0 else self.step_t0
-        self._set(GOTO, t)
+        self._set(GOTO, t, msg.replace("mission step", "step"))
 
     def _after_arrival(self, t):
         """A waypoint was reached. Route: pass-through waypoints blend straight into the next one; a normal waypoint stops
@@ -313,10 +326,10 @@ class Mission:
             wp = self.cfg["waypoints"].get(rt["wps"][rt["i"]], {})
             if wp.get("pass_through"):
                 return self._next_wp(t)
-            self._set(PAUSE if self.mode == "tour" else SETTLE, t)
+            self._set(PAUSE if self.mode == "tour" else SETTLE, t, "waypoint reached: short hold, then the next one")
             return
         # last waypoint: keep self.route until the hold is over (_hold_done clears it), so the hold is the route's 0.5 s
-        self._set(PAUSE if self.mode == "tour" else SETTLE, t)
+        self._set(PAUSE if self.mode == "tour" else SETTLE, t, "last waypoint reached: hold")
 
     def _next_wp(self, t):
         rt = self.route
@@ -324,16 +337,16 @@ class Mission:
         n = rt["wps"][rt["i"]]
         self._begin_wp(n, t, f"route {rt['name']}: waypoint {rt['i'] + 1}/{len(rt['wps'])} ({n})")
 
-    def _next(self, t):
+    def _next(self, t, why=""):
         self.idx += 1
-        self._enter_step(t)
+        self._enter_step(t, why)
 
-    def _hold_done(self, t):
+    def _hold_done(self, t, why=""):
         if self.route and self.route["i"] < len(self.route["wps"]) - 1:
             self._next_wp(t)
         else:
             self.route = None
-            self._next(t)
+            self._next(t, why)
 
     def _ex(self):
         """Excavation settings: mission.excavate with this step's overrides (advance_m, retreat, speed_mps)."""
@@ -372,16 +385,16 @@ class Mission:
         mc = self.cfg["mission"]
         if manual:
             if self.running:
-                self.state = MANUAL
+                self._to(MANUAL, "RC switch on manual (CH5 > 1500): autonomy is off, the motors are zero")
                 self._was_manual = True
             return out
         if self._was_manual and self.running:
             self._was_manual = False
             self._mech_pending = None
             if self.mech_on:
-                self._set(RECOVER_ARM, t)
+                self._set(RECOVER_ARM, t, "back from manual: raising the arm first")
             else:
-                self._enter_step(t)
+                self._enter_step(t, "back from manual")
         if not self.running:
             return out
         st = self.state
@@ -393,56 +406,56 @@ class Mission:
                 if isinstance(self.nav.target, str) and self.nav.target.startswith("w:"):
                     self._after_arrival(t)
                 else:
-                    self._set(PAUSE if self.mode == "tour" else SETTLE, t)
+                    self._set(PAUSE if self.mode == "tour" else SETTLE, t, f"arrived at the stand-off of {self.nav.target} ({self.nav.arrived_by}): hold")
             elif self.opt("timeout_s", 0.0) and t - self.step_t0 > float(self.opt("timeout_s", 0.0)):
                 self.fault(f"step {self.idx + 1} ({self.step_text()}) took longer than its {self.opt('timeout_s', 0.0):g} s time-out", t)
             elif self.nav.mode in (nv.NOT_FOUND, nv.NO_PATH, nv.TURN_FAULT):
                 self.reason = ("target not found" if self.nav.mode == nv.NOT_FOUND else "no path around obstacle" if self.nav.mode == nv.NO_PATH
                                else self.nav.fault_reason)
                 self.running = False
-                self.state = FAULT
+                self._to(FAULT, self.reason)
         elif st == PAUSE:
             step = self.plan[self.idx] if 0 <= self.idx < len(self.plan) else {}
             hold = step.get("pause_s") if step.get("pause_s") is not None else (0.5 if self.route else mc["tour_pause_s"])
             if t - self.t_state >= hold:
-                self._hold_done(t)
+                self._hold_done(t, "pause over")
         elif st == SETTLE:
             step = self.plan[self.idx] if 0 <= self.idx < len(self.plan) else {}
             hold = next((step[k] for k in ("pause_s", "settle_s") if step.get(k) is not None), 0.5 if self.route else mc["excavate"]["settle_s"])
             if t - self.t_state >= hold:
-                self._hold_done(t)
+                self._hold_done(t, "settle time over")
         elif st == RECOVER_ARM:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._enter_step(t)
+                self._enter_step(t, "arm is up")
         elif st == ARM_DOWN:
             f, done = self._mech("ARM_DOWN", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._set(ADVANCE, t)
+                self._set(ADVANCE, t, "arm is down: driving into the sand")
         elif st == ADVANCE:
             self._dist += c.ds
             ex = self._ex()
             if self._dist >= ex["advance_m"] or t - self.t_state > 3.0 * ex["advance_m"] / max(ex["speed_mps"], 0.02) + 2.0:
-                self._set(ARM_UP, t)
+                self._set(ARM_UP, t, f"advanced {self._dist:.2f} m (or the advance time ran out): lifting the arm")
             else:
                 out.v, out.reason = ex["speed_mps"], "excavate advance"
         elif st == ARM_UP:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._set(RETREAT if self._ex()["retreat"] else SETTLE, t)
+                self._set(RETREAT if self._ex()["retreat"] else SETTLE, t, "arm is up" + (": backing out" if self._ex()["retreat"] else ""))
         elif st == RETREAT:
             self._dist += -c.ds
             ex = self._ex()
             if self._dist >= ex["advance_m"] or t - self.t_state > 3.0 * ex["advance_m"] / max(ex["speed_mps"], 0.02) + 2.0:
-                self._set(SETTLE, t)
+                self._set(SETTLE, t, "backed out")
             else:
                 out.v, out.retrace, out.reason = -ex["speed_mps"], ex["allow_retrace_reverse"], "excavate retreat"
         elif st == DUMP:
             f, done = self._mech("DUMP", mech, t, mc["dump"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._set(SETTLE, t)
+                self._set(SETTLE, t, "dumped")
         return out

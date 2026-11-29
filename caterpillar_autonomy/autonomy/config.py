@@ -77,7 +77,10 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     raw["features"] = feats
     y = raw["yolo"]
     if y["backend"] == "auto":
-        y["backend"] = "sim" if prof == "webots" else ("ultralytics" if os.path.exists(os.path.join(ROOT, y["model"])) else "none")
+        files = ([y["model"]] if y.get("rocks_enabled", True) else []) + [m.get("model") for m in (y.get("models") or {}).values()
+                                                                          if isinstance(m, dict) and m.get("enabled", True)]
+        have = any(f and os.path.exists(f if os.path.isabs(f) else os.path.join(ROOT, f)) for f in files)
+        y["backend"] = "sim" if prof == "webots" else ("ultralytics" if have else "none")
     # YAML integer keys stay ints; make sure marker ids are ints
     raw["search"]["spin_cap_deg"] = min(float(raw["search"].get("spin_cap_deg", 720.0)), 720.0)     # HARD limit, whatever a file says
     raw["markers"] = {int(k): v for k, v in raw.get("markers", {}).items()}

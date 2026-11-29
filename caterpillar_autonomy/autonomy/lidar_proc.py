@@ -67,14 +67,34 @@ class OccupancyGrid:
         self.scans = 0
         self.extra = 0.0
         self._inflated = None
+        self._inflated_mode = None
+        self.rev = 0                                             # bumped on every change of the evidence (cache key of the potential field)
+        self.cfg = cfg
+        self._field = None
         self.prior = np.zeros((self.ny, self.nx), bool)          # arena walls, layout rocks, tag poles (LiDAR-visible)
         self.blind = np.zeros((self.ny, self.nx), bool)          # craters & other things the 2D LiDAR cannot see
         self.prior_version = 0
         self.rw = bool(cfg["slam"]["range_weighted_hits"])
 
+    def _dirty(self):
+        self.rev += 1
+        self._inflated = None
+
+    @property
+    def map_mode(self):
+        return str(self.cfg["lidar"].get("map_mode", "potential")).lower()
+
+    def field(self):
+        """The potential-field view of this grid (autonomy/potential.py), built lazily and cached per grid revision."""
+        if self._field is None:
+            from .potential import PotentialField
+            self._field = PotentialField(self, self.cfg)
+        return self._field
+
     def set_extra(self, extra):
         if abs(extra - self.extra) > 1e-6:
-            self.extra, self._inflated = extra, None
+            self.extra = extra
+            self._dirty()
 
     def world_to_cell(self, x, y):
         return int((x - self.ox) / self.res), int((y - self.oy) / self.res)
@@ -110,14 +130,14 @@ class OccupancyGrid:
             for m in cfg["markers"].values():
                 self._disc(self.prior, m["x"], m["y"], 0.06)
         self.prior_version += 1
-        self._inflated = None
+        self._dirty()
 
     def set_blind(self, discs):
         """discs = [(x, y, r)] of craters (and similar). Replaces the layer."""
         self.blind[:] = False
         for x, y, r in discs:
             self._disc(self.blind, x, y, r)
-        self._inflated = None
+        self._dirty()
 
     def visible_occupied(self):
         """What a 2D LiDAR can see: learned hits + the prior (used for scan matching)."""
@@ -133,7 +153,7 @@ class OccupancyGrid:
                 return False
             self.L[:] = d["L"]
             self.blind[:] = d["blind"]
-            self._inflated = None
+            self._dirty()
             return True
         except Exception:
             return False
@@ -173,13 +193,20 @@ class OccupancyGrid:
         self.L += hits * ((self.hit - self.free) if free else self.hit)   # cancel the free update on hit cells, add the hit
         np.clip(self.L, -4.0, 6.0, out=self.L)
         self.scans += 1
-        self._inflated = None
+        self._dirty()
 
     def occupied(self):
         return (self.L > self.thresh) | self.prior | self.blind
 
     def inflated(self):
-        if self._inflated is None:
+        """The cells the rover body may not enter. potential mode: the lethal set of the potential field (same radius); binary mode: the old dilation."""
+        if self._inflated is not None and self._inflated_mode != self.map_mode:
+            self._inflated = None
+        if self._inflated is None and self.map_mode == "potential":
+            self._inflated = self.field().lethal_mask().copy()
+            self._inflated_mode = "potential"
+        elif self._inflated is None:
+            self._inflated_mode = "binary"
             rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + self.margin + self.extra
             k = int(math.ceil(rad / self.res))
             kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))
@@ -197,6 +224,7 @@ def astar(grid, start, goal, goal_tol=0.2):
     """8-connected A* on the inflated grid. start/goal are world (x, y). Returns list of world waypoints or None.
     The start cell and a small disc around the goal are treated as free (we may begin inside the inflation)."""
     occ = grid.inflated().copy()
+    mult = grid.field().cost_map().tolist() if grid.map_mode == "potential" else None      # potential field: clearance costs extra, lethal cells stay blocked
     sx, sy = grid.world_to_cell(*start)
     gx, gy = grid.world_to_cell(*goal)
     if not (0 <= sx < grid.nx and 0 <= sy < grid.ny and 0 <= gx < grid.nx and 0 <= gy < grid.ny):
@@ -205,6 +233,7 @@ def astar(grid, start, goal, goal_tol=0.2):
     occ[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = False
     rg = int(goal_tol / grid.res)
     occ[max(gy - rg, 0):gy + rg + 1, max(gx - rg, 0):gx + rg + 1] = False
+    occl = occ.tolist()                              # plain lists: indexing a numpy array element by element is the slow part of this loop
     nbrs = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
             (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142)]
     openq = [(0.0, 0.0, (sx, sy))]
@@ -223,9 +252,9 @@ def astar(grid, start, goal, goal_tol=0.2):
             continue
         for dx, dy, cost in nbrs:
             nx_, ny_ = cur[0] + dx, cur[1] + dy
-            if not (0 <= nx_ < grid.nx and 0 <= ny_ < grid.ny) or occ[ny_, nx_]:
+            if not (0 <= nx_ < grid.nx and 0 <= ny_ < grid.ny) or occl[ny_][nx_]:
                 continue
-            ng = gc + cost
+            ng = gc + (cost * 0.5 * (mult[cur[1]][cur[0]] + mult[ny_][nx_]) if mult is not None else cost)
             if ng < g.get((nx_, ny_), 1e18):
                 g[(nx_, ny_)] = ng
                 came[(nx_, ny_)] = cur
@@ -235,32 +264,50 @@ def astar(grid, start, goal, goal_tol=0.2):
 
 
 def _line_free(grid, a, b, skip_start=0.0, skip_end=0.0):
-    """True if the straight segment a->b stays out of the inflated obstacles (ends can be ignored)."""
+    """True if the straight segment a->b stays out of the inflated obstacles (ends can be ignored). Vectorised: one numpy lookup per segment."""
     length = math.hypot(b[0] - a[0], b[1] - a[1])
     n = max(2, int(length / (grid.res * 0.5)))
-    occ = grid.inflated()
-    for i in range(n + 1):
-        d = length * i / n
-        if d < skip_start or d > length - skip_end:
-            continue
-        x, y = a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n
-        ix, iy = grid.world_to_cell(x, y)
-        if not (0 <= ix < grid.nx and 0 <= iy < grid.ny) or occ[iy, ix]:
-            return False
-    return True
+    t = np.linspace(0.0, 1.0, n + 1)
+    d = length * t
+    keep = (d >= skip_start) & (d <= length - skip_end)
+    ix = ((a[0] + (b[0] - a[0]) * t - grid.ox) / grid.res).astype(int)[keep]
+    iy = ((a[1] + (b[1] - a[1]) * t - grid.oy) / grid.res).astype(int)[keep]
+    if ix.size == 0:
+        return True
+    if ((ix < 0) | (ix >= grid.nx) | (iy < 0) | (iy >= grid.ny)).any():
+        return False
+    return not bool(grid.inflated()[iy, ix].any())
 
 
 line_free = _line_free
 
 
+def _line_cost(grid, mult, a, b):
+    """Integral of the potential-field step-cost multiplier along the straight segment a -> b (vectorised)."""
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    n = max(2, int(length / (grid.res * 0.5)))
+    t = np.linspace(0.0, 1.0, n + 1)
+    ix = ((a[0] + (b[0] - a[0]) * t - grid.ox) / grid.res).astype(int)
+    iy = ((a[1] + (b[1] - a[1]) * t - grid.oy) / grid.res).astype(int)
+    ok = (ix >= 0) & (ix < grid.nx) & (iy >= 0) & (iy < grid.ny)
+    m = np.where(ok, mult[np.clip(iy, 0, grid.ny - 1), np.clip(ix, 0, grid.nx - 1)], mult.max())
+    return float(m.mean()) * length
+
+
 def _prune(path, grid):
-    """Line-of-sight smoothing: drop intermediate waypoints that are not needed."""
+    """Line-of-sight smoothing: drop intermediate waypoints that are not needed. In potential-field mode a shortcut must also not cost more
+    (integral of the clearance cost) than the A* route it replaces, so smoothing never drags the path back against an obstacle."""
     if len(path) < 3:
         return path
+    mult = grid.field().cost_map() if grid.map_mode == "potential" else None
+    if mult is not None:
+        seg = [_line_cost(grid, mult, a, b) for a, b in zip(path[:-1], path[1:])]
+        cum = np.concatenate([[0.0], np.cumsum(seg)])
     out, i = [path[0]], 0
     while i < len(path) - 1:
         j = len(path) - 1
-        while j > i + 1 and not _line_free(grid, path[i], path[j]):
+        while j > i + 1 and not (_line_free(grid, path[i], path[j])
+                                 and (mult is None or _line_cost(grid, mult, path[i], path[j]) <= (cum[j] - cum[i]) * 1.02 + 1e-9)):
             j -= 1
         out.append(path[j])
         i = j
@@ -281,6 +328,19 @@ class PathFollower:
     def set_path(self, path):
         self.path, self.idx = path or [], 0
 
+    def _steer_away(self, pose, tx, ty, err, grid):
+        """Potential-field steering: blend the pure-pursuit direction with the unit vector away from the nearest obstacle, weighted by the repulsive
+        potential there, and limit how far this may turn the heading (lidar.field.apf_max_deg). Zero far from obstacles."""
+        f = grid.field()
+        (ax, ay), wgt = f.away(pose.x, pose.y)
+        if wgt <= 0.0:
+            return err
+        p = f.p
+        d = math.hypot(tx - pose.x, ty - pose.y) or 1.0
+        vx, vy = (tx - pose.x) / d + p["apf_gain"] * wgt * ax, (ty - pose.y) / d + p["apf_gain"] * wgt * ay
+        lim = math.radians(p["apf_max_deg"])
+        return wrap(err + clamp(wrap(math.atan2(vy, vx) - math.atan2(ty - pose.y, tx - pose.x)), -lim, lim))
+
     def step(self, pose, v_cap, grid=None):
         """grid (optional): do not cut corners through obstacles - if the straight line to the look-ahead point is blocked,
         steer at the next waypoint instead."""
@@ -296,8 +356,11 @@ class PathFollower:
         if grid is not None and not _line_free(grid, (pose.x, pose.y), (tx, ty), skip_start=0.2):
             tx, ty = self.path[min(self.idx, len(self.path) - 1)]
         err = wrap(math.atan2(ty - pose.y, tx - pose.x) - pose.yaw)
+        err_w = err                                   # the steering error; the speed keeps following the plain pure-pursuit error (no stopping to turn away)
+        if grid is not None and grid.map_mode == "potential":
+            err_w = self._steer_away(pose, tx, ty, err, grid)
         gx, gy = self.path[-1]
         if self.idx >= len(self.path) - 1 and math.hypot(gx - pose.x, gy - pose.y) < 0.15:
             return 0.0, 0.0, True
         v = 0.0 if abs(err) > self.turn_only else clamp(self.v_max * math.cos(err) ** 2, self.v_min, min(self.v_max, v_cap))
-        return v, clamp(self.k_w * err, -1.0, 1.0), False
+        return v, clamp(self.k_w * err_w, -1.0, 1.0), False

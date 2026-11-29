@@ -279,6 +279,8 @@ Mission steps (v5): `goto`, `excavate`, `dump`, `pause`, `goto_waypoint` (`w:nam
 
 ## 9. Where the pose comes from
 
+(The filter drawn as "UKF" is the default `ekf.kind`; the EKF, a particle filter, shadow / fuse / chain modes and the tag calibration are in section 11b.)
+
 ```mermaid
 flowchart LR
     ENC["wheel encoders (when ENC lines arrive)"] --> ODO
@@ -297,3 +299,121 @@ flowchart LR
 
 Yaw uncertainty grows with time since the last tag, because there is no magnetometer (the rulebook forbids it).
 A close tag (< 3 m) also re-zeroes the IMU heading offset.
+
+## 10. Navigator states, as the Behaviour tab draws them (`fsm_spec.py`) and the timeline
+
+The navigator is in exactly one node (`Navigator.node()`); every change is recorded with its reason in `core.timeline` and replayed on the Behaviour tab.
+`any` = from every state (a new target: `begin()`), `found` = from every search state when the target is usable again.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> START: begin(target)
+    START --> VISUAL: tag in the frame
+    START --> MAP: map / task point
+    START --> SEARCH_AIM: no target, hint
+    START --> SEARCH_SWEEP: no target, no hint
+    VISUAL --> MAP: not seen for hold_s, pose trusted
+    VISUAL --> BLIND: not seen for hold_s
+    BLIND --> VISUAL: seen again
+    MAP --> VISUAL: seen
+    VISUAL --> ALIGN: d < arrival_tol_m
+    ALIGN --> ARRIVED: heading error < heading_tol_deg
+    VISUAL --> AVOID: blocked avoid_trigger_s
+    AVOID --> VISUAL: path done
+    BLIND --> RETRACE: lost for good, seen on this leg
+    BLIND --> SEARCH_AIM: lost for good, hint
+    BLIND --> SEARCH_SWEEP: lost for good, no hint
+    RETRACE --> SEARCH_DWELL: breadcrumbs done / blocked
+    SEARCH_AIM --> SEARCH_DWELL: facing the bearing
+    SEARCH_DWELL --> SEARCH_SWEEP: look_s over
+    SEARCH_DWELL --> SEARCH_TURN: stepped mode
+    SEARCH_TURN --> SEARCH_DWELL: step done
+    SEARCH_SWEEP --> GOTO_SPOT: max_sweep_deg / spin_cap_deg, a spot exists
+    SEARCH_SWEEP --> MOVE_TURN: same, no spot (step_move)
+    MOVE_TURN --> RECOVER_MOVE: turned
+    RECOVER_MOVE --> SEARCH_DWELL: moved
+    GOTO_SPOT --> SEARCH_AIM: arrived: a fresh look-around (SWEEP / TURN without a hint)
+    SEARCH_SWEEP --> NOT_FOUND: max_recoveries / max_time_s
+    SEARCH_SWEEP --> VISUAL: found
+    VISUAL --> TURN_FAULT: turn guard (wrong sign / too far)
+```
+
+Differences from older drawings of this: after `GOTO_SPOT` the search starts a new look-around (`_new_search`: AIM when a hint exists, else SWEEP / TURN), not a plain DWELL; `MOVE_TURN` (turn before a step recovery) and `RECOVER_MOVE` (the step itself) are separate states from `GOTO_SPOT` (driving to a planned spot); `NO_PATH` is drawn but not reachable today (see CLAUDE.md, open items).
+
+Mission states (`Mission.state`): `STOPPED -> GOTO | PAUSE | EXC_ARM_DOWN | DUMP` (kind of the first step, through `_enter_step`), `GOTO -> PAUSE | SETTLE` (navigator ARRIVED), `EXC_ARM_DOWN -> EXC_ADVANCE -> EXC_ARM_UP -> EXC_RETREAT | SETTLE`, `DUMP -> SETTLE`, `PAUSE | SETTLE -> next step`, any running state `-> MANUAL` (CH5) `-> RECOVER_ARM -> the same step`, any state `-> FAULT | STOPPED`, last step `-> DONE`.
+
+## 11. A11 - A13: vision models, zone readout, filter bank, potential-field map
+
+### 11a. Vision: tags, YOLO models, zone
+
+```mermaid
+flowchart LR
+    CAM["camera thread (30 fps)"] --> VW["vision worker thread"]
+    VW -->|"vision.pass_mode: fallback"| ONE["one tuned pass, extra passes only on a miss"]
+    VW -->|"vision.pass_mode: all"| POOL["thread pool: gray / clahe / sharpen / morph / gamma"]
+    POOL --> MERGE["merge by tag id: best margin, lowest error; passes agreeing = confidence"]
+    ONE --> TAGS["TagObs (moved to now with PoseHistory)"]
+    MERGE --> TAGS
+    CAM --> YS["YoloManager.submit: rate check + hand-over (never waits)"]
+    YS --> R1["thread: rocks / craters (your weights)"]
+    YS --> R2["thread: pothole -> crater"]
+    YS --> R3["thread: COCO objects"]
+    R1 --> POLL["core._yolo_poll: result of capture time t, moved to now"]
+    R2 --> POLL
+    R3 --> POLL
+    POLL --> OBS["ObstacleMap (people expire)"]
+    POLL --> SAF["safety corridor, one source per model"]
+    POLL --> SEEN["labels: camera view + narrative"]
+    TAGS --> PC["PoseCheck: tag where the pose says? expected tags seen?"]
+    LID["LiDAR scan"] --> PC
+    POSE["pose + std"] --> ZM["ZoneMap: zone + confidence"]
+    PC --> NARR["narrative: Position ... ; Pose doubtful ... ; Camera sees ..."]
+    ZM --> NARR
+```
+
+Missing `ultralytics` / `torch` / weights: that model reports why (Vision tab table, Connections problems) and is skipped; nothing else changes.
+The camera view with boxes and labels is drawn by the HTTP threads at most `dashboard.overlay_hz` times a second, never in the vision or control path.
+
+### 11b. Pose filters (`ekf.mode`)
+
+```mermaid
+flowchart TB
+    IN["predict (odometry) / IMU yaw / tag fix / scan match / landmark / loop closure"] --> BANK["FilterBank (core.ekf): the same call goes to every member"]
+    BANK --> U["UKF"]
+    BANK --> E["EKF"]
+    BANK --> P["particle filter (300)"]
+    U --> OUT{"ekf.mode"}
+    E --> OUT
+    P --> OUT
+    OUT -->|single| S1["only ekf.kind runs: the plain filter object, no bank"]
+    OUT -->|shadow| S2["ekf.kind drives, the others are compared"]
+    OUT -->|fuse| S3["covariance intersection of the members"]
+    OUT -->|chain| S4["first healthy member of ekf.chain drives; a lost one hands over and is re-seeded from the new head"]
+    BANK --> CAL["FilterCalibrator: every tag fix vs each member BEFORE the update: error, NIS -> verdict + suggested noise_scale"]
+    S1 --> EST["pose + std -> navigator, map, marker memory"]
+    S2 --> EST
+    S3 --> EST
+    S4 --> EST
+```
+
+LOST (chain) = the member's tag gate rejected the last `chain_lost_rejects` (2) close-range fixes in a row, or its position std is above `chain_lost_std_m`. The particle filter accepts a fix when ANY particle supports it and injects a cluster around a rejected close-range fix, so it recovers from a wrong start pose in two consistent fixes (the Kalman re-initialisation rule needs three).
+
+### 11c. Planning on the potential field (`lidar.map_mode: potential`)
+
+```mermaid
+flowchart LR
+    SC["LiDAR scan + SLAM pose"] --> OG["occupancy evidence (log-odds + prior walls / rocks / poles + craters): SLAM and memory use this"]
+    OG --> DT["distance transform rho (m)"]
+    DT --> LETH["lethal mask: rho <= body radius + margin (the old inflation): forbidden"]
+    DT --> REP["U_rep = 0.5 eta (1/c - 1/rho0)^2 outside it"]
+    REP --> COST["A* step cost 1 + cost_gain * U_rep / U_rep(rho_min)"]
+    LETH --> ASTAR["A*: global route, lethal cells blocked"]
+    COST --> ASTAR
+    ASTAR --> PRUNE["line-of-sight pruning that never drags the path back into costly cells"]
+    PRUNE --> PF["PathFollower: pure pursuit + repulsive steering (away vector x U_rep, capped)"]
+    REP --> IMG["dashboard map: heat map of the field + the planned path"]
+    LETH --> SAFE["safety supervisor still reads the LiDAR corridor directly"]
+```
+
+`lidar.map_mode: binary` restores the old dilated binary mask (same code path, same cells blocked).
