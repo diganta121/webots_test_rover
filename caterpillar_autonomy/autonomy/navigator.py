@@ -22,7 +22,8 @@ GOTO_SPOT, MOVE_TURN, START = "GOTO_SPOT", "MOVE_TURN", "START"
 #   mode      IDLE VISUAL BLIND MAP ALIGN AVOID ARRIVED NO_PATH NOT_FOUND TURN_FAULT   (the approach and the end states)
 #   search    RETRACE SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT   (self.search["state"])
 #   START     a target was just given (begin()) and nothing has been decided yet
-SEARCH_NODES = (RETRACE, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT)
+AI_AIM = "AI_AIM"               # ai branch: a vision-language model says a marker board is in view at a bearing: turn there, drive a leg
+SEARCH_NODES = (RETRACE, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT, AI_AIM)
 END_MODES = (ARRIVED, NOT_FOUND, NO_PATH, TURN_FAULT)
 RECOVERY_OPTIONS = ("vantage", "open_space", "explore", "step_move")      # search.recovery_order: tried in this order
 
@@ -73,7 +74,7 @@ class SpinGuard:
 def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
              blocked=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
-             retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False)
+             retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None)
     d.update(kw)
     return SimpleNamespace(**d)
 
@@ -208,6 +209,8 @@ class Navigator:
         self.seen_once = False        # target seen at least once on this leg (enables retracing)
         self._seen_t = -1e9           # time of the last frame that showed the tag (VISUAL lasts approach.hold_s after it: no flicker)
         self.retraced = False
+        self.ai_tries = 0             # AI_AIM legs on this target (ai.max_legs)
+        self._ai_used_t = -1e9        # capture time of the last VLM advice acted on (each advice is used once)
         self.ki_state = 0.0
         self.blocked_t = 0.0
         self.block_t = 0.0
@@ -737,6 +740,10 @@ class Navigator:
             self._new_search(c)
         s = self.search
         st = s["state"]
+        if st != AI_AIM and self._ai_wanted(c, st):
+            return self._ai_enter(c, s)
+        if st == AI_AIM:
+            return self._ai_aim(c, s)
         if st == RETRACE:
             self.mode = RETRACE
             pose = c.hint_pose or c.pose
@@ -874,6 +881,91 @@ class Navigator:
                 if q is not None:
                     return q[0], q[1], f"explore ({pl.last.get('gain_m2', 0)} m^2 unseen there)", None
         return None
+
+    # ------------------------------------------------------------------ ai branch: VLM search guide
+    # c.ai = dict(t=capture time, seen, bearing=rad in the robot frame NOW (moved with the odometry history), conf, n=agreeing answers)
+    def _ai_cfg(self):
+        return self.cfg.get("ai") or {}
+
+    def _ai_wanted(self, c, st):
+        a, ai = self._ai_cfg(), c.ai
+        if not (a.get("enabled") and a.get("search_guide", True)) or ai is None or self.kind != "tag":
+            return False
+        if not ai.get("seen") or ai.get("bearing") is None or ai["t"] <= self._ai_used_t:
+            return False
+        if st not in (DWELL, SWEEP, TURN, AIM) or self.ai_tries >= int(a.get("max_legs", 4)) or self.guard.exceeded:
+            return False
+        if any(abs(wrap(ai["bearing"] - b)) < math.radians(float(a.get("known_tag_gate_deg", 12.0))) for b in ai.get("others") or ()):
+            self._ai_used_t = ai["t"]                    # the model points at a board the decoder reads as ANOTHER tag: not the target
+            return False
+        h = self._hint(c)
+        if h is not None and abs(wrap(ai["bearing"] - h[0])) > math.radians(float(a.get("hint_gate_deg", 40.0))):
+            # the map knows roughly where the target is and the model points elsewhere: with 3 boards in the arena that is most often
+            # ANOTHER board (Webots, decoder reach 3.5 m: the guide drove 4 legs toward tag 2 while the map said tag 1 was behind)
+            self._ai_used_t = ai["t"]
+            return False
+        return (ai.get("conf", 0.0) >= float(a.get("min_conf", 0.5)) and ai.get("n", 1) >= int(a.get("min_agree", 1))
+                and abs(ai["bearing"]) < 0.5 * c.fov + math.radians(20.0))
+
+    def _ai_enter(self, c, s):
+        ai = c.ai
+        self._ai_used_t = ai["t"]
+        self.ai_tries += 1
+        self._sub(AI_AIM, f"the vision-language model sees a marker board at {math.degrees(ai['bearing']):+.0f} deg (confidence {ai.get('conf', 0):.2f}, "
+                          f"{(c.t - ai['t']):.1f} s old): turn there and drive a leg of {float(self._ai_cfg().get('leg_m', 1.0)):g} m (try {self.ai_tries})",
+                  goal=ai["bearing"], turned=0.0, aim_t=0.0, phase="turn", moved=0.0, drive_t=0.0, err=0.0, misses=0, reaims=0)
+        self.log(f"ai: marker board reported at {math.degrees(ai['bearing']):+.0f} deg; turning toward it", "INFO", "search")
+        return 0.0, 0.0
+
+    def _ai_aim(self, c, s):
+        a, sc = self._ai_cfg(), self.s
+        self.mode = AI_AIM
+        ai = c.ai
+        fresh = ai is not None and ai["t"] > self._ai_used_t
+        if fresh:
+            self._ai_used_t = ai["t"]
+        if s["phase"] == "turn":
+            s["turned"] += c.dth
+            s["aim_t"] += c.dt
+            if fresh:
+                rem0 = s["goal"] - s["turned"]
+                if ai.get("seen") and ai.get("bearing") is not None and abs(wrap(ai["bearing"] - rem0)) < math.radians(30.0) and s["reaims"] < 2:
+                    # a newer answer that agrees (within 30 deg): re-aim as a NEW guarded turn from here (turned = 0). Keeping the old
+                    # 'turned' made a goal of the other sign look like a turn sign fault (Webots run S0+ai B2).
+                    s.update(goal=ai["bearing"], turned=0.0, reaims=s["reaims"] + 1)
+                elif not (ai.get("seen") and ai.get("bearing") is not None) or abs(wrap(ai["bearing"] - rem0)) >= math.radians(30.0):
+                    s["misses"] += 1                                         # gone, or the model contradicts itself
+                    if s["misses"] >= 2:
+                        self._sub(DWELL, "AI aim abandoned: the model's answers disagree or no longer see the board (2 answers)", t0=c.t)
+                        return 0.0, 0.0
+            rem = s["goal"] - s["turned"]
+            bad = self._turn_bad(s, c, s["goal"])
+            if bad == "sign":
+                return self._turn_fault("sign", c)
+            if bad == "cap" or self.guard.exceeded:
+                self._sub(DWELL, "AI aim turn stopped at the turn cap: looking from here", t0=c.t)
+                return 0.0, 0.0
+            if abs(rem) < math.radians(sc["heading_tol_deg"]) + self._lead(c) or s["aim_t"] > 10.0:
+                s.update(phase="drive", err=rem)
+                return 0.0, 0.0
+            self.pwm_override = self._turn_pwm()
+            return 0.0, self._turn_cmd(rem, sc["aim_rate_rad_s"])
+        # drive phase: a straight leg toward the board, steering on newer answers; the tag decoder takes over as soon as it reads it
+        s["drive_t"] += c.dt
+        s["moved"] += abs(c.ds)
+        s["err"] -= c.dth
+        if fresh:
+            if ai.get("seen") and ai.get("bearing") is not None:
+                s["err"], s["misses"] = ai["bearing"], 0
+            else:
+                s["misses"] += 1
+        leg, v = float(a.get("leg_m", 1.0)), float(a.get("leg_speed_mps", 0.15))
+        if c.blocked or s["moved"] >= leg or s["drive_t"] > leg / max(v, 0.05) * 2.0 + 3.0 or s["misses"] >= 2:
+            why = ("blocked" if c.blocked else "the model no longer sees it (2 answers)" if s["misses"] >= 2
+                   else f"drove the {leg:g} m leg" if s["moved"] >= leg else "leg time-out")
+            self._sub(DWELL, f"AI leg ended ({why}): looking around here", t0=c.t)
+            return 0.0, 0.0
+        return v, clamp(1.5 * s["err"], -0.4, 0.4)
 
     def _goto_spot(self, c, s):
         sc = self.s

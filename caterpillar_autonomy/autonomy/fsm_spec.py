@@ -46,6 +46,10 @@ NAV_PARAMS = {
     "search.max_time_s": ("Total search time limit (0 = none)", 0, 600, 5, "s"),
     "search.pivot_stall_s": ("Pivot without rotation: give up after (0 = off)", 0, 10, 0.5, "s"),
     "search.heading_tol_deg": ("Aim tolerance", 1, 20, 1, "deg"),
+    "ai.min_conf": ("AI: least model confidence to act on a 'marker in view' answer", 0.0, 1.0, 0.05, ""),
+    "ai.max_legs": ("AI: most legs toward model answers per target", 0, 20, 1, ""),
+    "ai.leg_m": ("AI: leg length toward the board", 0.2, 3.0, 0.1, "m"),
+    "ai.leg_speed_mps": ("AI: leg speed", 0.05, 0.4, 0.01, "m/s"),
     "search.sweep_rate_rad_s": ("Sweep speed", 0.1, 1.5, 0.05, "rad/s"),
     "search.min_frames_in_view": ("A tag crossing the view must be in this many camera frames (limits the sweep speed)", 1, 10, 1, ""),
     "search.recover_step_m": ("Step recovery: move this far", 0.1, 2.0, 0.1, "m"),
@@ -104,6 +108,8 @@ _NODES = [
      "Step recovery, part 1: turn toward the expected direction (or alternately left / right when there is no hint) before moving a short way."),
     (nv.RMOVE, "RECOVER_MOVE", "search", None, None, 770, 440,
      "Step recovery, part 2: drive the short step straight ahead (recover_step_m), then look around again."),
+    (nv.AI_AIM, "AI_AIM", "search", None, None, 400, 340,
+     "AI branch: a vision-language model says a marker board is in view at a bearing (ai.min_conf, each answer used once, at most ai.max_legs times per target): turn there (guarded turn), then drive a short leg (ai.leg_m) toward it, steering on newer answers; the tag decoder takes over as soon as it reads the tag."),
     (nv.GOTO_SPOT, "GOTO_SPOT", "search", None, None, 230, 440,
      "A full look-around found nothing: drive to the next look-around spot (vantage point / open space / explore spot), then look around there."),
 ]
@@ -146,7 +152,7 @@ def _edges():
         E(nv.AVOID, nv.VISUAL, "path finished, or avoid time over 4 x {lidar.avoid_timeout_s} s, or the pose / map is lost: back to the approach", ["lidar.avoid_timeout_s"]),
         E(nv.AVOID, nv.NO_PATH, "no path for {lidar.avoid_timeout_s} s (NOT REACHABLE today: the code overwrites it, see the note)", ["lidar.avoid_timeout_s"], "unreachable"),
         # ---- closed-loop turn guard
-        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN], nv.TURN_FAULT,
+        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
           "turn guard: the measured rotation has the wrong sign (> 10 deg) or the pivot turned more than the goal + 45 deg", [], "guard", "turn_guard>TURN_FAULT"),
         # ---- target lost: a new search starts
         E([nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID], nv.RETRACE,
@@ -177,6 +183,10 @@ def _edges():
         E(nv.GOTO_SPOT, nv.TURN, "arrived at the spot, stepped mode, no hint", [], "", "GOTO_SPOT>SEARCH_TURN"),
         E([nv.AIM, nv.SWEEP, nv.TURN], nv.NOT_FOUND, "more than {search.max_recoveries} recoveries, or no spot is left and step_move is off", ["search.max_recoveries"], "", "recover>NOT_FOUND"),
         E("@SEARCH", nv.NOT_FOUND, "searching for longer than {search.max_time_s} s", ["search.max_time_s"], "", "search>NOT_FOUND"),
+        # ---- ai branch: VLM search guide
+        E([nv.DWELL, nv.SWEEP, nv.TURN, nv.AIM], nv.AI_AIM, "a new VLM answer: marker board in view at a bearing inside the field of view, confidence >= {ai.min_conf}, "
+          "fewer than {ai.max_legs} legs on this target, turn budget left", ["ai.min_conf", "ai.max_legs"], "", "search>AI_AIM"),
+        E(nv.AI_AIM, nv.DWELL, "leg of {ai.leg_m} m driven, blocked, time-out, two answers without the board, or the turn cap: look around here", ["ai.leg_m", "ai.leg_speed_mps"]),
         # ---- target found again
         E("@SEARCH", nv.VISUAL, "tag seen again (it must be in view in {search.min_frames_in_view} camera frames during a sweep)", ["search.min_frames_in_view"], "", "search>VISUAL"),
         E("@SEARCH", nv.MAP, "the map (pose trusted) or a task point gives the target again", [], "", "search>MAP"),

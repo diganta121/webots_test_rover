@@ -76,7 +76,9 @@ class AutonomyCore:
         self._ch5 = None
         self._wd_fault = ""
         self._vis_beat_t = None
-        self.grid = self._fresh_grid() if self.f["lidar"] else None
+        # ai branch: monocular depth as a camera-only obstacle source (pseudo-LiDAR over the camera FOV); it also needs the map grid
+        self._md_on = bool(self.f["camera"] and ((cfg.get("ai") or {}).get("monodepth") or {}).get("enabled"))
+        self.grid = self._fresh_grid() if (self.f["lidar"] or self._md_on) else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.f["lidar"]) else None
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
         self.obstacles = ObstacleMap(cfg)
@@ -98,6 +100,15 @@ class AutonomyCore:
         if vmode == "auto":
             vmode = "thread" if cfg["profile"] == "hardware" else "inline"
         self.vworker = VisionWorker(self._vision_job, vmode) if self.f["camera"] else None
+        # ai branch: local vision-language model advisor (autonomy/ai). Simulators: lockstep (inline, answer released after its latency)
+        self.ai, self.ai_marker, self._ai_t = None, None, 0.0
+        if self.f["camera"] and (cfg.get("ai") or {}).get("enabled"):
+            from .ai.advisor import VlmAdvisor
+            self.ai = VlmAdvisor(cfg["ai"], self.cam.hfov, self._event, backend=cfg.get("_ai_backend"), lockstep=(vmode == "inline"))
+        self.md = None
+        if self._md_on:
+            from .ai.monodepth import MonoDepthRunner
+            self.md = MonoDepthRunner(cfg["ai"]["monodepth"], self.cam, cfg["camera"], self._event, lockstep=(vmode == "inline"))
         self.markers_mem = MarkerMemory(cfg)
         self.coverage = CoverageMap(cfg)
         self.planner = SearchPlanner(cfg, self.coverage, lambda: self.grid,
@@ -274,6 +285,10 @@ class AutonomyCore:
             self.detector.close()
         if self.yolo is not None:
             self.yolo.close()
+        if self.ai is not None:
+            self.ai.close()
+        if self.md is not None:
+            self.md.close()
 
     @property
     def timing(self):
@@ -547,6 +562,72 @@ class AutonomyCore:
         if self.yolo and self.ekf.initialised:
             # every model takes the frame only when its own switch / rate limit allows it; a hand-over, never a wait (own threads)
             self.yolo.submit(img, t, tuple(self.ekf.x), (r.get("aux") or {}).get("detect"))
+        if self.ai is not None:
+            self._ai_submit(img, t, want)
+        if self.md is not None:
+            self.md.submit(img, t, self._ai_t)
+
+    # ------------------------------------------------------------------ ai branch: VLM advisor
+    def _ai_submit(self, img, t, want):
+        """Ask the model about this frame when its task is due. 'marker' only while the navigator searches for a tag the decoder does not see."""
+        now = self._ai_t
+        searching = (want is not None and self.nav.search is not None and not any(o.id == want for o in self.obs_all))
+        if searching and self.ai.due("marker", now):
+            self.ai.submit("marker", img, t, now)
+        elif self.ai.due("hazard", now) and self.mission.running:
+            self.ai.submit("hazard", img, t, now)
+        elif self.ai.due("narrate", now):
+            self.ai.submit("narrate", img, t, now)
+
+    def _md_poll(self, t):
+        """Mono-depth obstacle points: moved from the capture time to now (odometry history), then the safety corridor and the map,
+        like a depth camera (use_for_safety / use_for_map of ai.monodepth)."""
+        mc = self.cfg["ai"]["monodepth"]
+        for tc, pts in self.md.poll(t):
+            xy = pts_to_now(pts, self.hist.delta(tc)) if len(pts) else pts
+            if mc.get("use_for_safety", True):
+                self.safety.set_extra("monodepth", t, xy)
+            near = xy[np.hypot(xy[:, 0], xy[:, 1]) <= float(mc.get("map_max_m", 2.5))] if len(xy) else xy
+            if mc.get("use_for_map", True) and self.grid is not None and self.ekf.initialised and len(near):
+                self.grid.integrate(Pose2D(*self.ekf.x), near, free=True)        # only the reliable range: < 2 m err ~0.14 m, 3-4 m ~0.8 m
+
+    def _ai_poll(self, t):
+        for a in self.ai.poll(t):
+            if a.error:
+                self._event_once("ai_err", f"vision-language model: {a.error}", "WARN", "ai", 20.0)
+                continue
+            if a.task == "marker":
+                prev = self.ai_marker
+                n = 1
+                if a.seen and prev is not None and prev["seen"] and a.t - prev["t"] < 4.0 and a.bearing is not None:
+                    pb = self._ai_bearing_now(prev, a.t)
+                    n = prev["n"] + 1 if (pb is not None and abs(wrap(pb - a.bearing)) < math.radians(15.0)) else 1
+                self.ai_marker = dict(t=a.t, seen=a.seen, bearing_cap=a.bearing, conf=a.conf, n=n, ms=a.ms)
+                self._event(f"ai: marker {'SEEN at %+.0f deg' % math.degrees(a.bearing) if a.seen and a.bearing is not None else ('seen, no bearing' if a.seen else 'not seen')}"
+                            f" (conf {a.conf:.2f}, {a.ms:.0f} ms, agree {n})", "DEBUG", "ai")
+            elif a.task == "hazard":
+                if a.free is False:
+                    self._event_once("ai_hz", f"ai: way ahead NOT free: {a.obstacle or 'obstacle'}{' (near)' if a.near else ''}", "INFO", "ai", 5.0)
+            elif a.task == "narrate" and a.text:
+                self._event(f"ai sees: {a.text}", "INFO", "ai")
+
+    def _ai_bearing_now(self, m, t_ref=None, rng=3.0):
+        """A bearing measured at capture time m['t'] moved to now (or to t_ref) with the odometry history (a point `rng` m out)."""
+        if m is None or m.get("bearing_cap") is None:
+            return None
+        d = self.hist.delta(m["t"], t_ref)
+        p = (rng * math.cos(m["bearing_cap"]), rng * math.sin(m["bearing_cap"]))
+        q = to_now(p, d)
+        return math.atan2(q[1], q[0])
+
+    def _ai_ctx(self, t):
+        m = self.ai_marker
+        if self.ai is None or m is None or t - m["t"] > float(self.cfg["ai"].get("max_age_s", 4.0)):
+            return None
+        # bearings of tags the decoder reads right now that are NOT the target: the VLM cannot read IDs, so a "marker" it reports at
+        # one of these is a board we already know is the wrong one (Webots: the guide chased tag 2 while looking for tag 1)
+        others = [o.bearing for o in self.obs_all if o.id != self.nav.target]
+        return dict(t=m["t"], seen=m["seen"], bearing=self._ai_bearing_now(m) if m["seen"] else None, conf=m["conf"], n=m["n"], others=others)
 
     # ------------------------------------------------------------------ lidar / SLAM
     def _deskew(self, scan, t):
@@ -791,6 +872,7 @@ class AutonomyCore:
         T0 = time.perf_counter()
         self._acc = {}
         self._tic()
+        self._ai_t = t
         self._watch(frame, t)
         if frame.aux.get("ch5") is not None:
             self._ch5 = frame.aux["ch5"]
@@ -842,6 +924,10 @@ class AutonomyCore:
         if self.yolo is not None:
             self._yolo_poll(t)
             self._toc("yolo")
+        if self.ai is not None:
+            self._ai_poll(t)
+        if self.md is not None:
+            self._md_poll(t)
         if self.ekf.initialised:
             self.compare.update(t, cmd=ds_cmd, enc=self.odo.ds if enc_ok else None, imu=self.motion.ds if self.motion.valid else None,
                                 vo=(math.hypot(self.vo.last["dx"], self.vo.last["dy"]) if self.vo and self.vo.last["ok"] else None),
@@ -863,11 +949,12 @@ class AutonomyCore:
                         blocked=self.safety.info.get("blocked", False), grid=self.grid,
                         map_ok=bool(f["ekf"] and pose_trusted is not None and (marker is not None or self.nav.kind == "point")
                                     and self.cfg["mission"].get("use_map", True)),
-                        avoid_ok=bool(f["lidar"] and pose_trusted is not None and self.grid is not None),
+                        avoid_ok=bool((f["lidar"] or self.md is not None) and pose_trusted is not None and self.grid is not None),
                         fov=self.cam.hfov, imu=bool(f["imu"]), wz=wz, cam_fps=self.cam_fps, retrace=retrace,
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
-                        wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled))
+                        wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
+                        ai=self._ai_ctx(t))
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -1041,6 +1128,8 @@ class AutonomyCore:
                        seen=[dict(label=o["label"], x=round(o["x"], 2), y=round(o["y"], 2), conf=round(o["conf"], 2)) for o in self.seen_objects[:8]])
                   if self.yolo else None),
             zone=self.zone, plausibility=self.plaus,
+            ai=self.ai.status() if self.ai is not None else None,
+            monodepth=self.md.status() if self.md is not None else None,
             tag_passes=self.detector.pass_report() if self.detector else None,
             vo=(dict(ok=self.vo.last["ok"], inl=self.vo.last["inliers"], speed=round(self.vo.last["speed"], 3), reason=self.vo.last["reason"],
                      total=round(self.vo.total, 2)) if self.vo else None),
