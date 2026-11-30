@@ -906,6 +906,27 @@ class AutonomyCore:
                 self._cs.clear()
                 return
 
+    def _factory_intrinsics(self, intr):
+        """A camera that knows its own intrinsics (RealSense: (w, h, fx, fy, cx, cy) in frame.aux["cam_intr"]) replaces the guess from
+        camera.hfov_rad (the webcam's field of view: ~19 % range error for the RealSense colour lens). A calibration file wins."""
+        if not intr or self.cfg["camera"].get("calibration_file"):
+            return
+        try:
+            w, h, fx, fy, cx, cy = (float(v) for v in intr)
+        except (TypeError, ValueError):
+            return
+        if not all(math.isfinite(v) and v > 0 for v in (w, h, fx, fy, cx, cy)):
+            return
+        c = self.cam
+        if (int(w), int(h)) == (c.width, c.height) and abs(c.fx - fx) < 1e-6 and abs(c.cx - cx) < 1e-6 and abs(c.fy - fy) < 1e-6 and abs(c.cy - cy) < 1e-6:
+            return
+        m = CameraModel(int(w), int(h), fx, fy, cx, cy)
+        m.note = "factory intrinsics (from the camera)"
+        old = math.degrees(c.hfov)
+        c.copy_from(m)
+        self._event_once("camintr", f"camera intrinsics from the device: {int(w)}x{int(h)} fx {fx:.1f} cx {cx:.1f} cy {cy:.1f} "
+                         f"(field of view {math.degrees(c.hfov):.1f} deg; camera.hfov_rad gave {old:.1f} deg)", "INFO", "vision", 600.0)
+
     def _check_image_size(self, img):
         """The camera model must describe the image that really arrives. A different size (driver gave 640x480 instead of
         1280x720) rescales the intrinsics so range / bearing stay right, and says so once."""
@@ -959,6 +980,7 @@ class AutonomyCore:
         want = self.nav.target if (self.mission.running and self.mission.state == "GOTO" and self.nav.kind == "tag") else None
         active_obs = None
         if f["camera"] and frame.image is not None and frame.image_new:
+            self._factory_intrinsics(frame.aux.get("cam_intr"))
             self._check_image_size(frame.image)
             t_img = frame.image_t if frame.image_t is not None else t
             self.vworker.submit(dict(img=frame.image, t=t_img, want=want, t_now=t, aux=frame.aux))

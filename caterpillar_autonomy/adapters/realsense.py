@@ -1,9 +1,18 @@
 """Intel RealSense (D4xx / D435i ...) colour + aligned depth.  pip install pyrealsense2
-Same interface as the webcam wrapper (.frame .id .ok) plus .depth (float32 metres, downsampled) and its intrinsics."""
+Same interface as the webcam wrapper (.frame .id .ok) plus .depth (float32 metres, downsampled) and its intrinsics.
+
+Found on the rover (D435i):
+* colour runs at camera.width / height / fps (what the vision stack is tuned for, 1280x720 on the hardware profile); if the device
+  refuses that mode, depth.realsense.width / height is used instead and the adapter lists the size mismatch ONCE.
+* the depth stream is ALWAYS started when the device has one, and `depth_on` (set by the adapter every frame from depth.enabled)
+  decides whether frames are aligned and handed over. The dashboard depth switch rebuilds the core but keeps the camera, so a
+  stream that was only started when depth was on at connect time never came.
+* `intr` = the colour stream's factory intrinsics (w, h, fx, fy, cx, cy): the core uses them instead of camera.hfov_rad (the webcam's
+  field of view, about 19 % off for the RealSense colour lens) unless a calibration file is set.
+"""
 import threading
 import time
 
-import cv2
 import numpy as np
 
 
@@ -12,22 +21,42 @@ class RealSenseCamera:
         import pyrealsense2 as rs                                  # optional dependency
         self.rs = rs
         c = cfg["depth"]["realsense"]
-        self.want_depth = bool(cfg["depth"]["enabled"])
-        self.stride = 4
-        self.pipe = rs.pipeline()
-        conf = rs.config()
-        if c.get("serial"):
-            conf.enable_device(c["serial"])
-        w, h, fps = c["width"], c["height"], c["fps"]
-        conf.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
-        if self.want_depth:
-            conf.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
-        prof = self.pipe.start(conf)
-        self.align = rs.align(rs.stream.color) if self.want_depth else None
-        self.depth_scale = prof.get_device().first_depth_sensor().get_depth_scale() if self.want_depth else 0.001
+        cc = cfg["camera"]
+        self.depth_on = bool(cfg["depth"]["enabled"])
+        self.stride = int(c.get("stride", 2))                      # aligned depth (colour size) -> every 2nd pixel; DepthProcessor strides again
+        self.note = ""                                             # why there is no depth (shown in the problems list)
+        tries = []
+        for (w, h, fps) in ((cc["width"], cc["height"], cc.get("fps", c["fps"])), (c["width"], c["height"], c["fps"])):
+            for depth in (True, False):
+                if (w, h, fps, depth) not in tries:
+                    tries.append((w, h, fps, depth))
+        last = None
+        for (w, h, fps, depth) in tries:
+            self.pipe = rs.pipeline()
+            conf = rs.config()
+            if c.get("serial"):
+                conf.enable_device(c["serial"])
+            conf.enable_stream(rs.stream.color, int(w), int(h), rs.format.bgr8, int(fps))
+            if depth:
+                conf.enable_stream(rs.stream.depth, int(c["width"]), int(c["height"]), rs.format.z16, int(c["fps"]))
+            try:
+                prof = self.pipe.start(conf)
+            except RuntimeError as e:                              # "Couldn't resolve requests": mode not supported
+                last = e
+                continue
+            self.has_depth = depth
+            break
+        else:
+            raise last
+        if not self.has_depth:
+            self.note = f"RealSense: no depth stream could be started ({last!r}): depth is off"
+        self.align = rs.align(rs.stream.color) if self.has_depth else None
+        self.depth_scale = prof.get_device().first_depth_sensor().get_depth_scale() if self.has_depth else 0.001
         ci = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        self.intr = (int(ci.width), int(ci.height), float(ci.fx), float(ci.fy), float(ci.ppx), float(ci.ppy))
         self.color_intr = (ci.fx, ci.fy, ci.ppx, ci.ppy, ci.width, ci.height)
         self.frame, self.id, self.ok = None, 0, False
+        self.frame_t = None
         self.depth, self.depth_id, self.depth_intr = None, 0, None
         self.error = ""
         self.cap = self                                          # so code that checks cam.cap.isOpened() works
@@ -41,21 +70,33 @@ class RealSenseCamera:
         while self._run:
             try:
                 fr = self.pipe.wait_for_frames(2000)
-                if self.align is not None:
+                t = time.monotonic()
+                want = self.has_depth and self.depth_on
+                if want:
                     fr = self.align.process(fr)
                 col = np.asanyarray(fr.get_color_frame().get_data())
-                self.frame, self.id, self.ok = col, self.id + 1, True
-                if self.want_depth:
+                self.frame, self.frame_t, self.id, self.ok = col, t, self.id + 1, True
+                if want:
                     d = np.asanyarray(fr.get_depth_frame().get_data()).astype(np.float32) * self.depth_scale
-                    s = self.stride
-                    small = cv2.resize(d, (d.shape[1] // s, d.shape[0] // s), interpolation=cv2.INTER_NEAREST)
-                    fx, fy, cx, cy, W, H = self.color_intr
+                    d[d <= 0] = np.nan                               # 0 = no return
+                    s = max(1, self.stride)
+                    small = d[::s, ::s]                              # nearest: never mixes a near and a far pixel
+                    fx, fy, cx, cy = self.intr[2:]
                     self.depth_intr = (fx / s, fy / s, cx / s, cy / s)
                     self.depth, self.depth_id = small, self.depth_id + 1
+                self.error = ""
             except Exception as e:
                 self.ok = False
                 self.error = repr(e)
                 time.sleep(0.2)
+
+    def diagnosis(self):
+        """A sentence for the problems list (None when fine)."""
+        if self.error:
+            return f"RealSense: {self.error}"
+        if self.depth_on and not self.has_depth:
+            return self.note
+        return None
 
     def close(self):
         self._run = False
@@ -63,3 +104,4 @@ class RealSenseCamera:
             self.pipe.stop()
         except Exception:
             pass
+
