@@ -9,7 +9,7 @@ Three pieces, all switchable in `arena_edge.*`:
   virtual walls   the layout walls, placed from the pose estimate, are fed to the safety supervisor as obstacle points (a safety
                   'extra' like the depth camera). Shifted inward by wall_margin_m + sigma_k x pose std (capped), so an uncertain pose
                   stops earlier. Used only while the pose std is below max_std_m (a lost pose must not invent walls in the middle of
-                  the arena). This does NOT replace sensing: it adds a stop that works even when nothing sees the wall.
+                  the arena), and only from stage 4 (core: f["ekf"], a trusted pose filter). This does NOT replace sensing: it adds a stop that works even when nothing sees the wall.
   outside filter  LiDAR points (walls: acrylic) and camera detections (always: the camera sees over any wall) that lie beyond the
                   walls + outside_margin_m + sigma_k x pose std are people / furniture outside the arena: not mapped, not landmarks,
                   not scan-matched, not YOLO obstacles. The safety corridor still gets the RAW scan (conservative: something beyond the

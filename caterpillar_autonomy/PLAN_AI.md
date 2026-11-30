@@ -124,5 +124,18 @@ would for real.
   than the prompt.
 * Jetson: Ollama arm64 runs 2-3 B models at ~1-3 s per image; mono depth via TensorRT is the realistic part there.
 
-## 7. Status
-(filled in as the work lands)
+## 7. Status (2026-11-30): all 7 steps done; results and numbers in AI_RESULTS.md
+
+1. Probe: done. qwen2.5vl:3b with the hybrid prompt (detect + bbox_2d): precision 0.96, recall 0.86, bearing 1.5 deg median,
+   1.6 s. Well above chance, so the work went on. qwen3-vl:2b(-instruct) and moondream say "marker" to almost everything.
+2. backends / prompts / advisor + tests: done (`tests/test_ai.py`).
+3. AI_AIM + core + fsm spec + simulator tests: done; gates added after the Webots runs (another decoded board, map bearing,
+   re-aim as a new guarded turn).
+4. Webots runs: done (`tools/ai_eval.py`). The guide does not help with this model in Webots (neutral with the gates, harmful
+   without); it helps in the simulator with a truthful model. Default OFF.
+5. Mono depth: done (`autonomy/ai/monodepth.py`, `tools/ai_monodepth_eval.py`): 0.14 m median error below 2 m; stops the rover
+   in front of rocks, but the avoidance loops with a 60 deg view; the LiDAR stays necessary.
+6. VLM driver: done (`tools/ai_drive.py`): 0 of 6, always "forward". Not wired into the core.
+7. Report: AI_RESULTS.md; AI card in the Vision tab.
+
+Not done: hazard / narrate tasks are implemented but not evaluated; nothing ran on a Jetson; Florence-2 backend untested.

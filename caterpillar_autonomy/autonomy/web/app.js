@@ -386,6 +386,14 @@ let depthT = 0;
 function renderVis(s) {
   if (s.depth && Date.now() - depthT > 400) { depthT = Date.now(); $('depthImg').src = '/depth.jpg?' + depthT; }
   const d = s.depth; $('depthKv').innerHTML = d ? kvRows([['Nearest', fmt(d.min_range) + ' m'], ['Valid pixels', Math.round(d.valid * 100) + '%'], ['Obstacle bins', d.obstacles], ['Crater cells', d.craters], ['Floor residual', fmt(d.floor, 3) + ' m (0 = calibrated)']]) : '<span class="small">depth camera off (Sensors on / off)</span>';
+  const ai = s.ai, mdp = s.monodepth, la = ai && ai.last && ai.last.marker;
+  $('aiKv').innerHTML = (ai || mdp) ? kvRows([
+    ['VLM', ai ? esc(ai.backend) + (ai.error ? ' (' + esc(ai.error) + ')' : '') : 'off'],
+    ['VLM calls / fails', ai ? `${ai.calls} / ${ai.fails} (parse ${ai.parse_fail})` : '-'],
+    ['VLM latency p50 / p90', ai && ai.ms_p50 != null ? `${ai.ms_p50} / ${ai.ms_p90} ms` : '-'],
+    ['Last marker answer', la ? (la.seen ? `seen, bearing ${la.bearing_deg} deg, conf ${la.conf}` : 'none') + (la.error ? ' ' + esc(la.error) : '') : '-'],
+    ['Mono depth', mdp ? (mdp.error ? esc(mdp.error) : (mdp.loaded ? `${mdp.runs} images, ${mdp.ms_p50} ms` : 'loading model ...')) : 'off'],
+    ['Nearest (mono depth)', mdp && mdp.last && mdp.last.near != null ? mdp.last.near + ' m' : '-']]) : '<span class="small">AI off</span>';
   const y = s.yolo; $('yoloKv').innerHTML = y ? kvRows([['Backend', y.backend], ['Rate', `${y.fps} /s (${y.ms} ms)`], ['Detections now', y.n], ['Learned landmarks', y.landmarks], ['Error', y.error || '-']]) : '<span class="small">YOLO off (Sensors on / off)</span>';
   $('yoloModels').innerHTML = y && y.models ? '<table class="tbl"><tr><th>model</th><th>state</th><th>device</th><th>size</th><th>ms</th><th>/s</th><th>now</th></tr>' + y.models.map(m =>
     `<tr title="${esc(m.model || '')}"><td>${esc(m.name)} <span class="small">(${m.role})</span></td><td class="${m.state === 'ok' ? 'ok' : m.problem ? 'bad' : ''}">${esc(m.state)}${m.error ? ': ' + esc(m.error) : ''}</td><td>${esc(m.device || '-')}</td><td>${m.imgsz || '-'}</td><td>${m.ms}</td><td>${m.hz}</td><td>${m.n}</td></tr>`).join('') + '</table>'

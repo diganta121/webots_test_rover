@@ -559,6 +559,38 @@ sim:
   imu_noise_rad: 0.003
   imu_drift_rad_s: 0.0004
 
+# ---------------------------------------------------------------- AI (ai-vlm branch): local vision-language model advisor (PLAN_AI.md, AI_RESULTS.md)
+# Advisory only: it never drives past the safety supervisor and never feeds the pose filter. Off by default.
+ai:
+  enabled: false
+  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | mock
+  url: "http://127.0.0.1:11434"
+  timeout_s: 20.0
+  max_side: 640                # the image is shrunk to this before it is sent
+  prompt: hybrid               # marker question: hybrid (detect + bbox_2d; best on the probe: 1.5 deg median) | percent | box ("locate")
+  every_s: {marker: 1.0, hazard: 0.0, narrate: 0.0}   # seconds between questions per task (0 = never); marker: only while searching
+  latency_scale: 1.0           # simulators (lockstep): the answer arrives after latency x this of SIM time (3 = rough Jetson estimate)
+  search_guide: true           # act on 'marker in view at bearing X' while searching (navigator state AI_AIM)
+  min_conf: 0.5
+  min_agree: 1                 # answers in a row that agree (within 15 deg) before acting
+  max_legs: 4                  # AI_AIM legs per target
+  leg_m: 1.0
+  leg_speed_mps: 0.15
+  max_age_s: 4.0               # older answers are ignored
+  known_tag_gate_deg: 12.0     # ignore a "marker" within this of a tag the decoder reads as another id (the model cannot read ids)
+  hint_gate_deg: 40.0          # when the map says where the target is (pose + layout), ignore "markers" further than this from that bearing
+  monodepth:                   # camera-only obstacle ranging: Depth Anything V2 Small, scaled to metres by the floor (autonomy/ai/monodepth.py)
+    enabled: false             # on: obstacle points for the safety corridor + the map grid (also WITHOUT a LiDAR: avoidance then works)
+    model: depth-anything/Depth-Anything-V2-Small-hf
+    every_s: 0.3               # one depth image per 0.3 s (54 ms on the laptop GPU)
+    latency_scale: 1.0         # simulators: the result is applied after its latency x this (Jetson estimate: 3)
+    floor_rows_frac: 0.30      # lowest image rows used to fit the floor (scale + shift of the relative depth)
+    min_height_m: 0.06         # higher than this above the floor = obstacle
+    max_range_m: 4.0           # safety corridor sees up to here
+    map_max_m: 2.5             # the map only takes points up to here (Webots probe: median error 0.14 m below 2 m, 0.3 m at 2-3, 0.8 m at 3-4)
+    use_for_safety: true
+    use_for_map: true
+
 # ---------------------------------------------------------------- this computer (hardware profile only): laptop / Jetson Orin Nano
 # autonomy/hostinfo.py detects it; `platforms.<name>` is applied after the profile and BEFORE your dashboard settings (they still win).
 platform:

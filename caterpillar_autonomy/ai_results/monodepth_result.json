@@ -1,0 +1,15 @@
+{
+ "frames": 100,
+ "columns": 16000,
+ "near_m": 3.0,
+ "hit": 8291,
+ "miss": 2073,
+ "false": 76,
+ "recall": 0.8,
+ "precision": 0.991,
+ "range_err_med_m": 0.188,
+ "range_err_p90_m": 1.022,
+ "rel_err_med": 0.122,
+ "ms_med": 141.7,
+ "ms_p90": 176.0
+}

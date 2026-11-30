@@ -39,7 +39,7 @@ def main():
         ov = deep_merge(ov, json.loads(EXTRA))
     cfg = load_config(profile="webots", stage=STAGE, overrides=ov)
     io = WebotsIO(robot, cfg)
-    app = App(cfg, io, profile="webots", stage=STAGE, overrides=ov)
+    app = App(cfg, io, profile="webots", stage=STAGE, overrides=ov, log_dir=os.environ.get("CATERPILLAR_LOG_DIR") or None)   # tools: own log folder
     app.start_dashboard()
     if AUTOSTART:
         app.command("start")

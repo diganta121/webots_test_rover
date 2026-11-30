@@ -240,6 +240,8 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <div class="small">Zone from the pose estimate and the layout; the percentage is the share of the pose uncertainty that lies inside the zone. "Pose doubtful" = the tags / LiDAR walls disagree with the pose.</div></div>
   <div class="card"><h2>Tag detector passes</h2><div class="kv" id="passKv"></div>
     <div class="small">Switch "Tag detector: ALL preprocessing passes" in the Live tab. Hits = tags found by that pass; best = times it gave the winning measurement; "x3" on the camera view = 3 passes agree.</div></div>
+  <div class="card"><h2>AI (vision-language model, mono depth)</h2><div class="kv" id="aiKv"></div>
+    <div class="small">ai branch, off by default: <code>ai.enabled</code> (VLM search guide) and <code>ai.monodepth.enabled</code> in config/robot.yaml. Results: AI_RESULTS.md.</div></div>
   <div class="card"><h2>YOLO models (rocks / craters / potholes / objects)</h2><div class="kv" id="yoloKv"></div><div id="yoloModels" class="small" style="margin:6px 0"></div>
     <div class="row"><label class="small">model</label><input type="text" id="yoloModel" size="26" placeholder="models/rocks_craters.pt"><button onclick="setParamText('yolo.model',$('yoloModel').value)">Set</button></div>
     <div class="sl"><label><span>Confidence</span><b id="v_yolo.conf"></b></label><input type="range" id="r_yolo.conf" min="0.1" max="0.95" step="0.05"></div>
