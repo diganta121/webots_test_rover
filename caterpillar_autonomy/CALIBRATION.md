@@ -75,6 +75,13 @@ A single-distance range check. If the range is wrong it now offers: fix the foca
 ### Camera intrinsics, chessboard (`cam_intrinsics`)
 Optional, more complete (distortion). Print a chessboard, hold it at about 20 positions; writes `config/camera_calibration_WxH.yaml` and sets `camera.calibration_file`. When a calibration file is present every consumer (tags, ground VO, camera gyro, YOLO projection) removes the lens distortion and the hfov slider has no effect. 5 minutes.
 
+### Camera mount from a tag pattern (`cam_mount`) -- NEW, after the chessboard
+Six tag36h11 tags (ids 10-15) on a flat board 1.5 m in front of the rover, described in `calib_pattern` (robot.yaml); the rover stands
+still. One PnP over all corners gives `camera.pitch_deg`, `yaw_deg`, `z_m` (applied) and x / y (reported). Refuses rms > 3 px or a
+pitch spread > 1 deg (a tag is not where `calib_pattern` says). Verified against the truth in Webots: 0.06 deg / 1 mm with an ideal
+lens; with a distorted lens the tags then land within 1.3 cm (`CALIB_LAB.md`). The chessboard step now also warns when the principal
+point is more than 3 % off centre.
+
 ### Camera yaw offset (`cam_yaw`)
 `camera.yaw_deg`. Wrong: the rover drives off to one side while looking straight at a tag. Need: a tag straight ahead on the centre line, 1.5-3 m. 2 minutes. Typical: within +-3 degrees.
 

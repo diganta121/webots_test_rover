@@ -65,6 +65,8 @@ class SelfTest:
         ("camera", "Camera and tag scale", "Frame rate, sharpness, and tag range vs. a tape measure (fixes vision.tag_size_m).", "camera"),
         ("cam_focal", "Camera focal length (tag at known distances)", "No chessboard: a tag at 3 tape-measured distances gives the focal length, i.e. camera.hfov_rad. Tag distances and visual odometry depend on it.", "camera"),
         ("cam_intrinsics", "Camera intrinsics (chessboard)", "Hold a printed chessboard in front of the camera at many positions; computes the lens model. Sets camera.calibration_file.", "camera"),
+        ("cam_mount", "Camera mount from a tag pattern (pitch, height, yaw)", "Several printed tags at MEASURED positions in front of the rover "
+         "(calib_pattern in robot.yaml): one PnP over all their corners gives camera.pitch_deg, z_m and yaw_deg. Object distances depend on the pitch.", "camera"),
         ("cam_yaw", "Camera yaw offset", "A tag straight ahead on the rover's centre line: its bearing must be 0. Fixes camera.yaw_deg (a skewed camera makes the rover drive off to one side).", "camera"),
         ("filter_cal", "Pose filter calibration (tag scatter)", "Rover standing 1.5-3 m from a tag for 10 s: the scatter of its fixes is the tag measurement noise (ekf.tag_sigma_pos0 / yaw0); also shows each pose filter error against the tag.", "ekf"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
@@ -1062,14 +1064,82 @@ class SelfTest:
         rms, K, dist, _, _ = cv2.calibrateCamera(obj, pts, size, None, None)
         res = dict(width=int(size[0]), height=int(size[1]), fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]), cy=float(K[1, 2]),
                    dist=[float(x) for x in dist.ravel()[:5]], rms_px=round(float(rms), 3), views=len(obj), square_m=sq)
-        rel = f"config/camera_calibration_{size[0]}x{size[1]}.yaml"
-        with open(os.path.join(ROOT, rel), "w") as fh:
+        from .config import user_config_dir
+        name = f"camera_calibration_{size[0]}x{size[1]}.yaml"
+        ud = user_config_dir()                             # NOT always ROOT/config: tests / tools use a temp config dir (the step wrote into
+        os.makedirs(ud, exist_ok=True)                     # the repo's config/ from every test and lab run before)
+        full = os.path.join(ud, name)
+        same = os.path.normcase(os.path.abspath(ud)) == os.path.normcase(os.path.abspath(os.path.join(ROOT, "config")))
+        rel = f"config/{name}" if same else full
+        with open(full, "w") as fh:
             yaml.safe_dump(res, fh)
         hfov = math.degrees(2 * math.atan2(size[0] / 2, res["fx"]))
         self.fix("camera.calibration_file", rel, rebuild=True)
         self.fix("camera.hfov_rad", round(math.radians(hfov), 4))
         msg = f"rms {rms:.2f} px over {len(obj)} views, fx {res['fx']:.0f}, hfov {hfov:.1f} deg; saved {rel} (applied on Save)"
+        # principal point far from the image centre = too few views near the top / bottom / sides (calib_lab: 16 px off in cy gave a
+        # 1.2-1.7 deg pitch error downstream). Real lenses are rarely > 4 % off centre.
+        off = max(abs(res["cx"] - size[0] / 2) / size[0], abs(res["cy"] - size[1] / 2) / size[1])
+        if off > 0.03:
+            return WARN, msg + (f": the principal point is {off * 100:.0f} % from the image centre (cx {res['cx']:.0f}, cy {res['cy']:.0f}); usually "
+                                "too few views near the image edges: redo with the board also at the TOP, BOTTOM and each SIDE, tilted both ways"), res
         return (PASS if rms < 0.8 else WARN), msg + ("" if rms < 0.8 else ": rms is high, redo with a flatter board / more light"), res
+
+    def t_cam_mount(self, s):
+        """Camera extrinsics from calib_pattern (autonomy/extrinsics.py). Verified in Webots: tools/calib_lab.py (CALIB_LAB.md)."""
+        import cv2
+        from .extrinsics import pattern_tags, solve_mount
+        core = self.app.core
+        if not core.f["camera"] or core.last_image is None:
+            return SKIPPED, "no camera image"
+        try:
+            pat = pattern_tags(self.app.cfg.get("calib_pattern") or {})
+        except (KeyError, TypeError, ValueError) as e:
+            return FAIL, f"calib_pattern in robot.yaml is not usable: {e!r}", {}
+        if len(pat) < 2:
+            return SKIPPED, "calib_pattern has fewer than 2 tags (robot.yaml: calib_pattern; CALIB_LAB.md shows a layout)"
+        go = self.ask(f"Camera mount: place the {len(pat)} tags of calib_pattern exactly where robot.yaml says (measured from the rover "
+                      "origin: x forward, y left, z up; tape the rover's position on the floor), keep the rover still, then Start.",
+                      ("Start", "Skip"))
+        if go in (None, "Skip"):
+            return SKIPPED, "skipped"
+        d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        prm = cv2.aruco.DetectorParameters()
+        prm.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        det = cv2.aruco.ArucoDetector(d, prm)
+        sols, last, t0 = [], None, self.now()
+        while len(sols) < 12 and self.now() - t0 < 15.0:
+            if self._cancel:
+                raise Cancelled()
+            img = core.last_image
+            if img is None or img is last:
+                self.sleep(0.05)
+                continue
+            last = img
+            g = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            corners, ids, _ = det.detectMarkers(g)
+            found = {} if ids is None else {int(i): c.reshape(4, 2) for c, i in zip(corners, ids.ravel())}
+            r = solve_mount(found, pat, core.cam, min_tags=3)
+            if r is not None:
+                sols.append(r)
+            self.step(s["id"])["msg"] = f"{len(sols)}/12 frames solved ({len(found)} tags in the last frame)"
+            self.sleep(0.15)
+        if len(sols) < 4:
+            return FAIL, f"only {len(sols)} frames solved: need 3+ pattern tags in view (check ids, lighting, calib_pattern)", {}
+        med = {k: float(np.median([r[k] for r in sols])) for k in ("x_m", "y_m", "z_m", "pitch_deg", "yaw_deg", "roll_deg", "rms_px")}
+        spread = float(np.ptp([r["pitch_deg"] for r in sols]))
+        cc = self.app.cfg["camera"]
+        txt = (f"camera at x {med['x_m']:.3f} y {med['y_m']:.3f} z {med['z_m']:.3f} m, pitch {med['pitch_deg']:+.2f} deg (down +), yaw "
+               f"{med['yaw_deg']:+.2f} deg, roll {med['roll_deg']:+.2f} deg; reprojection {med['rms_px']:.2f} px over {len(sols)} frames. "
+               f"Was: z {cc['z_m']:.3f}, pitch {cc.get('pitch_deg', 0.0):+.1f}, yaw {cc.get('yaw_deg', 0.0):+.1f}.")
+        if med["rms_px"] > 3.0 or spread > 1.0:
+            return WARN, txt + f" Not applied: the fit is poor (rms > 3 px or pitch spread {spread:.1f} deg): a tag is not where calib_pattern says, or the lens needs the chessboard step first.", med
+        self.fix("camera.pitch_deg", round(med["pitch_deg"], 2))
+        self.fix("camera.yaw_deg", round(med["yaw_deg"], 2))
+        self.fix("camera.z_m", round(med["z_m"], 3))
+        if abs(med["roll_deg"]) > 2.0:
+            txt += " The camera is ROLLED by more than 2 deg: level it on its mount (roll is not modelled)."
+        return PASS, txt + " Applied (pitch, yaw, height); x / y are only reported.", med
 
     def t_cam_yaw(self, s):
         core = self.app.core

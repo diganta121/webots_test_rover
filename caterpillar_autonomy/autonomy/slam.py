@@ -11,6 +11,7 @@ Range weighting: far returns are noisier, so they count less in matching and add
 refined as the rover gets closer and, after a loop closure, rebuilt from the optimised keyframe poses.
 """
 import math
+import time
 import threading
 
 import cv2
@@ -187,6 +188,22 @@ def _solve(H, b):
     return np.linalg.solve(H, b)
 
 
+try:                                   # imported when the module loads: the first import takes ~0.4 s and landed inside a control tick
+    from scipy.sparse import coo_matrix as _coo
+    from scipy.sparse.linalg import spsolve as _spsolve
+except ImportError:
+    _coo = _spsolve = None
+
+
+def _solve_coo(rows, cols, vals, b):
+    """Solve H dx = b with H given as COO triplets (duplicates add up). Sparse with scipy, dense otherwise / for small graphs."""
+    n = len(b)
+    if n > 60 and _coo is not None:
+        return _spsolve(_coo((vals, (rows, cols)), shape=(n, n)).tocsc(), b)
+    H = np.bincount(rows * n + cols, weights=vals, minlength=n * n).reshape(n, n)
+    return np.linalg.solve(H, b)
+
+
 class PoseGraph:
     def __init__(self):
         self.edges = []        # (i, j, z(3), info(3))
@@ -200,6 +217,73 @@ class PoseGraph:
         self.priors.append((i, np.asarray(z, float), np.asarray(info, float)))
 
     def optimize(self, poses, iters=8, anchor0=True):
+        """Gauss-Newton. The normal equations are assembled with numpy in one go and solved sparse: the first version built a DENSE
+        (3n x 3n) matrix with a Python loop over every edge and prior on every iteration, inside the control tick; with a few hundred
+        keyframes + the tag priors one optimisation took 0.7 s (tools/fuzz_core.py --gen 2, random motion). Same maths:
+        optimize_reference() is the old code, tests/test_slam_speed.py compares them."""
+        x = np.array(poses, float).copy()
+        n = len(x)
+        if n == 0:
+            return x
+        E = len(self.edges)
+        I = np.array([e[0] for e in self.edges], int) if E else np.zeros(0, int)
+        J = np.array([e[1] for e in self.edges], int) if E else np.zeros(0, int)
+        Z = np.array([e[2] for e in self.edges], float).reshape(E, 3)
+        W = np.array([e[3] for e in self.edges], float).reshape(E, 3)
+        Pn = len(self.priors)
+        PI = np.array([p[0] for p in self.priors], int) if Pn else np.zeros(0, int)
+        PZ = np.array([p[1] for p in self.priors], float).reshape(Pn, 3)
+        PW = np.array([p[2] for p in self.priors], float).reshape(Pn, 3)
+        k3 = np.arange(3)
+        for _ in range(iters):
+            rows, cols, vals = [], [], []
+            b = np.zeros(3 * n)
+            err_sum = 0.0
+            if E:
+                c, s = np.cos(x[I, 2]), np.sin(x[I, 2])
+                dx_, dy_ = x[J, 0] - x[I, 0], x[J, 1] - x[I, 1]
+                e = np.stack([c * dx_ + s * dy_ - Z[:, 0], -s * dx_ + c * dy_ - Z[:, 1],
+                              (x[J, 2] - x[I, 2] - Z[:, 2] + np.pi) % (2 * np.pi) - np.pi], 1)
+                Ji = np.zeros((E, 3, 3))
+                Ji[:, 0, 0], Ji[:, 0, 1], Ji[:, 1, 0], Ji[:, 1, 1] = -c, -s, s, -c
+                Ji[:, 0, 2], Ji[:, 1, 2], Ji[:, 2, 2] = -s * dx_ + c * dy_, -c * dx_ - s * dy_, -1.0
+                Jj = np.zeros((E, 3, 3))
+                Jj[:, 0, 0], Jj[:, 0, 1], Jj[:, 1, 0], Jj[:, 1, 1], Jj[:, 2, 2] = c, s, -s, c, 1.0
+                WJi, WJj = W[:, :, None] * Ji, W[:, :, None] * Jj
+                blocks = ((I, I, np.einsum("eki,ekj->eij", Ji, WJi)), (I, J, np.einsum("eki,ekj->eij", Ji, WJj)),
+                          (J, I, np.einsum("eki,ekj->eij", Jj, WJi)), (J, J, np.einsum("eki,ekj->eij", Jj, WJj)))
+                for A, B, M in blocks:
+                    rows.append((3 * A[:, None, None] + k3[None, :, None]).repeat(3, 2).ravel())
+                    cols.append((3 * B[:, None, None] + k3[None, None, :]).repeat(3, 1).ravel())
+                    vals.append(M.ravel())
+                We = W * e
+                b += np.bincount((3 * I[:, None] + k3).ravel(), np.einsum("eki,ek->ei", Ji, We).ravel(), 3 * n)
+                b += np.bincount((3 * J[:, None] + k3).ravel(), np.einsum("eki,ek->ei", Jj, We).ravel(), 3 * n)
+                err_sum += float((e * We).sum())
+            if Pn:
+                pe = np.stack([x[PI, 0] - PZ[:, 0], x[PI, 1] - PZ[:, 1], (x[PI, 2] - PZ[:, 2] + np.pi) % (2 * np.pi) - np.pi], 1)
+                idx = (3 * PI[:, None] + k3).ravel()
+                rows.append(idx)
+                cols.append(idx)
+                vals.append(PW.ravel())
+                b += np.bincount(idx, (PW * pe).ravel(), 3 * n)
+                err_sum += float((pe * PW * pe).sum())
+            diag = np.full(3 * n, 1e-6)
+            if anchor0 and not Pn:
+                diag[:3] += 1e4
+            rows.append(np.arange(3 * n))
+            cols.append(np.arange(3 * n))
+            vals.append(diag)
+            dx = -_solve_coo(np.concatenate(rows), np.concatenate(cols), np.concatenate(vals), b)
+            x += dx.reshape(n, 3)
+            x[:, 2] = (x[:, 2] + np.pi) % (2 * np.pi) - np.pi
+            self.last_error = err_sum
+            if np.abs(dx).max() < 1e-5:
+                break
+        return x
+
+    def optimize_reference(self, poses, iters=8, anchor0=True):
+        """The original dense, looped Gauss-Newton (kept as the reference for tests/test_slam_speed.py)."""
         x = np.array(poses, float).copy()
         n = len(x)
         for _ in range(iters):
@@ -360,7 +444,11 @@ class Slam:
         cands = [j for j in range(0, k - c["loop_min_gap"]) if j not in linked and
                  math.hypot(*(self.nodes[j]["pose"][:2] - nk["pose"][:2])) < c["loop_radius_m"]]
         best = None
+        t_end = time.perf_counter() + float(c.get("loop_budget_ms", 60.0)) / 1000.0
         for j in cands[-6:]:
+            if time.perf_counter() > t_end:                 # the rest get their chance at the next keyframe
+                self.stats["loop_budget_cut"] = self.stats.get("loop_budget_cut", 0) + 1
+                break                                    # runs in the control tick: up to 6 matches took 124 ms (fuzz_core --gen 2)
             P = np.vstack([self._world_pts(self.nodes[q]) for q in range(max(0, j - 1), min(k - 1, j + 2))])
             lo, hi = P.min(axis=0) - 1.0, P.max(axis=0) + 1.0
             res = 0.05

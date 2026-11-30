@@ -36,6 +36,7 @@ class LineLink:
         self.on_line = None
         self.rx_bytes = 0
         self.error = ""
+        self.handler_errors = 0                              # lines whose handler raised (shown as the link error)
         self.tap = LineTap(name, 200)                        # last lines both ways (dashboard traffic panel)
 
     def start(self):
@@ -65,7 +66,11 @@ class LineLink:
                 text = line.decode("ascii", "ignore").strip("\r")
                 self.tap.rx(text)
                 if self.on_line:
-                    self.on_line(text)
+                    try:                                    # a bad line must never kill the reader (it did: the link stayed
+                        self.on_line(text)                  # 'alive' and silently read nothing more; tests/test_robustness.py)
+                    except Exception as e:
+                        self.handler_errors += 1
+                        self.error = f"line handler failed on {text[:60]!r}: {e!r}"
                 else:
                     with self.lock:
                         self.lines.append(text)
@@ -284,10 +289,14 @@ class MechanismEsp32:
 
     def _on_line(self, s):
         p = s.split(",")
-        if p[0] == "DONE" and len(p) >= 3:
-            self.st = MechStatus("idle", int(p[1]), p[2], "DONE")
-        elif p[0] == "NACK" and len(p) >= 3:
-            self.st = MechStatus("error", int(p[1]), self.st.action, p[2])
+        try:
+            seq = int(p[1]) if len(p) >= 3 else None
+        except ValueError:
+            return                                             # garbled sequence number: ignore the line (the action keeps waiting / times out)
+        if p[0] == "DONE" and seq is not None:
+            self.st = MechStatus("idle", seq, p[2], "DONE")
+        elif p[0] == "NACK" and seq is not None:
+            self.st = MechStatus("error", seq, self.st.action, p[2])
 
     def request(self, action, seq):
         if seq == self.last_seq:

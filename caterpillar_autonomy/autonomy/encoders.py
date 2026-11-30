@@ -1,6 +1,8 @@
 """Wheel encoder odometry plus a health monitor.  Encoders over sand lie (slip), so they are cross-checked
 against the IMU and against the commanded motion, and can be declared suspect at run time (stage 3)."""
 import math
+
+import numpy as np
 from collections import deque
 
 OK, DEGRADED, FAULT, DISABLED = "OK", "DEGRADED", "FAULT", "DISABLED"
@@ -46,6 +48,9 @@ class EncoderHealth:
         self._stall_l = self._stall_r = 0.0
         self._win = deque()              # (t, d_enc_yaw, d_imu_yaw)
         self.stalled = ""                # "", "left", "right"
+        self.opposite_s = 0.0            # how long the IMU and the encoders have measured turns in OPPOSITE directions
+        self._rates = deque()            # (t, encoder yaw rate, IMU yaw rate) for the direction check
+        self.opposite = False            # latched: a sign is wrong somewhere (imu.yaw_sign / encoder or motor direction)
 
     def update(self, t, dt, cmd_vl, cmd_vr, odo, dyaw_imu):
         c = self.c
@@ -65,6 +70,16 @@ class EncoderHealth:
         resid = 0.0
         if self._win:
             resid = abs(sum(w[1] for w in self._win) - sum(w[2] for w in self._win))
+        if dyaw_imu is not None and dt > 0:
+            self._rates.append((t, odo.dth / dt, dyaw_imu / dt))
+        while self._rates and t - self._rates[0][0] > float(c.get("opposite_window_s", 4.0)):
+            self._rates.popleft()
+        if self._opposite_now():
+            self.opposite_s += dt
+        else:
+            self.opposite_s = max(0.0, self.opposite_s - dt)
+        if self.opposite_s > float(c.get("opposite_turn_s", 1.5)):
+            self.opposite = True
         self.state, self.reason, self.trust = OK, "", 1.0
         if self.stalled:
             self.state, self.reason, self.trust = FAULT, f"{self.stalled} wheel stalled", 0.0
@@ -72,3 +87,24 @@ class EncoderHealth:
             self.state, self.reason = DEGRADED, f"encoder yaw differs from IMU by {resid:.2f} rad"
             self.trust = max(0.2, 1.0 - resid / (4 * c["slip_yaw_tol_rad"]))
         return self.state
+
+    def _opposite_now(self):
+        """Turn DIRECTION check (tools/fuzz_core.py: with imu.yaw_sign wrong the rover oscillated in ALIGN for 90 s; each swing < 10 deg,
+        so the turn guard never tripped). A wrong sign makes the IMU rate a MIRROR of the encoder rate:
+          * varying turns: strongly anti-correlated (corr < -0.7, slope < -0.4), or
+          * one steady turn: both clearly turning (> 0.3 rad/s) the opposite way, with similar size (ratio 0.4 - 2.5).
+        A steady OFFSET is not a wrong sign: one side slipping more on sand turns the rover while the wheels say straight
+        (first version faulted on that: encoders +0.1 rad/s, IMU -0.1 rad/s, simulated sides with 8 % / -10 % grip)."""
+        r = self._rates
+        if len(r) < 20:
+            return False
+        e = np.array([x[1] for x in r])
+        g = np.array([x[2] for x in r])
+        me, mg = float(e.mean()), float(g.mean())
+        if abs(me) > 0.3 and abs(mg) > 0.3 and me * mg < 0 and 0.4 < abs(mg / me) < 2.5:
+            return True
+        se, sg = float(e.std()), float(g.std())
+        if se < 0.1 or sg < 0.05:
+            return False
+        corr = float(np.mean((e - me) * (g - mg)) / (se * sg))
+        return corr < -0.7 and corr * sg / se < -0.4

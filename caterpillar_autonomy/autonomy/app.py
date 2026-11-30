@@ -16,6 +16,7 @@ from .core import AutonomyCore
 from .linetap import LineTap
 from .logger import RunLogger, SeriesBuffer
 from .mathutil import Pose2D, clamp, wrap
+from .types import DriveCommand
 from .mixer import mix as mix_pwm, sim_hw
 from .mission import default_plan, normalize_plan, validate_plan
 from .navigator import RECOVERY_OPTIONS
@@ -172,6 +173,52 @@ def set_path(cfg, path, value):
     for k in ks[:-1]:
         cur = cur.setdefault(k, {})
     cur[ks[-1]] = value
+
+
+FLEX_TYPE = ("mission.roles.", "camera.source", "hardware.camera_index", "hardware.motor_port", "hardware.lidar_port",
+             "hardware.mechanism_port", "mission.tour")      # may hold a number OR a text (tag id / "p:point", camera index / path, port)
+
+
+def check_value(cfg, path, value):
+    """Reject a setting that would break the core (found by tools/fuzz_api.py: a list in camera.z_m crashed App.tick outside the core;
+    a text in approach.ki_w faulted every tick, persisted, so the NEXT start faulted too). Returns the value (numbers made float/int)
+    or raises ValueError with the reason (the dashboard answers it as an error)."""
+    import math as _m
+    if not isinstance(path, str) or not path or any(not k for k in path.split(".")):
+        raise ValueError(f"bad setting path {path!r}")
+    ppath = path.rsplit(".", 1)[0] if "." in path else ""
+    parent = get_path(cfg, ppath) if ppath else cfg
+    if not isinstance(parent, dict):
+        # a section that only one profile has (hardware.* in the simulator: the turn check proposes hardware.invert_turn) is fine;
+        # a made-up one is not (the first version refused both: tests/test_turns caught it)
+        if not any(isinstance(get_path(prof, ppath), dict) for prof in (cfg.get("_profile_overlays") or {}).values() if isinstance(prof, dict)):
+            raise ValueError(f"{path}: no such config section")
+    old = get_path(cfg, path)
+    flex = path.startswith(FLEX_TYPE)
+    if isinstance(value, float) and not _m.isfinite(value):
+        raise ValueError(f"{path}: {value} is not a finite number")
+    if isinstance(old, dict):
+        raise ValueError(f"{path} is a whole section: set its entries one by one")
+    if isinstance(value, dict):
+        raise ValueError(f"{path}: a mapping is not a valid value")
+    if isinstance(old, list) != isinstance(value, list) and not (old is None and not isinstance(value, list)):
+        if not flex:
+            raise ValueError(f"{path}: expected {'a list' if isinstance(old, list) else 'a single value'}, got {value!r}")
+    if isinstance(value, list) and not all(isinstance(x, (int, float, str, bool, list)) for x in value):
+        raise ValueError(f"{path}: list items must be plain values")
+    if isinstance(old, (int, float)) and not isinstance(old, bool) and not flex:
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                raise ValueError(f"{path}: {value!r} is not a number") from None
+            if not _m.isfinite(value):
+                raise ValueError(f"{path}: {value} is not a finite number")
+        elif value is not None and not isinstance(value, (int, float)):
+            raise ValueError(f"{path}: {value!r} is not a number")
+    if isinstance(old, str) and isinstance(value, (list, dict)):
+        raise ValueError(f"{path}: expected a text")
+    return value
 
 
 def flatten_status(st, health):
@@ -472,7 +519,10 @@ class App:
         self.overruns = 0
         try:
             while self._run:
-                self.tick()
+                try:
+                    self.tick()
+                except Exception as e:                         # outside the core's own try (App plumbing, status, overlay):
+                    self._tick_fail(e)                         # stop the motors, log, KEEP the loop alive (it used to end here)
                 n += 1
                 now = pc()
                 if now - t0 > 2:
@@ -489,6 +539,22 @@ class App:
                         time.sleep(0)                      # yield the GIL to the camera / serial / vision threads
         finally:
             boost.release()
+
+    def _tick_fail(self, e):
+        import traceback
+        self.tick_errors = getattr(self, "tick_errors", 0) + 1
+        try:
+            self.io.apply(DriveCommand(reason="tick error"))
+        except Exception:
+            try:
+                self.io.emergency_stop()
+            except Exception:
+                pass
+        try:
+            self.core._event_once("tickfail", f"control tick failed ({self.tick_errors}x): {e!r} "
+                                  f"at {traceback.format_exc().strip().splitlines()[-3].strip()[:160]}; motors zeroed", "ERROR", "core", 2.0)
+        except Exception:
+            pass
 
     def _save_memory(self, quiet=False):
         try:
@@ -631,6 +697,7 @@ class App:
 
     def set_param(self, path, value, persist=True):
         with self.lock:
+            value = check_value(self.cfg, path, value)
             old = get_path(self.cfg, path)
             if path in ("vision.pass_mode", "lidar.map_mode"):
                 old = None

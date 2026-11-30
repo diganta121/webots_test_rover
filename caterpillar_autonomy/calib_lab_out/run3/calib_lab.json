@@ -1,0 +1,295 @@
+[
+ {
+  "case": "clean",
+  "truth": {
+   "fov": 1.04,
+   "lens": null,
+   "pitch_deg": 0.0,
+   "yaw_deg": 0.0,
+   "x_m": 0.0,
+   "y_m": 0.011,
+   "z_m": 0.199,
+   "fx": 558.89,
+   "cx": 320.0,
+   "cy": 240.0
+  },
+  "capture_s": 90.1,
+  "A_chess_offline": {
+   "views": 40,
+   "of": 63,
+   "rms_px": 0.32724545627404683,
+   "fx": 557.6546981081791,
+   "fy": 557.3139556584416,
+   "cx": 319.28152134117073,
+   "cy": 240.11760538236942,
+   "dist": [
+    7.596618937944423e-05,
+    -0.0018491175389087017,
+    -0.0007723776007405078,
+    -0.0005126352743842973,
+    -0.0307042599688286
+   ],
+   "width": 640,
+   "height": 480
+  },
+  "C_mount_uncalibrated": {
+   "x_m": -0.0008239705790915517,
+   "y_m": 0.010814407584803514,
+   "z_m": 0.19868264709338032,
+   "pitch_deg": 0.06106959735274151,
+   "yaw_deg": -0.0446223702679756,
+   "roll_deg": 0.00498080701818559,
+   "rms_px": 0.2906511008177912,
+   "frames": 9,
+   "tags_mean": 5.777777777777778,
+   "pitch_sd": 0.01843608404008221,
+   "yaw_sd": 0.01690330443730723,
+   "corner_order": 0
+  },
+  "D_tags_config_mount_hfov": {
+   "n": 28,
+   "err_cm_median": 0.4,
+   "err_cm_p90": 1.0,
+   "centre_err_cm": 0.5,
+   "edge_err_cm": 0.4,
+   "range_err_pct": -0.2
+  },
+  "D_tags_true_mount_hfov": {
+   "n": 28,
+   "err_cm_median": 0.4,
+   "err_cm_p90": 1.0,
+   "centre_err_cm": 0.5,
+   "edge_err_cm": 0.4,
+   "range_err_pct": -0.2
+  },
+  "D_tags_measured_mount_hfov": {
+   "n": 28,
+   "err_cm_median": 0.5,
+   "err_cm_p90": 1.1,
+   "centre_err_cm": 0.6,
+   "edge_err_cm": 0.5,
+   "range_err_pct": -0.2
+  },
+  "C_mount_chess_model": {
+   "x_m": 0.0022268466426250853,
+   "y_m": 0.010783684213529605,
+   "z_m": 0.1991654461993292,
+   "pitch_deg": 0.09069043596925375,
+   "yaw_deg": 0.030259024768297206,
+   "roll_deg": 0.003420288723644775,
+   "rms_px": 0.27835412486482924,
+   "frames": 9,
+   "tags_mean": 5.777777777777778,
+   "pitch_sd": 0.01539148908674271,
+   "yaw_sd": 0.020252107253909992,
+   "corner_order": 0
+  },
+  "D_tags_true_mount_chess": {
+   "n": 28,
+   "err_cm_median": 0.8,
+   "err_cm_p90": 1.3,
+   "centre_err_cm": 0.9,
+   "edge_err_cm": 0.8,
+   "range_err_pct": -0.4
+  },
+  "D_tags_measured_mount_chess": {
+   "n": 28,
+   "err_cm_median": 0.6,
+   "err_cm_p90": 1.1,
+   "centre_err_cm": 0.7,
+   "edge_err_cm": 0.5,
+   "range_err_pct": -0.3
+  },
+  "E_selftest_cam_mount": {
+   "status": "pass",
+   "msg": "camera at x -0.001 y 0.011 z 0.198 m, pitch +0.04 deg (down +), yaw -0.06 deg, roll +0.00 deg; reprojection 0.24 px over 12 frames. Was: z 0.199, pitch +0.0, yaw +0.0. Applied (pitch, yaw, height); x / y are only reported.",
+   "fixes": {
+    "camera.pitch_deg": 0.04,
+    "camera.yaw_deg": -0.06,
+    "camera.z_m": 0.198
+   },
+   "truth_pose": [
+    2.8999999999986006,
+    3.900000000000101,
+    -2.4947336650953205e-14
+   ]
+  },
+  "B_selftest_cam_intrinsics": {
+   "status": "pass",
+   "msg": "rms 0.16 px over 20 views, fx 559, hfov 59.6 deg; saved C:\\Users\\dutta\\AppData\\Local\\Temp\\wbcal_cfg_xx92avoy\\camera_calibration_640x480.yaml (applied on Save)",
+   "data": {
+    "width": 640,
+    "height": 480,
+    "fx": 558.6078032185223,
+    "fy": 557.957960076983,
+    "cx": 319.1616134152117,
+    "cy": 239.96325143769312,
+    "dist": [
+     -0.011440128947204626,
+     0.08263255514311577,
+     0.00012697716184299562,
+     -0.00018466659285286172,
+     -0.25242672062589694
+    ],
+    "rms_px": 0.162,
+    "views": 20,
+    "square_m": 0.03
+   },
+   "fixes": {
+    "camera.pitch_deg": 0.04,
+    "camera.yaw_deg": -0.06,
+    "camera.z_m": 0.198,
+    "camera.calibration_file": "C:\\Users\\dutta\\AppData\\Local\\Temp\\wbcal_cfg_xx92avoy\\camera_calibration_640x480.yaml",
+    "camera.hfov_rad": 1.0404
+   }
+  }
+ },
+ {
+  "case": "lens_tilt",
+  "truth": {
+   "fov": 1.04,
+   "lens": [
+    -0.22,
+    0.06
+   ],
+   "pitch_deg": 6.0,
+   "yaw_deg": 3.0,
+   "x_m": 0.0,
+   "y_m": 0.011,
+   "z_m": 0.199,
+   "fx": 558.89,
+   "cx": 320.0,
+   "cy": 240.0
+  },
+  "capture_s": 90.0,
+  "A_chess_offline": {
+   "views": 26,
+   "of": 63,
+   "rms_px": 0.3578725036125409,
+   "fx": 531.2458495621339,
+   "fy": 531.2133807867277,
+   "cx": 316.1503482928274,
+   "cy": 224.16189261419285,
+   "dist": [
+    -0.16934851876117962,
+    -0.014147387977740565,
+    0.005335100828675909,
+    -0.00017663431715360416,
+    -0.059341602209450325
+   ],
+   "width": 640,
+   "height": 480
+  },
+  "C_mount_uncalibrated": {
+   "x_m": -0.036671706106830446,
+   "y_m": 0.01957760384927478,
+   "z_m": 0.18829096826549171,
+   "pitch_deg": 5.432800361962359,
+   "yaw_deg": 2.46366732274778,
+   "roll_deg": -0.209768155999599,
+   "rms_px": 2.575350983206458,
+   "frames": 9,
+   "tags_mean": 5.888888888888889,
+   "pitch_sd": 0.114906597088483,
+   "yaw_sd": 0.2187711755243952,
+   "corner_order": 0
+  },
+  "D_tags_config_mount_hfov": {
+   "n": 28,
+   "err_cm_median": 9.4,
+   "err_cm_p90": 12.0,
+   "centre_err_cm": 9.6,
+   "edge_err_cm": 8.2,
+   "range_err_pct": 1.7
+  },
+  "D_tags_true_mount_hfov": {
+   "n": 28,
+   "err_cm_median": 6.5,
+   "err_cm_p90": 9.6,
+   "centre_err_cm": 5.7,
+   "edge_err_cm": 10.0,
+   "range_err_pct": 3.8
+  },
+  "D_tags_measured_mount_hfov": {
+   "n": 28,
+   "err_cm_median": 2.6,
+   "err_cm_p90": 5.6,
+   "centre_err_cm": 1.9,
+   "edge_err_cm": 5.6,
+   "range_err_pct": 1.4
+  },
+  "C_mount_chess_model": {
+   "x_m": 0.06482564006341493,
+   "y_m": 0.00946940234298292,
+   "z_m": 0.2006664969531038,
+   "pitch_deg": 4.819364054557053,
+   "yaw_deg": 3.5844910774380536,
+   "roll_deg": 0.06164318755005393,
+   "rms_px": 1.237059644064651,
+   "frames": 9,
+   "tags_mean": 5.888888888888889,
+   "pitch_sd": 0.06258641366749962,
+   "yaw_sd": 0.28844503086001344,
+   "corner_order": 0
+  },
+  "D_tags_true_mount_chess": {
+   "n": 28,
+   "err_cm_median": 7.0,
+   "err_cm_p90": 9.5,
+   "centre_err_cm": 6.9,
+   "edge_err_cm": 6.3,
+   "range_err_pct": -3.7
+  },
+  "D_tags_measured_mount_chess": {
+   "n": 28,
+   "err_cm_median": 1.3,
+   "err_cm_p90": 2.8,
+   "centre_err_cm": 1.6,
+   "edge_err_cm": 1.0,
+   "range_err_pct": -0.5
+  },
+  "E_selftest_cam_mount": {
+   "status": "pass",
+   "msg": "camera at x -0.037 y 0.020 z 0.188 m, pitch +5.38 deg (down +), yaw +2.46 deg, roll -0.21 deg; reprojection 2.58 px over 12 frames. Was: z 0.199, pitch +0.0, yaw +0.0. Applied (pitch, yaw, height); x / y are only reported.",
+   "fixes": {
+    "camera.pitch_deg": 5.38,
+    "camera.yaw_deg": 2.46,
+    "camera.z_m": 0.188
+   },
+   "truth_pose": [
+    2.8999999999986006,
+    3.900000000000101,
+    -2.4807037290823365e-14
+   ]
+  },
+  "B_selftest_cam_intrinsics": {
+   "status": "warn",
+   "msg": "rms 0.43 px over 20 views, fx 530, hfov 62.3 deg; saved C:\\Users\\dutta\\AppData\\Local\\Temp\\wbcal_cfg_o5nagf25\\camera_calibration_640x480.yaml (applied on Save): the principal point is 5 % from the image centre (cx 316, cy 215); usually too few views near the image edges: redo with the board also at the TOP, BOTTOM and each SIDE, tilted both ways",
+   "data": {
+    "width": 640,
+    "height": 480,
+    "fx": 529.9460574381553,
+    "fy": 529.8583701587672,
+    "cx": 315.96109720640453,
+    "cy": 215.10351626473232,
+    "dist": [
+     -0.21006839133061303,
+     0.36436647349238427,
+     0.003338744264179461,
+     -0.0013026008111699052,
+     -0.8084729064650398
+    ],
+    "rms_px": 0.434,
+    "views": 20,
+    "square_m": 0.03
+   },
+   "fixes": {
+    "camera.pitch_deg": 5.38,
+    "camera.yaw_deg": 2.46,
+    "camera.z_m": 0.188,
+    "camera.calibration_file": "C:\\Users\\dutta\\AppData\\Local\\Temp\\wbcal_cfg_o5nagf25\\camera_calibration_640x480.yaml",
+    "camera.hfov_rad": 1.0865
+   }
+  }
+ }
+]

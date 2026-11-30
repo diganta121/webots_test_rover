@@ -262,6 +262,11 @@ depth:
   crater_max_range_m: 2.5
   crater_cell_m: 0.10
   crater_min_pts: 4
+  edge_detect: true            # platform DROP-OFF: floor seen > edge_min_drop_m below the expected floor = the ray passed the arena edge
+  edge_min_drop_m: 0.15        # (the arena is a raised platform; acrylic walls may be invisible to the LiDAR). Deeper than craters.
+  edge_max_range_m: 2.5        # the obstacle point is where the ray crosses the floor height (the edge is at most there)
+  edge_cell_m: 0.10
+  edge_min_pts: 3
   use_for_safety: true
   use_for_map: true
   realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: ""}
@@ -311,6 +316,7 @@ slam:
   loop_radius_m: 1.2
   loop_min_gap: 8              # keyframes: do not match recent neighbours
   loop_min_score: 0.58
+  loop_budget_ms: 60           # loop-closure search runs in the control tick: stop trying candidates after this (the rest: next keyframe)
   optimise_every_kf: 15
   range_weighted_hits: true    # far hits add less occupancy; the map sharpens as the rover gets closer
   rebuild_after_loop: true
@@ -471,6 +477,16 @@ record:                        # record every control tick for replay (dashboard
   queue: 400                   # ticks waiting for the writer thread; more are dropped (and counted), the control loop never waits
 
 # ---------------------------------------------------------------- persistent memory
+# Camera mount calibration (self-test "Camera mount from a tag pattern", CALIB_LAB.md). EXAMPLE layout: print tags 10-15 (36h11, black
+# square size_m), fix them on a flat board standing square to the rover, measure. right_m = to the RIGHT as the rover sees it,
+# height_m = tag CENTRE above the floor, distance_m = from the rover origin (the point the pose refers to) to the board face.
+calib_pattern:
+  board:
+    distance_m: 1.50           # MEASURE
+    lateral_m: 0.0             # board centre to the LEFT of the rover's centre line (+)
+    size_m: 0.16               # black square edge of the printed tags
+    tilt_deg: 0.0              # 0 = vertical board
+    tags: [[10, -0.40, 0.20], [11, 0.0, 0.20], [12, 0.40, 0.20], [13, -0.40, 0.55], [14, 0.0, 0.55], [15, 0.40, 0.55]]
 memory:
   dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
   use_saved_layout: true       # load data/layout.json over config/arena.yaml
@@ -499,8 +515,28 @@ mechanism:
   sim_dump_s: 2.0
 
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
+# ---------------------------------------------------------------- arena edge (autonomy/arena_edge.py)
+# Competition 2026: clear ACRYLIC walls on a RAISED platform, spectators outside. A LiDAR mostly sees THROUGH clear acrylic (and sees
+# the people behind it); a depth camera sees the floor drop away beyond the edge (depth.edge_*). A wall bump is -50 points.
+arena_edge:
+  walls: solid                 # solid | acrylic. acrylic: LiDAR points beyond the walls are not mapped / matched, and the
+                               # 'LiDAR sees the walls' plausibility check is off. Set acrylic for the competition arena.
+  virtual_walls: true          # the layout walls (placed from the pose) stop the rover like an obstacle, whatever the sensors see
+  wall_margin_m: 0.0           # extra distance kept from the virtual walls (the safety margin_m applies on top)
+  sigma_k: 1.0                 # virtual walls move inward by sigma_k x pose std (capped at max_shift_m): an unsure pose stops earlier
+  max_shift_m: 0.15
+  max_std_m: 0.6               # no virtual walls with a worse pose (a lost pose must not invent walls in the middle of the arena)
+  outside_margin_m: 0.3        # LiDAR points (acrylic) / camera detections (always) this far beyond the walls (+2 sigma_k x std) = outside
+  people_labels: [person]      # detections of these classes within people_band_m INSIDE the walls are outside too: nobody stands in the
+  people_band_m: 1.0           # arena during a run, and the platform rim hides a spectator's feet, which puts them AT the wall line.
+                               # (the raw LiDAR / depth camera still stop the rover for anyone really inside). 0 = off
+
 sim:
   # arena / obstacles / craters come from the arena layout; tests override them
+  walls: solid                 # solid | acrylic: the simulated LiDAR and depth camera see through the walls (acrylic_reflect of the beams return)
+  acrylic_reflect: 0.08
+  platform_h_m: 0.0            # the arena floor is this much above the hall floor (the depth camera sees the drop beyond the walls)
+  spectators: 0                # people walking outside the arena (seen by the LiDAR through acrylic, by the depth camera and simulated YOLO)
   marker_noise_m: 0.02         # the TRUE tag positions differ this much from the map (setup variance)
   marker_noise_deg: 1.0
   floor_texture: false         # textured floor in the rendered camera image (needed for visual odometry)

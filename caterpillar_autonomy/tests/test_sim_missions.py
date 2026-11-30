@@ -23,8 +23,13 @@ def tour(*ids):
 class ApproachTests(unittest.TestCase):
     def test_stage1_reaches_standoff_from_several_starts(self):
         cfg = load_config(profile="webots", stage=1)
-        for k, (dist, off, ye) in enumerate(((3.0, 0.0, 0.0), (3.5, 0.5, 0.2), (4.0, -0.6, -0.3))):
-            r = run_mission(1, seed=k, secs=120, start=front_of(cfg, 1, dist, off, ye), overrides=tour(1))
+        # the third start was (4.0, -0.6, -0.3): 1.5 m OUTSIDE the arena (tag 1 is near the south-west corner). The kinematic simulator has
+        # no walls, so the rover used to drive in through the wall; the virtual walls (arena_edge.py) now refuse, rightly. Now inside.
+        for k, (dist, off, ye) in enumerate(((3.0, 0.0, 0.0), (3.5, 0.5, 0.2), (4.0, 0.7, -0.3))):
+            st = front_of(cfg, 1, dist, off, ye)
+            A = cfg["sim"]["arena"]
+            self.assertTrue(abs(st["x"] - A["cx"]) < A["w"] / 2 - 0.3 and abs(st["y"] - A["cy"]) < A["h"] / 2 - 0.3, st)
+            r = run_mission(1, seed=k, secs=120, start=st, overrides=tour(1))
             self.assertEqual(r["state"], "DONE", (k, r["reason"]))
             a = r["arrivals"][0]
             self.assertLess(a["pos_err"], 0.3, a)

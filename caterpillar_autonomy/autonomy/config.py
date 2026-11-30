@@ -47,6 +47,46 @@ def deep_merge(base, over):
     return out
 
 
+def _sanitize_user(user, base, path=""):
+    """Drop entries of user_overrides.yaml whose TYPE does not fit robot.yaml (a text where a number belongs, a list for a single value,
+    a value for a whole section, NaN). Invariant 6: what the dashboard saved must never stop the rover from starting; before this a
+    persisted garbage value made the core fault on every tick of every start (tools/fuzz_api.py). Returns (clean dict, [dropped])."""
+    import math as _m
+    out, dropped = {}, []
+    if not isinstance(user, dict):
+        return {}, [f"{path or '<root>'}: not a mapping"]
+    for k, v in user.items():
+        p = f"{path}.{k}" if path else str(k)
+        b = base.get(k) if isinstance(base, dict) else None
+        flex = p.startswith(("mission.roles.", "mission.tour", "mission.plan", "camera.source", "hardware.camera_index", "hardware.motor_port",
+                             "hardware.lidar_port", "hardware.mechanism_port", "platform", "platforms", "markers", "features"))
+        bad = None
+        if isinstance(b, dict):
+            if isinstance(v, dict):
+                sub, d = _sanitize_user(v, b, p)
+                out[k] = sub
+                dropped += d
+                continue
+            if v is not None:
+                bad = "a value for a whole section"
+        elif isinstance(v, float) and not _m.isfinite(v):
+            bad = "not a finite number"
+        elif b is not None and not flex:
+            if isinstance(b, bool) and not isinstance(v, (bool, int)):
+                bad = "expected true / false"
+            elif isinstance(b, (int, float)) and not isinstance(b, bool) and v is not None and (isinstance(v, (str, list, dict)) or isinstance(v, bool)):
+                bad = "expected a number"
+            elif isinstance(b, list) and not isinstance(v, list):
+                bad = "expected a list"
+            elif isinstance(b, str) and isinstance(v, (list, dict)):
+                bad = "expected a text"
+        if bad:
+            dropped.append(f"{p} = {v!r}: {bad}")
+        else:
+            out[k] = v
+    return out, dropped
+
+
 def _arena_memory_dir(raw, overrides):
     """Each arena file keeps its own saved layout / learned tags / map: config/arena_2026.yaml -> <memory.dir>/arena_arena_2026.
     (A Setup layout saved for the old arena put tag 2 at the excavation wall; loading it over the 2026 file would be wrong.)
@@ -75,7 +115,7 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
         raw = yaml.safe_load(f)
     prof = profile or raw.get("profile", "webots")
     raw = deep_merge(raw, raw.get("profiles", {}).get(prof, {}))
-    raw.pop("profiles", None)
+    overlays = raw.pop("profiles", None) or {}
     raw["profile"] = prof
     if stage is not None:
         raw["stage"] = int(stage)
@@ -91,7 +131,11 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
         raw = deep_merge(raw, overlay(dict(raw, platform=plat)))
         raw.setdefault("platform", {})["host"] = str(plat.get("force") or host_name())
     raw.pop("platforms", None)
+    user, dropped = _sanitize_user(user, raw)
+    if dropped:                                            # shown as config warnings (dashboard problems list + console), never fatal
+        print("[config] user_overrides.yaml entries IGNORED (wrong type): " + "; ".join(dropped))
     raw = deep_merge(raw, user)
+    raw["_config_warnings"] = ["user_overrides.yaml entry ignored: " + d for d in dropped]
     if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
     from .world import inject_world
@@ -126,4 +170,5 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     for m in raw["markers"].values():
         m.setdefault("sigma_m", 0.05)
     raw["mission"]["offsets"] = {int(k): v for k, v in raw["mission"]["offsets"].items()}
+    raw["_profile_overlays"] = overlays          # sections only one profile has (hardware.*): app.check_value allows them
     return _wrap(raw)

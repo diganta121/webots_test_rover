@@ -5,6 +5,9 @@ From a depth image and the depth camera pose on the robot this produces
                 (a pseudo-LiDAR scan in the robot frame; feeds the safety corridor and the map)
   * craters   : cells where the floor is more than crater_min_depth BELOW the expected floor (negative obstacles that a
                 2D LiDAR cannot see)
+  * edges     : a DROP-OFF (the arena is a raised platform; beyond its edge the hall floor is far below). A pixel that sees the floor
+                more than edge_min_drop_m below the expected floor means the ray passed the platform edge; the edge is NEARER than
+                where the ray crosses the floor height, so that crossing point is used (conservative). Cells need edge_min_pts.
 Floor extrinsics (z_m, pitch_deg) are fitted from a flat empty floor with fit_floor() (self-test "Depth floor calibration").
 """
 import math
@@ -16,6 +19,7 @@ class DepthResult:
     def __init__(self):
         self.obstacles = np.zeros((0, 2))
         self.craters = np.zeros((0, 2))
+        self.edges = np.zeros((0, 2))
         self.min_range = None
         self.valid_frac = 0.0
         self.floor_residual = None        # median height of 'floor-like' points (should be ~0 when calibrated)
@@ -79,7 +83,26 @@ class DepthProcessor:
             keep = keys[counts >= c["crater_min_pts"]]
             if len(keep):
                 res.craters = (keep + 0.5) * cell
+        if c.get("edge_detect", True):
+            res.edges = self._edges(x, y, hgt)
         return res
+
+    def _edges(self, x, y, hgt):
+        c = self.c
+        drop = hgt < -float(c.get("edge_min_drop_m", 0.15))
+        if not drop.any():
+            return np.zeros((0, 2))
+        cx_, cy_, cz_, _ = self._geom()
+        f = cz_ / (cz_ - hgt[drop])                              # fraction of the ray where it crosses the floor height (0..1)
+        ex, ey = cx_ + f * (x[drop] - cx_), cy_ + f * (y[drop] - cy_)
+        near = np.hypot(ex, ey) < float(c.get("edge_max_range_m", 2.5))
+        if not near.any():
+            return np.zeros((0, 2))
+        cell = float(c.get("edge_cell_m", 0.1))
+        ix, iy = np.floor(ex[near] / cell).astype(int), np.floor(ey[near] / cell).astype(int)
+        keys, counts = np.unique(np.stack([ix, iy], 1), axis=0, return_counts=True)
+        keep = keys[counts >= int(c.get("edge_min_pts", 3))]
+        return (keep + 0.5) * cell if len(keep) else np.zeros((0, 2))
 
     def fit_floor(self, fr, v_min_frac=0.55, rng=(0.4, 3.0)):
         """Fit the floor plane to the lower image rows (RANSAC + SVD). Returns dict(z_m, pitch_deg, rms, n) or None."""

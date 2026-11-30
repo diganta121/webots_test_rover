@@ -49,6 +49,43 @@ class KinSim:
         self.min_dist_to_obstacle = 1e9
         self.hidden = set()                # marker ids not rendered (tests: tag hidden / occluded)
         self.collided = False
+        self.erng = np.random.default_rng(seed + 7919)      # arena-edge effects (own stream: the old seeded runs stay identical)
+        self.spectators = self._make_spectators()
+
+    # ------------------------------------------------------------ arena edge: acrylic walls, raised platform, spectators
+    def _rect(self):
+        a = self.cfg["sim"]["arena"]
+        return a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
+
+    @property
+    def acrylic(self):
+        return str(self.cfg["sim"].get("walls", "solid")).lower() == "acrylic"
+
+    def _make_spectators(self):
+        n = int(self.cfg["sim"].get("spectators", 0) or 0)
+        x0, x1, y0, y1 = self._rect()
+        out = []
+        for _ in range(n):
+            side = int(self.erng.integers(4))
+            off = float(self.erng.uniform(0.35, 1.5))               # beyond the wall
+            sp = float(self.erng.uniform(0.2, 0.8)) * (1 if self.erng.random() < 0.5 else -1)
+            if side in (0, 1):                                      # south / north: walk along x
+                y = y0 - off if side == 0 else y1 + off
+                out.append(dict(x=float(self.erng.uniform(x0, x1)), y=y, r=0.22, h=1.7, vx=sp, vy=0.0))
+            else:
+                x = x0 - off if side == 2 else x1 + off
+                out.append(dict(x=x, y=float(self.erng.uniform(y0, y1)), r=0.22, h=1.7, vx=0.0, vy=sp))
+        return out
+
+    def _move_spectators(self, dt):
+        x0, x1, y0, y1 = self._rect()
+        for p in self.spectators:
+            p["x"] += p["vx"] * dt
+            p["y"] += p["vy"] * dt
+            if p["vx"] and not (x0 - 1.5 <= p["x"] <= x1 + 1.5):
+                p["vx"] = -p["vx"]
+            if p["vy"] and not (y0 - 1.5 <= p["y"] <= y1 + 1.5):
+                p["vy"] = -p["vy"]
 
     @staticmethod
     def _true_cam(cfg):
@@ -100,6 +137,8 @@ class KinSim:
         self.y += v * math.sin(self.yaw + w * dt / 2) * dt
         self.yaw = wrap(self.yaw + w * dt)
         self.t += dt
+        if self.spectators:
+            self._move_spectators(dt)
         # collision bookkeeping for tests
         for ox, oy, orad in self._circles():
             d = math.hypot(self.x - ox, self.y - oy) - orad
@@ -197,7 +236,10 @@ class KinSim:
             tx = np.where(dx > 0, (xmax - ox) / dx, np.where(dx < 0, (xmin - ox) / dx, np.inf))
             ty = np.where(dy > 0, (ymax - oy) / dy, np.where(dy < 0, (ymin - oy) / dy, np.inf))
         rng = np.minimum(tx, ty)
-        for cx, cy, r in self._circles():
+        if self.acrylic:                                   # clear acrylic: most beams pass through (a few reflect)
+            refl = self.erng.random(n) < float(self.cfg["sim"].get("acrylic_reflect", 0.08))
+            rng = np.where(refl, rng, np.inf)
+        for cx, cy, r in self._circles() + [(p["x"], p["y"], p["r"]) for p in self.spectators]:
             fx, fy = ox - cx, oy - cy
             b = fx * dx + fy * dy
             c = fx * fx + fy * fy - r * r
@@ -405,8 +447,8 @@ def imu_sample(self):
 
 
 @np.errstate(all="ignore")
-def _ray_cyl(O, D, c, r, hmax):
-    """Nearest hit t of rays (D: (N,3)) with a vertical cylinder at c (x,y), radius r, z in [0,hmax]. inf if none."""
+def _ray_cyl(O, D, c, r, hmax, zmin=0.0):
+    """Nearest hit t of rays (D: (N,3)) with a vertical cylinder at c (x,y), radius r, z in [zmin,hmax]. inf if none."""
     fx, fy = O[0] - c[0], O[1] - c[1]
     a = D[:, 0] ** 2 + D[:, 1] ** 2
     b = 2 * (fx * D[:, 0] + fy * D[:, 1])
@@ -417,7 +459,7 @@ def _ray_cyl(O, D, c, r, hmax):
     sq = np.sqrt(np.where(ok, disc, 0))
     t1 = np.where(ok, (-b - sq) / (2 * np.where(a > 1e-12, a, 1)), np.inf)
     z1 = O[2] + t1 * D[:, 2]
-    side = ok & (t1 > 0) & (z1 >= 0) & (z1 <= hmax)
+    side = ok & (t1 > 0) & (z1 >= zmin) & (z1 <= hmax)
     t = np.where(side, t1, t)
     tt = np.where(D[:, 2] < 0, (hmax - O[2]) / D[:, 2], np.inf)             # top cap
     px, py = O[0] + tt * D[:, 0], O[1] + tt * D[:, 1]
@@ -441,6 +483,13 @@ def render_depth(self, w=160, h=120):
     xn, yn = ((uu - cx) / fx).ravel(), ((vv - cy) / fx).ravel()
     D = fwd[None, :] + right[None, :] * xn[:, None] + down[None, :] * yn[:, None]     # z-depth == t
     tf = np.where(D[:, 2] < -1e-6, -C[2] / D[:, 2], np.inf)
+    H = float(cfg["sim"].get("platform_h_m", 0.0) or 0.0)
+    if H > 0:                                                # raised platform: beyond its edge the ray goes on down to the hall floor
+        x0, x1, y0, y1 = self._rect()
+        P0 = C[None, :] + np.where(np.isfinite(tf), tf, 0.0)[:, None] * D
+        off = (P0[:, 0] < x0) | (P0[:, 0] > x1) | (P0[:, 1] < y0) | (P0[:, 1] > y1)
+        th_ = np.where(D[:, 2] < -1e-6, (-H - C[2]) / D[:, 2], np.inf)
+        tf = np.where(off, th_, tf)
     t = np.where(tf > 0, tf, np.inf)
     for c in self.craters:                                   # a crater: lower floor inside a vertical-walled pit
         P = C[None, :] + tf[:, None] * D
@@ -458,11 +507,14 @@ def render_depth(self, w=160, h=120):
         t = np.minimum(t, _ray_cyl(C, D, (o["x"], o["y"]), o["r"], o.get("h", 0.18)))
     for m in self.truth_markers.values():
         t = np.minimum(t, _ray_cyl(C, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 0.5))
+    for p in self.spectators:
+        t = np.minimum(t, _ray_cyl(C, D, (p["x"], p["y"]), p["r"], p["h"] - H, zmin=-H))
     a = cfg["sim"]["arena"]
+    seen = (self.erng.random(len(D)) < float(cfg["sim"].get("acrylic_reflect", 0.08))) if self.acrylic else np.ones(len(D), bool)
     for axis, val in ((0, a["cx"] - a["w"] / 2), (0, a["cx"] + a["w"] / 2), (1, a["cy"] - a["h"] / 2), (1, a["cy"] + a["h"] / 2)):
         tw = np.where(np.abs(D[:, axis]) > 1e-9, (val - C[axis]) / D[:, axis], np.inf)
         z = C[2] + tw * D[:, 2]
-        t = np.minimum(t, np.where((tw > 0) & (z >= 0) & (z <= 0.5), tw, np.inf))
+        t = np.minimum(t, np.where(seen & (tw > 0) & (z >= 0) & (z <= 0.5), tw, np.inf))
     d = t.astype(np.float32)
     d = d + self.rng.normal(0, 0.004, d.shape).astype(np.float32) * (1 + d)
     d[(~np.isfinite(d)) | (d < dc["min_range_m"]) | (d > dc["max_range_m"])] = 0.0

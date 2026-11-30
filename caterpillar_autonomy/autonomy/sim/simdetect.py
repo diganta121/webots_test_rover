@@ -52,6 +52,22 @@ def sim_detections(sim, rng=None, drop=0.08, px_noise=3.0, false_pos=0.0, max_ra
             continue                                         # must be fully in view (partially visible = unreliable box)
         n = rng.normal(0, px_noise, 4)
         out.append(Detection(kind, float(np.clip(rng.normal(0.8, 0.08), 0.3, 0.99)), (x1 + n[0], y1 + n[1], x2 + n[2], y2 + n[3]), kind))
+    H = float(cfg["sim"].get("platform_h_m", 0.0) or 0.0)
+    for p in getattr(sim, "spectators", ()):                 # people outside the arena: the camera sees them over / through the walls
+        rg = math.hypot(p["x"] - sim.x, p["y"] - sim.y)
+        if rg > 9.0 or rng.random() < drop:
+            continue
+        pts = [proj(np.array([p["x"] + p["r"] * math.cos(a), p["y"] + p["r"] * math.sin(a), z]))
+               for a in (0.0, math.pi / 2, math.pi, 1.5 * math.pi) for z in (-H, p["h"] - H)]
+        if any(q is None for q in pts):
+            continue
+        pts = np.array(pts)
+        x1, y1 = pts.min(axis=0)
+        x2, y2 = pts.max(axis=0)
+        if x2 < 0 or x1 > cam.width or y2 < 0 or y1 > cam.height:
+            continue
+        x1, x2, y1, y2 = max(x1, 0.0), min(x2, cam.width - 1.0), max(y1, 0.0), min(y2, cam.height - 1.0)   # clipped like a real detector
+        out.append(Detection("obstacle", float(np.clip(rng.normal(0.85, 0.05), 0.5, 0.99)), (x1, y1, x2, y2), "person"))
     if false_pos and rng.random() < false_pos:
         u, v = rng.uniform(80, cam.width - 80), rng.uniform(cam.cy + 20, cam.height - 20)
         out.append(Detection("rock", 0.55, (u - 20, v - 30, u + 20, v), "rock"))

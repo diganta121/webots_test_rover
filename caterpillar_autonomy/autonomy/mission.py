@@ -320,7 +320,11 @@ class Mission:
                     return self.fault(f"unknown task point {tid} (define it in the Setup tab)", t)
                 if not self.cfg["features"]["ekf"]:
                     return self.fault("map-point targets need stage >= 4 (pose filter)", t)
-                self.nav.begin(tid, {"distance_m": 0.0}, point=(task["x"], task["y"], task["yaw"]))
+                try:                                         # a hand-written task without x / y / yaw must not crash the start (fuzz)
+                    pt = (float(task["x"]), float(task["y"]), None if task.get("yaw") is None else float(task["yaw"]))
+                except (KeyError, TypeError, ValueError):
+                    return self.fault(f"task point {tid} is malformed (needs x, y and optionally yaw): {task!r}"[:200], t)
+                self.nav.begin(tid, {"distance_m": 0.0}, point=pt)
             else:
                 off = dict(self.cfg["mission"]["offsets"].get(int(tid), {"distance_m": 1.0, "lateral_m": 0.0}))
                 if step.get("distance_m") is not None:

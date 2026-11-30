@@ -737,3 +737,24 @@ Measured (`tools/rules2026_check.py` = kinematic simulator with rocks + craters,
 
 The simulator's tag rendering makes head-on single-tag headings much worse than Webots does; `p:reloc` is good in both, so use a
 re-localisation spot that sees 2+ tags from 2-3 m. Stage 4 (no LiDAR) reaches the points too but hits rocks; use stage 5+.
+
+## 19. 2026 arena edge: acrylic walls, raised platform, spectators (`arena_edge.*`)
+
+The competition arena has clear **acrylic** walls on a **raised platform**, with people standing outside. A 2D LiDAR mostly sees
+*through* clear acrylic (it reflects only near grazing angles), so it may not see the wall and it does see the people behind it.
+**Set `arena_edge.walls: acrylic` for the competition** (Setup / `config/robot.yaml`). What the rover then does:
+
+| Protection | What it does | Switch |
+|---|---|---|
+| Virtual walls | The layout walls, placed from the pose estimate, are obstacles for the stop corridor (a safety extra like the depth camera). Moved inward by the pose std (capped at 0.15 m); none with a pose std over 0.6 m. A wall already at or behind the bumper still stops the rover (the corridor ignores points inside the footprint, so they are put just beyond it). Reversing away is allowed. | `arena_edge.virtual_walls` (on in every mode) |
+| Depth drop-off | The depth camera sees the floor fall away beyond the platform edge; the obstacle point is where the camera ray crosses the floor height, so the edge is never placed farther than it is. Works even when the pose is wrong, which the virtual walls cannot. | `depth.edge_detect`, `edge_min_drop_m` |
+| LiDAR outside filter | LiDAR points more than 0.3 m (+ 2 pose std) beyond the walls are not mapped, scan-matched or used as landmarks; the safety corridor keeps the raw scan. The "LiDAR sees the walls" plausibility check is off. | `walls: acrylic`, `outside_margin_m` |
+| Camera: people outside | Detections beyond the walls are ignored (the camera sees over any wall). A `person` within 1.0 m INSIDE the walls is treated as outside too: on a raised platform a spectator's feet are hidden by the rim, so the floor projection puts them at the wall line. People really inside are still seen by the raw LiDAR / depth. | `people_labels`, `people_band_m` |
+
+The simulator models all of it (`sim.walls: acrylic`, `sim.acrylic_reflect`, `sim.platform_h_m`, `sim.spectators`), and
+`tools/fuzz_core.py --gen 2` draws random arenas of both kinds (sometimes with the core configured wrong about the walls).
+Tests: `tests/test_arena_edge.py`. Findings: FINDINGS_FUZZ.md.
+
+On the rover, before the competition: drive slowly at a wall with the dashboard's map open. You should see LiDAR points beyond the
+wall (people) being dropped, the virtual wall in the stop reason ("obstacle ahead" with no LiDAR point there), and with a depth
+camera the drop-off ("depth camera: floor drop-off ... (platform edge)" in the log).

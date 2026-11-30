@@ -3,3 +3,19 @@ __pycache__/
 recordings/
 data_ai/
 models/*.engine
+# calibration lab / fuzz output: only the summaries are kept (see FINDINGS_FUZZ.md, CALIB_LAB.md)
+calib_lab_out/**
+!calib_lab_out/run3/
+!calib_lab_out/run3/calib_lab.json
+!calib_lab_out/run3/clean_3_pattern.png
+!calib_lab_out/run3/lens_tilt_0_chessA.png
+!calib_lab_out/sim_baseline.md
+!calib_lab_out/webots_baseline.md
+!calib_lab_out/fuzz2/
+!calib_lab_out/fuzz2/summary.md
+!calib_lab_out/fuzz3/
+!calib_lab_out/fuzz3/summary.md
+!calib_lab_out/fuzz3/cases.jsonl
+!calib_lab_out/fuzz4/
+!calib_lab_out/fuzz4/summary.md
+!calib_lab_out/fuzz4/cases.jsonl

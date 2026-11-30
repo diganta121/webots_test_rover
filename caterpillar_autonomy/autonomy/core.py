@@ -18,6 +18,7 @@ import numpy as np
 
 from . import navigator as nv
 from .config import ROOT
+from .arena_edge import ArenaEdge
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
@@ -84,9 +85,12 @@ class AutonomyCore:
         self.yolo = YoloManager(cfg, self.cam, self._event) if self.f["yolo"] else None
         if self.yolo:
             self.yolo.map = self.obstacles
+        self.edge = ArenaEdge(cfg)                                  # virtual walls + 'outside the arena' filter (acrylic walls, people)
+        self.edge_stats = dict(lidar_out=0, yolo_out=0, fence=0)
         self.zonemap, self.pcheck = ZoneMap(cfg), PoseCheck(cfg)    # where we are in the arena + is the pose believable (dashboard, narrative)
         try:
             self.role_warnings = role_problems(cfg)        # mission roles in the wrong zone (2026 rules): health panel + run log
+            self.role_warnings += list(cfg.get("_config_warnings") or [])     # user_overrides.yaml entries dropped (wrong type)
         except Exception as e:                             # advisory only: never stops the rover from starting
             self.role_warnings = [f"mission role check failed: {e!r}"]
         self.zone, self.plaus, self._zone_key = None, None, None
@@ -358,6 +362,12 @@ class AutonomyCore:
             self.health.update(t, dt, cvl, cvr, self.odo, dyaw_imu)
             if self.health.state != was:
                 self._event(f"encoders {self.health.state}: {self.health.reason or 'ok'}", "WARN" if self.health.state != "OK" else "INFO", "enc")
+            if self.health.opposite and not getattr(self, "_opp_faulted", False):
+                self._opp_faulted = True
+                txt = ("turn direction mismatch: the IMU and the wheel encoders measure turns in OPPOSITE directions. Check imu.yaw_sign "
+                       "(self-test 'IMU turn direction'), the encoder sign and hardware.invert_* ('Turn direction and size'). Stopped.")
+                self._event(txt, "ERROR", "enc")
+                self.mission.fault(txt, t)
         enc_good = enc_ok and self.health.state != FAULT
         ds_cmd, dth_cmd = self.v_prev * cm["v_gain"] * dt, self.w_prev * cm["w_gain"] * dt
         sample = frame.imu if f["imu"] else None
@@ -586,16 +596,24 @@ class AutonomyCore:
         return dataclasses.replace(scan, xy=xy)
 
     def _lidar(self, frame, t):
-        scan = self._deskew(filter_scan(frame.lidar, self.cfg), t)
-        self.last_scan = scan
-        if self.ekf.initialised:
+        raw_scan = self._deskew(filter_scan(frame.lidar, self.cfg), t)
+        self.last_scan = scan = raw_scan
+        if self.edge.acrylic and self.ekf.initialised and len(raw_scan.xy):
+            # clear acrylic walls: the LiDAR sees PEOPLE outside the arena through them. Points clearly beyond the walls are not mapped,
+            # matched or used as landmarks; the safety corridor keeps the raw scan (arena_edge.py)
+            keep = self.edge.inside_robot(raw_scan.xy, self.ekf.x, self.ekf.pos_std)
+            if not keep.all():
+                self.edge_stats["lidar_out"] = int((~keep).sum())
+                scan = dataclasses.replace(raw_scan, xy=raw_scan.xy[keep], frac=None if raw_scan.frac is None or len(raw_scan.frac) != len(keep)
+                                           else raw_scan.frac[keep])
+        if self.ekf.initialised and not self.edge.acrylic:
             try:                                     # cross-check: do the arena walls lie where the pose says? (advisory only)
                 self.pcheck.lidar(t, scan.xy, tuple(float(v) for v in self.ekf.x), self.ekf.pos_std)
             except Exception as e:
                 self._event_once("pcheck", f"pose plausibility (LiDAR walls) failed: {e!r}", "WARN", "ekf", 60.0)
         if not self.f["lidar"]:
             return                                   # still shown on the dashboard, not used for control
-        self.safety.set_scan(scan)
+        self.safety.set_scan(raw_scan)
         if self.grid is None or not self.ekf.initialised:
             return
         self._toc("lidar")
@@ -677,6 +695,12 @@ class AutonomyCore:
         if dc["use_for_safety"]:
             self.safety.set_extra("depth", t, res.obstacles)
             self.safety.set_extra("crater", t, res.craters)
+            self.safety.set_extra("edge", t, res.edges)             # platform drop-off (acrylic walls: the LiDAR may not see the edge)
+        if len(res.edges):
+            self._event_once("depth_edge", f"depth camera: floor drop-off {float(np.hypot(res.edges[:, 0], res.edges[:, 1]).min()):.2f} m ahead "
+                             "(platform edge)", "INFO", "depth", 5.0)
+            if dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
+                self.grid.integrate(Pose2D(*self.ekf.x), res.edges, free=False)
         if dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles):
             self.grid.integrate(Pose2D(*self.ekf.x), res.obstacles, free=False)
         if len(res.craters) and self.ekf.initialised and self.ekf.pos_std < 0.6:
@@ -689,7 +713,7 @@ class AutonomyCore:
                 self._event(f"depth camera: {new} new crater cell(s) ahead", "INFO", "depth")
                 if self.grid is not None:
                     self._refresh_blind()
-        self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters),
+        self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges),
                                 floor=res.floor_residual)
 
     def _yolo_poll(self, t):
@@ -703,6 +727,21 @@ class AutonomyCore:
                 break
             delta = self.hist.delta(p["t"])                        # robot motion since the frame was captured
             pose = tuple(float(v) for v in self.ekf.x) if self.ekf.initialised else p["pose"]
+            if self.ekf.initialised and p.get("disc"):
+                # people / things OUTSIDE the arena (spectators behind the walls): the camera sees over any wall. Not obstacles.
+                now_xy = np.array([to_now((d["x"], d["y"]), delta) for d in p["disc"]], float).reshape(-1, 2)
+                keep = self.edge.inside_robot(now_xy, pose, self.ekf.pos_std)
+                ppl = {str(x).lower() for x in (self.cfg.get("arena_edge") or {}).get("people_labels", ["person"])}
+                band = float((self.cfg.get("arena_edge") or {}).get("people_band_m", 1.0))
+                isp = np.array([str(d.get("label", "")).lower() in ppl for d in p["disc"]], bool)
+                if isp.any() and band > 0:
+                    keep &= ~isp | self.edge.inside_robot(now_xy, pose, self.ekf.pos_std, band=band)
+                if not keep.all():
+                    out = [d for d, k in zip(p["disc"], keep) if not k]
+                    self.edge_stats["yolo_out"] += len(out)
+                    self._event_once("yolo_out", f"ignored {len(out)} detection(s) outside the arena "
+                                     f"({', '.join(sorted({d.get('label') or d['kind'] for d in out}))})", "INFO", "yolo", 10.0)
+                    p = dict(p, disc=[d for d, k in zip(p["disc"], keep) if k])
             new = self.yolo.integrate(p, self.cam.hfov, pose=pose, delta=delta)
             for kind, x, y, label in new:
                 self._event(f"new {label if label not in ('', kind) else kind} ({kind}) candidate at ({x:.2f}, {y:.2f})", "INFO", "yolo")
@@ -746,7 +785,56 @@ class AutonomyCore:
         return out if (len(out) >= 2 and L > 0.4) else None
 
     # ------------------------------------------------------------------ main step
+    def _sanitize(self, frame):
+        """Inputs the core must never see (tools/fuzz_core.py): a NaN IMU yaw reached the spin guard (turned = NaN, so the 720 deg cap
+        test 'turned > cap' was always False) and the pose filter. Non-finite / absurd values are treated as MISSING, never used."""
+        fin = math.isfinite
+        bad = []
+        if not (isinstance(frame.t, (int, float)) and fin(frame.t)):
+            frame.t = self.t_prev if self.t_prev is not None else 0.0
+            bad.append("time stamp")
+        if frame.imu_yaw is not None and not fin(frame.imu_yaw):
+            frame.imu_yaw, frame.imu_ok = None, False
+            bad.append("imu yaw")
+        def ok_imu(s):
+            return s is not None and all(fin(x) for v in (s.q, s.gyro, s.acc, s.lin) if v is not None for x in v)
+        if frame.imu is not None and not ok_imu(frame.imu):
+            frame.imu = None
+            bad.append("imu sample")
+        if frame.imu_batch:
+            nb = [s for s in frame.imu_batch if ok_imu(s)]
+            if len(nb) != len(frame.imu_batch):
+                bad.append("imu batch")
+            frame.imu_batch = nb
+        lim = 1e7                                                        # rad of wheel angle: ~4000 km of driving; beyond = garbage
+        for name in ("wheel_pos", "wheels"):
+            v = getattr(frame, name)
+            if v is not None and not all(fin(x) and abs(x) < lim for x in v):
+                setattr(frame, name, None)
+                bad.append(name)
+        if frame.lidar is not None:
+            xy = frame.lidar.xy
+            if xy is None or getattr(xy, "ndim", 0) != 2 or (len(xy) and xy.shape[1] != 2):
+                frame.lidar, frame.lidar_new = None, False
+                bad.append("lidar shape")
+            elif len(xy):
+                m = np.isfinite(xy).all(axis=1) & (np.abs(xy) < 100.0).all(axis=1)
+                if not m.all():
+                    frame.lidar = dataclasses.replace(frame.lidar, xy=xy[m], frac=None if frame.lidar.frac is None or len(frame.lidar.frac) != len(xy)
+                                                      else frame.lidar.frac[m])
+                    bad.append(f"{int((~m).sum())} lidar points")
+        if frame.image is not None and (getattr(frame.image, "ndim", 0) not in (2, 3) or min(frame.image.shape[:2]) < 16):
+            frame.image, frame.image_new = None, False
+            bad.append("image shape")
+        if bad:
+            self._event_once("badinput:" + bad[0][:12], "sensor input ignored (not finite / impossible): " + ", ".join(bad), "WARN", "core", 5.0)
+        return frame
+
     def step(self, frame: SensorFrame) -> DriveCommand:
+        try:
+            frame = self._sanitize(frame)
+        except Exception as e:                       # the check itself must never stop the loop
+            self._event_once("sanitize", f"input check failed: {e!r}", "ERROR", "core", 5.0)
         t = frame.t
         dt = clamp(t - self.t_prev, 1e-3, 0.5) if self.t_prev is not None else 0.05
         self.t_prev = t
@@ -941,6 +1029,10 @@ class AutonomyCore:
         self.safety.hold = "tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else (self.wd.text() if self.wd.critical else "")
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
+        fence = (self.edge.fence_points(self.ekf.x, self.ekf.pos_std, half_len=self.cfg["robot"]["length_m"] / 2.0)
+                 if self.ekf.initialised else np.zeros((0, 2)))
+        self.edge_stats["fence"] = len(fence)
+        self.safety.set_extra("fence", t, fence)               # virtual layout walls (acrylic walls: the LiDAR may not see them)
         out = self.safety.filter(t, dt, raw, frame)
         lim = self.safety.info.get("limit", "")
         if lim and lim not in ("estop",):

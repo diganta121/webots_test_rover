@@ -1,0 +1,116 @@
+"""The arena edge when the sensors cannot be trusted to see it (competition: clear ACRYLIC walls on a RAISED platform, people outside).
+
+Why (owner, 2026): the walls are clear acrylic sheets. A LiDAR beam mostly passes through clear acrylic (it reflects only near grazing
+incidence), so the 2D LiDAR may not see the wall at all, and it does see the PEOPLE standing behind it. The arena floor is a raised
+platform, so beyond the wall the floor drops away: a depth camera sees that drop (depth.edge_*, autonomy/depth.py). A wall bump is
+-50 points.
+
+Three pieces, all switchable in `arena_edge.*`:
+  virtual walls   the layout walls, placed from the pose estimate, are fed to the safety supervisor as obstacle points (a safety
+                  'extra' like the depth camera). Shifted inward by wall_margin_m + sigma_k x pose std (capped), so an uncertain pose
+                  stops earlier. Used only while the pose std is below max_std_m (a lost pose must not invent walls in the middle of
+                  the arena). This does NOT replace sensing: it adds a stop that works even when nothing sees the wall.
+  outside filter  LiDAR points (walls: acrylic) and camera detections (always: the camera sees over any wall) that lie beyond the
+                  walls + outside_margin_m + sigma_k x pose std are people / furniture outside the arena: not mapped, not landmarks,
+                  not scan-matched, not YOLO obstacles. The safety corridor still gets the RAW scan (conservative: something beyond the
+                  wall that is closer than the stop distance means the wall is that close too).
+  people          a person (arena_edge.people_labels) detected within people_band_m INSIDE the walls is outside too. Nobody stands in
+                  the arena during a run, and on a raised platform a spectator's feet are hidden by (or below) the rim, so the floor
+                  projection puts them AT the wall line (simulated: 0.4-1.3 m outside -> 0.0-0.3 m inside; the head is above the view
+                  of a camera 0.2 m up, so a known height cannot fix the range; a range-from-height rule was tried and REMOVED:
+                  it can only move things farther away, and a crouching / half-hidden person inside would be pushed off).
+                  The raw LiDAR / depth still stop for anyone inside.
+  walls: acrylic  also turns off the 'LiDAR sees the arena walls' plausibility check (it would always say 'pose doubtful').
+"""
+import math
+
+import numpy as np
+
+
+class ArenaEdge:
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    @property
+    def c(self):
+        return self.cfg.get("arena_edge") or {}
+
+    def rect(self):
+        a = (self.cfg.get("sim") or {}).get("arena")
+        if not a:
+            return None
+        return a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
+
+    @property
+    def acrylic(self):
+        return str(self.c.get("walls", "solid")).lower() == "acrylic"
+
+    def _shift(self, pos_std):
+        c = self.c
+        return min(float(c.get("sigma_k", 1.0)) * float(pos_std), float(c.get("max_shift_m", 0.15)))
+
+    # ---------------------------------------------------------------- outside filter
+    def outside_world(self, wx, wy, pos_std, band=0.0):
+        """Boolean mask: world points clearly OUTSIDE the arena (beyond walls + margin + uncertainty). band > 0 also counts the strip
+        that far INSIDE the walls as outside (people: see people_band_m)."""
+        r = self.rect()
+        if r is None:
+            return np.zeros(np.shape(wx), bool)
+        m = float(self.c.get("outside_margin_m", 0.3)) + float(self.c.get("sigma_k", 1.0)) * 2.0 * float(pos_std)
+        if band > 0:
+            m = -float(band)
+        wx, wy = np.asarray(wx, float), np.asarray(wy, float)
+        return (wx < r[0] - m) | (wx > r[1] + m) | (wy < r[2] - m) | (wy > r[3] + m)
+
+    def inside_robot(self, xy, pose, pos_std, band=0.0):
+        """Robot-frame points -> mask of the ones NOT clearly outside the arena (keep these)."""
+        if xy is None or len(xy) == 0:
+            return np.ones(0 if xy is None else len(xy), bool)
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        wx = pose[0] + c * xy[:, 0] - s * xy[:, 1]
+        wy = pose[1] + s * xy[:, 0] + c * xy[:, 1]
+        return ~self.outside_world(wx, wy, pos_std, band)
+
+    # ---------------------------------------------------------------- virtual walls
+    def fence_points(self, pose, pos_std, reach=3.0, step=0.08, half_len=None):
+        """The layout walls near the robot as (N, 2) robot-frame points, moved INTO the arena by wall_margin_m + the pose uncertainty.
+        Empty when switched off, without a layout, or when the pose is too uncertain.
+        half_len: the safety corridor only counts points BEYOND the bumper (a LiDAR sees the robot's own body), so a virtual wall that
+        is already at or behind the bumper (the pose moved, or the inward shift) would never stop it: such points ahead of / behind the
+        centre are moved to just beyond the front / rear bumper ('the wall is right here'). Found by tests/test_arena_edge.py."""
+        c = self.c
+        r = self.rect()
+        if r is None or not c.get("virtual_walls", True) or pos_std > float(c.get("max_std_m", 0.6)):
+            return np.zeros((0, 2))
+        d = float(c.get("wall_margin_m", 0.0)) + self._shift(pos_std)
+        x0, x1, y0, y1 = r[0] + d, r[1] - d, r[2] + d, r[3] - d
+        if x1 <= x0 or y1 <= y0:
+            return np.zeros((0, 2))
+        px, py = float(pose[0]), float(pose[1])
+        segs = []
+        for (ax, ay, bx, by) in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)):
+            # the part of this wall within `reach` of the robot
+            vx, vy = bx - ax, by - ay
+            L = math.hypot(vx, vy)
+            ux, uy = vx / L, vy / L
+            s0 = (px - ax) * ux + (py - ay) * uy
+            dist = abs((px - ax) * uy - (py - ay) * ux)
+            if dist > reach:
+                continue
+            half = math.sqrt(max(reach * reach - dist * dist, 0.0))
+            lo, hi = max(0.0, s0 - half), min(L, s0 + half)
+            if hi <= lo:
+                continue
+            s = np.arange(lo, hi + 1e-9, step)
+            segs.append(np.stack([ax + ux * s, ay + uy * s], 1))
+        if not segs:
+            return np.zeros((0, 2))
+        w = np.vstack(segs)
+        cy, sy = math.cos(pose[2]), math.sin(pose[2])
+        dx, dy = w[:, 0] - px, w[:, 1] - py
+        out = np.stack([cy * dx + sy * dy, -sy * dx + cy * dy], 1)
+        if half_len is not None and len(out):
+            x = out[:, 0]
+            inside = np.abs(x) <= half_len
+            out[:, 0] = np.where(inside & (x > 0), half_len + 0.005, np.where(inside & (x < 0), -half_len - 0.005, x))
+        return out
