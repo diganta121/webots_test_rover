@@ -702,3 +702,37 @@ Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz
   Your `worlds/lunar_arena.wbt` was NOT regenerated; do it when you want it.
 * No password on the dashboard (owner's decision): keep `dashboard.host` at 127.0.0.1 or on a trusted network.
 * New tests: `test_hostinfo` (3.10 syntax, platform overlay), `test_record_replay`, `test_runlog`, presets in `test_filters`.
+
+## 18. 2026 rules: tags only in the start zone (excavation / dump by waypoints)
+
+The new rules take the markers out of the excavation and dump zones and allow several in the start zone. The rover localises
+from the start-zone tags and drives to the zones as map points (with LiDAR + SLAM + IMU + encoders holding the pose between).
+
+**Switch** (config/robot.yaml, or user_overrides.yaml / Setup):
+```
+world:   {arena_file: config/arena_2026.yaml}
+mission: {roles: {start: 0, excavation: "p:excavate", dump: "p:dump", relocalize: "p:reloc"},
+          tour: ["p:reloc", "p:excavate", "p:dump", "p:reloc"]}
+```
+**Your saved Setup layout wins**: if `data/layout.json` exists, ITS tags and task points are used, not the file's. Use "Reset layout"
+in Setup after switching the file, or move the tags / task points in Setup to where they really are.
+
+* `config/arena_2026.yaml`: three PLACEHOLDER tags in the start zone, all facing into the arena (corner 45 deg, west wall facing
+  east, north wall facing south); task points `excavate` (8.25, 2.0, digging SOUTH along the strip: digging toward the east wall
+  leaves ~5 cm after the 0.3 m advance, and a wall bump is -50 points), `dump`, and `reloc` (2.6, 1.9, facing 214 deg) = a spot
+  that sees all three tags from 2-3 m. Measure your real tag positions and put them in Setup.
+* `mission.roles.relocalize` (new, optional): the cycle (stage 6) goes there first and after every dump.
+* `ekf.pair_fix` (new, default on): two map tags in one frame give the heading from their positions (range + bearing), not from a
+  single tag's orientation estimate (5-6 deg off seen head-on at 1 m, up to 17 deg, in the simulator).
+* `safety.camera_stall_s` (new, 3 s): driving while every tag in view keeps its range = stuck (pushing a rock / wall): the mission
+  faults (Retry continues). Found in Webots: the camera-only stage pushed a rock for 2 minutes; now it stops after 3 s.
+
+Measured (`tools/rules2026_check.py` = kinematic simulator with rocks + craters, 3 seeds; `tools/rules2026_webots.py` = headless Webots):
+
+| where it re-localises | simulator: error at excavate | Webots: error at excavate / dump | wall clearance (min) |
+|---|---|---|---|
+| `p:reloc` (3 tags at 2-3 m) | 0.035-0.05 m | 0.065 / 0.089 m (estimate vs truth <= 0.04 m) | 0.60 m (Webots), 0.62 m (sim) |
+| 1 m stand-off of one tag, head-on | 0.56-1.77 m (heading 14-17 deg off) | 0.032 / 0.091 m | 0.64 m |
+
+The simulator's tag rendering makes head-on single-tag headings much worse than Webots does; `p:reloc` is good in both, so use a
+re-localisation spot that sees 2+ tags from 2-3 m. Stage 4 (no LiDAR) reaches the points too but hits rocks; use stage 5+.

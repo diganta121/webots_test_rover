@@ -50,7 +50,7 @@ class Webots:
         if flat_tags:                                                   # flat printed tags instead of the recessed AdvertisingBoard (make_world.py)
             from make_world import replace_markers
             from autonomy.config import load_config
-            text = replace_markers(text, load_config(profile="webots"), "flat")
+            text = replace_markers(text, load_config(profile="webots", overrides=overrides), "flat")
         if edit:
             text = edit(text)
         self.world = os.path.join(self.dir, "worlds", "test.wbt")

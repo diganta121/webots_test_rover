@@ -14,6 +14,10 @@ mission:
   tour_loop: false
   tour_pause_s: 1.0
   roles: {start: 0, excavation: 2, dump: 1}   # starter default 0=start 2=excavation 1=dump. CONFIRM against the rulebook.
+  # 2026 RULES (tags only in the start zone): world.arena_file: config/arena_2026.yaml and
+  #   roles: {start: 0, excavation: "p:excavate", dump: "p:dump", relocalize: "p:reloc"}    tour: ["p:reloc", "p:excavate", "p:dump", "p:reloc"]
+  # relocalize (optional) = a spot that sees several start-zone tags from 2-3 m: visited first and after every dump. In the simulator
+  # it took the excavation arrival from 0.56-1.77 m off (re-localising at a 1 m head-on tag stand-off) to 0.04-0.05 m (tools/rules2026_check.py).
   cycles_total: 3              # used only when the mechanism stage (6) is enabled; earlier stages run 1 cycle
   # Standoff point per marker, in the marker's own frame:
   #   distance_m = along the tag outward normal; lateral_m = toward the viewer's left when facing the tag.
@@ -226,6 +230,8 @@ ekf:                           # pose filter (the section keeps its old name)
   tag_sigma_pos_k: 0.03
   tag_sigma_yaw0: 0.03
   tag_sigma_yaw_k: 0.015
+  pair_fix: true               # two map tags in one frame: heading from the pair's positions (not each tag's orientation; 2026 rules allow
+  pair_min_baseline_m: 0.5     # several tags in the start zone). Single-tag headings were 5-6 deg off (up to 17) in the simulator.
   gate_chi2: 16.3              # 3 dof, p=0.999
   trusted_pos_std_m: 0.35
   tag_max_range_m: 6.0
@@ -407,6 +413,7 @@ safety:
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05
   margin_m: 0.12
+  camera_stall_s: 3.0          # driving this long while every tag in view keeps its range = stuck (pushing a rock / wall): fault. 0 = off
   decel_mps2: 0.4              # CALIBRATE: measure real stopping distance on sand first (review stage 5 rule)
   stop_distance_table: null    # optional {speed_mps: stop_distance_m} measured on sand; overrides decel_mps2
   accel_mps2: 0.6              # steep trapezoidal ramp up

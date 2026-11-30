@@ -20,7 +20,7 @@ from . import navigator as nv
 from .config import ROOT
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
-from .ekf import tag_fix
+from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
 from .explore import CoverageMap, SearchPlanner
 from .marker_memory import MarkerMemory
 from .ukf import make_pose_filter
@@ -114,6 +114,7 @@ class AutonomyCore:
         self.timeline = Timeline()                       # every state change of the mission and the navigator, with its reason (Behaviour tab)
         self.timeline.ctx = lambda: dict(mission=self.mission.state, target=self.nav.target)
         self.nav.tl = self.mission.tl = self.timeline
+        self._cs = collections.deque()          # camera stall check: (t, v_cmd, {tag: (range, bearing)})
         self.v_prev = self.w_prev = 0.0
         self.stall_t = 0.0
         self.obs_all = []
@@ -496,6 +497,16 @@ class AutonomyCore:
         if self.ekf.initialised and self.ekf.pos_std < 1.0:     # what the camera has looked at (explore picks new ground)
             yaw = self.ekf.x[2] + math.radians(self.cfg["camera"].get("yaw_deg", 0.0))
             self.coverage.mark((self.ekf.x[0], self.ekf.x[1], yaw), self.cam.hfov, self.cfg["explore"]["view_range_m"], now, 0.0)
+        # two (or more) map tags in this frame: the heading from the pair (positions only) replaces each tag's own orientation estimate
+        pr = None
+        if ec.get("pair_fix", True):
+            usable = [(o0, self.cfg["markers"][o0.id]) for o0 in raw if o0.id in self.cfg["markers"]
+                      and o0.range_m <= ec["tag_max_range_m"] and o0.view_angle <= math.radians(ec["tag_max_view_angle_deg"])]
+            if len(usable) >= 2:
+                pr = pair_yaw(usable, float(ec.get("pair_min_baseline_m", 0.5)))
+                if pr is not None:
+                    self._event_once(f"pair{pr[2]}", f"two tags in view ({pr[2][0]}, {pr[2][1]}, {pr[1]:.2f} m apart): heading from the pair "
+                                     f"{math.degrees(pr[0]):.1f} deg", "INFO", "ekf", 30.0)
         for o0, o in zip(raw, obs):
             if self.ekf.initialised:
                 pre_pose = (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2]))
@@ -512,7 +523,7 @@ class AutonomyCore:
                 continue
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
-            fx, fy, fyaw = compose_pose(tag_fix(o0, m), delta)     # pose at capture time, moved to now
+            fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
             if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"]:
                 self.imu.zero_world(fyaw, weight=1.0 if self.imu.offset is None else None, t=t)
             self.tag_fixes.append((t, fx, fy, fyaw, o.range_m, o.id))
@@ -769,6 +780,38 @@ class AutonomyCore:
                              "WARN", "vision", 10.0)
             self.obs_all = []
 
+    def _camera_stall(self, t):
+        """'Not moving' from the camera alone: driving (|v| > 0.05 m/s) for safety.camera_stall_s while every tag in view keeps its
+        range (change < 25 % of what the commanded travel should give) = the rover is pushing a rock / a wall or is dug in.
+        Found in Webots: at stage 1 (no LiDAR, no IMU, no encoders) the rover pushed a rock for 2 minutes; a wall bump costs 50 points.
+        Faults the mission (zero output); Retry continues. Works at every stage (wheels that spin on a stuck rover fool the encoders)."""
+        T = float(self.cfg["safety"].get("camera_stall_s", 3.0) or 0.0)
+        if T <= 0.0 or not self.mission.running or abs(self.v_prev) < 0.05:
+            self._cs.clear()
+            return
+        self._cs.append((t, self.v_prev, {o.id: (o.range_m, o.bearing) for o in self.obs_all}))
+        while self._cs and t - self._cs[0][0] > T:
+            self._cs.popleft()
+        if len(self._cs) < 8 or t - self._cs[0][0] < 0.9 * T:
+            return
+        cs = list(self._cs)
+        travel = sum(abs(b[1]) * (b[0] - a[0]) for a, b in zip(cs, cs[1:]))
+        q = max(2, len(cs) // 4)
+        for tid in set().union(*(e[2].keys() for e in cs[:q])):
+            r0 = [e[2][tid] for e in cs[:q] if tid in e[2]]
+            r1 = [e[2][tid][0] for e in cs[-q:] if tid in e[2]]
+            if len(r0) < 2 or len(r1) < 2:
+                continue
+            ra, rb = float(np.median([r for r, _ in r0])), float(np.median(r1))
+            expect = travel * abs(math.cos(float(np.median([b for _, b in r0]))))
+            if expect > 0.3 and abs(rb - ra) < 0.25 * expect:
+                txt = (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
+                       f"(expected ~{expect:.2f} m change). Pushing a rock / wall or dug in: stopped (safety.camera_stall_s)")
+                self._event(txt, "ERROR", "safety")
+                self.mission.fault(txt, t)
+                self._cs.clear()
+                return
+
     def _check_image_size(self, img):
         """The camera model must describe the image that really arrives. A different size (driver gave 640x480 instead of
         1280x720) rescales the intrinsics so range / bearing stay right, and says so once."""
@@ -792,6 +835,7 @@ class AutonomyCore:
         self._acc = {}
         self._tic()
         self._watch(frame, t)
+        self._camera_stall(t)
         if frame.aux.get("ch5") is not None:
             self._ch5 = frame.aux["ch5"]
         if f["imu"]:

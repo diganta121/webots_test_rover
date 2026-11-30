@@ -167,6 +167,8 @@ sand is a few gain / slip factors, the IMU vibration is Gaussian. Do not tune re
 
 ## Open items / known limits
 
+* 2026 rules (USAGE.md 18): `config/arena_2026.yaml` (tags only in the start zone; `p:reloc` sees all three), `mission.roles.relocalize`, `ekf.pair_fix` (`ekf.pair_yaw` / `tag_fix_with_yaw`: heading from two tags, used for every tag fix of that frame), `safety.camera_stall_s` (`core._camera_stall`). Verified in the simulator (`tools/rules2026_check.py`, `tests/test_rules2026.py`, `tests/test_camera_stall.py`) and headless Webots (`tools/rules2026_webots.py`); NOT on the rover. The tag positions are placeholders. A saved `data/layout.json` overrides the file's tags / task points. Single-tag headings seen head-on at 1 m are 5-6 deg off (sd, up to 17) in the kinematic simulator (not in Webots): the IMU re-zero follows them; not changed (old layout behaviour kept).
+
 * v6: Jetson pieces (TensorRT export, V4L2 / GStreamer camera, `platforms.jetson` numbers) are untested on a Jetson; Python 3.10 compatibility IS tested. No filter recovers from a wrong start pose (0.8 m / 25 deg -> 0.4-1.3 m at the end; `tools/filter_eval.py`), probably the tag gate. pupil_apriltags misses small / oblique tags that OpenCV ArUco reads (try an ArUco fallback pass). `worlds/lunar_arena.wbt` still has the AdvertisingBoard tags until it is regenerated with `tools/make_world.py`.
 
 * `camera.pitch_deg` on the rover is still the profile's -10 deg (never measured): object distances depend on it (3 deg off = 20-330 % error); measure with `tools/vision_accuracy.py --photo`.

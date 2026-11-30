@@ -163,6 +163,32 @@ class PoseEKF:
         self.P += np.diag([pos * pos, pos * pos, yaw * yaw])
 
 
+def tag_fix_with_yaw(obs, marker, yaw):
+    """Like tag_fix, but the robot heading is given (e.g. from two tags in view) instead of taken from the tag's orientation."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    px, py = obs.p_robot
+    return marker["x"] - (c * px - s * py), marker["y"] - (s * px + c * py), yaw
+
+
+def pair_yaw(pairs, min_baseline=0.5, tol_m=0.25, tol_frac=0.15):
+    """Robot heading from TWO tags seen in one frame: the direction between their map positions minus the direction between their
+    measured positions (robot frame). Uses only range + bearing (precise), never a tag's estimated orientation (a single tag seen
+    head-on is 5-6 deg off, up to 17 deg, in the simulator). pairs = [(obs, marker)]. Returns (yaw, baseline_m, ids) or None.
+    A pair whose measured separation disagrees with the map (> max(tol_m, tol_frac * map distance)) is not used (a wrong id / map)."""
+    best = None
+    for i in range(len(pairs)):
+        for j in range(i + 1, len(pairs)):
+            (o1, m1), (o2, m2) = pairs[i], pairs[j]
+            wx, wy = m2["x"] - m1["x"], m2["y"] - m1["y"]
+            px, py = o2.p_robot[0] - o1.p_robot[0], o2.p_robot[1] - o1.p_robot[1]
+            wd, pd = math.hypot(wx, wy), math.hypot(px, py)
+            if pd < min_baseline or abs(pd - wd) > max(tol_m, tol_frac * wd):
+                continue
+            if best is None or pd > best[1]:
+                best = (wrap(math.atan2(wy, wx) - math.atan2(py, px)), pd, (o1.id, o2.id))
+    return best
+
+
 def tag_fix(obs, marker):
     """Robot world pose (x, y, yaw) implied by seeing a tag whose world pose is known.
     marker = {x, y, normal_yaw}.  obs.normal_heading is the tag normal's heading in the robot frame."""

@@ -37,10 +37,13 @@ def default_plan(cfg, mode=None, mech_on=None):
         return [dict(kind="goto", target=i) for i in mc["tour"]]
     r = mc["roles"]       # each role: a tag id, or "p:<task point>" (see config/arena.yaml tasks / Setup tab)
     n = mc["cycles_total"] if mech_on else 1
-    out = []
+    rl = r.get("relocalize")   # 2026 rules (no tags at the far zones): a spot that sees the start-zone tags, visited first and after each dump
+    out = [dict(kind="goto", target=rl)] if rl not in (None, "") else []
     for _ in range(n):
         out += [dict(kind="goto", target=r["excavation"]), dict(kind="excavate", target=r["excavation"]),
                 dict(kind="goto", target=r["dump"]), dict(kind="dump", target=r["dump"])]
+        if rl not in (None, ""):
+            out.append(dict(kind="goto", target=rl))
     return out
 
 
