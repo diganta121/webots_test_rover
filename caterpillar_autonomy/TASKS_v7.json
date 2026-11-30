@@ -1,0 +1,1148 @@
+{
+ "meta": {
+  "title": "V7 task schedule: finish V6, then RealSense depth-only 3D mapping, traversability, safe-region memory, 3D visualisation",
+  "written": "2026-12-01",
+  "branch": "v7-realsense-3d (made from calib-lab 43ce06b, which already contains the ai-vlm merge)",
+  "project_dir": "C:/Users/dutta/projects/webots_test_v4/caterpillar_autonomy",
+  "budget_hours": 8,
+  "status_values": [
+   "todo",
+   "in_progress",
+   "done",
+   "blocked",
+   "deferred",
+   "dropped"
+  ],
+  "how_to_use": "The lead agent owns this file. Every task changes status here when it starts / ends, with a one-line result and the evidence (test name, numbers, file). Never delete a task: mark it dropped / deferred with the reason. New tasks found on the way are appended with the next free id of their group.",
+  "where_values": {
+   "offline": "pure code + unit tests, no simulator",
+   "sim": "kinematic simulator (autonomy/sim, tests/harness.run_mission, tests/apprun.SimApp)",
+   "webots": "headless Webots (C:/Program Files/Webots/msys64/mingw64/bin/webots.exe --batch --mode=fast --no-rendering --stdout --stderr <temp world>)",
+   "hw": "the real Intel RealSense D435i on this laptop (and the sensor ESP32 read-only). NEVER the motor ESP32."
+  },
+  "lead_notes": "Owner messages during the session: LiDAR will probably come off but keep the option; use the RealSense IMU + optical flow + VIO for odometry; multi-agent + review; run 12+ h; push to a v7 branch at the end."
+ },
+ "hard_rules": [
+  "CLAUDE.md invariants hold everywhere: safety supervisor is the last step before io.apply; any core exception stops the rover; motor protocol unchanged; tests never touch config/user_overrides.yaml or data/; no magnetometer; spin cap 720 deg; closed-loop turns guarded.",
+  "NO MOTOR MOTION ON THE REAL ROVER. Nobody is watching. Never open the motor ESP32 port (COM9 / CP210x / anything answering HELLO), never send DRIVE with non-zero PWM, never run self-test / tuner steps that move. Hardware work = sensors only (RealSense, sensor ESP32 read-only).",
+  "Hardware runs use a TEMP config dir (CATERPILLAR_CONFIG_DIR / CATERPILLAR_DATA_DIR) so the owner's user_overrides.yaml (camera.source realsense) and data/ are never written.",
+  "Only ONE process may open the RealSense at a time. Only the hardware agent opens it.",
+  "Never edit worlds/lunar_arena.wbt or worlds/catterpillar-rover.wbt in place: new worlds are new files (worlds/v7_*.wbt) or temp copies.",
+  "Commit locally to v7-realsense-3d after each verified task. Never push, never touch main / calib-lab / ai-vlm, never force anything, never rewrite history.",
+  "Python 3.10 syntax only (tests/test_hostinfo.py). No new heavy dependency without a fallback: the stack must still start when it is missing (like YOLO, invariant 17). No external JS libraries in web/ (the rover may be offline).",
+  "Everything new is behind a config switch, default chosen with evidence; with terrain.enabled false the old behaviour and the old tests are unchanged."
+ ],
+ "agents": [
+  {
+   "id": "lead",
+   "role": "orchestrator + integrator",
+   "owns": [
+    "TASKS_v7.json",
+    "PLAN_v7.md",
+    "V7_PROGRESS.md",
+    "V7_RESULTS.md",
+    "autonomy/core.py",
+    "autonomy/app.py",
+    "config/robot.yaml",
+    "CLAUDE.md",
+    "CONTEXT.md",
+    "README.md",
+    "USAGE.md"
+   ],
+   "notes": "Writes the interface contracts first, spawns the others, merges their branches, wires the modules into the core, runs the gates, commits."
+  },
+  {
+   "id": "cleanup",
+   "role": "finish V6 leftovers",
+   "owns": [
+    "autonomy/navigator.py (only V6 tasks)",
+    "autonomy/filters.py / ukf.py / ekf.py (tag gate)",
+    "autonomy/vision.py (ArUco pass)",
+    "tests/test_livelock.py",
+    "tools/filter_eval.py"
+   ]
+  },
+  {
+   "id": "realsense",
+   "role": "hardware bring-up and the RealSense adapter; the ONLY agent allowed to open the device",
+   "owns": [
+    "adapters/realsense.py",
+    "tools/rs_probe.py",
+    "tools/rs_record.py",
+    "REALSENSE.md",
+    "tests/test_realsense.py",
+    "data_v7/hw/ (recordings, not tracked)"
+   ]
+  },
+  {
+   "id": "mapper",
+   "role": "point cloud + gravity alignment + elevation map",
+   "owns": [
+    "autonomy/terrain/cloud.py",
+    "autonomy/terrain/elevation.py",
+    "tests/test_terrain_elevation.py"
+   ]
+  },
+  {
+   "id": "trav",
+   "role": "traversability + safe-region memory",
+   "owns": [
+    "autonomy/terrain/traversability.py",
+    "autonomy/terrain/safe_memory.py",
+    "tests/test_terrain_trav.py"
+   ]
+  },
+  {
+   "id": "planner",
+   "role": "terrain-aware global planner + local arc planner + tilt prediction",
+   "owns": [
+    "autonomy/terrain/planner.py",
+    "autonomy/terrain/local.py",
+    "tests/test_terrain_planner.py"
+   ]
+  },
+  {
+   "id": "sim",
+   "role": "terrain in the kinematic simulator and in Webots, scenario suite, evaluation harness",
+   "owns": [
+    "autonomy/sim/terrain.py",
+    "tools/make_terrain_world.py",
+    "worlds/v7_*.wbt",
+    "tools/terrain_eval.py",
+    "tests/test_terrain_sim.py"
+   ]
+  },
+  {
+   "id": "viz",
+   "role": "3D view in the dashboard + offline renders Claude can look at",
+   "owns": [
+    "autonomy/web/map3d.js",
+    "autonomy/web/ (Terrain tab markup only)",
+    "tools/render_map3d.py",
+    "tests/test_map3d_api.py"
+   ]
+  },
+  {
+   "id": "reviewer",
+   "role": "read-only review at each milestone + red-team fuzzing of the new code",
+   "owns": [
+    "REVIEW_v7.md"
+   ]
+  }
+ ],
+ "milestones": [
+  {
+   "id": "M0",
+   "at_h": 0.75,
+   "name": "Oriented and planned",
+   "gate": "PLAN_v7.md written (purpose, reasoning, contracts, gates); V7_PROGRESS.md started; uncommitted livelock work reviewed and committed or parked; baseline test run started in the background."
+  },
+  {
+   "id": "M1",
+   "at_h": 2.0,
+   "name": "Hardware alive + V6 closed",
+   "gate": "REALSENSE.md with measured numbers from the real D435i; a depth recording replays offline; V6 tasks done or explicitly deferred with reasons."
+  },
+  {
+   "id": "M2",
+   "at_h": 4.0,
+   "name": "3D map + traversability work offline and in the simulator",
+   "gate": "elevation + traversability unit tests pass; kinsim terrain missions run; Webots terrain world loads and the elevation map matches its truth within the gate."
+  },
+  {
+   "id": "M3",
+   "at_h": 6.0,
+   "name": "Depth-only navigation on terrain in Webots",
+   "gate": "terrain scenario suite meets the acceptance numbers (T-EVAL) with LiDAR OFF; safe-region memory used and persisted."
+  },
+  {
+   "id": "M4",
+   "at_h": 7.25,
+   "name": "Visible and validated on the real sensor",
+   "gate": "dashboard Terrain tab renders (headless browser, no script errors); a real RealSense recording produces a sane map (render PNG inspected)."
+  },
+  {
+   "id": "M5",
+   "at_h": 8.0,
+   "name": "Done",
+   "gate": "full test suite: no new failures vs the known list; V7_RESULTS.md, CONTEXT.md, CLAUDE.md, USAGE.md updated; TASKS_v7.json statuses final; everything committed locally."
+  }
+ ],
+ "tasks": [
+  {
+   "id": "P0-01",
+   "group": "orient",
+   "title": "Read the project docs and the code that V7 touches",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [],
+   "est_min": 20,
+   "priority": 1,
+   "steps": [
+    "Read CONTEXT.md, CLAUDE.md (invariants!), PLAN_v6.md status, AI_RESULTS.md sections 2-3c, FINDINGS_FUZZ.md headings.",
+    "Read autonomy/depth.py, adapters/realsense.py, autonomy/core.py (_depth, _depth_stale, _md_poll, step order), lidar_proc.OccupancyGrid / astar / PathFollower, potential.py, memory.py, arena_edge.py, safety.py, imu_motion.py (attitude, tilt), sim/kinsim.render_depth, adapters/webots_io.py depth part, tools/make_world.py, tools/ai_eval.py (Webots harness style).",
+    "Note CONTEXT.md is stale: ai-vlm is already merged into calib-lab (43ce06b)."
+   ],
+   "acceptance": "A short 'what exists / what is missing' section in PLAN_v7.md.",
+   "status": "in_progress"
+  },
+  {
+   "id": "P0-02",
+   "group": "orient",
+   "title": "Handle the uncommitted livelock work in the tree",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [],
+   "est_min": 15,
+   "priority": 1,
+   "steps": [
+    "git diff autonomy/navigator.py; read tests/test_livelock.py.",
+    "Run python -m unittest tests.test_livelock tests.test_fsm tests.test_search (background if slow).",
+    "If they pass: commit as 'navigator: livelock fix (from the previous session)'. If not: commit as WIP on the branch with the failing output in the message and hand V6-01 to the cleanup agent. Worktree agents start from HEAD, so it MUST be committed before any agent is spawned."
+   ],
+   "acceptance": "git status clean except data/ / user_overrides; result logged in V7_PROGRESS.md.",
+   "status": "in_progress"
+  },
+  {
+   "id": "P0-03",
+   "group": "orient",
+   "title": "Baseline: full test suite in the background",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [
+    "P0-02"
+   ],
+   "est_min": 30,
+   "priority": 1,
+   "steps": [
+    "python -m unittest discover -s tests > V7 baseline log (background, ~25 min).",
+    "Record failures; compare with the known list in CONTEXT.md section 4."
+   ],
+   "acceptance": "Baseline failure list in V7_PROGRESS.md.",
+   "status": "todo"
+  },
+  {
+   "id": "P0-04",
+   "group": "orient",
+   "title": "Write PLAN_v7.md: purpose, reasoning, design, contracts, gates",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [
+    "P0-01"
+   ],
+   "est_min": 30,
+   "priority": 1,
+   "steps": [
+    "Why each workstream exists (what failure on the rover / in AI_RESULTS it answers).",
+    "The chosen representation (2.5D elevation grid, why not voxels / TSDF / point-cloud SLAM) with numbers (arena 9x5 m, 5 cm cells ~ 200x120, Jetson budget).",
+    "Interface contracts (see CONTRACTS in the prompt) as Python signatures + units + frames.",
+    "Acceptance gates per milestone; what is explicitly out of scope.",
+    "Risks and how each is checked."
+   ],
+   "acceptance": "PLAN_v7.md exists before any agent is spawned; every agent brief links its section.",
+   "status": "done",
+   "result": "PLAN_v7.md written 02:20 (adds RS IMU, VIO, depth SLAM per the owner's messages)"
+  },
+  {
+   "id": "V6-01",
+   "group": "v6",
+   "title": "Back-off livelock next to a wall + NO_PATH reaches the mission",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [
+    "P0-02"
+   ],
+   "est_min": 40,
+   "priority": 2,
+   "steps": [
+    "Finish whatever the committed WIP lacks; tests/test_livelock.py green.",
+    "python tools/fuzz_core.py --gen 2 --replay 28 finishes or faults 'no path' (no endless AVOID cycle).",
+    "fsm_spec: the NO_PATH edge is no longer 'unreachable'; tests/test_fsm.py green.",
+    "Run tests/test_sim_missions.py and tests/test_arena.py (background) for regressions."
+   ],
+   "acceptance": "test_livelock + test_fsm + test_sim_missions pass; fuzz replay 28 terminates.",
+   "status": "in_progress"
+  },
+  {
+   "id": "V6-02",
+   "group": "v6",
+   "title": "No filter recovers from a wrong start pose (tag gate)",
+   "agent": "cleanup",
+   "where": "sim",
+   "depends_on": [
+    "P0-02"
+   ],
+   "est_min": 45,
+   "priority": 3,
+   "steps": [
+    "python tools/filter_eval.py --scen wrong_start: reproduce 0.4-1.3 m end error.",
+    "Find why (ekf.tag_gate*, the < 3 m re-init rule, NIS gate).",
+    "Fix with the smallest change (e.g. re-init when N consecutive close tag fixes agree with each other but not with the filter); keep the gate against single outliers.",
+    "tests/test_filters.py + a new wrong-start test."
+   ],
+   "acceptance": "wrong_start end error < 0.15 m on 4 seeds; normal / slip / clutter not worse than PLAN_v6 numbers.",
+   "status": "todo"
+  },
+  {
+   "id": "V6-03",
+   "group": "v6",
+   "title": "ArUco fallback pass for small / oblique tags",
+   "agent": "cleanup",
+   "where": "offline",
+   "depends_on": [],
+   "est_min": 40,
+   "priority": 4,
+   "steps": [
+    "Add 'aruco' (cv2.aruco, AprilTag 36h11 dictionary) as an optional entry in vision.passes, used on a pupil miss only.",
+    "Pose from the same CameraModel; merge_detections unchanged.",
+    "Measure on the Webots probe frames (data_ai/probe if present, else regenerate a few with tools/ai_probe.py collect) and tools/bench_vision.py cost."
+   ],
+   "acceptance": "more decoded tags on the miss set, no false ids, cost reported; default stays off unless the numbers say otherwise.",
+   "status": "todo"
+  },
+  {
+   "id": "V6-04",
+   "group": "v6",
+   "title": "Classify the fuzz time-outs",
+   "agent": "reviewer",
+   "where": "sim",
+   "depends_on": [
+    "V6-01"
+   ],
+   "est_min": 30,
+   "priority": 6,
+   "steps": [
+    "python tools/fuzz_core.py --gen 2 (60 cases) after V6-01; list each time-out as livelock / long tour / other with the case id."
+   ],
+   "acceptance": "table in FINDINGS_FUZZ.md; new bugs appended as tasks.",
+   "status": "todo"
+  },
+  {
+   "id": "V6-05",
+   "group": "v6",
+   "title": "CONTEXT.md is stale (ai-vlm already merged)",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [],
+   "est_min": 5,
+   "priority": 5,
+   "steps": [
+    "Fix section 1 (one branch now, 43ce06b) at the end, together with the V7 update."
+   ],
+   "acceptance": "CONTEXT.md correct.",
+   "status": "todo"
+  },
+  {
+   "id": "V6-06",
+   "group": "v6",
+   "title": "Depth mount = camera mount on the rover (stationary, hardware)",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "HW-01"
+   ],
+   "est_min": 20,
+   "priority": 2,
+   "steps": [
+    "If the RealSense sees a floor: depth.fit_floor on 30 frames -> z_m, pitch_deg, rms; compare with camera.z_m 0.366 / pitch -10.",
+    "If it is on a desk / pointing at a wall: say so, do not invent a calibration. Record the numbers and the scene in REALSENSE.md."
+   ],
+   "acceptance": "measured or explicitly 'not measurable in this setup'; never written to the owner's user_overrides.",
+   "status": "todo"
+  },
+  {
+   "id": "V6-07",
+   "group": "v6",
+   "title": "Deferred V6 items (record only, do not start)",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [],
+   "est_min": 5,
+   "priority": 9,
+   "steps": [
+    "Keep listed as deferred in V7_RESULTS.md: B2 items (tag-following blend, gyro yaw-rate loop, single ramp, PWM tables, detection-rate calibration, calibration report page), Jetson TensorRT / V4L2 / GStreamer untested, AI hazard / narrate evaluation, Florence-2 backend, PF scan-likelihood (AMCL), ESP32 sketches uncompiled (compile with arduino-cli ONLY if installed, never flash), tag_size_m back to the printed size (needs the owner's tape measure), regenerating worlds/lunar_arena.wbt (owner's call)."
+   ],
+   "acceptance": "listed with reasons.",
+   "status": "deferred"
+  },
+  {
+   "id": "HW-01",
+   "group": "realsense",
+   "title": "RealSense bring-up and probe tool",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "P0-04"
+   ],
+   "est_min": 30,
+   "priority": 1,
+   "steps": [
+    "tools/rs_probe.py: enumerate devices (serial, firmware, USB type must be 3.x), list stream profiles, start depth 848x480@30 (D435 optimal) + colour 1280x720@30 + accel/gyro; report delivered fps, frame drops, timestamps domain (global time on?), temperature if exposed.",
+    "Depth noise vs distance: flat wall / floor plane fit RMS at whatever distances the static scene offers (report the scene honestly).",
+    "Latency: host receive time vs frame timestamp.",
+    "Never loop forever: every hardware tool has a time limit and releases the device."
+   ],
+   "acceptance": "REALSENSE.md section 'Measured on this laptop' with numbers; probe JSON in data_v7/hw/.",
+   "status": "in_progress"
+  },
+  {
+   "id": "HW-02",
+   "group": "realsense",
+   "title": "Adapter: depth post-processing filters + presets",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "HW-01"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "depth.realsense.filters list: decimation(2), threshold(min/max range), depth->disparity, spatial, temporal, disparity->depth, hole_filling(off by default: it invents geometry).",
+    "visual_preset (high_accuracy / high_density / default), emitter on/off, laser power; all from config.",
+    "Depth at its own resolution (848x480) with its own intrinsics for the cloud (do NOT require alignment to colour for mapping; alignment only when colour-per-point is wanted).",
+    "Measure each filter's cost and its effect on floor-plane RMS and on the fraction of valid pixels; pick defaults with the numbers.",
+    "Keep every existing behaviour (restart after USB drop, heartbeat, depth_on switch); extend the fake pyrealsense2 in tests/test_realsense.py."
+   ],
+   "acceptance": "tests/test_realsense.py green; REALSENSE.md filter table; defaults justified.",
+   "status": "todo"
+  },
+  {
+   "id": "HW-03",
+   "group": "realsense",
+   "title": "Adapter: D435i IMU (accel + gyro) -> camera attitude",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "HW-01"
+   ],
+   "est_min": 40,
+   "priority": 1,
+   "steps": [
+    "Enable accel (63/250 Hz) + gyro (200/400 Hz) streams; a complementary filter (or Madgwick without magnetometer) gives roll / pitch of the camera; yaw is not needed.",
+    "frame.aux['cam_gravity'] = gravity vector in the camera frame with its time; used by the cloud gravity alignment (MAP-02).",
+    "Static check on the desk: attitude noise, bias; compare with the BNO055 on the sensor ESP32 if it is connected (read-only).",
+    "Fallback order documented: D435i IMU -> BNO055 attitude via the mount -> per-frame floor plane -> static extrinsics."
+   ],
+   "acceptance": "static attitude std < 0.3 deg; fake-device tests.",
+   "status": "todo"
+  },
+  {
+   "id": "HW-04",
+   "group": "realsense",
+   "title": "Record real depth sessions for offline work",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "HW-02"
+   ],
+   "est_min": 25,
+   "priority": 2,
+   "steps": [
+    "Make sure autonomy/recorder.py stores depth losslessly (uint16 mm PNG or zlib-compressed npy) plus intrinsics and IMU; replay_io hands them back as DepthFrame.",
+    "Record 3-5 stationary sessions of 60 s (desk, floor if visible, a box / bag placed in view if something is there; nothing is moved by the agent).",
+    "A .bag recording through librealsense as a second format (rs.config.enable_record_to_file) for tools that want it."
+   ],
+   "acceptance": "tools/replay.py runs on a depth recording; recordings listed in REALSENSE.md.",
+   "status": "todo"
+  },
+  {
+   "id": "HW-05",
+   "group": "realsense",
+   "title": "Real-sensor validation of the 3D map (stationary)",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "HW-04",
+    "MAP-03",
+    "TRV-01"
+   ],
+   "est_min": 30,
+   "priority": 2,
+   "steps": [
+    "Replay the recordings through cloud -> elevation -> traversability; render PNGs with tools/render_map3d.py and LOOK at them.",
+    "Static scene: per-cell height std over time (should be ~ the sensor noise), no phantom obstacles on a flat floor, edges of a desk / box show as steps.",
+    "If the sensor ESP32 LiDAR is connected: compare depth-derived obstacle ranges with LiDAR ranges in the overlapping sector (read-only)."
+   ],
+   "acceptance": "numbers + rendered images referenced in V7_RESULTS.md.",
+   "status": "todo"
+  },
+  {
+   "id": "HW-06",
+   "group": "realsense",
+   "title": "Live hardware run of the whole App with terrain on, motors OFF",
+   "agent": "realsense",
+   "where": "hw",
+   "depends_on": [
+    "INT-03",
+    "VIZ-02"
+   ],
+   "est_min": 25,
+   "priority": 3,
+   "steps": [
+    "Start main_real.py with a temp config dir: stage that needs no motor link, motor port none / disconnected, camera.source realsense, depth + terrain on, LiDAR off (and on, if the sensor board is there).",
+    "Check: problems list, depth fps, terrain update time p95, dashboard Terrain tab live in the built-in browser (screenshot), no exceptions for 5 minutes.",
+    "Unplug-free robustness: simulate a stall by stopping the pipeline from code if possible; the hold must appear (depth.required auto)."
+   ],
+   "acceptance": "5 min clean run log; screenshot; timing numbers.",
+   "status": "todo"
+  },
+  {
+   "id": "MAP-01",
+   "group": "mapping",
+   "title": "Point cloud from any depth source",
+   "agent": "mapper",
+   "where": "offline",
+   "depends_on": [
+    "P0-04"
+   ],
+   "est_min": 30,
+   "priority": 1,
+   "steps": [
+    "autonomy/terrain/cloud.py: DepthFrame -> N x 3 float32 points in the ROBOT frame (x fwd, y left, z up) using the camera mount (x, y, z, pitch, roll, yaw) and intrinsics; voxel-grid downsample (vectorised numpy, no open3d required); range limits; per-point range for the noise model.",
+    "Shares the math with depth.points_robot (refactor that to call the new code; existing tests unchanged)."
+   ],
+   "acceptance": "unit tests on synthetic planes / boxes with known geometry, < 1 mm error noiseless; 848x480 -> cloud in < 5 ms on the laptop.",
+   "status": "todo"
+  },
+  {
+   "id": "MAP-02",
+   "group": "mapping",
+   "title": "Gravity alignment (the rover tilts on sand)",
+   "agent": "mapper",
+   "where": "offline",
+   "depends_on": [
+    "MAP-01"
+   ],
+   "est_min": 30,
+   "priority": 1,
+   "steps": [
+    "Rotate the cloud into a gravity-aligned robot frame with the current roll / pitch (D435i IMU via frame.aux, else ImuMotion roll / pitch through the mount, else a RANSAC floor plane on the near rows, else static).",
+    "Log which source was used; a disagreement > 3 deg between sources is an event (_event_once).",
+    "This is what the old flat-floor DepthProcessor lacks: on a 10 deg slope it sees the uphill floor as an obstacle and the downhill floor as a crater."
+   ],
+   "acceptance": "test: a tilted camera over a flat floor gives heights ~0 after alignment; a 10 deg ramp is a ramp, not an obstacle.",
+   "status": "todo"
+  },
+  {
+   "id": "MAP-03",
+   "group": "mapping",
+   "title": "2.5D elevation map (world-fixed, arena sized)",
+   "agent": "mapper",
+   "where": "offline",
+   "depends_on": [
+    "MAP-02"
+   ],
+   "est_min": 60,
+   "priority": 1,
+   "steps": [
+    "autonomy/terrain/elevation.py ElevationMap: same origin / resolution convention as OccupancyGrid (default 0.05 m, arena + margin); layers height (Kalman mean), var, n, hmin, hmax, last_t, seen.",
+    "Measurement variance from a depth noise model sigma(z) = a + b z^2 (a, b measured in HW-01 / defaults from the D435 datasheet) plus pose uncertainty * local slope.",
+    "Fusion per cell: Kalman update; a measurement far above the mean with low variance replaces (moved obstacle), with a Mahalanobis test.",
+    "Ray-based clearing (cells along the ray that are now seen LOWER than the stored height: an obstacle left) at reduced rate.",
+    "rev counter like grid.rev; save / load npz through memory.py (arena signature check, corrupt files ignored: invariant 6).",
+    "A robot-centric LOCAL map (last ~1.5 s of frames, robot frame, no pose dependence) for the safety layer, because a drifting pose (LiDAR off) smears the global map."
+   ],
+   "acceptance": "Webots / kinsim truth: elevation RMS < 3 cm within 2.5 m of the camera; integrate of a 848x480 frame (decimated) p95 < 15 ms on the laptop.",
+   "status": "todo"
+  },
+  {
+   "id": "MAP-04",
+   "group": "mapping",
+   "title": "Near-field blind zone and memory",
+   "agent": "mapper",
+   "where": "offline",
+   "depends_on": [
+    "MAP-03"
+   ],
+   "est_min": 20,
+   "priority": 2,
+   "steps": [
+    "The D435 sees nothing closer than ~0.3 m and the camera looks forward: the ground under and right in front of the bumper is only known from earlier frames. Keep those cells (they move into view, then out of view) and expose 'known_age' so the planner / safety can treat stale-but-known differently from never-seen."
+   ],
+   "acceptance": "test: an obstacle seen at 1.5 m is still in the local map when the rover is 0.2 m from it.",
+   "status": "todo"
+  },
+  {
+   "id": "TRV-01",
+   "group": "traversability",
+   "title": "Traversability layers with a configurable limit",
+   "agent": "trav",
+   "where": "offline",
+   "depends_on": [
+    "MAP-03"
+   ],
+   "est_min": 60,
+   "priority": 1,
+   "steps": [
+    "autonomy/terrain/traversability.py: from the elevation map over a rover-footprint window: slope (plane fit), roughness (residual std), step (max-min, and max height difference to neighbours), negative obstacle (drop below the plane / unknown cells behind a lip = occlusion shadow), unknown.",
+    "Limits in config terrain.limits: max_slope_deg (pitch) and max_side_slope_deg (roll) separately, max_step_m (from ground clearance), max_roughness_m, max_drop_m, unknown policy (lethal | cost | allowed_near_known); derive defaults from the rover geometry in robot.yaml and from imu_motion tilt_warn / tilt_stop, with the reasoning written next to each key.",
+    "Output: cost 0..1 (float32), lethal mask, reason code per cell (uint8) so the dashboard can say WHY a cell is forbidden.",
+    "A 'how bad may it go' master slider terrain.risk (0 = cautious .. 1 = the hard limits) that scales all soft costs; the hard limits never relax beyond their configured values.",
+    "Lethal must be a superset of the old 2D obstacles (depth obstacle band) on flat ground: a test compares them."
+   ],
+   "acceptance": "unit tests on synthetic terrains (ramp 5 / 10 / 15 / 20 / 25 deg, step 3 / 8 / 15 cm, hole 20 cm, rough gravel); classification vs truth precision >= 0.9, recall of lethal >= 0.95.",
+   "status": "todo"
+  },
+  {
+   "id": "TRV-02",
+   "group": "traversability",
+   "title": "Safe-region memory (where it already drove safely)",
+   "agent": "trav",
+   "where": "offline",
+   "depends_on": [
+    "TRV-01"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "autonomy/terrain/safe_memory.py: cells swept by the rover footprint while driving with NO slip / stall / tilt warning / bump -> 'proven' layer with count and last time; cells where slip / stall / tilt / bump happened -> 'bad' layer with the event kind.",
+    "Planner discount for proven cells (cost * (1 - k)), penalty for bad cells; proven never overrides a NEW lethal observation (an obstacle that appeared since).",
+    "Decay / invalidation: a proven cell whose elevation changed by more than max_step since it was proven loses the flag.",
+    "Persisted with the arena signature (memory.py), shown on the dashboard, clear button.",
+    "'Retreat to safe': helper that returns the nearest reachable proven cell for recovery (used by INT-04)."
+   ],
+   "acceptance": "tests: driving a loop marks the swept cells; a slip event marks bad; persistence round trip; a new rock on a proven cell is still lethal.",
+   "status": "todo"
+  },
+  {
+   "id": "TRV-03",
+   "group": "traversability",
+   "title": "Sand / soft ground from proprioception",
+   "agent": "trav",
+   "where": "sim",
+   "depends_on": [
+    "TRV-02"
+   ],
+   "est_min": 30,
+   "priority": 3,
+   "steps": [
+    "Depth cannot see softness. Use the existing slip / stall signals (imu_motion, encoders when present, VO vs command) to raise the cost of the cells where they happened and, mildly, of cells with the same appearance nearby (optional, only if cheap).",
+    "Speed cap from roughness and from recent slip (never above the safety supervisor's own limits)."
+   ],
+   "acceptance": "kinsim: a soft patch that caused slip is avoided on the next pass when an alternative exists.",
+   "status": "todo"
+  },
+  {
+   "id": "PLN-01",
+   "group": "planner",
+   "title": "Global planner on the traversability cost",
+   "agent": "planner",
+   "where": "offline",
+   "depends_on": [
+    "TRV-01"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "Extend lidar_proc.astar (do not fork it) to accept the terrain cost and lethal mask: step cost = length * (1 + w_terrain * cost) * potential-field multiplier; lethal = union(occupancy lethal, terrain lethal).",
+    "Direction-aware slope cost (climbing a slope head-on is allowed up to max_slope, across it only up to max_side_slope): 8-connected A* with the direction of each step against the local gradient.",
+    "Unknown cells by policy; replan rate limit as today (5 Hz)."
+   ],
+   "acceptance": "tests: goes around a hill steeper than the limit, over one below it; takes a side slope only when it is under max_side_slope; never enters lethal; terrain.enabled false = identical paths to today.",
+   "status": "todo"
+  },
+  {
+   "id": "PLN-02",
+   "group": "planner",
+   "title": "Local arc planner with tilt prediction",
+   "agent": "planner",
+   "where": "offline",
+   "depends_on": [
+    "PLN-01"
+   ],
+   "est_min": 60,
+   "priority": 2,
+   "steps": [
+    "autonomy/terrain/local.py: sample ~15-25 constant-curvature arcs (skid steer: include pivots), 1.5-2.5 s horizon; for each pose along an arc place the rover footprint on the LOCAL elevation map: predicted roll / pitch / min clearance; reject arcs that exceed the limits or touch lethal; score = progress to the global path + terrain cost + clearance.",
+    "Output (v, w) to the navigator in MAP / AVOID modes when terrain.local_planner is on; the safety supervisor still has the last word.",
+    "This addresses the AI_RESULTS 3c loop (avoidance swinging the obstacle out of a narrow view): the local map keeps out-of-view cells, and arcs are checked against memory, not only the current frame."
+   ],
+   "acceptance": "tests: predicted tilt within 1 deg of the kinsim truth on a known terrain; no chosen arc ever crosses lethal; runs < 10 ms per call.",
+   "status": "todo"
+  },
+  {
+   "id": "PLN-03",
+   "group": "planner",
+   "title": "Look-around before planning through the unknown",
+   "agent": "planner",
+   "where": "sim",
+   "depends_on": [
+    "PLN-01"
+   ],
+   "est_min": 25,
+   "priority": 3,
+   "steps": [
+    "When the next path segment crosses never-seen cells inside the camera's blind sectors, do a short guarded pivot scan (through Navigator.step, turn guards, counted in the spin budget: invariant 9 / 11) before driving on."
+   ],
+   "acceptance": "fsm_spec has the new sub-state; SpecCompletenessTests green; spin cap respected.",
+   "status": "todo"
+  },
+  {
+   "id": "INT-01",
+   "group": "integration",
+   "title": "Config, switches, contracts wired into the core",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [
+    "MAP-03",
+    "TRV-01"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "config/robot.yaml: terrain.* block, commented, CALIBRATE marks; profile defaults (webots / hardware).",
+    "core: terrain step after depth (own _tic/_toc section 'terrain', timing budget share); results moved to now with core.hist like every other late result; status.terrain (update ms, cells known, lethal count, attitude source, limits).",
+    "app.PARAMS / TOGGLES: terrain.enabled, risk slider, limits, local_planner switch, safe-memory clear.",
+    "terrain.enabled false: zero overhead, old tests unchanged."
+   ],
+   "acceptance": "full test files that touch the core pass; test_rates still meets the rate with terrain on in kinsim.",
+   "status": "todo"
+  },
+  {
+   "id": "INT-02",
+   "group": "integration",
+   "title": "Safety: depth-only 3D corridor + predicted tilt",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [
+    "INT-01",
+    "MAP-04"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "safety.set_extra('terrain', t, pts): lethal cells of the LOCAL map (robot frame) inside the corridor become points, so the supervisor stops for steps / drops / holes, not only raised obstacles.",
+    "A tilt guard: if the cells under the next stop-distance of travel predict roll / pitch over the hard limit -> zero forward command (reverse allowed), reason 'terrain too steep ahead'.",
+    "Keep depth.required auto (stale depth = hold) and extend it to terrain when terrain is the only range source.",
+    "Invariant 1 untouched: this only adds reasons to stop, never a path around the supervisor."
+   ],
+   "acceptance": "kinsim tests: stops before a 20 cm drop and a 30 deg slope with LiDAR OFF; never stops on a 5 deg ramp; stale depth holds.",
+   "status": "todo"
+  },
+  {
+   "id": "INT-03",
+   "group": "integration",
+   "title": "Navigator / mission use the terrain planner",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [
+    "PLN-01",
+    "INT-01"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "MAP / AVOID / waypoint / route driving plan on the combined cost when terrain is on; path shown in status.trace; every new state through _go / _sub + fsm_spec (tests/test_fsm.py).",
+    "NO_PATH (after V6-01) also when the terrain makes the goal unreachable, with the reason code of the blocking cells in the message."
+   ],
+   "acceptance": "tests/test_fsm.py, test_waypoints, test_sim_missions green; a new kinsim mission over a hill arrives.",
+   "status": "todo"
+  },
+  {
+   "id": "INT-04",
+   "group": "integration",
+   "title": "Recovery: retreat to proven-safe ground",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [
+    "TRV-02",
+    "INT-03"
+   ],
+   "est_min": 30,
+   "priority": 2,
+   "steps": [
+    "On slip / stall / tilt warning / 'terrain too steep ahead' with no arc available: back along the driven path (it is proven) to the nearest proven cell, mark the bad cells, replan.",
+    "Bounded: at most N retreats per goal, then NO_PATH."
+   ],
+   "acceptance": "kinsim: rover on a slope that gets too steep backs off and finds the gentler way.",
+   "status": "todo"
+  },
+  {
+   "id": "INT-05",
+   "group": "integration",
+   "title": "Persistence and record / replay of the 3D layers",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [
+    "MAP-03",
+    "TRV-02"
+   ],
+   "est_min": 20,
+   "priority": 2,
+   "steps": [
+    "memory.py saves elevation.npz + safe.npz with the arena signature; WorldMemory.clear('terrain').",
+    "Recorder already stores depth (HW-04): replaying a recording rebuilds the same elevation map (determinism test in kinsim)."
+   ],
+   "acceptance": "round trip tests; corrupt file ignored.",
+   "status": "todo"
+  },
+  {
+   "id": "SIM-01",
+   "group": "simulation",
+   "title": "Terrain in the kinematic simulator",
+   "agent": "sim",
+   "where": "sim",
+   "depends_on": [
+    "P0-04"
+   ],
+   "est_min": 60,
+   "priority": 1,
+   "steps": [
+    "autonomy/sim/terrain.py: a heightfield (procedural: dunes, bumps, ramps of given grade, steps, real holes for craters, rocks) shared by the robot motion (z, roll, pitch from the wheel contact footprint), render_depth (ray-march the heightfield) and the IMU (gravity in the tilted body frame).",
+    "sim.terrain config: off by default so every old sim test is unchanged.",
+    "Truth access for tests: height(x, y), true traversability with the same limits."
+   ],
+   "acceptance": "tests: depth of a known ramp matches the analytic value; robot pitch on a 10 deg ramp = 10 deg; old sim tests unchanged.",
+   "status": "todo"
+  },
+  {
+   "id": "SIM-02",
+   "group": "simulation",
+   "title": "Webots terrain worlds",
+   "agent": "sim",
+   "where": "webots",
+   "depends_on": [
+    "P0-04"
+   ],
+   "est_min": 75,
+   "priority": 1,
+   "steps": [
+    "tools/make_terrain_world.py: from the existing world (copy, never in place) build worlds/v7_terrain_<name>.wbt with an ElevationGrid floor (same procedural generator as SIM-01, seedable): ramps 5-30 deg, side slopes, steps 3-20 cm, real crater depressions, sand-like contactProperties (lower Coulomb friction, softCFM) for slip, rocks, flat tags (make_world.flat_node).",
+    "The 'camera depth' RangeFinder configured like a D435 (87 x 58 deg, 0.3-6 m, noise ~ z^2 model, 848x480 or a decimated size), plus an Accelerometer / Gyro on the camera if the robot proto allows (else the body IMU).",
+    "Supervisor truth: the heightfield, the robot pose and attitude, written to the run log.",
+    "Smoke test: the world loads headless, the controller runs 20 s, depth frames arrive."
+   ],
+   "acceptance": "3+ worlds (gentle, mixed, hard) load headless; the elevation map from Webots depth matches the ElevationGrid truth (RMS < 3 cm within 2.5 m).",
+   "status": "todo"
+  },
+  {
+   "id": "SIM-03",
+   "group": "simulation",
+   "title": "Terrain evaluation harness",
+   "agent": "sim",
+   "where": "webots",
+   "depends_on": [
+    "SIM-02",
+    "INT-03"
+   ],
+   "est_min": 60,
+   "priority": 1,
+   "steps": [
+    "tools/terrain_eval.py in the style of tools/ai_eval.py (temp dirs, CATERPILLAR_OVERRIDES, reset_pose after teleport, time limit): configs D0 = old 2D depth only, D1 = terrain map + global planner, D2 = + local arc planner, D3 = + safe-region memory (second run in the same world), L = with LiDAR (reference). LiDAR OFF in D0-D3.",
+    "Scenarios per world: T1 straight over gentle dunes, T2 hill steeper than the limit on the straight line (must go around), T3 side slope, T4 crater field, T5 step + drop-off edge, T6 rocks on uneven ground; 3+ seeds / start poses each.",
+    "Metrics per run: success, time, path length, collisions (truth), entries into truth-lethal cells, max roll / pitch (truth), time spent above tilt_warn, slip events, elevation RMS, lethal precision / recall vs truth, terrain update ms p50 / p95.",
+    "Also runnable in kinsim (--backend kinsim) for fast sweeps; results JSONL + a markdown table + path PNGs (tools/plot_run.py)."
+   ],
+   "acceptance": "one command reproduces the tables in V7_RESULTS.md.",
+   "status": "todo"
+  },
+  {
+   "id": "SIM-04",
+   "group": "simulation",
+   "title": "Trial-and-error tuning loop",
+   "agent": "sim",
+   "where": "webots",
+   "depends_on": [
+    "SIM-03"
+   ],
+   "est_min": 90,
+   "priority": 2,
+   "steps": [
+    "Sweep the main knobs (cell size, limits, w_terrain, unknown policy, arc horizon, risk) first in kinsim (fast, many seeds), then confirm the best 2-3 settings in Webots.",
+    "Random search or a small Bayesian optimisation (scipy only); objective = success - penalties (lethal entries x10, collisions x10, tilt-warn time, time); never accept a setting with any lethal entry or collision.",
+    "Keep every run's log; write what was tried, what won and WHY into V7_RESULTS.md (not only the winner)."
+   ],
+   "acceptance": "defaults in robot.yaml come from this table, with the evidence linked.",
+   "status": "todo"
+  },
+  {
+   "id": "SIM-05",
+   "group": "simulation",
+   "title": "Camera mount study (pitch / height) for terrain",
+   "agent": "sim",
+   "where": "webots",
+   "depends_on": [
+    "SIM-03"
+   ],
+   "est_min": 30,
+   "priority": 3,
+   "steps": [
+    "Same scenarios with camera pitch -5 / -10 / -15 / -20 / -25 deg (and height 0.37 m as on the rover): near blind zone vs look-ahead trade-off.",
+    "Recommend a mount pitch to the owner with the numbers (the owner changes the hardware, not the agent)."
+   ],
+   "acceptance": "table + recommendation in V7_RESULTS.md.",
+   "status": "todo"
+  },
+  {
+   "id": "T-EVAL",
+   "group": "simulation",
+   "title": "Acceptance numbers for depth-only terrain driving (Webots, LiDAR OFF)",
+   "agent": "lead",
+   "where": "webots",
+   "depends_on": [
+    "SIM-04",
+    "INT-02",
+    "INT-04"
+   ],
+   "est_min": 45,
+   "priority": 1,
+   "steps": [
+    "Run the final suite with the chosen defaults: >= 3 seeds x all scenarios x {D0, D3, L}."
+   ],
+   "acceptance": "D3: success >= 80 % of runs on gentle + mixed worlds, 0 collisions, 0 truth-lethal entries, max tilt below tilt_stop in every run, time above tilt_warn < 5 % of drive time; D3 not worse than D0 on any scenario D0 completes; honest report of the hard world whatever it shows.",
+   "status": "todo"
+  },
+  {
+   "id": "VIZ-01",
+   "group": "visualisation",
+   "title": "Offline renders Claude and the owner can look at",
+   "agent": "viz",
+   "where": "offline",
+   "depends_on": [
+    "MAP-03"
+   ],
+   "est_min": 40,
+   "priority": 1,
+   "steps": [
+    "tools/render_map3d.py: from a saved elevation / traversability npz or a run: (1) top view PNG with layers (height colour map, lethal + reason colours, proven-safe overlay, path, rover), (2) an oblique 3D view (matplotlib plot_surface or own raster), (3) the current point cloud over the depth image.",
+    "Used by every other agent to CHECK results visually (Read the PNG)."
+   ],
+   "acceptance": "renders a kinsim map and a Webots map; images referenced in V7_RESULTS.md.",
+   "status": "todo"
+  },
+  {
+   "id": "VIZ-02",
+   "group": "visualisation",
+   "title": "Dashboard Terrain tab with a live 3D view (no external JS)",
+   "agent": "viz",
+   "where": "offline",
+   "depends_on": [
+    "INT-01"
+   ],
+   "est_min": 75,
+   "priority": 1,
+   "steps": [
+    "GET /api/terrain?since=rev: decimated height grid (float16 base64 or a PNG16), lethal / reason / proven layers, rover pose, path, last point cloud (<= 20k points, decimated), at most dashboard.terrain_hz (2-5 Hz), built in the HTTP thread from a snapshot, never in the control path.",
+    "autonomy/web/map3d.js: hand-written WebGL (no three.js): height mesh coloured by height or traversability (toggle), point cloud, rover box, path polyline, proven-safe tint; orbit / pan / zoom with the mouse; 2D fallback canvas if WebGL is missing.",
+    "Layer switches, the risk slider and the limits next to the view; hover a cell -> height, slope, roughness, reason.",
+    "Check in a headless browser (the built-in browser pane): no console errors, screenshot."
+   ],
+   "acceptance": "tests/test_map3d_api.py (shape, rate limit, no traversal); screenshot in V7_RESULTS.md; existing tabs unchanged.",
+   "status": "todo"
+  },
+  {
+   "id": "VIZ-03",
+   "group": "visualisation",
+   "title": "Runs tab: replay the terrain map with the time slider",
+   "agent": "viz",
+   "where": "offline",
+   "depends_on": [
+    "VIZ-02",
+    "INT-05"
+   ],
+   "est_min": 30,
+   "priority": 4,
+   "steps": [
+    "Run logs keep a decimated terrain snapshot every few seconds; the Runs tab shows it at the slider time."
+   ],
+   "acceptance": "works on a terrain_eval run log.",
+   "status": "todo"
+  },
+  {
+   "id": "REV-01",
+   "group": "review",
+   "title": "Milestone reviews",
+   "agent": "reviewer",
+   "where": "offline",
+   "depends_on": [],
+   "est_min": 60,
+   "priority": 2,
+   "steps": [
+    "At M2, M3, M5: read the diffs, check invariants (safety last, exceptions stop, frames, Python 3.10, no blocking in the control path, every new state in fsm_spec), check tests really test the claim, write findings to REVIEW_v7.md, append fix tasks to this file."
+   ],
+   "acceptance": "REVIEW_v7.md with findings and their fix status.",
+   "status": "todo"
+  },
+  {
+   "id": "REV-02",
+   "group": "review",
+   "title": "Fuzz the terrain stack",
+   "agent": "reviewer",
+   "where": "sim",
+   "depends_on": [
+    "INT-02"
+   ],
+   "est_min": 40,
+   "priority": 3,
+   "steps": [
+    "Extend tools/fuzz_core.py: random terrains, NaN / zero / saturated depth frames, depth dropouts, wrong attitude source, sudden tilt; invariants every tick + 'never inside a truth-lethal cell'."
+   ],
+   "acceptance": "new bugs fixed or listed in FINDINGS_FUZZ.md.",
+   "status": "todo"
+  },
+  {
+   "id": "DOC-01",
+   "group": "docs",
+   "title": "Docs and handover",
+   "agent": "lead",
+   "where": "offline",
+   "depends_on": [
+    "T-EVAL"
+   ],
+   "est_min": 40,
+   "priority": 1,
+   "steps": [
+    "V7_RESULTS.md: what was built, every measured number, what helped, what did not, images, honest limits, next steps for the owner on the rover (with the motion tests the agent was not allowed to do).",
+    "TERRAIN.md: how the 3D map / traversability / safe memory work, every config key, how to tune 'how bad a surface it may go on'.",
+    "REALSENSE.md (from the realsense agent), USAGE.md section, CLAUDE.md module map + NEW invariants (terrain lethal superset of 2D obstacles; terrain never bypasses safety; local map for safety, global for planning), CONTEXT.md update (branches, test status), README table row 'v7'."
+   ],
+   "acceptance": "a person who did not see the session can run every tool from the docs.",
+   "status": "todo"
+  },
+  {
+   "id": "FIN-01",
+   "group": "docs",
+   "title": "Final full suite and final commit",
+   "agent": "lead",
+   "where": "sim",
+   "depends_on": [
+    "DOC-01"
+   ],
+   "est_min": 35,
+   "priority": 1,
+   "steps": [
+    "python -m unittest discover -s tests (background); compare with the P0-03 baseline; fix or list every new failure.",
+    "Statuses in this file final; local commit; nothing pushed."
+   ],
+   "acceptance": "no new failures vs baseline, or each listed with the reason.",
+   "status": "todo"
+  },
+  {
+   "id": "VIO-01",
+   "title": "RGB-D VIO: KLT flow + depth + PnP RANSAC with gyro prior (autonomy/vio.py)",
+   "agent": "vio",
+   "group": "odometry",
+   "where": "offline",
+   "est_min": 120,
+   "depends_on": [
+    "P0-04"
+   ],
+   "priority": 1,
+   "steps": [
+    "Contract in PLAN_v7.md W6.",
+    "Own synthetic RGB-D renderer (textured ground + boxes, known trajectory) for tests.",
+    "Gyro rotation prior; reject on gyro disagreement."
+   ],
+   "acceptance": "synthetic: translation drift < 2 % of distance, yaw drift < 1 deg / 10 m; p95 < 15 ms at 424x240",
+   "status": "todo"
+  },
+  {
+   "id": "VIO-02",
+   "title": "VIO on real recordings (static drift) + depth-scaled ground optical flow fallback",
+   "agent": "vio",
+   "group": "odometry",
+   "where": "offline",
+   "est_min": 60,
+   "depends_on": [
+    "VIO-01",
+    "HW-04"
+   ],
+   "priority": 1,
+   "steps": [
+    "tools/vio_eval.py on C:/Users/dutta/projects/v7data/rec/*",
+    "static drift < 1 cm / 60 s"
+   ],
+   "acceptance": "numbers in REALSENSE.md / V7_RESULTS.md",
+   "status": "todo"
+  },
+  {
+   "id": "VIO-03",
+   "title": "Core: odometry source 'vio' + RS IMU as imu.source (lead)",
+   "agent": "lead",
+   "group": "odometry",
+   "where": "sim",
+   "est_min": 60,
+   "depends_on": [
+    "VIO-01",
+    "HW-03"
+   ],
+   "priority": 1,
+   "steps": [
+    "AutonomyCore._odometry: vio ds/dth with quality-based noise",
+    "imu.source auto|realsense|bno055",
+    "kinsim: VIO on rendered texture or truth-noise model"
+   ],
+   "acceptance": "kinsim tour with encoders off: end error with vio < cmd-model error by 2x",
+   "status": "todo"
+  },
+  {
+   "id": "SLAM-D1",
+   "title": "Depth SLAM: pseudo-scan from the gravity-aligned cloud into Slam / OccupancyGrid when LiDAR is off (lead)",
+   "agent": "lead",
+   "group": "slam",
+   "where": "sim",
+   "est_min": 90,
+   "depends_on": [
+    "MAP-02"
+   ],
+   "priority": 1,
+   "steps": [
+    "slam.range_source auto|lidar|depth|both",
+    "grid + avoid_ok + SLAM with LiDAR off",
+    "LiDAR on: depth scan adds low obstacles, not matched"
+   ],
+   "acceptance": "kinsim LiDAR off: end pose error <= 1.5x LiDAR SLAM",
+   "status": "todo"
+  },
+  {
+   "id": "SLAM-D2",
+   "title": "Stretch: elevation-map registration (2.5D ICP on height) as a SLAM measurement",
+   "agent": "lead",
+   "group": "slam",
+   "where": "sim",
+   "est_min": 90,
+   "depends_on": [
+    "SLAM-D1",
+    "MAP-03"
+   ],
+   "priority": 3,
+   "steps": [
+    "only if SLAM-D1 misses its gate"
+   ],
+   "acceptance": "measured gain",
+   "status": "todo"
+  }
+ ],
+ "time_plan": [
+  {
+   "from_h": 0.0,
+   "to_h": 0.75,
+   "what": "P0-01..P0-04 (lead alone). Baseline suite running in the background."
+  },
+  {
+   "from_h": 0.75,
+   "to_h": 2.0,
+   "what": "Parallel: cleanup (V6-01..03), realsense (HW-01..03), mapper (MAP-01..02), sim (SIM-01, SIM-02 start), viz waits for MAP-03 (helps sim meanwhile with the render tool skeleton)."
+  },
+  {
+   "from_h": 2.0,
+   "to_h": 4.0,
+   "what": "Parallel: mapper (MAP-03..04), trav (TRV-01..02), planner (PLN-01), sim (SIM-02 finish), realsense (HW-04, V6-06). Lead merges, INT-01. Review at M2."
+  },
+  {
+   "from_h": 4.0,
+   "to_h": 6.0,
+   "what": "Lead INT-02..05; planner PLN-02..03; sim SIM-03, SIM-04 (trial and error, many runs); viz VIZ-01..02; trav TRV-03; reviewer REV-02."
+  },
+  {
+   "from_h": 6.0,
+   "to_h": 7.25,
+   "what": "T-EVAL, SIM-05, HW-05, HW-06, VIZ-03; fixes from the reviews. Review at M4."
+  },
+  {
+   "from_h": 7.25,
+   "to_h": 8.0,
+   "what": "DOC-01, FIN-01, final review, final commit."
+  }
+ ]
+}
