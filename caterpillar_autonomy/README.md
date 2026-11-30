@@ -5,6 +5,7 @@ It is built around your `motor_esp32.ino` protocol, your Delta2C-PRO LiDAR sketc
 the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start zone, obstacle zone, excavation zone,
 construction zone with the berm).
 
+* **CONTEXT.md**: START HERE. Which folder / branch has what, everything done so far, test status, open items, next steps.
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
