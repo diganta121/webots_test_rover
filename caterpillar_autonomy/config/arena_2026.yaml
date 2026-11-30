@@ -21,6 +21,11 @@ markers:
   0: {x: 0.10, y: 0.10, facing_deg: 45.0,  center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, corner, facing the arena
   1: {x: 0.05, y: 1.60, facing_deg: 0.0,   center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, west wall, facing east
   2: {x: 1.60, y: 0.05, facing_deg: 90.0,  center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, north wall, facing south
+# Mission defaults for this arena (they replace robot.yaml's; your dashboard settings in user_overrides.yaml still win):
+# excavation / dump are map points, relocalize = the spot that sees all three tags (visited first and after every dump).
+mission:
+  roles: {start: 0, excavation: "p:excavate", dump: "p:dump", relocalize: "p:reloc"}
+  tour: ["p:reloc", "p:excavate", "p:dump", "p:reloc"]
 # Task points (map positions the rover can drive to without a tag): p:<name> in mission.roles / mission.tour
 tasks:
   excavate: {x: 8.25, y: 2.0, heading_deg: 90.0}    # middle of the excavation strip, digging SOUTH along it: facing the east wall

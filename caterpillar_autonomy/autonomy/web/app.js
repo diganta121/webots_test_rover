@@ -231,6 +231,7 @@ function routeMove(i, d) { const l = (W.routes[ROUTE] || []).slice(), j = i + d;
 function routeRemove(i) { const l = (W.routes[ROUTE] || []).slice(); l.splice(i, 1); routeSave(l); }
 function routeDrive() { if (!ROUTE) return; if (confirm('Drive route ' + ROUTE + ' now? The rover will move (safety stays on; manual and E-STOP win). Needs stage 4+.')) cmd('drive_route', ROUTE); }
 msc.addEventListener('contextmenu', e => { e.preventDefault(); if (!W) return; const [mx, my] = evPos(e), h = hit(mx, my); if (h && h[0] === 'wp') world({op: 'del_waypoint', name: h[1]}); });
+$('arenaSel').onchange = e => { if (confirm('Switch the arena layout to ' + e.target.value + '? The core is rebuilt (stop the rover first).')) world({op: 'arena', file: e.target.value}); };
 $('flipH').onclick = () => world({op: 'flip', h: !(S.flips && S.flips.h), v: !!(S.flips && S.flips.v)});
 $('flipV').onclick = () => world({op: 'flip', h: !!(S.flips && S.flips.h), v: !(S.flips && S.flips.v)});
 async function worldLoop() {
@@ -281,6 +282,11 @@ function render(s) {
   if (!ra) $('roles').innerHTML = '<span class="small">Roles (cycle mode):</span>' + Object.entries(s.roles || {}).map(([k, v]) =>
     `<label class="small">${k}</label><input data-role="${k}" type="text" size="8" value="${v}" onchange="cmd('set_role',{role:'${k}',value:this.value})">`).join('');
   s.params.forEach(q => { if (dragging !== q.path) { const r = $('r_' + q.path); if (r && document.activeElement !== r) { r.value = q.value; $('v_' + q.path).textContent = q.value; } } });
+  if (s.arena && document.activeElement !== $('arenaSel')) {
+    const as = $('arenaSel'), want = s.arena.files.join('|');
+    if (as.dataset.k !== want) { as.innerHTML = s.arena.files.map(f => `<option>${f}</option>`).join(''); as.dataset.k = want; }
+    as.value = s.arena.file; $('arenaInfo').textContent = 'saved layout, learned tags and map: ' + s.arena.data_dir;
+  }
   $('flipH').classList.toggle('on', !!(s.flips && s.flips.h)); $('flipV').classList.toggle('on', !!(s.flips && s.flips.v));
   renderNarr(s); renderChain(s); renderRates(s); renderCamInfo(s);
   if (TAB === 'sens') { renderSens(s); renderTimingTbl(s); } if (TAB === 'vis') renderVis(s); if (TAB === 'tools') renderTools(s); if (TAB === 'conn') renderConn(s);

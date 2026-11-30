@@ -474,6 +474,8 @@ record:                        # record every control tick for replay (dashboard
 memory:
   dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
   use_saved_layout: true       # load data/layout.json over config/arena.yaml
+  per_arena: true              # another world.arena_file keeps its own folder <dir>/arena_<file name> (layout, learned tags, map),
+                               # so a layout saved for the old arena never replaces the tags of the new one
   load_map: true               # load the saved occupancy map + learned obstacles at start (same arena only)
   autosave: true
   autosave_s: 15.0

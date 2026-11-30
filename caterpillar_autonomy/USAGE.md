@@ -708,14 +708,15 @@ Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz
 The new rules take the markers out of the excavation and dump zones and allow several in the start zone. The rover localises
 from the start-zone tags and drives to the zones as map points (with LiDAR + SLAM + IMU + encoders holding the pose between).
 
-**Switch** (config/robot.yaml, or user_overrides.yaml / Setup):
-```
-world:   {arena_file: config/arena_2026.yaml}
-mission: {roles: {start: 0, excavation: "p:excavate", dump: "p:dump", relocalize: "p:reloc"},
-          tour: ["p:reloc", "p:excavate", "p:dump", "p:reloc"]}
-```
-**Your saved Setup layout wins**: if `data/layout.json` exists, ITS tags and task points are used, not the file's. Use "Reset layout"
-in Setup after switching the file, or move the tags / task points in Setup to where they really are.
+**Switch**: Setup tab -> "Arena file" -> `config/arena_2026.yaml` (stop the rover first; the core is rebuilt), or in config
+`world: {arena_file: config/arena_2026.yaml}`. That one setting is enough:
+* the arena file carries its own `mission:` defaults (roles excavation = `p:excavate`, dump = `p:dump`, relocalize = `p:reloc`, and the
+  tour). They replace robot.yaml's; mission settings you made yourself (user_overrides.yaml, dashboard) still win;
+* each arena file keeps its own saved layout, learned tags and map: `data/arena_arena_2026/` (`memory.per_arena`). Your old
+  `data/layout.json` (tag 2 at the excavation wall) stays with the old arena and is NOT loaded over the 2026 tags. Setup edits made
+  on the 2026 arena go to its folder; "Reset layout" resets to the selected file;
+* roles that end in the wrong zone (excavation outside the excavation zone, dump in the start zone, e.g. the old excavation = tag 2)
+  are listed on the health panel and logged at the start of every run.
 
 * `config/arena_2026.yaml`: three PLACEHOLDER tags in the start zone, all facing into the arena (corner 45 deg, west wall facing
   east, north wall facing south); task points `excavate` (8.25, 2.0, digging SOUTH along the strip: digging toward the east wall

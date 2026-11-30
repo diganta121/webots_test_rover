@@ -32,7 +32,7 @@ from .lidar_proc import OccupancyGrid, corridor_clearance, filter_scan
 from .mathutil import Pose2D, clamp, wrap
 from .memory import WorldMemory
 from .metrics import CollectionMetric, OdomCompare, WheelMetrics
-from .mission import Mission
+from .mission import Mission, role_problems
 from .narrate import narrate, narrate_context
 from .safety import SafetySupervisor
 from .timeline import Timeline
@@ -85,6 +85,10 @@ class AutonomyCore:
         if self.yolo:
             self.yolo.map = self.obstacles
         self.zonemap, self.pcheck = ZoneMap(cfg), PoseCheck(cfg)    # where we are in the arena + is the pose believable (dashboard, narrative)
+        try:
+            self.role_warnings = role_problems(cfg)        # mission roles in the wrong zone (2026 rules): health panel + run log
+        except Exception as e:                             # advisory only: never stops the rover from starting
+            self.role_warnings = [f"mission role check failed: {e!r}"]
         self.zone, self.plaus, self._zone_key = None, None, None
         self.seen_objects = []                 # (label, kind, x, y, t) of what the YOLO models saw lately, in the robot frame of the last result
         self._seen_t = -1e9
@@ -181,6 +185,8 @@ class AutonomyCore:
                     start=dict(x=rd(c["start_pose"]["x"]), y=rd(c["start_pose"]["y"]), yaw=rd(c["start_pose"]["yaw"])))
 
     def log_world(self, t=None):
+        for w in self.role_warnings:
+            self._event_once("role:" + w[:40], w, "WARN", "mission", 3600.0)
         if self.logger:
             try:
                 self.logger.world(self.t_prev or 0.0 if t is None else t, self.world_snapshot())

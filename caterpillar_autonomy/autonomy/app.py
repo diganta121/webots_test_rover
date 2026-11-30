@@ -369,6 +369,9 @@ class App:
                     self.health = self.io.health()
                 except Exception as e:
                     self.health = {"problems": [repr(e)]}
+                rp = self.core.role_warnings
+                if rp:
+                    self.health = dict(self.health, problems=list(self.health.get("problems") or []) + rp)
                 if self.core.yolo is not None:                                  # missing ultralytics / torch / weights: said on the health panel
                     ym = self.core.yolo.problems()
                     if ym:
@@ -617,6 +620,15 @@ class App:
                 return False
             return True
 
+    @staticmethod
+    def arena_files():
+        """The arena layouts the Setup tab offers: config/arena*.yaml (relative paths, as world.arena_file takes them)."""
+        d = os.path.join(ROOT, "config")
+        try:
+            return sorted("config/" + n for n in os.listdir(d) if n.startswith("arena") and n.endswith(".yaml"))
+        except OSError:
+            return ["config/arena.yaml"]
+
     def set_param(self, path, value, persist=True):
         with self.lock:
             old = get_path(self.cfg, path)
@@ -792,7 +804,17 @@ class App:
         elif op == "reset_layout":
             self.core.memory.clear("layout")
             self.rebuild()
-            self.core._event("layout reset to config/arena.yaml", "INFO", "config")
+            self.core._event(f"layout reset to {self.cfg['world'].get('arena_file', 'config/arena.yaml')}", "INFO", "config")
+            return True
+        elif op == "arena":                       # which arena file (2026 rules: config/arena_2026.yaml); only files from the list
+            f = str(a.get("file", ""))
+            if f not in self.arena_files():
+                raise ValueError(f"unknown arena file {f!r} (choose one of {self.arena_files()})")
+            self.set_param("world.arena_file", f)
+            self.rebuild()                         # own data folder per arena (memory.per_arena), its mission defaults
+            self.core._event(f"arena file: {f} (saved layout / learned tags / map from {self.cfg['memory']['dir']})", "INFO", "config")
+            for w_ in self.core.role_warnings:
+                self.core._event(w_, "WARN", "mission")
             return True
         elif op == "apply_start":
             return self.command("reset_pose")
@@ -1177,6 +1199,8 @@ class App:
                   notes=self.notes[-5:], mission_cfg_mode=self.cfg["mission"]["mode"], profile=self.profile,
                   pattern=self.pattern.snapshot(), tuner=self.tuner.snapshot(), connect=self.connect_state,
                   memory=self.core.memory.info(), flips=dict(h=self.cfg["world"]["flip_h"], v=self.cfg["world"]["flip_v"]),
+                  arena=dict(file=self.cfg["world"].get("arena_file", "config/arena.yaml"), files=self.arena_files(),
+                             data_dir=str(self.cfg["memory"]["dir"])),
                   hw_cfg={k: hc.get(k) for k in ("motor_port", "lidar_port", "mechanism_port", "camera_index", "motor_baud", "lidar_baud")},
                   camera_source=self.cfg["camera"].get("source"), tasks=sorted(self.cfg["tasks"].keys()), yolo_model=self.cfg["yolo"]["model"],
                   yolo_conf=self.cfg["yolo"]["conf"], control_hz=self.control_hz, hz_choices=CONTROL_HZ_CHOICES, cmd_hz=get_path(self.cfg, "hardware.cmd_hz"),

@@ -47,6 +47,28 @@ def deep_merge(base, over):
     return out
 
 
+def _arena_memory_dir(raw, overrides):
+    """Each arena file keeps its own saved layout / learned tags / map: config/arena_2026.yaml -> <memory.dir>/arena_arena_2026.
+    (A Setup layout saved for the old arena put tag 2 at the excavation wall; loading it over the 2026 file would be wrong.)
+    The default arena keeps <memory.dir> itself (old data unchanged). An explicit memory.dir override wins; memory.per_arena: false = off."""
+    m = raw.setdefault("memory", {})
+    if ((overrides or {}).get("memory") or {}).get("dir") is not None or not m.get("per_arena", True):
+        return
+    af = str((raw.get("world") or {}).get("arena_file") or "config/arena.yaml")
+    if os.path.isabs(af):
+        try:
+            af = os.path.relpath(af, ROOT)
+        except ValueError:                          # another drive (Windows)
+            pass
+    af = af.replace("\\", "/")
+    if af.startswith("./"):
+        af = af[2:]
+    if af == "config/arena.yaml":
+        return
+    stem = "".join(ch if ch.isalnum() or ch in "_-." else "_" for ch in os.path.splitext(os.path.basename(af))[0])
+    m["dir"] = os.path.join(m.get("dir", "data"), "arena_" + stem)
+
+
 def load_config(path=None, stage=None, profile=None, overrides=None):
     path = path or os.path.join(ROOT, "config", "robot.yaml")
     with open(path, "r", encoding="utf-8") as f:
@@ -74,7 +96,15 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
     from .world import inject_world
     raw = deep_merge(raw, overrides or {})        # first: so world.flip_* and memory.* overrides reach the world builder
+    _arena_memory_dir(raw, overrides)
     inject_world(raw)
+    # an arena file may carry mission defaults (arena_2026.yaml: roles + tour by map points); robot.yaml loses to them, your own
+    # settings (user_overrides.yaml from the dashboard, code overrides) win
+    am = getattr(raw.get("_world"), "L", {}).get("mission") or {}
+    mine = set((user.get("mission") or {})) | set(((overrides or {}).get("mission") or {}))
+    for k, v in am.items():
+        if k not in mine:
+            raw["mission"][k] = copy.deepcopy(v)
     raw = deep_merge(raw, overrides or {})        # again: explicit overrides (tests) win over the layout products
     feats = dict(STAGE_FEATURES[int(raw["stage"])])
     st = int(raw["stage"])

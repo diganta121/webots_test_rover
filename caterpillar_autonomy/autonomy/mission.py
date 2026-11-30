@@ -47,6 +47,45 @@ def default_plan(cfg, mode=None, mech_on=None):
     return out
 
 
+def target_xy(cfg, tid):
+    """Internal-frame point a goto ends at: the stand-off of a tag, or a task point p:<name>. None if unknown."""
+    tid = _tid(tid)
+    if isinstance(tid, str) and tid.startswith("p:"):
+        p = (cfg.get("tasks") or {}).get(tid[2:])
+        return None if p is None else (float(p["x"]), float(p["y"]))
+    m = (cfg.get("markers") or {}).get(tid)
+    if m is None:
+        return None
+    off = (cfg["mission"].get("offsets") or {}).get(tid) or {"distance_m": 1.0}
+    return nv.TargetTracker.standoff((m["x"], m["y"]), m["normal_yaw"], off)
+
+
+def role_problems(cfg):
+    """Mission roles that point at the wrong part of the arena (2026 rules: the old roles excavation = tag 2 / dump = tag 1 would now
+    'excavate' and 'dump' in the start zone, where the tags are). Advisory: shown on the health panel and logged at start."""
+    from .zones import ZoneMap
+    rs = ZoneMap(cfg).rects()
+    out = []
+    if not rs:
+        return out
+
+    def inside(key, xy):
+        r = rs.get(key)
+        return r is not None and r[1] <= xy[0] <= r[2] and r[3] <= xy[1] <= r[4]
+
+    roles = cfg["mission"].get("roles") or {}
+    for role, zone, want in (("excavation", "excavation", True), ("dump", "start", False)):
+        v = roles.get(role)
+        xy = target_xy(cfg, v) if v not in (None, "") else None
+        if xy is None or zone not in rs:
+            continue
+        if inside(zone, xy) != want:
+            where = "outside the excavation zone" if want else "in the start zone"
+            out.append(f"mission role {role} = {v} ends at ({xy[0]:.1f}, {xy[1]:.1f}), {where}: check mission.roles for this arena "
+                       f"({cfg.get('world', {}).get('arena_file', 'config/arena.yaml')})")
+    return out
+
+
 def plan_tuples(plan):
     """Old tuple form [(kind, target)] of a plan (kept for tests / comparisons); pause steps have no old equivalent."""
     return [(s["kind"], s.get("target")) for s in plan if s["kind"] != "pause"]

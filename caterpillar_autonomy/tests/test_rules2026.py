@@ -65,6 +65,64 @@ class RelocalizePlanTests(unittest.TestCase):
         self.assertNotIn("p:reloc", [s.get("target") for s in plan])
 
 
+class PerArenaMemoryTests(unittest.TestCase):
+    """A Setup layout saved for the old arena (tag 2 at the excavation wall) must not replace the 2026 file's tags."""
+
+    def setUp(self):
+        import tempfile
+        self.old_env = os.environ.get("CATERPILLAR_DATA_DIR")
+        self.d = tempfile.mkdtemp(prefix="perarena_")
+        os.environ["CATERPILLAR_DATA_DIR"] = self.d
+        import json
+        with open(os.path.join(self.d, "layout.json"), "w") as f:
+            json.dump({"markers": {"2": {"x": 8.9, "y": 2.5, "facing_deg": 180.0}}, "tasks": {"excavate": {"x": 8.2, "y": 2.5, "heading_deg": 0}}}, f)
+
+    def tearDown(self):
+        import shutil
+        if self.old_env is None:
+            os.environ.pop("CATERPILLAR_DATA_DIR", None)
+        else:
+            os.environ["CATERPILLAR_DATA_DIR"] = self.old_env
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_new_arena_file_uses_its_own_folder(self):
+        from autonomy.config import load_config
+        cfg = load_config(profile="hardware", overrides={"world": {"arena_file": "config/arena_2026.yaml"}})
+        self.assertEqual(os.path.normpath(cfg["memory"]["dir"]), os.path.normpath(os.path.join(self.d, "arena_arena_2026")))
+        self.assertLess(cfg["markers"][2]["x"], 2.0, "tag 2 must come from arena_2026.yaml (start zone), not the old saved layout")
+        self.assertIn("reloc", cfg["tasks"])
+
+    def test_default_arena_still_reads_the_old_saved_layout(self):
+        from autonomy.config import load_config
+        cfg = load_config(profile="hardware")
+        self.assertEqual(os.path.normpath(cfg["memory"]["dir"]), os.path.normpath(self.d))
+        self.assertGreater(cfg["markers"][2]["x"], 8.0)
+
+    def test_explicit_memory_dir_wins(self):
+        from autonomy.config import load_config
+        d2 = os.path.join(self.d, "mine")
+        cfg = load_config(profile="hardware", overrides={"world": {"arena_file": "config/arena_2026.yaml"}, "memory": {"dir": d2}})
+        self.assertEqual(cfg["memory"]["dir"], d2)
+
+
+class ArenaSwitchTests(tests.IsolatedTest):
+    def test_setup_switch_rebuilds_with_the_2026_layout_and_its_mission(self):
+        from tests.apprun import SimApp
+        sa = SimApp(stage=5)
+        try:
+            app = sa.app
+            self.assertIn("config/arena_2026.yaml", app.arena_files())
+            self.assertGreater(app.cfg["markers"][2]["x"], 8.0)                       # old layout: tag 2 at the excavation wall
+            app.world_edit({"op": "arena", "file": "config/arena_2026.yaml"})
+            self.assertLess(app.cfg["markers"][2]["x"], 2.0)
+            self.assertEqual(app.cfg["mission"]["tour"][0], "p:reloc")
+            self.assertEqual(app.core.role_warnings, [])
+            with self.assertRaises(ValueError):
+                app.world_edit({"op": "arena", "file": "../../secret.yaml"})
+        finally:
+            sa.app.close() if hasattr(sa.app, "close") else None
+
+
 class Layout2026Tests(unittest.TestCase):
     def setUp(self):
         from autonomy.world import WorldMap
