@@ -258,7 +258,9 @@ depth:
   crater_min_pts: 4
   use_for_safety: true
   use_for_map: true
-  realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: ""}
+  required: auto               # auto = hold the rover when depth is stale and it is the ONLY range sensor (LiDAR feature off); true / false
+  stale_s: 1.0                 # depth older than this counts as stale (a RealSense restart after a USB drop takes ~2-3 s)
+  realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: "", stride: 2}   # depth stream size; colour runs at camera.width/height
 
 # ---------------------------------------------------------------- visual odometry (optional)
 vo:
