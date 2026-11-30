@@ -213,6 +213,9 @@ class Navigator:
         self._ai_used_t = -1e9        # capture time of the last VLM advice acted on (each advice is used once)
         self.ki_state = 0.0
         self.blocked_t = 0.0
+        self.nopath_t0 = None         # time of the first failed A* plan with no success since (NO_PATH after lidar.avoid_timeout_s)
+        self.free_t = 0.0             # seconds the way ahead has been free (resets nopath_t0)
+        self.nopath_best = 1e9        # closest distance to the goal since nopath_t0 (0.3 m of progress resets the no-path clock)
         self.block_t = 0.0
         self.backoff = 0.0
         self.backoff_t0 = 0.0
@@ -524,7 +527,17 @@ class Navigator:
             S_w = c.pose.to_world(tr.S)
             ahead_blocked = c.blocked or not line_free(c.grid, (c.pose.x, c.pose.y), S_w, skip_start=0.3, skip_end=0.3)
             self.blocked_t = self.blocked_t + c.dt if ahead_blocked else 0.0
+            self.free_t = 0.0 if (ahead_blocked or self.mode == AVOID) else self.free_t + c.dt
+            if self.free_t > 3.0:
+                self.nopath_t0 = None                     # 3 s of free driving toward the goal: an old planning failure no longer counts
+            if self.nopath_t0 is not None:
+                dg = math.hypot(S_w[0] - c.pose.x, S_w[1] - c.pose.y)
+                if dg < self.nopath_best - 0.3:
+                    self.nopath_t0 = None                 # real progress toward the goal (the straight line may still cross clutter): not stuck
+                self.nopath_best = min(self.nopath_best, dg)
             lc = self.cfg["lidar"]
+            if self._nopath_expired(c):
+                return 0.0, 0.0
             if self.mode != AVOID and self.blocked_t > lc["avoid_trigger_s"] and c.t - self._plan_t >= 0.2:     # A* at most 5 Hz
                 self._plan_t = c.t
                 if self._plan_avoid(c):
@@ -603,11 +616,28 @@ class Navigator:
         S_w = c.pose.to_world(self.tr.S)
         path = astar(c.grid, (c.pose.x, c.pose.y), S_w)
         if path is None:
-            # NOTE (found while building the Behaviour tab): both callers set the mode again in the same cycle, so NO_PATH never
-            # reaches the mission today. The state machine drawing keeps the edge, marked "not reachable at the moment".
-            self.mode = NO_PATH if self.blocked_t > self.cfg["lidar"]["avoid_timeout_s"] else self.mode
+            if self.nopath_t0 is None:
+                self.nopath_t0 = c.t
+                self.nopath_best = math.hypot(S_w[0] - c.pose.x, S_w[1] - c.pose.y)
             return False
+        self.nopath_t0 = None
         self.follower.set_path(path)
+        return True
+
+    def _nopath_expired(self, c):
+        """No A* path for lidar.avoid_timeout_s (across back-offs, replans and MAP / AVOID switches) -> NO_PATH: the mission faults
+        'no path around obstacle' (Retry continues). Found by tools/fuzz_core.py --gen 2 (case 28): a goal point inside a rock made the
+        rover cycle MAP -> AVOID (back off) -> 'went around' (an EMPTY path) -> MAP for the whole run; NO_PATH used to be overwritten
+        in the same cycle and never reached the mission."""
+        T = float(self.cfg["lidar"]["avoid_timeout_s"])
+        if self.nopath_t0 is None or c.t - self.nopath_t0 <= T:
+            return False
+        self.follower.set_path([])
+        self.backoff = 0.0
+        c.grid is not None and c.grid.set_extra(0.0)
+        self._go(NO_PATH, f"no path to the goal for {c.t - self.nopath_t0:.0f} s (lidar.avoid_timeout_s {T:g}): the goal is blocked "
+                          f"(inside an obstacle or walled in)")
+        self.log(f"no path to the goal for {c.t - self.nopath_t0:.0f} s: giving up (NO_PATH)", "WARN", "nav")
         return True
 
     def _avoid(self, c):
@@ -628,8 +658,16 @@ class Navigator:
                 c.grid.set_extra(min(c.grid.extra + lc["avoid_extra_step_m"], lc["avoid_extra_max_m"]))
             self.stuck_t, self.prog_ds, self.prog_dth = 0.0, 0.0, 0.0
         # blocked by the safety corridor for a while (e.g. a rock at the front corner): back off a little, then replan
+        if self._nopath_expired(c):
+            return 0.0, 0.0
         if self.backoff > 0.0:
             self.backoff -= abs(c.ds)
+            if c.blocked and self.avoid_t - self.backoff_t0 > 0.1:
+                # the REAR is blocked (a wall / rock behind): reversing further cannot help. Before: the rover stood against
+                # "obstacle behind" until the 6 s back-off time-out, every cycle (fuzz case 28)
+                self.backoff, self.replan_t, self.block_t = 0.0, 9.9, 0.0
+                self.log("avoid: back-off stopped, something is behind; replanning from here", "INFO", "nav")
+                return 0.0, 0.0
             if self.backoff <= 0.0 or self.avoid_t - self.backoff_t0 > 6.0:
                 self.backoff, self.replan_t = 0.0, 9.9
             return -0.08, 0.0
@@ -642,7 +680,14 @@ class Navigator:
         if self.replan_t > 1.0:
             self.replan_t = 0.0
             if not self._plan_avoid(c):
-                self.mode = AVOID           # (no path: _plan_avoid may have said NO_PATH; this line overwrites it, the avoidance goes on)
+                self.follower.set_path([])  # an old path led here and is no use; wait for the map to change or the no-path time-out
+        if not self.follower.path:
+            # no path: an EMPTY path is not "went around the obstacle" (that was the livelock). If the straight way to the goal is free
+            # (A* plans on the inflated map and can fail where the line is clear), drive it; the no-path clock keeps running.
+            if self.blocked_t == 0.0 and not c.blocked and self.backoff <= 0.0:
+                self._go(VISUAL, "no path planned, but the straight way to the goal is free: driving it (the no-path clock keeps running)")
+                c.grid.set_extra(0.0)
+            return 0.0, 0.0
         v, w, done = self.follower.step(c.pose, self.a["v_max_mps"], c.grid)
         if done or self.avoid_t > lc["avoid_timeout_s"] * 4:
             self._go(VISUAL, "went around the obstacle (path finished)" if done else f"avoidance took longer than 4 x lidar.avoid_timeout_s ({self.avoid_t:.0f} s): back to the approach")
