@@ -19,6 +19,7 @@ COLOR_MODES = {(1280, 720), (640, 480)}
 
 def fake_rs(color_modes=COLOR_MODES, depth_ok=True):
     rs = types.ModuleType("pyrealsense2")
+    rs.unplugged = False                                      # tests set it: wait_for_frames fails like a device that dropped off USB
     rs.stream = types.SimpleNamespace(color="color", depth="depth")
     rs.format = types.SimpleNamespace(bgr8="bgr8", z16="z16")
     started = []
@@ -78,6 +79,9 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True):
 
         def wait_for_frames(self, ms):
             time.sleep(0.01)
+            if rs.unplugged or getattr(self, "dead", False):
+                self.dead = True                              # librealsense: a pipeline never recovers once its device dropped
+                raise RuntimeError("Frame didn't arrive within 2000")
             w, h, _ = self.s["color"]
             dw, dh = (w, h)                                   # after align: depth has the colour size
             return Frames(np.zeros((h, w, 3), np.uint8), np.full((dh, dw), 1500, np.uint16))
@@ -151,6 +155,31 @@ class RealSenseTests(_RS):
         self.assertGreater(d.depth.shape[1], 100)              # not shrunk to a few dozen columns
 
 
+class HealthTests(_RS):
+    def test_rate_heartbeat_and_kind_are_reported(self):
+        cfg, io = self.io()
+        self.frames(io, 15)
+        cam = io.health()["camera"]
+        self.assertGreater(cam["fps"], 10.0, cam)
+        self.assertEqual(cam["actual"]["width"], 1280)
+        self.assertIn("camera", io.heartbeats())
+
+    def test_a_usb_drop_restarts_the_pipeline(self):
+        cfg, io = self.io()
+        self.frames(io, 4)
+        self.rs.unplugged = True
+        time.sleep(0.6)
+        self.assertFalse(io.cam.ok)
+        self.assertIn("RealSense", " ".join(io.health()["problems"]))
+        n0 = len(self.rs.started)
+        self.rs.unplugged = False                             # plugged back in: a NEW pipeline must be started
+        t = time.time()
+        while time.time() - t < 8 and not io.cam.ok:
+            time.sleep(0.1)
+        self.assertTrue(io.cam.ok, io.cam.error)
+        self.assertGreater(len(self.rs.started), n0)
+
+
 class SmallCameraTests(_RS):
     rs_kw = dict(color_modes={(640, 480)})
 
@@ -185,6 +214,35 @@ class CoreIntrinsicsTests(unittest.TestCase):
         self.assertAlmostEqual(core.cam.fx, 920.0)
         self.assertAlmostEqual(core.cam.cx, 643.0)
         self.assertEqual((core.cam.width, core.cam.height), (1280, 720))
+
+
+class DepthStaleTests(unittest.TestCase):
+    """LiDAR off + depth for safety = the RealSense is the ONLY obstacle sensor: when its depth stops (USB drop) the rover must hold,
+    like a stale LiDAR, instead of driving blind (the stale depth points were simply ignored)."""
+
+    def _core(self, lidar, depth_t):
+        from autonomy.core import AutonomyCore
+        from autonomy.types import DepthFrame, SensorFrame
+        cfg = load_config(profile="hardware", stage=6, overrides={"depth": {"enabled": True}, "features": {"lidar": lidar}})
+        core = AutonomyCore(cfg)
+        self.addCleanup(core.close)
+        core.start(0.0)
+        d = np.full((60, 80), 3.0, np.float32)
+        for k in range(1, 61):
+            t = k * 0.05
+            f = SensorFrame(t=t, link_ok=True)
+            if t <= depth_t:
+                f.depth, f.depth_new = DepthFrame(t=t, depth=d, fx=60.0, fy=60.0, cx=40.0, cy=30.0), True
+            core.step(f)
+        return core
+
+    def test_depth_only_rover_holds_when_depth_stops(self):
+        self.assertEqual(self._core(False, 99.0).safety.hold, "")
+        held = self._core(False, 1.0).safety.hold
+        self.assertIn("depth camera stale", held)
+
+    def test_with_a_lidar_depth_is_an_extra_and_does_not_hold(self):
+        self.assertNotIn("depth", self._core(True, 1.0).safety.hold)
 
 
 class ProblemListTests(unittest.TestCase):

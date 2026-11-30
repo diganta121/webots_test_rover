@@ -691,6 +691,7 @@ class AutonomyCore:
     def _depth(self, frame, t):
         res = self.depth.process(frame.depth, t)
         self.last_depth = frame.depth
+        self._depth_t = t
         dc = self.cfg["depth"]
         if dc["use_for_safety"]:
             self.safety.set_extra("depth", t, res.obstacles)
@@ -715,6 +716,28 @@ class AutonomyCore:
                     self._refresh_blind()
         self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges),
                                 floor=res.floor_residual)
+
+    def _depth_stale(self, t):
+        """'' or why the rover must hold: the depth camera is the ONLY range sensor (depth.required auto = depth on and used for safety,
+        LiDAR feature off) and its last frame is older than depth.stale_s. Found on the rover (RealSense, LiDAR off): a dropped
+        RealSense just made the safety corridor ignore its old points, so the rover would have driven blind. Like a stale LiDAR."""
+        dc = self.cfg["depth"]
+        req = dc.get("required", "auto")
+        if self.depth is None or req is False or str(req).lower() in ("false", "no", "off"):
+            return ""
+        if str(req).lower() == "auto" and (not dc.get("use_for_safety", True) or self.f["lidar"]):
+            return ""
+        last = getattr(self, "_depth_t", None)
+        if last is None:
+            last = getattr(self, "_depth_wait0", None)
+            if last is None:
+                self._depth_wait0 = last = t                  # give the first frame time to arrive
+        age = t - last
+        if age <= float(dc.get("stale_s", 1.0)):
+            return ""
+        self._event_once("depth_stale", f"depth camera stale ({age:.1f} s): it is the only obstacle sensor (LiDAR off), holding the rover",
+                         "WARN", "safety", 10.0)
+        return f"depth camera stale ({age:.1f} s)"
 
     def _yolo_poll(self, t):
         """Finished detections of every model (each on its own thread): moved from the capture time to now with the odometry history (like
@@ -1048,7 +1071,8 @@ class AutonomyCore:
             self.stall_t = 0.0
         # ---- safety (outranks everything) and trapezoidal ramps
         self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
-        self.safety.hold = "tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else (self.wd.text() if self.wd.critical else "")
+        self.safety.hold = ("tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else
+                            (self.wd.text() if self.wd.critical else self._depth_stale(t)))
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
         fence = (self.edge.fence_points(self.ekf.x, self.ekf.pos_std, half_len=self.cfg["robot"]["length_m"] / 2.0)
