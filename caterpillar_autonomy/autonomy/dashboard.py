@@ -368,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(period)
             else:
                 self._send(404, {"error": "not found"})
-        except (BrokenPipeError, ConnectionResetError):
+        except _GONE:
             pass
         except Exception as e:
             try:
@@ -454,6 +454,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {"error": repr(e)})
 
 
+_GONE = (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)
+
+
+class _Server(ThreadingHTTPServer):
+    """A browser that closes a connection mid-request (page reload, a closed camera stream; Windows: WinError 10053) is normal, not
+    an error: the stock server printed a full traceback into the console for each one."""
+
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], _GONE):
+            return
+        super().handle_error(request, client_address)
+
+
 class Dashboard:
     def __init__(self, app, host, port):
         self.app, self.host, self.port = app, host, port
@@ -461,7 +475,7 @@ class Dashboard:
         self.httpd = None
 
     def start(self):
-        self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        self.httpd = _Server((self.host, self.port), Handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True, name="dashboard").start()
 

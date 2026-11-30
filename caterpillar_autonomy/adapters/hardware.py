@@ -444,7 +444,9 @@ class HardwareIO:
         return self.only is None or part in self.only
 
     def _problem(self, msg, prefix):
-        self.problems = [p for p in self.problems if not p.startswith(prefix)] + [msg]
+        """Add / replace a problem. `prefix` must be how the message STARTS: the camera-size message used the prefix "camera size"
+        while it starts with "camera delivers", so it was appended again on every frame (found on the rover with a RealSense)."""
+        self.problems = [p for p in self.problems if not p.startswith(prefix) and p != msg] + [msg]
 
     def _clear(self, prefix):
         self.problems = [p for p in self.problems if not p.startswith(prefix)]
@@ -603,14 +605,18 @@ class HardwareIO:
         cfg = self.cfg
         f = SensorFrame(t=time.monotonic())
         cam = self.cam
+        if cam is not None and hasattr(cam, "depth_on"):
+            cam.depth_on = bool(cfg["depth"]["enabled"])             # the RealSense keeps its depth stream; this switch is live
         if cam is not None and cam.ok and cam.id != self.last_cam_id:
             self.last_cam_id = cam.id
+            if getattr(cam, "intr", None):
+                f.aux["cam_intr"] = cam.intr                          # factory intrinsics (RealSense): the core prefers them to hfov
             f.image, f.image_new = cam.frame, True
             f.image_t = getattr(cam, "frame_t", None) or None
             sh = getattr(cam.frame, "shape", None)
             if sh is not None and (sh[1], sh[0]) != (cfg["camera"]["width"], cfg["camera"]["height"]):
                 self._problem(f"camera delivers {sh[1]}x{sh[0]} but camera.width/height are {cfg['camera']['width']}x"
-                              f"{cfg['camera']['height']}: tag ranges will be wrong (set them to what the camera gives)", "camera size")
+                              f"{cfg['camera']['height']}: tag ranges will be wrong (set them to what the camera gives)", "camera delivers")
             dimg = getattr(cam, "depth", None)
             if cfg["depth"]["enabled"] and dimg is not None and cam.depth_id != self.last_depth_id:
                 self.last_depth_id = cam.depth_id

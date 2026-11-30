@@ -186,7 +186,7 @@ sand is a few gain / slip factors, the IMU vibration is Gaussian. Do not tune re
 * Baseline before v4 already had 2 failing tests (test_arena SLAM crossing, test_sim_missions stalled wheel).
 
 * **Hardware not verified**: both new ESP32 sketches are uncompiled; BNO055 gyro units depend on the Adafruit library
-  version (the Gyro units self-test step checks); RealSense code untested on a device; no YOLO model exists yet.
+  version (the Gyro units self-test step checks); RealSense checked on a D435i (2026-11-30: colour 1280x720 ~27 fps, aligned depth ~25 fps, factory intrinsics fx 907.5 = 70.8 deg used by the core via `frame.aux["cam_intr"]` unless `camera.calibration_file`; depth stream always started, `cam.depth_on` follows the live switch; `tests/test_realsense.py` with a fake pyrealsense2); the depth mount (`depth.x_m/z_m/pitch_deg`) must equal the camera mount for a RealSense (depth is aligned to colour); no YOLO model exists yet.
 * **Tag positions** in `config/arena.yaml` are placeholders; the rulebook gives zones, not tag poses.
 * The sand-collection index is a heuristic until calibrated with weighed passes.
 * Encoders on hardware need an `ENC,ts,fl,fr,rl,rr` feed (counts) and `encoders.counts_per_rev`.
