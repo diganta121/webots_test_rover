@@ -14,12 +14,27 @@ measured, what is broken or open, and what to do next. The deeper documents are 
 
 ---
 
-## 1. Folders and branches (IMPORTANT: they differ)
-
-There are two checkouts of the same repository (git worktrees):
+## 1. Folders and branches (updated 2026-12-01 during V7)
 
 | Folder | Branch | What it has |
 |---|---|---|
+| `C:/Users/dutta/projects/webots_test_v4` | **v7-realsense-3d** | EVERYTHING: calib-lab + ai-vlm merged (`43ce06b`) + the livelock fix + V7 (RealSense 3D terrain, depth SLAM, VIO) in progress. **Run the rover from here.** |
+| `C:/Users/dutta/projects/webots_test` | ai-vlm | older (no 2026 rules / calib lab / fuzz fixes). Its uncommitted `config/user_overrides.yaml` has `camera.source: realsense` (the v4 copy says `webcam`: set it in the dashboard) |
+| `C:/Users/dutta/projects/v7wt/<agent>` | v7/<agent> | temporary worktrees of the V7 helper agents (merged into v7-realsense-3d by the lead, then removed) |
+
+```
+main ............ 5917842 fixed motor esp firmware                          (= origin/main)
+v5.1 / v6 ....... 8ff634e -> f80cdfc
+ai-vlm .......... f80cdfc -> 8e9a26f (AI) -> 9474616, e3eda72 (RealSense)
+rules-2026 ...... f80cdfc -> e9c25f0 -> 8aad4fb (2026 rules)                 = cac-autonomy-v4 (local)
+calib-lab ....... 8aad4fb -> c944a6a -> 5d15923, 12d7f27 -> 43ce06b (merge of ai-vlm: ONE branch with everything)
+v7-realsense-3d . 43ce06b -> 32a4d32 (V7 plan) -> 50c802d (livelock fix) -> ... (V7 work; pushed to origin at the end, owner's request)
+```
+
+* The owner's settings (`config/user_overrides.yaml`, `data/*`) are never committed or reset.
+* Rule from the owner: new branches are made from cac-4 (`cac-autonomy-v4`); V7 continues calib-lab because it holds everything.
+
+---|---|---|
 | `C:\Users\dutta\projects\webots_test` | **ai-vlm** | v6 + the AI experiments (VLM search guide, monocular depth) + the RealSense fixes |
 | `C:\Users\dutta\projects\webots_test_v4` | **calib-lab** | v6 + the 2026 rules + calibration lab + fuzzing fixes + acrylic walls / spectators + the RealSense fixes |
 
@@ -133,17 +148,15 @@ are below the D435 minimum range), factory fx 907.5 px. Tests: `tests/test_reals
 
 ## 5. Open items (not fixed, with the reason)
 
-1. **Back-off livelock next to a wall** (pre-existing): blocked ahead + a wall behind -> AVOID reverses, "obstacle behind" stops it, MAP
-   drives forward again, until the time runs out. Reproduce: `python tools/fuzz_core.py --gen 2 --replay 28`. Fix idea: AVOID pivots or
-   re-plans when the rear is blocked, and "blocked both ways" becomes a state with a time-out. Not changed: it changes avoidance
-   everywhere; needs the owner's OK.
+1. ~~Back-off livelock next to a wall~~ FIXED in `50c802d` (owner asked "merge and fix livelock"): NO_PATH after lidar.avoid_timeout_s
+   without a path, the back-off stops at a blocked rear, progress resets the clock (tests/test_livelock.py).
 2. **Stage 1 (camera only) is not wall-safe**: with no tag in view the pose drifts by up to a metre while it believes 0.2 m. Use stage
    3+ near walls.
 3. **Depth mount** on the rover (section 2): must be calibrated before trusting depth obstacles / craters / the platform edge.
 4. `camera.pitch_deg` never measured on the rover (use the `cam_mount` self-test on calib-lab, or `tools/vision_accuracy.py --photo`);
    `vision.tag_size_m 0.2683` should go back to the printed size once the factory intrinsics are in use (measure the printed tag).
-5. `NO_PATH` never reaches the mission (an obstacle with no path is not faulted after `lidar.avoid_timeout_s`); documented in CLAUDE.md.
-6. The two branches need merging (section 1).
+5. ~~`NO_PATH` never reaches the mission~~ fixed with 1.
+6. ~~The two branches need merging~~ merged (`43ce06b`).
 7. Hardware not verified: the new ESP32 sketches are uncompiled; RealSense only tested on a desk (not on the moving rover, not on sand,
    not with sunlight); the 2026 arena-edge protections only in the simulator.
 8. Fuzz time-outs: 13-20 of 60 random cases did not finish in time (some are the livelock, some just long tours); not all classified.

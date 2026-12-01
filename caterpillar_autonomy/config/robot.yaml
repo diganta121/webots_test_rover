@@ -258,6 +258,7 @@ depth:
   obstacle_min_h: 0.06         # raised obstacle band above the floor (m)
   obstacle_max_h: 0.50
   az_bin_deg: 2.0
+  scan_bin_deg: 1.0            # finer pseudo-scan (nearest raised point per 1 deg) used for SLAM when depth is the range source
   crater_min_depth: 0.05       # floor lower than this below the expected floor = crater (needs good floor extrinsics!)
   crater_max_range_m: 2.5
   crater_cell_m: 0.10
@@ -293,7 +294,11 @@ vo:
 
 # ---------------------------------------------------------------- SLAM (scan matching + pose graph + loop closure)
 slam:
-  enabled: true                # also needs stage >= 5 (LiDAR) and the pose filter
+  enabled: true                # also needs stage >= 5 and the pose filter, and a range sensor (range_source)
+  range_source: auto           # auto = the LiDAR when features.lidar is on, else the depth camera's pseudo-scan (V7: the rover may run LiDAR OFF);
+                               # lidar / depth force one. The source builds the occupancy grid, feeds the scan matcher and enables A* avoidance
+  depth_match_every: 3         # depth scans arrive at 30 Hz: scan-match every 3rd (the LiDAR matches every scan at ~10 Hz)
+  depth_min_points: 15         # the depth pseudo-scan covers only the 87 deg view: fewer points than a 360 deg LiDAR (min_points) are enough
   match_sigma_m: 0.12          # likelihood-field width
   min_score: 0.45
   min_points: 40

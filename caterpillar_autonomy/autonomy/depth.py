@@ -18,6 +18,7 @@ import numpy as np
 class DepthResult:
     def __init__(self):
         self.obstacles = np.zeros((0, 2))
+        self.scan = np.zeros((0, 2))      # finer pseudo-scan for SLAM when the depth camera is the range sensor (depth.scan_bin_deg)
         self.craters = np.zeros((0, 2))
         self.edges = np.zeros((0, 2))
         self.min_range = None
@@ -75,6 +76,12 @@ class DepthProcessor:
             first = np.concatenate([[True], b_s[1:] != b_s[:-1]])
             idx = order[first]
             res.obstacles = np.stack([xm[idx], ym[idx]], 1)
+            sb = float(c.get("scan_bin_deg", 1.0) or 0.0)
+            if sb > 0:
+                b2 = np.round(np.degrees(np.arctan2(ym, xm)) / sb).astype(int)
+                o2 = np.lexsort((dist, b2))
+                f2 = np.concatenate([[True], b2[o2][1:] != b2[o2][:-1]])
+                res.scan = np.stack([xm[o2[f2]], ym[o2[f2]]], 1)
         cm = (hgt < -c["crater_min_depth"]) & (hgt > -0.8) & (rng < c["crater_max_range_m"])   # floor far below expected
         if cm.any():
             cell = c["crater_cell_m"]

@@ -40,7 +40,7 @@ from .timeline import Timeline
 from .timing import Timing
 from .watchdog import Watchdog
 from .slam import Slam, detect_circles
-from .types import DriveCommand, SensorFrame
+from .types import DriveCommand, LidarScan, SensorFrame
 from .vision import CameraModel, TagDetector, to_gray
 from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
@@ -79,8 +79,10 @@ class AutonomyCore:
         self._vis_beat_t = None
         # ai branch: monocular depth as a camera-only obstacle source (pseudo-LiDAR over the camera FOV); it also needs the map grid
         self._md_on = bool(self.f["camera"] and ((cfg.get("ai") or {}).get("monodepth") or {}).get("enabled"))
-        self.grid = self._fresh_grid() if (self.f["lidar"] or self._md_on) else None
-        self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.f["lidar"]) else None
+        self.range_src = self._range_source()        # lidar | depth | None: which sensor builds the grid / feeds SLAM (V7: LiDAR optional)
+        self.grid = self._fresh_grid() if (self.range_src or self._md_on) else None
+        self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.range_src) else None
+        self._depth_scan_n = 0
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
         self.obstacles = ObstacleMap(cfg)
         self._load_obstacle_prior()
@@ -226,8 +228,22 @@ class AutonomyCore:
             pass
         return out
 
+    def _range_source(self):
+        """slam.range_source: auto = the LiDAR when its feature is on, else the depth camera (pseudo-scan) when depth is on; lidar / depth
+        force one (None when that sensor is off). The owner's rover runs LiDAR OFF + RealSense: before V7 that meant no grid, no SLAM and
+        no avoidance planner."""
+        s = str(self.cfg["slam"].get("range_source", "auto"))
+        dep = bool(self.f.get("depth"))
+        if s == "lidar":
+            return "lidar" if self.f["lidar"] else None
+        if s == "depth":
+            return "depth" if dep else None
+        return "lidar" if self.f["lidar"] else ("depth" if dep else None)
+
     def _fresh_grid(self):
         g = OccupancyGrid(self.cfg)
+        if getattr(self, "range_src", None) == "depth":                # rays start at the depth camera, not at the (absent) LiDAR
+            g.lx, g.ly = float(self.cfg["depth"]["x_m"]), float(self.cfg["depth"]["y_m"])
         if self.cfg["slam"]["use_prior_map"]:
             g.set_prior(self.cfg, rocks=True, poles=True)
         return g
@@ -695,19 +711,26 @@ class AutonomyCore:
         if not self.f["lidar"]:
             return                                   # still shown on the dashboard, not used for control
         self.safety.set_scan(raw_scan)
+        self._toc("lidar")
+        if self.range_src == "lidar":
+            self._range_update(scan.xy, t, (self.cfg["lidar"]["x_m"], self.cfg["lidar"]["y_m"]))
+
+    def _range_update(self, scan_xy, t, lxy, match_every=None, min_points=None):
+        """One range scan (robot frame points; lxy = sensor position on the robot) into SLAM (landmarks, scan match, keyframes, loop
+        closure) and the occupancy grid. The LiDAR scan or, with the LiDAR off, the depth camera's pseudo-scan (self.range_src)."""
         if self.grid is None or not self.ekf.initialised:
             return
-        self._toc("lidar")
-        lc, sc = self.cfg["lidar"], self.cfg["slam"]
-        lxy = (lc["x_m"], lc["y_m"])
+        sc = self.cfg["slam"]
+        scan = LidarScan(t, scan_xy)
         self._scan_n += 1
+        every = max(int(match_every if match_every is not None else sc["match_every_scans"]), 1)
         if self.slam is not None:
             if sc["landmarks"] and self.ekf.pos_std < 0.8:                    # (a) rocks / poles as landmarks
                 self._landmark_update(scan.xy)
-            if self._scan_n % max(sc["match_every_scans"], 1) == 0 and self.ekf.pos_std < 1.0:   # (b) scan-to-map match
+            if self._scan_n % every == 0 and self.ekf.pos_std < 1.0:   # (b) scan-to-map match
                 sp = max(self.ekf.pos_std / math.sqrt(2), 0.03)
                 sy = math.sqrt(max(self.ekf.P[2, 2], 1e-4))
-                r = self.slam.match_scan(t, self.ekf.x, sp, sy, scan.xy, self.grid, lxy)
+                r = self.slam.match_scan(t, self.ekf.x, sp, sy, scan.xy, self.grid, lxy, min_points=min_points)
                 self.slam_last = dict(self.slam.last)
                 if r is not None:
                     pre = self.ekf.x.copy()
@@ -717,7 +740,7 @@ class AutonomyCore:
                             self.slam.add_prior_now(r["z"], r["sig"], pre)
                     else:
                         self._event_once("slamgate", "scan match disagrees with the filter (gated out)", "DEBUG", "slam", 3.0)
-            if self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy):           # (c) keyframes, loops, optimisation
+            if self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy, min_points=min_points):           # (c) keyframes, loops, optimisation
                 self._kf_since_opt += 1
                 loop = self.slam.find_loop()
                 if loop is not None:
@@ -783,7 +806,14 @@ class AutonomyCore:
                              "(platform edge)", "INFO", "depth", 5.0)
             if dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
                 self.grid.integrate(Pose2D(*self.ekf.x), res.edges, free=False)
-        if dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles):
+        if self.range_src == "depth":
+            # the depth camera IS the range sensor (LiDAR off): its pseudo-scan feeds SLAM and the grid with free space along each ray
+            self._depth_scan_n += 1
+            sxy = res.scan if len(res.scan) else res.obstacles
+            if len(sxy):
+                self._range_update(sxy, t, (float(dc["x_m"]), float(dc["y_m"])), match_every=self.cfg["slam"].get("depth_match_every", 3),
+                                   min_points=int(self.cfg["slam"].get("depth_min_points", 15)))
+        elif dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles):
             self.grid.integrate(Pose2D(*self.ekf.x), res.obstacles, free=False)
         if len(res.craters) and self.ekf.initialised and self.ekf.pos_std < 0.6:
             pose = Pose2D(*self.ekf.x)
@@ -1132,7 +1162,7 @@ class AutonomyCore:
                         blocked=self.safety.info.get("blocked", False), grid=self.grid,
                         map_ok=bool(f["ekf"] and pose_trusted is not None and (marker is not None or self.nav.kind == "point")
                                     and self.cfg["mission"].get("use_map", True)),
-                        avoid_ok=bool((f["lidar"] or self.md is not None) and pose_trusted is not None and self.grid is not None),
+                        avoid_ok=bool((self.range_src or self.md is not None) and pose_trusted is not None and self.grid is not None),
                         fov=self.cam.hfov, imu=bool(f["imu"]), wz=wz, cam_fps=self.cam_fps, retrace=retrace,
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),

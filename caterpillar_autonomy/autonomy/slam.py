@@ -368,12 +368,12 @@ class Slam:
             self._field_scan, self._pv = grid.scans, grid.prior_version
 
     # ------------------------------------------------------------------ per scan
-    def match_scan(self, t, pose, sigma_pos, sigma_yaw, xy, grid, lidar_xy=(0.0, 0.0)):
+    def match_scan(self, t, pose, sigma_pos, sigma_yaw, xy, grid, lidar_xy=(0.0, 0.0), min_points=None):
         """Scan-to-map match around `pose` (filter estimate). Returns dict(z=(x,y,yaw), sig, score) or None."""
         c = self.c
         pts, w = self.prep_points(xy, lidar_xy)
         self.last = dict(score=0.0, accepted=False, sig=None, n_pts=len(pts))
-        if len(pts) < c["min_points"]:
+        if len(pts) < (c["min_points"] if min_points is None else min_points):
             return None
         self.update_field(grid)
         if self.field.n_occ < 30:
@@ -392,7 +392,7 @@ class Slam:
         return dict(z=pose_m, sig=sig, score=score) if ok else None
 
     # ------------------------------------------------------------------ keyframes + loop closure
-    def maybe_keyframe(self, t, pose, xy, lidar_xy=(0.0, 0.0), prior=None):
+    def maybe_keyframe(self, t, pose, xy, lidar_xy=(0.0, 0.0), prior=None, min_points=None):
         """Add a keyframe when we moved far enough. Returns True if added. `pose` = current best estimate."""
         c = self.c
         pose = np.asarray(pose, float)
@@ -401,7 +401,7 @@ class Slam:
             if math.hypot(*(pose[:2] - last[:2])) < c["kf_dist_m"] and abs(wrap(pose[2] - last[2])) < c["kf_angle_rad"]:
                 return False
         pts, w = self.prep_points(xy, lidar_xy)
-        if len(pts) < c["min_points"]:
+        if len(pts) < (c["min_points"] if min_points is None else min_points):
             return False
         node = dict(pose=pose.copy(), applied=pose.copy(), odo=pose.copy(), pts=pts, w=w, t=t)
         self.nodes.append(node)
