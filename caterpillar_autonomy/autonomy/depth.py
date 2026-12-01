@@ -37,22 +37,13 @@ class DepthProcessor:
         return c["x_m"], c["y_m"], c["z_m"], math.radians(c["pitch_deg"])
 
     def points_robot(self, fr, stride=None):
-        """Valid pixels -> (fwd, left, height, range, valid fraction) in the robot frame."""
+        """Valid pixels -> (fwd, left, height, range, valid fraction) in the robot frame. The projection is
+        terrain.cloud.depth_to_cloud (one copy of the camera math; it also honours depth.roll_deg / yaw_deg when set)."""
+        from .terrain.cloud import depth_to_cloud
         c = self.c
-        s = stride or c["stride"]
-        d = fr.depth[::s, ::s].astype(np.float32)
-        h, w = d.shape
-        u = (np.arange(w) * s)[None, :].repeat(h, 0)
-        v = (np.arange(h) * s)[:, None].repeat(w, 1)
-        ok = np.isfinite(d) & (d > c["min_range_m"]) & (d < c["max_range_m"])
-        z = d[ok]
-        xc = (u[ok] - fr.cx) / fr.fx * z
-        yc = (v[ok] - fr.cy) / fr.fy * z
-        cx_, cy_, cz_, th = self._geom()
-        ct, st = math.cos(th), math.sin(th)
-        fwd_h = z * ct - yc * st
-        down_h = z * st + yc * ct
-        return fwd_h + cx_, -xc + cy_, cz_ - down_h, z, ok.sum() / max(d.size, 1)
+        cl = depth_to_cloud(fr, c, 0.0, (c["min_range_m"], c["max_range_m"]), stride or c["stride"])
+        p = cl.pts
+        return p[:, 0], p[:, 1], p[:, 2], cl.rng, cl.valid_frac
 
     def process(self, fr, t=0.0):
         c = self.c
