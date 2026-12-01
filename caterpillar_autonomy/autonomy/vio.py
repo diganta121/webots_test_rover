@@ -38,6 +38,7 @@ DEFAULTS = dict(
     enabled=False,               # build the VIO (lead: core feature switch)
     use_for_odometry=False,      # feed ds / dth to the pose filter (else measure and log only)
     use_yaw=False,               # also take the VIO yaw (default: the yaw stays the IMU's)
+    max_age_s=0.3,               # (core) a VIO step older than this does not drive the odometry
     max_width=424,               # gray wider than this is downscaled by an integer factor (848x480 -> 424x240)
     depth_scale=0.001,           # metres per unit when depth arrives as uint16
     max_features=160,            # corners per keyframe
@@ -61,6 +62,10 @@ DEFAULTS = dict(
     ransac_px=1.0,
     ransac_iters=60,
     max_gyro_disagree_deg=2.0,   # frame-to-frame rotation PnP vs gyro
+    gyro_fuse=True,              # fuse the keyframe-relative rotation of PnP with the gyro-integrated one (weights below)
+    gyro_noise_dps_rt=0.02,      # gyro angle random walk [deg/s/sqrt(Hz) = deg/sqrt(s)] (D435i BMI055: ~0.014)
+    gyro_bias_dps=0.05,          # residual gyro bias after the ZUPT bias estimate [deg/s]
+    rot_sigma_floor_deg=0.05,    # PnP rotation is never trusted better than this (texture / KLT drift the covariance misses)
     kf_min_inliers=50,           # new keyframe below this many inliers ...
     kf_min_frac=0.5,             # ... or below this fraction of the keyframe's features
     kf_dist_m=0.30,              # ... or after this much translation / rotation since the keyframe
@@ -364,6 +369,7 @@ class RgbdVio:
         self.pts, self.alive = pts, np.ones(len(pts), bool)
         self.prev_gray = gray
         self.T_kf_prev = np.eye(4)
+        self.R_gk, self.gk_span, self._gk_new = np.eye(3), 0.0, None    # gyro rotation keyframe -> anchor (None = a frame had no gyro)
         self.stats["kf"] += 1
 
     def _track(self, gray, guess_R, intr):
@@ -505,6 +511,7 @@ class RgbdVio:
         self.prev_t = t
         if mode == "rgbd":
             self.T_kf_prev = self.T_kf_prev @ T
+            self.R_gk, self.gk_span = self._gk_new if self._gk_new is not None else (None, 0.0)
             moved = np.linalg.norm(self.T_kf_prev[:3, 3])
             turned = rot_angle_deg(self.T_kf_prev[:3, :3])
             if (out["inliers"] < c["kf_min_inliers"] or out["inliers"] < c["kf_min_frac"] * self.kf["n"]
@@ -565,7 +572,29 @@ class RgbdVio:
             if d > c["max_gyro_disagree_deg"]:
                 out["reason"] = f"pnp rotation disagrees with the gyro by {d:.1f} deg"
                 return None
-        out["cov"] = self._cov(Xc[mask], K, max(out["rms_px"], 0.3))
+        sp = max(out["rms_px"], 0.3)
+        Cc = self._cam_cov(Xc[mask], K, sp)
+        self._gk_new = None
+        if gyro_R is not None and self.R_gk is not None:
+            Rg = self.R_gk @ gyro_R                           # keyframe -> now from the gyro alone
+            span = self.gk_span + dt
+            self._gk_new = (Rg, span)
+            if c["gyro_fuse"] and Cc is not None:
+                # keyframe-relative rotation: PnP (no bias, error per keyframe) and gyro (random walk + bias x time), weighted
+                sg = math.radians(c["gyro_noise_dps_rt"]) * math.sqrt(span) + math.radians(c["gyro_bias_dps"]) * span
+                sv = max(math.sqrt(max(np.trace(Cc[:3, :3]) / 3.0, 0.0)), math.radians(c["rot_sigma_floor_deg"]))
+                w = sv * sv / (sv * sv + sg * sg)
+                Rv = T_kf_cur[:3, :3]
+                dv = cv2.Rodrigues(Rv.T @ Rg)[0]
+                Rf = Rv @ cv2.Rodrigues(dv * w)[0]
+                tf = self._t_given_R(P3[mask], p2[mask], K, Rf.T, tvec.ravel())
+                if tf is not None:
+                    T_cur_kf[:3, :3], T_cur_kf[:3, 3] = Rf.T, tf
+                    T_kf_cur = inv_T(T_cur_kf)
+                    T = inv_T(self.T_kf_prev) @ T_kf_cur
+                    Xc = P3 @ Rf + tf
+                    out["gyro_w"] = round(w, 3)
+        out["cov"] = self._cov_from(Cc)
         out["reason"] = "ok"
         return T, "rgbd", mask
 
@@ -574,7 +603,30 @@ class RgbdVio:
         z = np.maximum(Xc[:, 2], 1e-6)
         return np.stack([K[0, 0] * Xc[:, 0] / z + K[0, 2], K[1, 1] * Xc[:, 1] / z + K[1, 2]], 1)
 
+    @staticmethod
+    def _t_given_R(P3, p2, K, Rck, t0):
+        """Translation of camera <- keyframe for a FIXED rotation Rck: linear least squares on the normalised image points
+        (each row divided by the point depth at t0, so the residual is ~ the reprojection error)."""
+        if len(P3) < 3:
+            return None
+        x = (p2[:, 0] - K[0, 2]) / K[0, 0]
+        y = (p2[:, 1] - K[1, 2]) / K[1, 1]
+        Q = P3 @ Rck.T
+        z = np.maximum(Q[:, 2] + t0[2], 0.05)
+        A = np.zeros((2 * len(Q), 3))
+        b = np.zeros(2 * len(Q))
+        A[0::2, 0], A[0::2, 2], b[0::2] = -1.0, x, Q[:, 0] - x * Q[:, 2]
+        A[1::2, 1], A[1::2, 2], b[1::2] = -1.0, y, Q[:, 1] - y * Q[:, 2]
+        wz = np.repeat(1.0 / z, 2)
+        try:
+            return np.linalg.lstsq(A * wz[:, None], b * wz, rcond=None)[0]
+        except np.linalg.LinAlgError:
+            return None
+
     def _cov(self, Xc, K, sigma_px):
+        return self._cov_from(self._cam_cov(Xc, K, sigma_px))
+
+    def _cam_cov(self, Xc, K, sigma_px):
         """6x6 covariance of (dx, dy, dz, droll, dpitch, dyaw) of the robot step (Gauss-Newton: (J^T J)^-1 sigma^2).
         J = d(pixels) / d(xi), xi = (w, v) a small motion of the current camera (left perturbation of camera <- keyframe);
         mapped into the robot frame with the mount adjoint. It is the uncertainty of the pose relative to the KEYFRAME,
@@ -591,8 +643,12 @@ class RgbdVio:
         S[:, 0, 1], S[:, 0, 2], S[:, 1, 0], S[:, 1, 2], S[:, 2, 0], S[:, 2, 1] = z, -y, -z, x, y, -x
         J = np.concatenate([Jp @ S, Jp], 2).reshape(-1, 6)
         try:
-            C = np.linalg.inv(J.T @ J) * sigma_px ** 2
+            return np.linalg.inv(J.T @ J) * sigma_px ** 2
         except np.linalg.LinAlgError:
+            return None
+
+    def _cov_from(self, C):
+        if C is None:
             return None
         R, p = self.M[:3, :3], self.M[:3, 3]
         px = np.array([[0, -p[2], p[1]], [p[2], 0, -p[0]], [-p[1], p[0], 0]])
@@ -715,14 +771,22 @@ class VioRunner:
             self.thread = threading.Thread(target=self._loop, name="vio", daemon=True)
             self.thread.start()
 
-    def submit(self, gray, depth, intr, t, gyro=None):
+    def add_gyro(self, samples):
+        """Camera-frame gyro samples [(t, wx, wy, wz) rad/s] (every control step, also between depth frames)."""
         try:
             with self.lock:
-                for s in gyro or ():
+                for s in samples or ():
                     if not self.gyro or s[0] > self.gyro[-1][0]:
                         self.gyro.append(tuple(float(x) for x in s[:4]))
-                while self.gyro and self.gyro[0][0] < t - self.keep:
+                while self.gyro and self.gyro[0][0] < self.gyro[-1][0] - self.keep:
                     self.gyro.popleft()
+        except Exception as e:                                # never take the caller down
+            self.error = f"add_gyro: {e}"
+
+    def submit(self, gray, depth, intr, t, gyro=None):
+        try:
+            self.add_gyro(gyro)
+            with self.lock:
                 if self.job is not None:
                     self.dropped += 1
                 self.job = (gray, depth, intr, float(t))
