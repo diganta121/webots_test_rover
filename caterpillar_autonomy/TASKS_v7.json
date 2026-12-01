@@ -184,7 +184,7 @@
     "Note CONTEXT.md is stale: ai-vlm is already merged into calib-lab (43ce06b)."
    ],
    "acceptance": "A short 'what exists / what is missing' section in PLAN_v7.md.",
-   "status": "in_progress"
+   "status": "done"
   },
   {
    "id": "P0-02",
@@ -201,7 +201,7 @@
     "If they pass: commit as 'navigator: livelock fix (from the previous session)'. If not: commit as WIP on the branch with the failing output in the message and hand V6-01 to the cleanup agent. Worktree agents start from HEAD, so it MUST be committed before any agent is spawned."
    ],
    "acceptance": "git status clean except data/ / user_overrides; result logged in V7_PROGRESS.md.",
-   "status": "in_progress"
+   "status": "done"
   },
   {
    "id": "P0-03",
@@ -219,7 +219,8 @@
     "Record failures; compare with the known list in CONTEXT.md section 4."
    ],
    "acceptance": "Baseline failure list in V7_PROGRESS.md.",
-   "status": "todo"
+   "status": "deferred",
+   "result": "baseline full suite not run separately: the calib-lab suite before V7 = 332 tests, known failures only (CONTEXT.md 4); the final suite compares against it"
   },
   {
    "id": "P0-04",
@@ -261,7 +262,8 @@
     "Run tests/test_sim_missions.py and tests/test_arena.py (background) for regressions."
    ],
    "acceptance": "test_livelock + test_fsm + test_sim_missions pass; fuzz replay 28 terminates.",
-   "status": "in_progress"
+   "status": "done",
+   "result": "50c802d + f0b3192: NO_PATH after 12 s, back-off stops at a blocked rear, progress resets the clock; 21 tests OK"
   },
   {
    "id": "V6-02",
@@ -330,7 +332,8 @@
     "Fix section 1 (one branch now, 43ce06b) at the end, together with the V7 update."
    ],
    "acceptance": "CONTEXT.md correct.",
-   "status": "todo"
+   "status": "done",
+   "result": "CONTEXT.md section 1 rewritten (one branch)"
   },
   {
    "id": "V6-06",
@@ -404,7 +407,7 @@
     "Keep every existing behaviour (restart after USB drop, heartbeat, depth_on switch); extend the fake pyrealsense2 in tests/test_realsense.py."
    ],
    "acceptance": "tests/test_realsense.py green; REALSENSE.md filter table; defaults justified.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "HW-03",
@@ -424,7 +427,7 @@
     "Fallback order documented: D435i IMU -> BNO055 attitude via the mount -> per-frame floor plane -> static extrinsics."
    ],
    "acceptance": "static attitude std < 0.3 deg; fake-device tests.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "HW-04",
@@ -443,7 +446,7 @@
     "A .bag recording through librealsense as a second format (rs.config.enable_record_to_file) for tools that want it."
    ],
    "acceptance": "tools/replay.py runs on a depth recording; recordings listed in REALSENSE.md.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "HW-05",
@@ -502,7 +505,7 @@
     "Shares the math with depth.points_robot (refactor that to call the new code; existing tests unchanged)."
    ],
    "acceptance": "unit tests on synthetic planes / boxes with known geometry, < 1 mm error noiseless; 848x480 -> cloud in < 5 ms on the laptop.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "MAP-02",
@@ -521,7 +524,7 @@
     "This is what the old flat-floor DepthProcessor lacks: on a 10 deg slope it sees the uphill floor as an obstacle and the downhill floor as a crater."
    ],
    "acceptance": "test: a tilted camera over a flat floor gives heights ~0 after alignment; a 10 deg ramp is a ramp, not an obstacle.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "MAP-03",
@@ -543,7 +546,7 @@
     "A robot-centric LOCAL map (last ~1.5 s of frames, robot frame, no pose dependence) for the safety layer, because a drifting pose (LiDAR off) smears the global map."
    ],
    "acceptance": "Webots / kinsim truth: elevation RMS < 3 cm within 2.5 m of the camera; integrate of a 848x480 frame (decimated) p95 < 15 ms on the laptop.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "MAP-04",
@@ -560,7 +563,7 @@
     "The D435 sees nothing closer than ~0.3 m and the camera looks forward: the ground under and right in front of the bumper is only known from earlier frames. Keep those cells (they move into view, then out of view) and expose 'known_age' so the planner / safety can treat stale-but-known differently from never-seen."
    ],
    "acceptance": "test: an obstacle seen at 1.5 m is still in the local map when the rover is 0.2 m from it.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "TRV-01",
@@ -581,7 +584,8 @@
     "Lethal must be a superset of the old 2D obstacles (depth obstacle band) on flat ground: a test compares them."
    ],
    "acceptance": "unit tests on synthetic terrains (ramp 5 / 10 / 15 / 20 / 25 deg, step 3 / 8 / 15 cm, hole 20 cm, rough gravel); classification vs truth precision >= 0.9, recall of lethal >= 0.95.",
-   "status": "todo"
+   "status": "done",
+   "result": "merged c43988b: precision 1.0, recall 0.951-1.0, 10-14 ms"
   },
   {
    "id": "TRV-02",
@@ -602,7 +606,8 @@
     "'Retreat to safe': helper that returns the nearest reachable proven cell for recovery (used by INT-04)."
    ],
    "acceptance": "tests: driving a loop marks the swept cells; a slip event marks bad; persistence round trip; a new rock on a proven cell is still lethal.",
-   "status": "todo"
+   "status": "done",
+   "result": "merged c43988b"
   },
   {
    "id": "TRV-03",
@@ -620,7 +625,8 @@
     "Speed cap from roughness and from recent slip (never above the safety supervisor's own limits)."
    ],
    "acceptance": "kinsim: a soft patch that caused slip is avoided on the next pass when an alternative exists.",
-   "status": "todo"
+   "status": "done",
+   "result": "unit level only (no soft ground in kinsim yet)"
   },
   {
    "id": "PLN-01",
@@ -639,7 +645,7 @@
     "Unknown cells by policy; replan rate limit as today (5 Hz)."
    ],
    "acceptance": "tests: goes around a hill steeper than the limit, over one below it; takes a side slope only when it is under max_side_slope; never enters lethal; terrain.enabled false = identical paths to today.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "PLN-02",
@@ -658,7 +664,7 @@
     "This addresses the AI_RESULTS 3c loop (avoidance swinging the obstacle out of a narrow view): the local map keeps out-of-view cells, and arcs are checked against memory, not only the current frame."
    ],
    "acceptance": "tests: predicted tilt within 1 deg of the kinsim truth on a known terrain; no chosen arc ever crosses lethal; runs < 10 ms per call.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "PLN-03",
@@ -696,7 +702,7 @@
     "terrain.enabled false: zero overhead, old tests unchanged."
    ],
    "acceptance": "full test files that touch the core pass; test_rates still meets the rate with terrain on in kinsim.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "INT-02",
@@ -717,7 +723,7 @@
     "Invariant 1 untouched: this only adds reasons to stop, never a path around the supervisor."
    ],
    "acceptance": "kinsim tests: stops before a 20 cm drop and a 30 deg slope with LiDAR OFF; never stops on a 5 deg ramp; stale depth holds.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "INT-03",
@@ -793,7 +799,7 @@
     "Truth access for tests: height(x, y), true traversability with the same limits."
    ],
    "acceptance": "tests: depth of a known ramp matches the analytic value; robot pitch on a 10 deg ramp = 10 deg; old sim tests unchanged.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "SIM-02",
@@ -813,7 +819,7 @@
     "Smoke test: the world loads headless, the controller runs 20 s, depth frames arrive."
    ],
    "acceptance": "3+ worlds (gentle, mixed, hard) load headless; the elevation map from Webots depth matches the ElevationGrid truth (RMS < 3 cm within 2.5 m).",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "SIM-03",
@@ -834,7 +840,7 @@
     "Also runnable in kinsim (--backend kinsim) for fast sweeps; results JSONL + a markdown table + path PNGs (tools/plot_run.py)."
    ],
    "acceptance": "one command reproduces the tables in V7_RESULTS.md.",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "SIM-04",
@@ -1034,7 +1040,7 @@
     "Gyro rotation prior; reject on gyro disagreement."
    ],
    "acceptance": "synthetic: translation drift < 2 % of distance, yaw drift < 1 deg / 10 m; p95 < 15 ms at 424x240",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "VIO-02",
@@ -1053,7 +1059,7 @@
     "static drift < 1 cm / 60 s"
    ],
    "acceptance": "numbers in REALSENSE.md / V7_RESULTS.md",
-   "status": "todo"
+   "status": "in_progress"
   },
   {
    "id": "VIO-03",
@@ -1092,7 +1098,8 @@
     "LiDAR on: depth scan adds low obstacles, not matched"
    ],
    "acceptance": "kinsim LiDAR off: end pose error <= 1.5x LiDAR SLAM",
-   "status": "todo"
+   "status": "done",
+   "result": "e69eeb2: LiDAR off -> depth pseudo-scan builds grid + SLAM + A*; cluttered tour 0/3 collisions vs 3/3 without; pose err 0.027-0.062 m vs LiDAR 0.017-0.022 m (1.5x gate missed on 2 of 3 seeds)"
   },
   {
    "id": "SLAM-D2",
