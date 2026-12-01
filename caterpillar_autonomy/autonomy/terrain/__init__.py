@@ -46,6 +46,7 @@ DEFAULTS = {
         "band": [0.06, 0.5],       # pseudo-scan: points this high above the LOCAL ground are obstacles (like depth.obstacle_min/max_h)
         "az_bin_deg": 1.0,
         "sigma_k": 2.5,            # a hit must be band[0] + sigma_k * sigma(z) above the ground (noise grows ~ z^2)
+        "max_points": 30000,       # the scan uses at most this many cloud points (every k-th): ~4 ms instead of ~10 ms at 71k
         "min_pts": 2,              # the k-th nearest hit per bin is the return (one stray pixel is not an obstacle)
         "max_range_m": 4.0,        # terrain.scan_max_m in PLAN_v7 W3
         "ground_res_m": 0.10,      # ground model from the cloud itself (when no elevation map is given)

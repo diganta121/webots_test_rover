@@ -13,6 +13,7 @@ in every bin without a hit (free-space evidence only where the floor was actuall
 """
 from __future__ import annotations
 
+import copy
 import math
 
 import cv2
@@ -99,10 +100,15 @@ def cloud_to_scan(c, ground=None, band=None, az_bin_deg=None, fov_deg=None, max_
     band = tuple(sc["band"]) if band is None else band
     az_bin = float(sc["az_bin_deg"] if az_bin_deg is None else az_bin_deg)
     max_range = float(sc["max_range_m"] if max_range is None else max_range)
-    P = c.pts
     empty = LidarScan(c.t, np.zeros((0, 2)), 0, None, c.t)
-    if len(P) == 0:
+    if len(c.pts) == 0:
         return (empty, np.zeros((0, 2))) if with_free else empty
+    mp = int(sc.get("max_points", 0) or 0)
+    if mp and len(c.pts) > mp:                                    # regular subsample (keeps the image order: every k-th pixel)
+        k = int(math.ceil(len(c.pts) / mp))
+        c = copy.copy(c)
+        c.pts, c.rng = c.pts[::k], c.rng[::k]
+    P = c.pts
     ox, oy = float(c.origin[0]), float(c.origin[1])
     dx, dy = P[:, 0] - ox, P[:, 1] - oy
     d = np.hypot(dx, dy)
@@ -129,17 +135,23 @@ def cloud_to_scan(c, ground=None, band=None, az_bin_deg=None, fov_deg=None, max_
         idx = np.nonzero(hit)[0][o[pick]]
         xy = P[idx, :2].astype(np.float64)
         hit_bins = b[idx]
-    n_bins = int(len(np.unique(b[near]))) if near.any() else 0
+    nb = int(round(360.0 / az_bin)) + 2
+    bi = b + nb // 2                                              # bin index >= 0
+    n_bins = int(np.count_nonzero(np.bincount(bi[near], minlength=nb))) if near.any() else 0
     scan = LidarScan(c.t, xy, n_bins, None, c.t)
     if not with_free:
         return scan
     flo = near & (np.abs(above) <= lo_thr)                       # seen ground
     free = np.zeros((0, 2))
     if flo.any():
-        fb, fd = b[flo], d[flo]
-        o = np.lexsort((-fd, fb))                                 # farthest seen ground point per bin
-        first = np.concatenate([[True], fb[o][1:] != fb[o][:-1]])
-        idx = np.nonzero(flo)[0][o[first]]
-        idx = idx[~np.isin(b[idx], hit_bins)]
+        fi = np.nonzero(flo)[0]
+        far = np.full(nb, -1.0)
+        np.maximum.at(far, bi[fi], d[fi])                         # farthest seen ground point per bin
+        win = np.full(nb, -1, np.int64)
+        is_far = d[fi] >= far[bi[fi]]
+        win[bi[fi[is_far]]] = fi[is_far]
+        if len(hit_bins):
+            win[hit_bins + nb // 2] = -1                          # bins with a hit: the grid clears up to the hit anyway
+        idx = win[win >= 0]
         free = P[idx, :2].astype(np.float64)
     return scan, free

@@ -107,7 +107,7 @@ class CloudGeometryTests(unittest.TestCase):
                 ts.append((time.perf_counter() - t0) * 1e3)
             out[(stride, vox)] = (np.percentile(ts, 50), np.percentile(ts, 95))
         print("\ncloud 848x480 ms (p50, p95):", {k: tuple(round(v, 2) for v in vv) for k, vv in out.items()})
-        self.assertLess(out[(2, 0.03)][0], 10.0)         # gate is 5 ms (measured in the report); loose here: shared CPU
+        self.assertLess(out[(2, 0.0)][0], 15.0)          # default (stride 2, no voxel); gate 5 ms measured alone (report); loose: shared CPU
 
 
 class GravityTests(unittest.TestCase):
