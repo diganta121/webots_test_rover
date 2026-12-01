@@ -31,6 +31,7 @@ import time
 import numpy as np
 
 from . import terrain_cfg
+from .cloud import height_sigma
 
 
 def _cfg_get(cfg, *keys, default=None):
@@ -161,7 +162,7 @@ class ElevationMap:
             return
         o = cloud.origin
         nz = tc["noise"]
-        sig = (float(nz["a"]) + float(nz["b"]) * rng * rng
+        sig = (height_sigma(cloud, float(nz["a"]), float(nz["b"]), np.stack([px, py, pz], 1), rng)
                + math.radians(float(tc["att_sigma_deg"])) * np.hypot(px - o[0], py - o[1])).astype(np.float64)
         lin = iy.astype(np.int64) * self.nx + ix
         N = self.nx * self.ny
@@ -182,6 +183,12 @@ class ElevationMap:
         r = np.where(edge, sig_c ** 2, sig_c ** 2 / np.minimum(k, float(fu["n_cap"])))
         cy, cx = np.divmod(cells, self.nx)
         seen = self.seen[cy, cx]
+        mn = int(fu.get("min_pts_new", 1))
+        if mn > 1:                                                # a never-seen cell needs a few points (one stray pixel is not ground)
+            keep = seen | (k >= mn)
+            if not keep.all():
+                cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen = (a[keep] for a in (
+                    cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen))
         # robot ground height: anchor, explicit, or matched against what the map already holds
         if z0 is None:
             prev = 0.0 if self.z0 is None else self.z0

@@ -184,6 +184,21 @@ def align_gravity(c: Cloud, roll: float, pitch: float, src: str) -> Cloud:
                  valid_frac=c.valid_frac)
 
 
+def height_sigma(c: Cloud, a: float, b: float, pts=None, rng=None) -> np.ndarray:
+    """Height noise of each point (m). The D435 error is along the viewing ray (sigma_z = a + b z^2, z = depth): its vertical part
+    is sigma_z * |u_z| (u = unit ray in a gravity-aligned cloud), so a floor point seen at a shallow angle is far better in height
+    than in range, a vertical face (horizontal ray) hardly moves in height. Never below a."""
+    P = c.pts if pts is None else pts
+    r = c.rng if rng is None else rng
+    if len(P) == 0:
+        return np.zeros(0, np.float32)
+    o = c.origin.astype(np.float32)
+    dv = P - o[None, :]
+    uz = np.abs(dv[:, 2]) / np.maximum(np.sqrt((dv * dv).sum(1)), 1e-6)
+    sz = np.float32(a) + np.float32(b) * r * r
+    return np.maximum(sz * uz, np.float32(a)).astype(np.float32)
+
+
 # ----------------------------------------------------------------------------- attitude sources
 class Attitude(NamedTuple):
     roll: float                     # rad, ImuMount convention

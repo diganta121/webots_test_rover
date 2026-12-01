@@ -21,20 +21,24 @@ import numpy as np
 
 from ..types import LidarScan
 from . import terrain_cfg
+from .cloud import height_sigma
 
 BIG = 1.0e3
 
 
 def _opening(lo, seen, k):
-    """Grey opening of `lo` over a k x k window, ignoring unseen cells. Returns nan where nothing is known."""
+    """Grey opening of `lo` over a k x k window, ignoring unseen cells (they neither lower nor raise anything). Returns nan where
+    nothing is known. The array is padded by k unseen cells first: a window may stick out of the data (and of the array) and still
+    count, so a slope that rises up to the edge of the data keeps its true height there (a flat window cut at the array border
+    would under-read it by slope * k/2)."""
     if k <= 1:
         return np.where(seen, lo, np.nan).astype(np.float32)
     ker = np.ones((k, k), np.uint8)
-    a = np.where(seen, lo, BIG).astype(np.float32)
+    a = np.pad(np.where(seen, lo, BIG).astype(np.float32), k, constant_values=BIG)
     er = cv2.erode(a, ker, borderType=cv2.BORDER_CONSTANT, borderValue=BIG)
     er = np.where(er >= BIG * 0.5, -BIG, er).astype(np.float32)
-    op = cv2.dilate(er, ker, borderType=cv2.BORDER_CONSTANT, borderValue=-BIG)
-    return np.where(op <= -BIG * 0.5, np.nan, op).astype(np.float32)
+    op = cv2.dilate(er, ker, borderType=cv2.BORDER_CONSTANT, borderValue=-BIG)[k:-k, k:-k]
+    return np.where(seen & (op > -BIG * 0.5), op, np.nan).astype(np.float32)
 
 
 def ground_from_cloud(pts, res=0.10, window_m=0.7, max_range=4.0, sig=None):
@@ -70,10 +74,9 @@ def _sample(G, ox, oy, res, x, y):
 
 
 def point_sigma(cloud, cfg=None):
-    """Height noise of every point (m): the D435 model a + b z^2 of terrain.noise."""
+    """Height noise of every point (m): the D435 model a + b z^2 of terrain.noise, vertical part (cloud.height_sigma)."""
     nz = terrain_cfg(cfg)["noise"]
-    r = cloud.rng.astype(np.float32)
-    return np.float32(nz["a"]) + np.float32(nz["b"]) * r * r
+    return height_sigma(cloud, float(nz["a"]), float(nz["b"]))
 
 
 def ground_heights(cloud, ground=None, cfg=None, sig=None):

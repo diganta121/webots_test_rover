@@ -193,7 +193,7 @@ class ElevationBehaviourTests(unittest.TestCase):
             ts.append((t2 - t1) * 1e3)
         print(f"\n848x480 stride 2 ({len(c.pts)} pts): cloud+align p50 {np.percentile(tc, 50):.2f} p95 {np.percentile(tc, 95):.2f} ms, "
               f"integrate p50 {np.percentile(ts, 50):.2f} p95 {np.percentile(ts, 95):.2f} ms")
-        self.assertLess(np.percentile(ts, 50), 60.0)          # gate 15 ms p95 measured alone (report); loose here: shared CPU
+        self.assertLess(np.percentile(ts, 50), 250.0)         # sanity only: the CPU is shared; gate measured with tools/terrain_debug_png.py --bench
 
 
 class LocalMapTests(unittest.TestCase):

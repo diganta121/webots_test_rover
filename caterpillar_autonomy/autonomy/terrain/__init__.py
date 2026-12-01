@@ -12,7 +12,8 @@ DEFAULTS = {
     "stride": 2,                   # pixel stride on the depth image before anything else (848x480 -> 424x240)
     "min_range_m": 0.3,            # z-depth limits of the cloud (the D435 sees nothing closer than ~0.3 m)
     "max_range_m": 4.0,            # far points are noisy (sigma ~ b z^2) and a pitch error of 1 deg is 7 cm at 4 m
-    "noise": {"a": 0.002, "b": 0.004},   # sigma(z) = a + b z^2 (m), D435 at 848x480 ~ 1.4 cm at 2 m. CALIBRATE (HW-01 plane RMS)
+    "noise": {"a": 0.001, "b": 0.0055},  # depth sigma(z) = a + b z^2 (m) ALONG THE RAY; measured on the D435i 2026-12-01 (v7data/hw/
+                                         # noise.json: plane RMS 1.9 mm at 0.5 m, 35 mm at 2.5 m). Height sigma = that * |ray_z|
     "att_sigma_deg": 0.3,          # attitude error -> height error grows with horizontal distance
     "attitude": {
         "max_age_s": 0.5,          # cam_gravity / BNO055 older than this is not used
@@ -25,6 +26,7 @@ DEFAULTS = {
         "gate": 3.0,               # Mahalanobis gate (sigma); higher -> replace at once (obstacle appeared), lower -> after low_frames
         "low_frames": 2,           # consecutive frames that read clearly LOWER before the cell is replaced (obstacle left)
         "split_m": 0.04,           # a cell whose points spread more than split_m + 3 sigma holds an edge: its measurement is the top
+        "min_pts_new": 2,          # a cell never seen before needs this many points in one frame (a lone noisy pixel is ignored)
         "n_cap": 4,                # points in one cell are correlated (spatial filter): at most n_cap count as independent
         "var_min": 1.0e-5,         # floor of the cell variance (m^2): (3 mm)^2, a cell never becomes infinitely sure
         "q_per_s": 0.0,            # process noise (m^2/s): lets an old cell follow new readings; 0 = off
