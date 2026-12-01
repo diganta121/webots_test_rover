@@ -46,7 +46,10 @@ DEFAULTS = dict(
     min_distance_px=7,
     gftt_quality=0.002,
     klt_win=11,
-    klt_levels=3,
+    klt_levels=2,                # pyramid levels of the forward track (the gyro predicts fast pivots)
+    klt_back_levels=0,           # the backward (check) track starts at the original position: no pyramid needed
+    detector="fast",             # fast | gftt (keyframe corners; FAST + bucketing by response is ~4x cheaper than GFTT)
+    fast_threshold=12,
     fb_max_px=0.5,               # forward-backward error limit of a track
     depth_min_m=0.3,
     depth_max_m=5.0,
@@ -274,11 +277,22 @@ class RgbdVio:
             dm = ((depth > c["depth_min_m"]) & (depth < c["depth_max_m"])).astype(np.uint8)
             if dm.mean() > 0.2:
                 mask = cv2.resize(dm, (w, h), interpolation=cv2.INTER_NEAREST) * 255
-        p = cv2.goodFeaturesToTrack(gray, int(c["max_features"]) * 4, float(c["gftt_quality"]), float(c["min_distance_px"]),
-                                    mask=mask, blockSize=5)
-        if p is None:
-            return np.zeros((0, 2), np.float32)
-        p = p.reshape(-1, 2)
+        if c["detector"] == "fast":
+            kps = cv2.FastFeatureDetector_create(int(c["fast_threshold"]), True).detect(gray, mask)
+            if not kps:
+                return np.zeros((0, 2), np.float32)
+            p = np.array([k.pt for k in kps], np.float32)
+            resp = np.array([k.response for k in kps], np.float32)
+            p = p[np.argsort(-resp, kind="stable")]
+            b = int(c["klt_win"]) // 2 + 1                     # keep clear of the border (the KLT window must fit)
+            p = p[(p[:, 0] >= b) & (p[:, 0] < w - b) & (p[:, 1] >= b) & (p[:, 1] < h - b)]
+            p = self._min_dist(p, float(c["min_distance_px"]), w, h)
+        else:
+            p = cv2.goodFeaturesToTrack(gray, int(c["max_features"]) * 4, float(c["gftt_quality"]), float(c["min_distance_px"]),
+                                        mask=mask, blockSize=5)
+            if p is None:
+                return np.zeros((0, 2), np.float32)
+            p = p.reshape(-1, 2)
         gc, gr = int(c["grid_cols"]), int(c["grid_rows"])
         cell = (np.minimum((p[:, 0] * gc / w).astype(int), gc - 1) + gc * np.minimum((p[:, 1] * gr / h).astype(int), gr - 1))
         order = np.argsort(cell, kind="stable")              # GFTT order (strongest first) is kept inside each cell
@@ -289,6 +303,17 @@ class RgbdVio:
         keep = order[rank < cap]
         keep = np.sort(keep)[: int(c["max_features"])]
         return p[keep].astype(np.float32)
+
+    @staticmethod
+    def _min_dist(p, dmin, w, h):
+        """Greedy non-maximum suppression on a coarse grid (p sorted strongest first): no two kept corners closer than ~dmin."""
+        if len(p) == 0 or dmin <= 1:
+            return p
+        cs = max(dmin / math.sqrt(2.0), 1.0)
+        gx, gy = (p[:, 0] / cs).astype(np.int64), (p[:, 1] / cs).astype(np.int64)
+        key = gy * (int(w / cs) + 2) + gx
+        _, first = np.unique(key, return_index=True)          # strongest corner per cell
+        return p[np.sort(first)]
 
     def _depth_at(self, depth, pts, intr):
         """3D points (N,3) in the camera frame of `depth` at gray pixels pts; nan rows where depth is missing / on an edge.
@@ -357,6 +382,7 @@ class RgbdVio:
             p1g = cv2.perspectiveTransform(p0.astype(np.float64), Hm).astype(np.float32)
             flags = cv2.OPTFLOW_USE_INITIAL_FLOW
         p1, st, _ = cv2.calcOpticalFlowPyrLK(self.prev_gray, gray, p0, p1g, flags=flags, **lk)
+        lk["maxLevel"] = int(c["klt_back_levels"])
         p0b, st2, _ = cv2.calcOpticalFlowPyrLK(gray, self.prev_gray, p1, p0.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **lk)
         h_, w_ = gray.shape
         fb = np.hypot(*(p0 - p0b).reshape(-1, 2).T)

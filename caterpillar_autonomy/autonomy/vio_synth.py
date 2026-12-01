@@ -121,11 +121,10 @@ class Scene:
             z = max(0.0, (x - self.ramp[0]) * math.tan(math.radians(self.ramp[1])))
         return z
 
-    def render(self, T_wc, intr, noise=1.5, depth_noise=False, rng=None):
-        """gray uint8 (H, W), depth float32 metres (0 = invalid). T_wc = 4x4 pose of the optical frame in the world."""
+    def render_clean(self, T_wc, intr):
+        """Noise-free render: gray float32 (H, W), depth float64 metres along the optical axis (0 = no surface)."""
         w, h, fx, fy, cx, cy = intr
         w, h = int(w), int(h)
-        rng = rng if rng is not None else np.random.default_rng(0)
         u, v = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
         dc = np.stack([(u - cx) / fx, (v - cy) / fy, np.ones_like(u)], -1).reshape(-1, 3)
         R, o = T_wc[:3, :3], T_wc[:3, 3]
@@ -194,13 +193,22 @@ class Scene:
             rng_m = tbest[ok] * np.linalg.norm(dc[ok], axis=1)
             foot = rng_m / fx / np.sqrt(np.maximum(cosi[ok], 0.05))      # pixel footprint on the surface (geometric mean of both axes)
             gray[ok] = sample_texture(self.pyr, ta[ok], tb[ok], foot, self.cell) * shade[ok]
-        if noise > 0:
-            gray += rng.normal(0.0, noise, n).astype(np.float32)
-        depth = np.where(ok, tbest, 0.0)
+        return gray.reshape(h, w), np.where(ok, tbest, 0.0).reshape(h, w)
+
+    def add_noise(self, gray, depth, noise=1.5, depth_noise=False, rng=None):
+        """Sensor noise on a clean render: gray + N(0, noise) -> uint8; depth + N(0, 0.001 z^2 + 0.002) (D435-like), range cut."""
+        rng = rng if rng is not None else np.random.default_rng(0)
+        g = gray + rng.normal(0.0, noise, gray.shape).astype(np.float32) if noise > 0 else gray
+        ok = depth > 0
         if depth_noise:
-            depth = np.where(ok, depth + rng.normal(0.0, 1.0, n) * (0.001 * depth ** 2 + 0.002), 0.0)
+            depth = np.where(ok, depth + rng.normal(0.0, 1.0, depth.shape) * (0.001 * depth ** 2 + 0.002), 0.0)
         depth = np.where((depth >= self.min_m) & (depth <= self.max_m), depth, 0.0)
-        return (np.clip(gray, 0, 255).astype(np.uint8).reshape(h, w), depth.astype(np.float32).reshape(h, w))
+        return np.clip(g, 0, 255).astype(np.uint8), depth.astype(np.float32)
+
+    def render(self, T_wc, intr, noise=1.5, depth_noise=False, rng=None):
+        """gray uint8 (H, W), depth float32 metres (0 = invalid). T_wc = 4x4 pose of the optical frame in the world."""
+        g, d = self.render_clean(T_wc, intr)
+        return self.add_noise(g, d, noise, depth_noise, rng)
 
 
 # ---------------------------------------------------------------------------- camera mount / intrinsics
@@ -304,68 +312,90 @@ def yaw_of(R):
     return math.atan2(R[1, 0], R[0, 0])
 
 
-def run_sequence(vio, scene, traj, dcfg, intr, fps=30.0, use_gyro=True, depth_noise=True, noise=1.5, gyro_noise_dps=0.01,
-                 gyro_bias_dps=(0.0, 0.0, 0.0), render_dcfg=None, depth_mask=None, max_frames=None, seed=0, keep=False):
-    """Render traj at fps, run vio.update on every frame, integrate the robot-frame deltas from the true start pose.
-    render_dcfg: the TRUE camera mount (default = dcfg, what the VIO is told). depth_mask(depth) -> depth: e.g. punch holes.
-    Returns dict(pos_err, yaw_err_deg, length, turn_deg, drift_pct, yaw_per10m, fail, modes, ms (list), est, truth)."""
+def run_variants(scene, traj, intr, variants, fps=30.0, depth_noise=True, noise=1.5, gyro_noise_dps=0.01,
+                 gyro_bias_dps=(0.0, 0.0, 0.0), render_dcfg=None, max_frames=None, seed=0, keep=False, frames=None):
+    """Render traj ONCE per frame and run every variant on it. variants: {name: dict(vio=RgbdVio, gyro=bool,
+    depth_mask=None | f(depth) -> depth)}. render_dcfg = the TRUE camera mount (default: the first vio's cfg["depth"]).
+    frames: optional pre-rendered list of (gray, depth) (timing runs). Each variant integrates its robot-frame steps from the
+    true start pose. Returns {name: dict(pos_err, yaw_err_deg, length, turn_deg, drift_pct, yaw_per10m, fail, modes, ms, ...)}."""
+    from .vio import integrate_gyro
     rng = np.random.default_rng(seed)
-    M_true = mount_matrix(render_dcfg or dcfg)
+    first = next(iter(variants.values()))["vio"]
+    M_true = mount_matrix(render_dcfg or first.cfg.get("depth", {}))
     n = int(round(traj.duration * fps)) + 1
     if max_frames:
         n = min(n, max_frames)
-    T_est = traj.pose(0.0).copy()
-    fail, modes, ms, track = 0, {}, [], []
-    t_prev = None
+    if frames is not None:
+        n = min(n, len(frames))
+    st = {k: dict(T=traj.pose(0.0).copy(), fail=0, modes={}, ms=[], track=[]) for k in variants}
+    t_prev, last_pose, clean = None, None, None
     for k in range(n):
         t = k / fps
         T_wc = traj.pose(t) @ M_true
-        gray, depth = scene.render(T_wc, intr, noise=noise, depth_noise=depth_noise, rng=rng)
-        if depth_mask is not None:
-            depth = depth_mask(depth)
+        if frames is not None:
+            gray, depth = frames[k]
+        else:
+            if last_pose is None or not np.allclose(T_wc, last_pose, atol=1e-12):
+                clean = scene.render_clean(T_wc, intr)          # a parked camera: render once, fresh noise every frame
+                last_pose = T_wc
+            gray, depth = scene.add_noise(clean[0], clean[1], noise, depth_noise, rng)
         gR = None
-        if use_gyro and t_prev is not None:
-            from .vio import integrate_gyro
+        if t_prev is not None and any(v.get("gyro", True) for v in variants.values()):
             gR = integrate_gyro(gyro_samples(traj, M_true, t_prev - 0.01, t + 0.01, noise_dps=gyro_noise_dps,
                                              bias_dps=gyro_bias_dps, rng=rng), t_prev, t)
-        r = vio.update(gray, depth, intr, t, gR)
-        if t_prev is not None:
-            ms.append(r["ms"])
-            modes[r["mode"]] = modes.get(r["mode"], 0) + 1
-            if r["ok"]:
-                T_est = T_est @ r["T_robot"]
-            else:
-                fail += 1
-        if keep:
-            track.append((t, T_est.copy(), traj.pose(t)))
+        for name, var in variants.items():
+            s = st[name]
+            d = var["depth_mask"](depth) if var.get("depth_mask") else depth
+            r = var["vio"].update(gray, d, intr, t, gR if var.get("gyro", True) else None)
+            if t_prev is not None:
+                s["ms"].append(r["ms"])
+                s["modes"][r["mode"]] = s["modes"].get(r["mode"], 0) + 1
+                if r["ok"]:
+                    s["T"] = s["T"] @ r["T_robot"]
+                else:
+                    s["fail"] += 1
+            if keep:
+                s["track"].append((t, s["T"].copy(), traj.pose(t)))
         t_prev = t
     T_true = traj.pose((n - 1) / fps)
-    pos_err = float(np.linalg.norm(T_est[:3, 3] - T_true[:3, 3]))
-    yaw_err = math.degrees(math.atan2(math.sin(yaw_of(T_est) - yaw_of(T_true)), math.cos(yaw_of(T_est) - yaw_of(T_true))))
-    L = traj.length * min(1.0, (n - 1) / fps / max(traj.duration, 1e-9))
-    return dict(pos_err=pos_err, yaw_err_deg=yaw_err, length=L, turn_deg=math.degrees(traj.turn),
-                drift_pct=100.0 * pos_err / L if L > 0.01 else None,
-                yaw_per10m=abs(yaw_err) * 10.0 / L if L > 0.5 else None, fail=fail, modes=modes, ms=ms, frames=n,
-                est=T_est, truth=T_true, track=track)
+    frac = min(1.0, (n - 1) / fps / max(traj.duration, 1e-9))
+    L = traj.length * frac
+    out = {}
+    for name, s in st.items():
+        T_est = s["T"]
+        pos_err = float(np.linalg.norm(T_est[:3, 3] - T_true[:3, 3]))
+        dy = yaw_of(T_est) - yaw_of(T_true)
+        yaw_err = math.degrees(math.atan2(math.sin(dy), math.cos(dy)))
+        out[name] = dict(pos_err=pos_err, yaw_err_deg=yaw_err, length=L, turn_deg=math.degrees(traj.turn) * frac,
+                         drift_pct=100.0 * pos_err / L if L > 0.01 else None,
+                         yaw_per10m=abs(yaw_err) * 10.0 / L if L > 0.5 else None, fail=s["fail"], modes=s["modes"], ms=s["ms"],
+                         frames=n, est=T_est, truth=T_true, track=s["track"])
+    return out
+
+
+def run_sequence(vio, scene, traj, dcfg, intr, use_gyro=True, depth_mask=None, **kw):
+    """One variant (see run_variants); dcfg = the TRUE mount used for rendering."""
+    kw.setdefault("render_dcfg", dcfg)
+    return run_variants(scene, traj, intr, {"v": dict(vio=vio, gyro=use_gyro, depth_mask=depth_mask)}, **kw)["v"]
 
 
 def default_dcfg():
     return dict(x_m=0.5, y_m=0.0, z_m=0.37, pitch_deg=20.0, roll_deg=0.0, yaw_deg=0.0)
 
 
-def table(width=424, height=240, names=None, gyro=(True, False)):
-    """The drift table of the standard sequences (prints and returns rows)."""
+def table(width=424, height=240, names=None, max_width=None):
+    """The drift table of the standard sequences, with and without the gyro prior (prints and returns rows)."""
     from .vio import RgbdVio
     dcfg = default_dcfg()
     intr = d435_intr(width, height)
+    vc = {} if max_width is None else {"max_width": max_width}
     rows = []
     for name in names or list(SEQUENCES):
-        for g in gyro:
-            scene, traj = make_sequence(name)
-            vio = RgbdVio({"depth": dcfg, "vio": {}})
-            t0 = time.perf_counter()
-            r = run_sequence(vio, scene, traj, dcfg, intr, use_gyro=g)
-            wall = time.perf_counter() - t0
+        scene, traj = make_sequence(name)
+        t0 = time.perf_counter()
+        res = run_variants(scene, traj, intr, {g: dict(vio=RgbdVio({"depth": dcfg, "vio": vc}), gyro=g) for g in (True, False)})
+        wall = time.perf_counter() - t0
+        for g, r in res.items():
             ms = np.array(r["ms"]) if r["ms"] else np.zeros(1)
             row = dict(seq=name, res=f"{width}x{height}", gyro=g, length_m=round(r["length"], 2), turn_deg=round(r["turn_deg"], 1),
                        pos_err_cm=round(100 * r["pos_err"], 2), drift_pct=None if r["drift_pct"] is None else round(r["drift_pct"], 3),
@@ -383,5 +413,6 @@ if __name__ == "__main__":
     ap.add_argument("--width", type=int, default=424)
     ap.add_argument("--height", type=int, default=240)
     ap.add_argument("--seq", nargs="*")
+    ap.add_argument("--max-width", type=int)
     a = ap.parse_args()
-    table(a.width, a.height, a.seq)
+    table(a.width, a.height, a.seq, a.max_width)
