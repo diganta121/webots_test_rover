@@ -5,7 +5,7 @@ It is built around your `motor_esp32.ino` protocol, your Delta2C-PRO LiDAR sketc
 the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start zone, obstacle zone, excavation zone,
 construction zone with the berm).
 
-* **CONTEXT.md**: START HERE. Which folder / branch has what, everything done so far, test status, open items, next steps.
+* **CONTEXT.md**: START HERE. (V7 work in progress: PLAN_v7.md = the plan, V7_PROGRESS.md = what happened, V7_RESULTS.md = numbers + decisions for the owner.) Which folder / branch has what, everything done so far, test status, open items, next steps.
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
@@ -74,6 +74,7 @@ Ports and the camera can be picked in the dashboard **Connections** tab and are 
 | v4 | Multi-rate threads with time-stamped data, UKF pose filter, faster tag detection and scan matching, LiDAR deskew, every 100 Hz IMU sample, camera gyro, sand-safe search (720 deg cap per spot, vantage point / open space / explore), marker memory. |
 | v5 | Dashboard: what-it-is-doing text, command chain, ESP serial traffic, timing graphs. Behaviour tab (editable mission plan, thresholds, search order). Waypoints and routes. 30 fps vision, 20-200 Hz control loop. Camera focal-length calibration without a chessboard, turn check and turn guards, budgeted calibration motions, worker watchdog. |
 | v6 | **Record and replay** real runs (REC button / `--record`, `tools/replay.py`, `main_replay.py`). **Path drawing** of what the rover did and tried to do (`tools/plot_run.py`, dashboard Runs tab). **Jetson Orin Nano** ready (Python 3.10, platform settings, TensorRT, V4L2 / GStreamer camera; JETSON.md). YOLO on the laptop GPU. Pose-filter presets; particle filter dropped. Flat tags in Webots. See USAGE.md section 17 and PLAN_v6.md. |
+| v7 (in progress, branch `v7-realsense-3d`) | **RealSense D435i as the range sensor** (LiDAR optional): depth SLAM with the LiDAR off (`slam.range_source`), a gravity-aligned **2.5D elevation map**, **traversability** with hard limits + a risk slider (slope, side slope, step, roughness, drop, hidden holes), **safe-ground memory**, terrain-aware planning, D435i IMU + RGB-D **VIO** odometry, terrain worlds in kinsim / Webots. Everything behind switches (`terrain.enabled`). See PLAN_v7.md, V7_PROGRESS.md, V7_RESULTS.md. |
 | Webots | `tools/make_world.py` builds `worlds/lunar_arena.wbt` from the layout (rocks, craters, zones, tags, supervisor truth). The adapter now reads the accelerometer, gyro and the `camera depth` RangeFinder of your world. |
 
 ## The arena and coordinates (short version)
