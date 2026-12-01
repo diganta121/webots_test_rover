@@ -85,6 +85,41 @@ def overview(results, out):
     return p
 
 
+def render_safe(out):
+    """The TRV-03 scenario of tests/test_safe_memory.py: first route, slip patch, proven / bad layers, second route."""
+    from tests import test_safe_memory as S
+    sm = S.mem(6.0, 3.0)
+    lethal = np.zeros((sm.ny, sm.nx), bool)
+    lethal[int(1.2 / S.RES):int(1.8 / S.RES), int(2.0 / S.RES):int(4.0 / S.RES)] = True
+    cost = np.full(lethal.shape, 0.1, np.float32)
+    start, goal = (int(0.5 / S.RES), int(1.5 / S.RES)), (int(5.5 / S.RES), int(1.5 / S.RES))
+    p1 = S.dijkstra(sm.apply(cost, lethal), lethal, start, goal)
+    poses = []
+    for a, b in zip(p1[:-1], p1[1:]):
+        poses += S.line(((a[0] + .5) * S.RES, (a[1] + .5) * S.RES), ((b[0] + .5) * S.RES, (b[1] + .5) * S.RES))[:-1]
+    S.drive(sm, poses, slip_in=lambda x, y: 2.8 <= x <= 3.2)
+    p2 = S.dijkstra(sm.apply(cost, lethal), lethal, start, goal)
+    ext = [0, sm.nx * sm.res, 0, sm.ny * sm.res]
+    img = np.ones((sm.ny, sm.nx, 3))
+    img[sm.proven > 0] = (0.75, 0.92, 0.75)
+    img[sm.bad > 0] = (0.95, 0.75, 0.35)
+    img[lethal] = (0.1, 0.1, 0.1)
+    fig, ax = plt.subplots(1, 2, figsize=(13, 4))
+    ax[0].imshow(img, origin="lower", extent=ext, interpolation="nearest")
+    for p, c, lab in ((p1, "#1f77b4", "route 1 (driven, slipped at x 2.8-3.2)"), (p2, "#d62728", "route 2 (after)")):
+        ax[0].plot([(q[0] + .5) * sm.res for q in p], [(q[1] + .5) * sm.res for q in p], color=c, lw=1.5, label=lab)
+    ax[0].legend(fontsize=7, loc="lower right")
+    ax[0].set_title("green = proven, orange = bad (slip), black = lethal")
+    im = ax[1].imshow(sm.apply(cost, lethal), origin="lower", extent=ext, cmap="magma_r", vmin=0, vmax=1)
+    fig.colorbar(im, ax=ax[1], label="planning cost with memory")
+    ax[1].set_title("SafeMemory.apply(cost 0.1, lethal)")
+    fig.tight_layout()
+    p = os.path.join(out, "safe_memory_soft_patch.png")
+    fig.savefig(p, dpi=80)
+    plt.close(fig)
+    return p
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="trav_png")
@@ -102,6 +137,7 @@ def main():
         res.append((name, t))
         print(p)
     print(overview(res, a.out))
+    print(render_safe(a.out))
 
 
 if __name__ == "__main__":
