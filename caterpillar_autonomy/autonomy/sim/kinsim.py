@@ -40,6 +40,7 @@ class KinSim:
         self.stall_left = self.stall_right = False
         self.imu_yaw_acc = 0.0
         self.yaw_start = self.yaw
+        self.terrain = None                # sim.terrain (autonomy/sim/terrain.py): built by sync_world; None = the flat world of old
         self.sync_world(cfg)
         self.crater_falls = 0
         self._in_crater = False
@@ -51,6 +52,8 @@ class KinSim:
         self.collided = False
         self.erng = np.random.default_rng(seed + 7919)      # arena-edge effects (own stream: the old seeded runs stay identical)
         self.spectators = self._make_spectators()
+        if self.terrain is not None:
+            _terrain_init(self)
 
     # ------------------------------------------------------------ arena edge: acrylic walls, raised platform, spectators
     def _rect(self):
@@ -129,6 +132,9 @@ class KinSim:
         mr = (spin[1] * tr[1] + spin[3] * tr[3]) / 2 * self.gain_r
         v = (ml + mr) / 2.0 * self.slip_factor
         w = (mr - ml) / T * s["turn_slip"]
+        if self.terrain is not None:
+            v, w = _terrain_grip(self, v, w)
+            prev = (self.x, self.y, self.yaw)
         self.a_f = (v - self.v_true) / max(dt, 1e-3)
         self.a_l = v * w
         self.v_true, self.w_true = v, w
@@ -137,6 +143,8 @@ class KinSim:
         self.y += v * math.sin(self.yaw + w * dt / 2) * dt
         self.yaw = wrap(self.yaw + w * dt)
         self.t += dt
+        if self.terrain is not None:
+            _terrain_contact(self, dt, prev)
         if self.spectators:
             self._move_spectators(dt)
         # collision bookkeeping for tests
@@ -156,6 +164,12 @@ class KinSim:
         s = cfg["sim"]
         self.obstacles = [dict(o) for o in s["obstacles"]]
         self.craters = [dict(o) for o in s.get("craters", [])]
+        if (s.get("terrain") or {}).get("enabled"):
+            from .terrain import Terrain
+            self.terrain = Terrain.from_config(cfg)
+            self.obstacles += [dict(o) for o in self.terrain.rocks]           # rocks of the terrain preset stand on the ground
+        else:
+            self.terrain = None
         self.truth_markers = copy.deepcopy(dict(cfg["markers"]))
         rs = np.random.default_rng(int(self.rng.integers(0, 1 << 30)))
         for m in self.truth_markers.values():
@@ -178,7 +192,7 @@ class KinSim:
         cam, cc = self.cam, self.cam_cfg
         img = np.full((cam.height, cam.width), 150, np.uint8)
         if self.cfg["sim"].get("floor_texture"):
-            img = self.floor_texture(img)
+            img = self.floor_texture(img) if self.terrain is None else _terrain_floor(self, img)
         psi, th = self.yaw, math.radians(cc["pitch_deg"])
         C = np.array([self.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
                       self.y + math.sin(psi) * cc["x_m"] + math.cos(psi) * cc["y_m"], cc["z_m"]])
@@ -186,6 +200,8 @@ class KinSim:
         fwd = np.array([math.cos(pc) * math.cos(th), math.sin(pc) * math.cos(th), -math.sin(th)])
         right = np.array([math.sin(pc), -math.cos(pc), 0.0])
         down = np.cross(fwd, right)
+        if self.terrain is not None:                                         # the camera rides on the tilted body
+            C, right, down, fwd = _cam_world(self, cc)
         for mid, m in self.truth_markers.items():
             if mid in self.hidden:
                 continue
@@ -222,6 +238,8 @@ class KinSim:
 
     # ------------------------------------------------------------ lidar
     def lidar_scan(self):
+        if self.terrain is not None:
+            return _lidar_scan_terrain(self)
         lc = self.cfg["lidar"]
         n = 400
         ang = np.linspace(-math.pi, math.pi, n, endpoint=False)
@@ -328,11 +346,15 @@ class SimIO:
         f.imu_ok = True
         if cfg["sim"].get("imu_full", True):
             f.imu = sm.imu_sample()
+        if sm.terrain is not None:
+            _terrain_frame_aux(sm, f)
         f.wheel_pos = (sm.wl, sm.wr)
         f.wheels = tuple(sm.wheel)
         if cfg["depth"]["enabled"] and sm.t >= self._next_depth:
             self._next_depth = sm.t + 1.0 / cfg["sim"].get("depth_hz", 8.0)
             f.depth, f.depth_new = sm.render_depth(), True
+            if sm.terrain is not None and getattr(sm, "last_gray", None) is not None:
+                f.aux["rs_gray"] = sm.last_gray                                # (t, gray HxW, intr, "ir1"): registered to f.depth
         if cfg["yolo"]["enabled"] and cfg["yolo"]["backend"] == "sim":
             from .simdetect import sim_detections
             sd = cfg["yolo"]["sim"]
@@ -353,6 +375,8 @@ def _teleport(self, x, y, yaw):
     sm.x, sm.y, sm.yaw = float(x), float(y), float(yaw)
     self.last_cmd = DriveCommand()
     sm.vl = sm.vr = 0.0
+    if sm.terrain is not None:
+        _terrain_init(sm)
     return True
 
 
@@ -437,6 +461,9 @@ def imu_sample(self):
     vib = 0.05 + s.get("vib_gain", 1.2) * abs(self.v_true) + 0.4 * abs(self.w_true)
     lin_r = np.array([self.a_f + 0.03, self.a_l - 0.02, 0.0]) + n(0, 0.03, 3) + n(0, vib, 3)
     gyro_r = np.array([0.0, 0.0, ks * self.w_true]) + n(0, 0.004, 3)
+    if self.terrain is not None:                                       # tilted body: roll / pitch rates and the vertical acceleration
+        lin_r[2] += self.a_u
+        gyro_r = gyro_r + _body_rates(self, ks * self.w_true) - np.array([0.0, 0.0, ks * self.w_true])
     if s.get("gyro_units") == "deg":                                          # a firmware that sends deg/s: imu.gyro_scale must be 0.017453
         gyro_r = gyro_r * (180.0 / math.pi)
     lin_s = R_rs.T @ lin_r
@@ -468,8 +495,12 @@ def _ray_cyl(O, D, c, r, hmax, zmin=0.0):
 
 
 @np.errstate(all="ignore")
-def render_depth(self, w=160, h=120):
-    """Depth image (z-depth, metres) like a RealSense / Webots RangeFinder: floor, craters (lower floor), rocks, poles, walls."""
+def render_depth(self, w=None, h=None):
+    """Depth image (z-depth, metres) like a RealSense / Webots RangeFinder: floor, craters (lower floor), rocks, poles, walls.
+    With sim.terrain on: the D435 model over the heightfield (_render_depth_terrain)."""
+    if self.terrain is not None:
+        return _render_depth_terrain(self, w, h)
+    w, h = (160 if w is None else w), (120 if h is None else h)
     cfg, dc = self.cfg, self.cfg["depth"]
     fx = (w / 2.0) / math.tan(self.cam.hfov / 2.0)
     cx, cy = w / 2.0, h / 2.0
@@ -560,3 +591,304 @@ def floor_texture(self, img):
 KinSim.imu_sample = imu_sample
 KinSim.render_depth = render_depth
 KinSim.floor_texture = floor_texture
+
+
+# ============================================================================= terrain (sim.terrain, autonomy/sim/terrain.py)
+# Off by default: every function below runs only when KinSim.terrain is not None, so the flat world stays byte-identical.
+def _phys(self):
+    return self.terrain.cfg["physical"]
+
+
+def _wheel_xy(self, x, y, yaw):
+    """World (x, y) of the 4 wheel contacts FL FR RL RR (wheelbase x track of the config robot) and their robot-frame (x, y)."""
+    rb, ph = self.cfg["robot"], _phys(self)
+    wb = float(ph.get("wheelbase_m") or 0.75 * rb["length_m"]) / 2
+    tr = float(rb["track_width_m"]) / 2
+    loc = np.array([[wb, tr], [wb, -tr], [-wb, tr], [-wb, -tr]])
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.stack([x + c * loc[:, 0] - s * loc[:, 1], y + s * loc[:, 0] + c * loc[:, 1]], 1), loc
+
+
+def _plane(zc, loc):
+    """Least-squares plane z = z0 + a x_r + b y_r through the 4 contacts (robot frame) -> z0, pitch (nose up +), roll (left up +)."""
+    A = np.c_[np.ones(4), loc]
+    z0, a, b = np.linalg.lstsq(A, zc, rcond=None)[0]
+    return float(z0), math.atan(a), math.atan(b)
+
+
+def _terrain_init(self):
+    """(Re)seat the rover on the ground at its current x, y, yaw (start, teleport)."""
+    T = self.terrain
+    self.terrain_events = getattr(self, "terrain_events", [])
+    pts, loc = _wheel_xy(self, self.x, self.y, self.yaw)
+    self._zc = np.asarray(T.height(pts[:, 0], pts[:, 1]), float)
+    self.z, self.pitch_extra, self.roll_extra = _plane(self._zc, loc)
+    self.vz = self.a_u = 0.0
+    self.pitch_rate = self.roll_rate = 0.0
+    self.tipped = False
+    self._blocked = None
+    self._in_tcrater = set()
+    for k in ("max_pitch", "max_roll", "tilt_warn_s"):
+        setattr(self, k, getattr(self, k, 0.0))
+
+
+FAIL_EVENTS = ("step_blocked", "fall", "tip_over", "high_centered")
+
+
+def _terrain_event(self, kind, **data):
+    ev = dict(t=round(self.t, 2), kind=kind, x=round(self.x, 3), y=round(self.y, 3), **data)
+    self.terrain_events.append(ev)
+    if kind in FAIL_EVENTS and _phys(self).get("as_collision", True):
+        self.collided = True
+
+
+def _terrain_grip(self, v, w):
+    """Uphill grip on sand: full speed up to (max_climb - 5) deg of uphill pitch, none at max_climb; horizontal speed = v cos(pitch)."""
+    if self.tipped:
+        return 0.0, 0.0
+    up = math.degrees(self.pitch_extra) * (1.0 if v >= 0 else -1.0)
+    mc = float(_phys(self)["max_climb_deg"])
+    g = min(1.0, max(0.0, (mc - up) / 5.0))
+    return v * g * math.cos(self.pitch_extra), w
+
+
+def _terrain_contact(self, dt, prev):
+    """After the 2D move: wheel contacts on the heightfield -> z, roll, pitch; physical failure events (step_blocked, fall,
+    high_centered, tip_over), crater entries and tilt statistics."""
+    T, ph = self.terrain, _phys(self)
+    px, py, pyaw = prev
+    if self.tipped:
+        self.x, self.y, self.yaw = px, py, pyaw
+        self.v_true = self.w_true = 0.0
+        return
+    pts, loc = _wheel_xy(self, self.x, self.y, self.yaw)
+    zc = np.asarray(T.height(pts[:, 0], pts[:, 1]), float)
+    dz = zc - self._zc
+    z0, pitch, roll = _plane(zc, loc)
+    hc = float(T.height(self.x, self.y))
+    why = None
+    fell = dz.min() < -float(ph["max_drop_m"])
+    if dz.max() > float(ph["max_step_up_m"]):
+        why = ("step_blocked", dict(step_m=round(float(dz.max()), 3), wheel=int(np.argmax(dz))))
+    elif hc - z0 > float(ph["clearance_m"]) and not fell:             # (a wheel going over an edge is a fall, not a belly landing)
+        why = ("high_centered", dict(belly_m=round(hc - z0, 3)))
+    if why is not None:                                   # cannot move there: stay (wheels spin), report once per contact episode
+        if self._blocked != why[0]:
+            _terrain_event(self, why[0], **why[1])
+        self._blocked = why[0]
+        self.x, self.y, self.yaw = px, py, pyaw
+        self.v_true = self.w_true = 0.0
+        self.a_f = 0.0
+        return
+    self._blocked = None
+    if fell:
+        _terrain_event(self, "fall", drop_m=round(float(-dz.min()), 3), wheel=int(np.argmin(dz)))
+    self._zc = zc
+    vz = (z0 - self.z) / max(dt, 1e-3)
+    self.a_u = float(np.clip((vz - self.vz) / max(dt, 1e-3), -30.0, 30.0))
+    self.vz = vz
+    self.pitch_rate = (pitch - self.pitch_extra) / max(dt, 1e-3)
+    self.roll_rate = (roll - self.roll_extra) / max(dt, 1e-3)
+    self.z, self.pitch_extra, self.roll_extra = z0, pitch, roll
+    pd, rd = abs(math.degrees(pitch)), abs(math.degrees(roll))
+    self.max_pitch, self.max_roll = max(self.max_pitch, pd), max(self.max_roll, rd)
+    if max(pd, rd) > float(self.cfg.get("imu", {}).get("tilt_warn_deg", 12.0)):
+        self.tilt_warn_s += dt
+    if pd > float(ph["tip_pitch_deg"]) or rd > float(ph["tip_roll_deg"]):
+        _terrain_event(self, "tip_over", pitch_deg=round(math.degrees(pitch), 1), roll_deg=round(math.degrees(roll), 1))
+        self.tipped = bool(ph.get("immobilise", True))
+    inside = set()
+    for i, f in enumerate(T.features):
+        if f["type"] == "crater" and math.hypot(self.x - f["x"], self.y - f["y"]) < 0.6 * f["r"]:
+            inside.add(i)
+            if i not in self._in_tcrater:
+                _terrain_event(self, "crater", depth_m=round(float(f["depth"]), 3))
+    self._in_tcrater = inside
+
+
+def _R_wr(self):
+    """robot -> world rotation (the same convention as imu_sample: pitch_extra + = nose up, roll_extra + = left side up)."""
+    return rot_zyx(self.yaw, -self.pitch_extra, self.roll_extra)
+
+
+def _R_rc(mount):
+    """Camera optical axes (columns right, down, forward) in the robot frame for a mount with pitch_deg (+ down), yaw_deg (CCW +),
+    roll_deg (+ = rotation about the forward axis that lifts the camera's left side)."""
+    B = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])        # right = -y_r, down = -z_r, fwd = +x_r
+    return rot_zyx(math.radians(float(mount.get("yaw_deg", 0.0) or 0.0)), math.radians(float(mount.get("pitch_deg", 0.0) or 0.0)),
+                   math.radians(float(mount.get("roll_deg", 0.0) or 0.0))) @ B
+
+
+def _cam_world(self, mount):
+    """Camera centre and optical axes (right, down, fwd) in the world, on the tilted body."""
+    Rwr = _R_wr(self)
+    C = np.array([self.x, self.y, self.z]) + Rwr @ np.array([float(mount["x_m"]), float(mount["y_m"]), float(mount["z_m"])])
+    Rwc = Rwr @ _R_rc(mount)
+    return C, Rwc[:, 0], Rwc[:, 1], Rwc[:, 2]
+
+
+def _body_rates(self, wz):
+    """Body angular velocity for ZYX Euler (yaw psi, ry = -pitch_extra, rx = roll_extra) with yaw rate wz."""
+    th, ph = -self.pitch_extra, self.roll_extra
+    thd, phd = -self.pitch_rate, self.roll_rate
+    return np.array([phd - wz * math.sin(th),
+                     thd * math.cos(ph) + wz * math.sin(ph) * math.cos(th),
+                     -thd * math.sin(ph) + wz * math.cos(ph) * math.cos(th)])
+
+
+def cam_imu_sample(self):
+    """D435i-like IMU in the depth camera's optical frame (x right, y down, z forward): acc = +g UP expressed in that frame at rest
+    (librealsense convention), gyro rad/s; q = camera -> world (heading zero arbitrary: imu_offset, like the body IMU)."""
+    dc = self.cfg["depth"]
+    Rwr = _R_wr(self)
+    Rrc = _R_rc(dc)
+    n = self.rng.normal
+    a_r = np.array([self.a_f, self.a_l, self.a_u]) + n(0, 0.05, 3)
+    w_r = _body_rates(self, self.w_true) + n(0, 0.003, 3)
+    acc = Rrc.T @ (a_r + Rwr.T @ np.array([0.0, 0.0, G]))
+    gyro = Rrc.T @ w_r
+    Rw = rot_zyx(self.imu_offset, 0.0, 0.0) @ Rwr @ Rrc
+    return ImuSample(t=self.t, q=tuple(float(v) for v in _mat_to_quat(Rw)), gyro=tuple(float(v) for v in gyro),
+                     acc=tuple(float(v) for v in acc), lin=tuple(float(v) for v in Rrc.T @ a_r), cal=(3, 3, 3, 0), ts_us=int(self.t * 1e6))
+
+
+def _terrain_frame_aux(self, f):
+    """Per-frame terrain extras: camera gravity (unit DOWN in the depth optical frame), 3D truth, and the D435i IMU if selected."""
+    Rwc = _R_wr(self) @ _R_rc(self.cfg["depth"])
+    g = Rwc.T @ np.array([0.0, 0.0, -1.0])
+    f.aux["cam_gravity"] = (self.t, float(g[0]), float(g[1]), float(g[2]))
+    f.aux["truth3d"] = (self.x, self.y, self.z, self.roll_extra, self.pitch_extra, self.yaw)
+    if str(self.terrain.cfg.get("imu", "body")) == "realsense":
+        f.imu = cam_imu_sample(self)
+        f.aux["imu_src"] = "realsense"
+
+
+def _sand_tex(self):
+    if not hasattr(self, "_stex"):
+        rs = np.random.default_rng(4321)
+        tex = np.zeros((560, 960), np.float32)
+        for sc, amp in ((3, 45), (9, 35), (30, 25)):
+            small = rs.normal(0, 1, (560 // sc + 2, 960 // sc + 2)).astype(np.float32)
+            tex += amp * cv2.resize(small, (960, 560), interpolation=cv2.INTER_CUBIC)
+        self._stex = np.clip(150 + tex, 30, 240).astype(np.float32)
+    return self._stex
+
+
+def _shade(self, P, t_ground, t):
+    """Gray level of hit points: sand texture x Lambert shading on the ground, flat gray on rocks / poles / walls, bright sky."""
+    tex = _sand_tex(self)
+    ok = np.isfinite(t)
+    out = np.full(len(t), 215.0, np.float32)
+    g = ok & (t >= t_ground - 1e-6)
+    if g.any():
+        alb = cv2.remap(tex, ((P[g, 0] + 0.2) * 100.0).astype(np.float32)[None, :], ((P[g, 1] + 0.2) * 100.0).astype(np.float32)[None, :],
+                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)[0]
+        nrm = self.terrain.normal(P[g, 0], P[g, 1])
+        L = np.array([0.35, 0.25, 0.9]) / np.linalg.norm([0.35, 0.25, 0.9])
+        out[g] = alb * (0.45 + 0.55 * np.clip(nrm @ L, 0.0, 1.0))
+    o = ok & ~g
+    out[o] = 85.0 + 25.0 * np.sin(P[o, 2] * 40.0)
+    return out
+
+
+@np.errstate(all="ignore")
+def _render_depth_terrain(self, w=None, h=None):
+    """D435-like depth over the heightfield: 87 x 58 deg (sim.terrain.depth), z-depth, rocks standing on the ground, poles, walls,
+    spectators; sigma(z) = a + b z^2; invalid (0) outside [min_range, max_range]. Also stores self.last_gray (registered gray)."""
+    cfg, dc, td = self.cfg, self.cfg["depth"], self.terrain.cfg["depth"]
+    w = int(td["width"] if w is None else w)
+    h = int(td["height"] if h is None else h)
+    fx = (w / 2.0) / math.tan(math.radians(float(td["hfov_deg"])) / 2.0)
+    fy = (h / 2.0) / math.tan(math.radians(float(td["vfov_deg"])) / 2.0)
+    cx, cy = w / 2.0, h / 2.0
+    C, right, down, fwd = _cam_world(self, dc)
+    uu, vv = np.meshgrid(np.arange(w), np.arange(h))
+    xn, yn = ((uu - cx) / fx).ravel(), ((vv - cy) / fy).ravel()
+    D = fwd[None, :] + right[None, :] * xn[:, None] + down[None, :] * yn[:, None]     # z-depth == t
+    tg = self.terrain.raycast(C, D, 0.05, float(dc["max_range_m"]) + 1.0).astype(np.float64)
+    t = tg.copy()
+    T = self.terrain
+    for o in self.obstacles:
+        hg = float(T.height(o["x"], o["y"]))
+        t = np.minimum(t, _ray_cyl(C, D, (o["x"], o["y"]), o["r"], hg + o.get("h", 0.18), zmin=hg - 0.05))
+    for m in self.truth_markers.values():
+        t = np.minimum(t, _ray_cyl(C, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 0.5, zmin=-0.5))
+    H = float(cfg["sim"].get("platform_h_m", 0.0) or 0.0)
+    for p in self.spectators:
+        t = np.minimum(t, _ray_cyl(C, D, (p["x"], p["y"]), p["r"], p["h"] - H, zmin=-H))
+    a = cfg["sim"]["arena"]
+    seen = (self.erng.random(len(D)) < float(cfg["sim"].get("acrylic_reflect", 0.08))) if self.acrylic else np.ones(len(D), bool)
+    for axis, val in ((0, a["cx"] - a["w"] / 2), (0, a["cx"] + a["w"] / 2), (1, a["cy"] - a["h"] / 2), (1, a["cy"] + a["h"] / 2)):
+        tw = np.where(np.abs(D[:, axis]) > 1e-9, (val - C[axis]) / D[:, axis], np.inf)
+        z = C[2] + tw * D[:, 2]
+        t = np.minimum(t, np.where(seen & (tw > 0) & (z >= min(0.0, -H) - 0.5) & (z <= 0.5), tw, np.inf))
+    d = t.astype(np.float32)
+    if td.get("noise", True):
+        zz = np.where(np.isfinite(d), d, 0.0)
+        d = d + self.rng.normal(0, 1, d.shape).astype(np.float32) * (float(td["noise_a"]) + float(td["noise_b"]) * zz * zz)
+    d[(~np.isfinite(d)) | (d < dc["min_range_m"]) | (d > dc["max_range_m"])] = 0.0
+    if td.get("gray", True):
+        P = C[None, :] + np.where(np.isfinite(t), t, 0.0)[:, None] * D
+        g = _shade(self, P, tg, t) + self.rng.normal(0, 2.0, len(t))
+        self.last_gray = (self.t, np.clip(g, 0, 255).astype(np.uint8).reshape(h, w), (w, h, fx, fy, cx, cy), "ir1")
+    else:
+        self.last_gray = None
+    return DepthFrame(t=self.t, depth=d.reshape(h, w), fx=fx, fy=fy, cx=cx, cy=cy)
+
+
+@np.errstate(all="ignore")
+def _terrain_floor(self, img):
+    """floor_texture with terrain on: the sand gray image ray-cast at 1/8 of the camera resolution, upsampled (tags are drawn on top)."""
+    cam, cc = self.cam, self.cam_cfg
+    w8, h8 = max(cam.width // 8, 8), max(cam.height // 8, 8)
+    C, right, down, fwd = _cam_world(self, cc)
+    uu, vv = np.meshgrid((np.arange(w8) + 0.5) * cam.width / w8, (np.arange(h8) + 0.5) * cam.height / h8)
+    xn, yn = ((uu - cam.cx) / cam.fx).ravel(), ((vv - cam.cy) / cam.fy).ravel()
+    D = fwd[None, :] + right[None, :] * xn[:, None] + down[None, :] * yn[:, None]
+    t = self.terrain.raycast(C, D, 0.05, 12.0).astype(np.float64)
+    P = C[None, :] + np.where(np.isfinite(t), t, 0.0)[:, None] * D
+    g = _shade(self, P, t, t).reshape(h8, w8)
+    ok = np.isfinite(t).reshape(h8, w8)
+    gi = cv2.resize(g, (cam.width, cam.height), interpolation=cv2.INTER_LINEAR)
+    oki = cv2.resize(ok.astype(np.uint8), (cam.width, cam.height), interpolation=cv2.INTER_NEAREST) > 0
+    out = img.copy()
+    out[oki] = np.clip(gi[oki], 0, 255).astype(np.uint8)
+    return out
+
+
+@np.errstate(all="ignore")
+def _lidar_scan_terrain(self):
+    """2D LiDAR on the tilted body: beams in the robot's x-y plane at lidar.z_m (or sim.terrain.lidar_z_m) hit the ground where it
+    rises above the scan plane (hills, the far side of a dip) and never see drops; rocks are hit only within their height."""
+    lc = self.cfg["lidar"]
+    n = 400
+    ang = np.linspace(-math.pi, math.pi, n, endpoint=False)
+    Rwr = _R_wr(self)
+    lz = float(lc.get("z_m", self.terrain.cfg.get("lidar_z_m", 0.13)))
+    O = np.array([self.x, self.y, self.z]) + Rwr @ np.array([lc["x_m"], lc["y_m"], lz])
+    D = (Rwr @ np.stack([np.cos(ang), np.sin(ang), np.zeros(n)])).T
+    rng = self.terrain.raycast(O, D, 0.05, float(lc["max_range_m"]) + 0.5).astype(np.float64)
+    a = self.cfg["sim"]["arena"]
+    seen = (self.erng.random(n) < float(self.cfg["sim"].get("acrylic_reflect", 0.08))) if self.acrylic else np.ones(n, bool)
+    for axis, val in ((0, a["cx"] - a["w"] / 2), (0, a["cx"] + a["w"] / 2), (1, a["cy"] - a["h"] / 2), (1, a["cy"] + a["h"] / 2)):
+        tw = np.where(np.abs(D[:, axis]) > 1e-9, (val - O[axis]) / D[:, axis], np.inf)
+        z = O[2] + tw * D[:, 2]
+        rng = np.minimum(rng, np.where(seen & (tw > 0) & (z <= 0.5), tw, np.inf))
+    T = self.terrain
+    for o in self.obstacles:
+        hg = float(T.height(o["x"], o["y"]))
+        rng = np.minimum(rng, _ray_cyl(O, D, (o["x"], o["y"]), o["r"], hg + o.get("h", 0.18), zmin=hg - 0.05))
+    for m in self.truth_markers.values():
+        rng = np.minimum(rng, _ray_cyl(O, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 1.0, zmin=-0.5))
+    for p in self.spectators:
+        rng = np.minimum(rng, _ray_cyl(O, D, (p["x"], p["y"]), p["r"], p["h"], zmin=-2.0))
+    rng = rng + self.rng.normal(0, 0.01, n)
+    valid = (rng > lc["min_range_m"]) & (rng < lc["max_range_m"])
+    pts = np.stack([rng * np.cos(ang), rng * np.sin(ang)], 1)[valid]
+    yaw = math.radians(lc["yaw_deg"])
+    c, s = math.cos(yaw), math.sin(yaw)
+    pts = pts @ np.array([[c, s], [-s, c]]) + np.array([lc["x_m"], lc["y_m"]])
+    return LidarScan(t=self.t, xy=pts, n_raw=n)
+
+
+KinSim.cam_imu_sample = cam_imu_sample
