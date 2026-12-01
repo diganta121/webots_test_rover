@@ -215,7 +215,7 @@ class Navigator:
         self.blocked_t = 0.0
         self.nopath_t0 = None         # time of the first failed A* plan with no success since (NO_PATH after lidar.avoid_timeout_s)
         self.free_t = 0.0             # seconds the way ahead has been free (resets nopath_t0)
-        self.nopath_best = 1e9        # closest distance to the goal since nopath_t0 (0.3 m of progress resets the no-path clock)
+        self.nopath_best = 1e9        # distance to the goal when the no-path clock started (0.3 m closer resets it)
         self.block_t = 0.0
         self.backoff = 0.0
         self.backoff_t0 = 0.0
@@ -533,8 +533,7 @@ class Navigator:
             if self.nopath_t0 is not None:
                 dg = math.hypot(S_w[0] - c.pose.x, S_w[1] - c.pose.y)
                 if dg < self.nopath_best - 0.3:
-                    self.nopath_t0 = None                 # real progress toward the goal (the straight line may still cross clutter): not stuck
-                self.nopath_best = min(self.nopath_best, dg)
+                    self.nopath_t0 = None                 # 0.3 m closer than when the clock started (the straight line may still cross clutter): not stuck
             lc = self.cfg["lidar"]
             if self._nopath_expired(c):
                 return 0.0, 0.0
