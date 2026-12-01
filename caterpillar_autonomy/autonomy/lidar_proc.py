@@ -287,47 +287,101 @@ def astar(grid, start, goal, goal_tol=0.2, cost_extra=None, step_ok=None, block=
         bp = np.full((nx + 2, H), 255, np.uint8)
         bp[1:-1, 1:-1] = bits.T
         okl = bp.ravel().tolist()
-    nb = [(dx * H + dy, dx, dy, c, 1 << k) for k, (dx, dy, c) in enumerate(NBRS)]
     s, gi = (sx + 1) * H + sy + 1, (gx + 1) * H + gy + 1
-    gxp, gyp = gx + 1, gy + 1
-    g = [1e18] * ((nx + 2) * H)
-    came = [-1] * ((nx + 2) * H)
+    # heuristic per cell: sqrt of an exact integer sum = math.hypot of the old loop, bit for bit (both correctly rounded)
+    hx = (np.arange(nx + 2, dtype=np.float64) - (gx + 1))[:, None]
+    hy = (np.arange(H, dtype=np.float64) - (gy + 1))[None, :]
+    hl = np.sqrt(hx * hx + hy * hy).ravel().tolist()
+    N = (nx + 2) * H
+    g = [1e18] * N
+    came = [-1] * N
     g[s] = 0.0
+    found, n_exp = _search(s, gi, g, came, occl, ml, okl, hl, H)
+    if info is not None:
+        info["expanded"] = n_exp
+    if not found:
+        return None
+    cur = gi
+    cells = [cur]
+    while came[cur] >= 0:
+        cur = came[cur]
+        cells.append(cur)
+    cells.reverse()
+    if info is not None:
+        info["cost"] = g[gi] * grid.res
+    path = [grid.cell_to_world(c // H - 1, c % H - 1) for c in cells]
+    if cost_extra is None and step_ok is None and block is None and seg_ok is None:
+        return _prune(path, grid)
+    return _prune(path, grid, mult=mult, seg_ok=seg_ok, block=None if block is None else _occ_full(grid, block))
+
+
+def _search(s, gi, g, came, occl, ml, okl, hl, H):
+    """The A* loop of astar on flat padded lists (three copies: plain / multiplier / multiplier + step mask, so the common cases pay
+    nothing for the hooks). Heap entries (f, g, index): index order == (ix, iy) order, the old tie-break."""
+    push, pop = heapq.heappush, heapq.heappop
     openq = [(0.0, 0.0, s)]
-    push, pop, hyp = heapq.heappush, heapq.heappop, math.hypot
     n_exp = 0
+    if ml is None and okl is None:
+        nb = [(dx * H + dy, c) for dx, dy, c in NBRS]
+        while openq:
+            _, gc, cur = pop(openq)
+            if cur == gi:
+                return True, n_exp
+            if gc > g[cur]:
+                continue
+            n_exp += 1
+            for d, cost in nb:
+                n = cur + d
+                if occl[n]:
+                    continue
+                ng = gc + cost
+                if ng < g[n]:
+                    g[n] = ng
+                    came[n] = cur
+                    push(openq, (ng + hl[n], ng, n))
+        return False, n_exp
+    if ml is None:
+        ml = [1.0] * len(occl)                         # cost * 0.5 * (1 + 1) == cost exactly
+    if okl is None:
+        nb = [(dx * H + dy, c * 0.5) for dx, dy, c in NBRS]
+        while openq:
+            _, gc, cur = pop(openq)
+            if cur == gi:
+                return True, n_exp
+            if gc > g[cur]:
+                continue
+            n_exp += 1
+            mc = ml[cur]
+            for d, ch in nb:
+                n = cur + d
+                if occl[n]:
+                    continue
+                ng = gc + ch * (mc + ml[n])
+                if ng < g[n]:
+                    g[n] = ng
+                    came[n] = cur
+                    push(openq, (ng + hl[n], ng, n))
+        return False, n_exp
+    nb = [(dx * H + dy, c * 0.5, 1 << k) for k, (dx, dy, c) in enumerate(NBRS)]
     while openq:
         _, gc, cur = pop(openq)
         if cur == gi:
-            cells = [cur]
-            while came[cur] >= 0:
-                cur = came[cur]
-                cells.append(cur)
-            cells.reverse()
-            if info is not None:
-                info.update(cost=gc * grid.res, expanded=n_exp)
-            path = [grid.cell_to_world(c // H - 1, c % H - 1) for c in cells]
-            if cost_extra is None and step_ok is None and block is None and seg_ok is None:
-                return _prune(path, grid)
-            return _prune(path, grid, mult=mult, seg_ok=seg_ok, block=None if block is None else _occ_full(grid, block))
+            return True, n_exp
         if gc > g[cur]:
             continue
         n_exp += 1
-        cx, cy = divmod(cur, H)
-        mc = ml[cur] if ml is not None else 0.0
-        bt = okl[cur] if okl is not None else 255
-        for d, dx, dy, cost, bit in nb:
+        mc = ml[cur]
+        bt = okl[cur]
+        for d, ch, bit in nb:
             n = cur + d
             if occl[n] or not bt & bit:
                 continue
-            ng = gc + (cost * 0.5 * (mc + ml[n]) if ml is not None else cost)
+            ng = gc + ch * (mc + ml[n])
             if ng < g[n]:
                 g[n] = ng
                 came[n] = cur
-                push(openq, (ng + hyp(gxp - cx - dx, gyp - cy - dy), ng, n))
-    if info is not None:
-        info["expanded"] = n_exp
-    return None
+                push(openq, (ng + hl[n], ng, n))
+    return False, n_exp
 
 
 def _occ_full(grid, block):
@@ -366,6 +420,25 @@ def _line_cost(grid, mult, a, b):
     return float(m.mean()) * length
 
 
+def _step_costs(grid, mult, path):
+    """[_line_cost(grid, mult, a, b) for each consecutive pair], vectorised for the A* steps (one cell, straight or diagonal: 3 samples
+    each, the same float operations as _line_cost, so the same numbers); any longer segment falls back to _line_cost."""
+    P = np.asarray(path, np.float64)
+    if len(P) < 2:
+        return []
+    A, B = P[:-1], P[1:]
+    length = np.hypot(B[:, 0] - A[:, 0], B[:, 1] - A[:, 1])
+    if (np.floor(length / (grid.res * 0.5)) > 2).any():
+        return [_line_cost(grid, mult, a, b) for a, b in zip(path[:-1], path[1:])]
+    t = np.linspace(0.0, 1.0, 3)[None, :]
+    ix = ((A[:, :1] + (B[:, :1] - A[:, :1]) * t - grid.ox) / grid.res).astype(int)
+    iy = ((A[:, 1:] + (B[:, 1:] - A[:, 1:]) * t - grid.oy) / grid.res).astype(int)
+    ok = (ix >= 0) & (ix < grid.nx) & (iy >= 0) & (iy < grid.ny)
+    m = np.where(ok, mult[np.clip(iy, 0, grid.ny - 1), np.clip(ix, 0, grid.nx - 1)], mult.max())
+    mm = m.mean(axis=1)
+    return [float(v) * math.hypot(b[0] - a[0], b[1] - a[1]) for v, a, b in zip(mm, path[:-1], path[1:])]
+
+
 def _mask_line_free(grid, mask, a, b):
     """True if the straight segment a -> b crosses no True cell of `mask` (grid shape) and stays on the grid."""
     length = math.hypot(b[0] - a[0], b[1] - a[1])
@@ -392,7 +465,7 @@ def _prune(path, grid, mult=_AUTO, seg_ok=None, block=None):
     if mult is _AUTO:
         mult = grid.field().cost_map() if grid.map_mode == "potential" else None
     if mult is not None:
-        seg = [_line_cost(grid, mult, a, b) for a, b in zip(path[:-1], path[1:])]
+        seg = _step_costs(grid, mult, path)
         cum = np.concatenate([[0.0], np.cumsum(seg)])
     def ok(i, j):
         if j == i + 1:
