@@ -27,5 +27,5 @@ Start: 2026-12-01 02:08 (lead session; owner allows 12+ h). Plan: PLAN_v7.md. Ta
 * **Re-plan:** (1) merge mapper -> kinsim terrain tests of the runtime (stop before a drop, drive a 5 deg ramp) with the sim branch;
   (2) wire VIO + RS IMU into the core when vio / realsense report (VIO-03); (3) viz agent when a slot frees; (4) reviewer at the next
   merge batch (REV-01); (5) T-EVAL D0 / D3 / L in kinsim, Webots confirm; (6) docs + full suite + push.
-| 07:25 | INT-01/02 | mapper merged (dd056b3, partial); tests/test_terrain_runtime.py 4 OK: flat floor no phantom stop points, rock -> terrain stop points + lethal in grid, mission DONE no collision, off = no object | tests/test_terrain_runtime.py |
-| 07:30 | agents | all 5 stopped by the usage limit again (reset 11:00); work saved on their branches; resume then | - |
+| ~09:00 | INT-01/02 | mapper merged (dd056b3, partial); tests/test_terrain_runtime.py 4 OK: flat floor no phantom stop points, rock -> terrain stop points + lethal in grid, mission DONE no collision, off = no object | tests/test_terrain_runtime.py |
+| ~09:00-19:40 | agents | all stopped by the usage limit (~09:00, reset 11:00); session idle until 19:40 (times in this log before 19:40 after 06:03 are approximate); resumed 19:45 | - |
