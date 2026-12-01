@@ -684,3 +684,95 @@ class RgbdVio:
                     ms=round(L.get("ms", 0.0), 2), quality=L.get("quality"), stats=dict(self.stats),
                     pose=[round(float(self.T_wr[0, 3]), 3), round(float(self.T_wr[1, 3]), 3), round(float(self.T_wr[2, 3]), 3),
                           round(math.degrees(euler_zyx(self.T_wr[:3, :3])[2]), 2)])
+
+
+class VioRunner:
+    """Runs an RgbdVio off the control thread (hardware: its own daemon thread) or inline (simulators / tests: deterministic).
+
+    submit(gray, depth, intr, t, gyro=[(t, wx, wy, wz) camera-frame rad/s, ...]) never blocks and never raises: the frame
+    goes into a one-slot mailbox (a newer frame replaces one that is still WAITING, never the one in work: the VIO then
+    pairs the next frame with the last processed one, which is correct, only a longer step). The gyro samples go into a
+    buffer; the worker integrates them between the previous PROCESSED frame and this one (so a dropped frame costs nothing).
+    poll() returns the finished results, oldest first. Each result carries t / t_prev = capture times (move it to now with
+    core.hist like every other delayed measurement)."""
+
+    def __init__(self, vio, threaded=True, gyro_keep_s=2.0):
+        import collections
+        import threading
+        self.vio, self.threaded, self.keep = vio, bool(threaded), float(gyro_keep_s)
+        self.gyro = collections.deque()
+        self.lock = threading.Lock()
+        self.job = None
+        self.done = collections.deque(maxlen=64)
+        self.busy = False
+        self.dropped = 0
+        self.beat = time.monotonic()
+        self.error = None
+        self._stop = False
+        self._ev = threading.Event()
+        self.thread = None
+        if self.threaded:
+            self.thread = threading.Thread(target=self._loop, name="vio", daemon=True)
+            self.thread.start()
+
+    def submit(self, gray, depth, intr, t, gyro=None):
+        try:
+            with self.lock:
+                for s in gyro or ():
+                    if not self.gyro or s[0] > self.gyro[-1][0]:
+                        self.gyro.append(tuple(float(x) for x in s[:4]))
+                while self.gyro and self.gyro[0][0] < t - self.keep:
+                    self.gyro.popleft()
+                if self.job is not None:
+                    self.dropped += 1
+                self.job = (gray, depth, intr, float(t))
+            if self.threaded:
+                self._ev.set()
+            else:
+                self._run_one()
+        except Exception as e:                                # never take the caller down
+            self.error = f"submit: {e}"
+
+    def _gyro_R(self, t):
+        t0 = self.vio.prev_t
+        if t0 is None:
+            return None
+        with self.lock:
+            sel = [s for s in self.gyro if t0 - 0.02 <= s[0] <= t + 0.02]
+        return integrate_gyro(sel, t0, t) if len(sel) >= 2 else None
+
+    def _run_one(self):
+        with self.lock:
+            job, self.job = self.job, None
+        if job is None:
+            return
+        self.busy = True
+        try:
+            gray, depth, intr, t = job
+            r = self.vio.update(gray, depth, intr, t, self._gyro_R(t))
+            self.done.append(r)
+        except Exception as e:                                # a bug in the VIO stops the VIO, not the rover
+            self.error = f"{type(e).__name__}: {e}"
+            self.vio.reset()
+        finally:
+            self.busy = False
+            self.beat = time.monotonic()
+
+    def _loop(self):
+        while not self._stop:
+            self._ev.wait(0.5)
+            self._ev.clear()
+            self.beat = time.monotonic()
+            self._run_one()
+
+    def poll(self):
+        out = []
+        while self.done:
+            out.append(self.done.popleft())
+        return out
+
+    def close(self):
+        self._stop = True
+        self._ev.set()
+        if self.thread is not None:
+            self.thread.join(timeout=1.0)

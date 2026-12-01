@@ -14,7 +14,7 @@ import tests  # noqa: F401  (isolated config / data dirs)
 import numpy as np
 
 from autonomy import vio_synth as S
-from autonomy.vio import DEFAULTS, RgbdVio, fit_plane, integrate_gyro, mount_matrix, vio_config
+from autonomy.vio import DEFAULTS, RgbdVio, VioRunner, fit_plane, integrate_gyro, mount_matrix, vio_config
 
 VERBOSE = bool(os.environ.get("VIO_TEST_VERBOSE"))
 
@@ -234,6 +234,77 @@ class FallbackTests(unittest.TestCase):
         self.assertGreater(res["cfg"]["modes"].get("flow_cfg", 0), 0.9 * (res["cfg"]["frames"] - 1))
         self.assertLess(_xy_err(res["plane"]), 0.5 * _xy_err(res["cfg"]))
         self.assertLess(_xy_err(res["plane"]) / res["plane"]["length"], 0.05)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_runner_inline_and_threaded_give_the_same_steps(self):
+        dcfg = S.default_dcfg()
+        intr = S.d435_intr()
+        scene, traj = S.make_sequence("arc")
+        M = mount_matrix(dcfg)
+        frames = [scene.render(traj.pose(k / 30.0) @ M, intr) for k in range(8)]
+        gyro = S.gyro_samples(traj, M, 0.0, 8 / 30.0)
+        sums = {}
+        for threaded in (False, True):
+            run = VioRunner(RgbdVio({"depth": dcfg}), threaded=threaded)
+            res = []
+            for k, (g, d) in enumerate(frames):
+                t = k / 30.0
+                run.submit(g, d, intr, t, [s for s in gyro if s[0] <= t])
+                if threaded:                                   # wait for it (the test wants every frame processed)
+                    t0 = time.monotonic()
+                    while (run.busy or run.job is not None) and time.monotonic() - t0 < 2.0:
+                        time.sleep(0.002)
+                res += run.poll()
+            run.close()
+            self.assertIsNone(run.error)
+            self.assertEqual(len(res), 8)
+            self.assertTrue(all(r["ok"] for r in res[1:]))
+            self.assertTrue(all(r["gyro_err_deg"] is not None and r["gyro_err_deg"] < 0.2 for r in res[1:]))
+            sums[threaded] = (sum(r["dx"] for r in res), sum(r["dyaw"] for r in res))
+        self.assertAlmostEqual(sums[False][0], sums[True][0], places=6)
+        self.assertAlmostEqual(sums[False][0], 0.2 * 7 / 30.0, delta=0.003)
+
+    def test_submit_never_raises(self):
+        run = VioRunner(RgbdVio({}), threaded=False)
+        run.submit(None, None, None, 0.0, None)
+        run.submit(np.zeros((10, 10), np.uint8), None, (10, 10, 5, 5, 5, 5), 0.1, [(0.0, "x")])
+        run.close()
+        self.assertTrue(True)
+
+
+class EvalToolTests(unittest.TestCase):
+    def test_vio_eval_reads_a_recording_directory(self):
+        """tools/vio_eval.py on a small synthetic static recording in the documented file layout (npz + meta.json + imu.jsonl)."""
+        import json
+        import sys
+        import tempfile
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+        import vio_eval
+        root = tempfile.mkdtemp(prefix="vio_rec_")
+        d = os.path.join(root, "static_a")
+        os.makedirs(d)
+        intr = S.d435_intr(424, 240)
+        scene = S.Scene(seed=2, boxes=S.default_boxes())
+        g0, d0 = scene.render_clean(mount_matrix(S.default_dcfg()), intr)
+        rs = np.random.default_rng(0)
+        with open(os.path.join(d, "meta.json"), "w") as f:
+            json.dump(dict(depth_scale=0.001, streams=dict(ir1=dict(w=424, h=240, fx=intr[2], fy=intr[3], cx=intr[4], cy=intr[5]))), f)
+        with open(os.path.join(d, "imu.jsonl"), "w") as f:
+            for k in range(200 * 2):
+                f.write(json.dumps(dict(t=5.0 + k / 200.0, gyro=[0.0, 0.0, 0.0])) + "\n")
+        for k in range(40):
+            g, dd = scene.add_noise(g0, d0, 1.5, True, rs)
+            np.savez(os.path.join(d, f"{k:06d}.npz"), depth=np.round(dd * 1000).astype(np.uint16), ir1=g, t=5.0 + k / 30.0)
+        rows = vio_eval.evaluate(d, {}, S.default_dcfg())
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            self.assertEqual(r["frames"], 40)
+            self.assertEqual(r["fail"], 0)
+            self.assertLess(r["drift_cm"], 1.0)
+            self.assertGreater(r["tracked_med"], 50)
+        self.assertTrue(rows[0]["gyro"])
+        self.assertEqual(vio_eval.main(["--root", os.path.join(root, "none")]), 2)
 
 
 class TimingTests(unittest.TestCase):
