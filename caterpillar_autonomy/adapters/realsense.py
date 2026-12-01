@@ -2,7 +2,9 @@
 
 Same interface as the webcam wrapper (.frame .id .ok .fps .last_t) plus
   .depth / .depth_t / .depth_id / .depth_intr (fx, fy, cx, cy)   float32 metres, nan = no return
-  .gray  = (t, uint8 HxW, (w, h, fx, fy, cx, cy), "ir1" | "color")   PIXEL-REGISTERED to .depth (same grid or an integer multiple)
+  .gray  = (t, uint8 HxW, (w, h, fx, fy, cx, cy), kind)   PIXEL-REGISTERED to .depth (same grid or an integer multiple); kind:
+           "ir1" (no dots: emitter off / interleave OFF frame, then t is one frame BEFORE the depth), "ir1_dots" (emitter on: the
+           projected dots are zero-motion features), "color" (colour resampled into the depth grid; ~70 ms CPU, measured)
   .take_imu() -> [ImuSample, ...]   D435i IMU after bias removal + Mahony fusion (no magnetometer), sensor frame = depth optical frame
   .cam_gravity = (t, gx, gy, gz)    unit gravity (DOWN) in the camera optical frame (x right, y down, z forward)
 
@@ -45,14 +47,22 @@ DEFAULTS = {
     "serial": "", "color_too": True,
     "stride": 2,                                      # only for align_to_color: aligned depth (colour size) -> every 2nd pixel
     "align_to_color": False,                          # true = old path (depth resampled into the colour image; dashboard colour view)
-    "visual_preset": "default",                       # default | high_accuracy | high_density | medium_density | hand | custom | int
-    "emitter": 1,                                     # 0 off, 1 on (laser dot projector)
-    "laser_power": None,                              # mW, 0..360 step 30; None = leave the device value (150)
+    "visual_preset": "high_density",                  # default | high_accuracy | high_density | medium_density | hand | custom | int
+                                                      # measured: high_density 82 % valid, 25 mm RMS at 2.5 m; default 80 % / 35 mm;
+                                                      # high_accuracy 69 % / 19 mm (drops pixels)
+    "emitter": "auto",                                # auto = interleave while vio.enabled, else 1 |
+                                                      # 0 off | 1 on (laser dot projector) | "interleave" (emitter_on_off: on / off
+                                                      # frames alternate: depth from the ON frames (half rate), the VIO gray image
+                                                      # from the OFF frames = no dot pattern; measured: 100 % of IR1 corners sit on dots)
+    "laser_power": 150,                               # mW, 0..360 step 30 (presets change it: set explicitly); None = leave it
     "filters": {
         "decimation": 2,                              # 0 / 1 = off; 2 -> 424x240
+        "decimation_mode": "stride",                  # stride = every k-th pixel in numpy (nearest: never mixes near and far; 0.1 ms) |
+                                                      # median = librealsense decimation filter (2x2 median, 4-24 ms measured, ~same RMS)
         "threshold": [0.2, 6.0],                      # metres; null = off
         "disparity": True,                            # spatial / temporal work in the disparity domain (recommended by Intel)
-        "spatial": {"alpha": 0.5, "delta": 20, "magnitude": 2, "holes": 0},   # null / false = off
+        "spatial": None,                              # e.g. {"alpha": 0.5, "delta": 20, "magnitude": 2, "holes": 0}: -30 % RMS but 5-30 ms
+                                                      # (measured); the elevation map averages many pixels per cell anyway
         "temporal": None,                             # e.g. {"alpha": 0.4, "delta": 20, "persistence": 0}; off: lag / ghosts while moving
         "hole_filling": None,                         # 0 fill_from_left | 1 farest | 2 nearest; OFF: it invents geometry
     },
@@ -66,6 +76,7 @@ DEFAULTS = {
         "kp_still": 2.0,                              # ... while still (fast, clean convergence)
         "kp_init": 10.0,                              # ... for the first init_s seconds
         "init_s": 1.0,
+        "max_dt": 0.25,                               # longest gap integrated (Windows delivered 36-45 Hz with 20 ms gaps, max 0.42 s, under load)
         "acc_gate": 0.08,                             # no gravity correction while | |a| - g | > acc_gate * g (driving, bumps)
         "still_s": 0.5,                               # window for the still test
         "still_every": 4,                             # evaluate the still test every N gyro samples (CPU)
@@ -92,7 +103,10 @@ def merged(base, over):
 
 
 def rs_cfg(cfg):
-    return merged(DEFAULTS, (cfg.get("depth") or {}).get("realsense") or {})
+    c = merged(DEFAULTS, (cfg.get("depth") or {}).get("realsense") or {})
+    if str(c.get("emitter")).lower() == "auto":                     # the VIO needs dot-free IR; mapping alone wants depth at full rate
+        c["emitter"] = "interleave" if (cfg.get("vio") or {}).get("enabled") else 1
+    return c
 
 
 # ----------------------------------------------------------------------------- geometry
@@ -236,7 +250,7 @@ class ImuFusion:
                 self.g_ref += c["bias_alpha"] * (self._an - self.g_ref)
         elif self.bias_src == "none" and t - self.t0 > c["bias_init_timeout_s"]:
             self.bias_src = "timeout"                                     # never still: factory bias
-        dt = 0.0 if self.t_prev is None else min(max(t - self.t_prev, 0.0), 0.05)
+        dt = 0.0 if self.t_prev is None else min(max(t - self.t_prev, 0.0), c["max_dt"])
         self.t_prev = t
         w = g - self.bias
         a = self.acc
@@ -316,6 +330,18 @@ def build_filters(rs, fc):
     return out
 
 
+def fast_path(fc):
+    """(k, lo, hi) when the chain is only decimation (mode stride) + threshold: done in numpy, ~0.1 ms instead of 10-20 ms of
+    librealsense calls under load (measured); None = use the librealsense chain."""
+    if str(fc.get("decimation_mode", "stride")).lower() != "stride":
+        return None
+    if fc.get("spatial") or fc.get("temporal") or (fc.get("hole_filling") is not None and fc.get("hole_filling") is not False):
+        return None
+    k = int(fc.get("decimation") or 1)
+    thr = fc.get("threshold")
+    return (max(1, k), float(thr[0]) if thr else None, float(thr[1]) if thr else None)
+
+
 def run_filters(chain, frame, ms=None):
     """Apply the chain; ms (dict) gets an EMA of each step's cost in milliseconds."""
     for name, f in chain:
@@ -334,8 +360,15 @@ def frame_intrinsics(frame):
 
 
 def set_sensor_options(rs, sensor, c):
-    """visual_preset / emitter / laser_power on the depth sensor; returns a list of what could not be set (for the problems list)."""
+    """visual_preset / emitter / laser_power on the depth sensor; returns a list of what could not be set (for the problems list).
+    Order matters (measured): with emitter_on_off still 1 the device refuses ANY visual_preset ("HDR preset is not supported"), and the
+    device keeps its options across runs: emitter_on_off off first, then the preset, then emitter / laser power / interleave."""
     bad = []
+    inter = str(c.get("emitter")).lower() == "interleave"
+    try:
+        sensor.set_option(rs.option.emitter_on_off, 0.0)
+    except Exception:
+        pass
     vp = c.get("visual_preset")
     if vp is not None:
         v = PRESETS.get(str(vp).lower(), vp)
@@ -344,13 +377,18 @@ def set_sensor_options(rs, sensor, c):
         except Exception as e:
             bad.append(f"visual_preset {vp}: {e}")
     for key, o in (("emitter", "emitter_enabled"), ("laser_power", "laser_power")):
-        v = c.get(key)
+        v = 1 if (key == "emitter" and inter) else c.get(key)
         if v is None:
             continue
         try:
             sensor.set_option(getattr(rs.option, o), float(v))
         except Exception as e:
             bad.append(f"{key} {v}: {e}")
+    if inter:
+        try:
+            sensor.set_option(rs.option.emitter_on_off, 1.0)
+        except Exception as e:
+            bad.append(f"emitter interleave: {e}")
     return bad
 
 
@@ -386,7 +424,9 @@ class RealSenseCamera:
         self._start()                                              # raises when no mode works (adapter: "camera failed: ...")
         self._start_imu()
         self._run = True
+        self._job, self._jcv, self.dropped, self.depth_error = None, threading.Condition(), 0, ""
         threading.Thread(target=self._loop, daemon=True, name="realsense").start()
+        threading.Thread(target=self._depth_loop, daemon=True, name="realsense-depth").start()
 
     # ------------------------------------------------------------ start
     def _start(self):
@@ -423,18 +463,21 @@ class RealSenseCamera:
         else:
             raise last
         self.pipe, self.has_depth, self.has_ir = pipe, depth, ir
+        self.interleave = bool(depth) and str(c.get("emitter")).lower() == "interleave"
+        self.gray_clean = None
         self._clk = time.time() - time.monotonic()
         self.note = "" if depth else f"RealSense: no depth stream could be started ({last!r}): depth is off"
         self.align = rs.align(rs.stream.color) if depth else None
         self.align_d = rs.align(rs.stream.depth) if depth else None
         self.depth_scale = 0.001
         self.option_errors = []
-        self.chain, self.depth_raw_intr = [], None
+        self.chain, self.depth_raw_intr, self.fast = [], None, None
         if depth:
             ds = prof.get_device().first_depth_sensor()
             self.depth_scale = ds.get_depth_scale()
             self.option_errors = set_sensor_options(rs, ds, c)
             self.chain = build_filters(rs, c.get("filters") or {})
+            self.fast = fast_path(c.get("filters") or {})
             try:
                 self.depth_raw_intr = frame_intrinsics_of_profile(prof.get_stream(rs.stream.depth))
             except Exception:
@@ -444,6 +487,27 @@ class RealSenseCamera:
         self.color_intr = (ci.fx, ci.fy, ci.ppx, ci.ppy, ci.width, ci.height)
         self.actual = dict(width=int(ci.width), height=int(ci.height), fps=int(fps), fourcc="BGR8", depth=bool(depth),
                            depth_size=[int(c["width"]), int(c["height"])] if depth else None, ir=bool(ir))
+
+    def reconfigure(self, cfg):
+        """Live changes (adapter.rebind after a dashboard edit / core rebuild): filters, preset, emitter, laser power, VIO image kind.
+        Stream sizes / rates need a reconnect."""
+        c = rs_cfg(cfg)
+        self.depth_on = bool(cfg["depth"]["enabled"])
+        if c == self.c:
+            return
+        self.c = c
+        if not self.has_depth:
+            return
+        try:
+            ds = self.pipe.get_active_profile().get_device().first_depth_sensor()
+            self.option_errors = set_sensor_options(self.rs, ds, c)
+        except Exception as e:
+            self.option_errors = [f"options: {e!r}"]
+        self.chain = build_filters(self.rs, c.get("filters") or {})
+        self.fast = fast_path(c.get("filters") or {})
+        self.filter_ms = {}
+        self.interleave = str(c.get("emitter")).lower() == "interleave"
+        self.gray_clean = None
 
     def _start_imu(self):
         """D435i accel + gyro on their OWN pipeline with a callback (see the module note). A D435 without IMU: noted, no error."""
@@ -584,7 +648,24 @@ class RealSenseCamera:
             self._restart_imu()
         return True
 
-    def _depth_frames(self, fr, t_cap):
+    def _emitter_on(self, fr):
+        """Emitter state of this frameset (interleave mode): the depth frame's metadata (reliable at 30 fps, measured); without
+        metadata, the dot pattern in the IR image decides."""
+        df = fr.get_depth_frame()
+        try:
+            md = self.rs.frame_metadata_value.frame_emitter_mode
+            if df.supports_frame_metadata(md):
+                return df.get_frame_metadata(md) != 0
+        except Exception:
+            pass
+        if not self.has_ir:
+            return True
+        import cv2
+        ir = np.asanyarray(fr.get_infrared_frame(1).get_data())[::2, ::2]
+        th = cv2.morphologyEx(ir, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        return float((th > 25).mean()) > 0.02
+
+    def _depth_frames(self, fr, t_cap, gray_clean=None):
         """(depth metres, (fx, fy, cx, cy), gray tuple or None) from one frameset."""
         c = self.c
         kind = str(c.get("vio_image", "ir1")).lower()
@@ -603,21 +684,36 @@ class RealSenseCamera:
         t0 = time.perf_counter()
         df = fr.get_depth_frame()
         raw_intr = self.depth_raw_intr
-        out = run_filters(self.chain, df, self.filter_ms)
-        d = np.asanyarray(out.get_data()).astype(np.float32) * self.depth_scale
-        d[~(d > 0)] = np.nan
-        try:
-            w, h, fx, fy, cx, cy = frame_intrinsics(out)
-            if (w, h) != (d.shape[1], d.shape[0]):
-                raise ValueError("intrinsics size")
-        except Exception:                                                 # scale the raw intrinsics by the size
-            W, H, fx, fy, cx, cy = raw_intr
-            k = d.shape[1] / float(W)
-            fx, fy, cx, cy = fx * k, fy * k, cx * k, cy * k
+        if self.fast is not None:                                         # numpy: stride + range limits (no librealsense calls)
+            k, lo, hi = self.fast
+            d = np.asanyarray(df.get_data())[::k, ::k].astype(np.float32) * self.depth_scale
+            bad = ~(d > 0)
+            if lo is not None:
+                bad |= (d < lo) | (d > hi)
+            d[bad] = np.nan
+            W, H, fx, fy, cx, cy = raw_intr                                # pixel (u, v) = raw pixel (k u, k v): exact scaling
+            fx, fy, cx, cy = fx / k, fy / k, cx / k, cy / k
+            self.filter_ms["stride_numpy"] = (time.perf_counter() - t0) * 1000.0 if "stride_numpy" not in self.filter_ms else                 0.9 * self.filter_ms["stride_numpy"] + 0.1 * (time.perf_counter() - t0) * 1000.0
+        else:
+            out = run_filters(self.chain, df, self.filter_ms)
+            d = np.asanyarray(out.get_data()).astype(np.float32) * self.depth_scale
+            d[~(d > 0)] = np.nan
+            try:
+                w, h, fx, fy, cx, cy = frame_intrinsics(out)
+                if (w, h) != (d.shape[1], d.shape[0]):
+                    raise ValueError("intrinsics size")
+            except Exception:                                             # scale the raw intrinsics by the size
+                W, H, fx, fy, cx, cy = raw_intr
+                k = d.shape[1] / float(W)
+                fx, fy, cx, cy = fx * k, fy * k, cx * k, cy * k
         gray = None
         if kind == "ir1" and self.has_ir:
-            ir = fr.get_infrared_frame(1)
-            gray = (t_cap, np.array(np.asanyarray(ir.get_data()), np.uint8, copy=True), raw_intr, "ir1")
+            if self.interleave:
+                gray = gray_clean                                         # the last emitter-OFF frame (one frame older than this depth)
+            else:
+                ir = fr.get_infrared_frame(1)
+                clean = str(c.get("emitter")) in ("0", "0.0", "False", "false")
+                gray = (t_cap, np.array(np.asanyarray(ir.get_data()), np.uint8, copy=True), raw_intr, "ir1" if clean else "ir1_dots")
         elif kind == "color":
             import cv2
             al = self.align_d.process(fr)                                 # colour resampled into the raw depth grid
@@ -645,13 +741,16 @@ class RealSenseCamera:
                         td = self._cap_time(fr.get_depth_frame(), t)
                     except Exception:
                         pass
-                    d, intr, gray = self._depth_frames(fr, td)
-                    if self._depth_last is not None and t > self._depth_last:
-                        self.depth_fps = 0.9 * self.depth_fps + 0.1 / (t - self._depth_last) if self.depth_fps else 1.0 / (t - self._depth_last)
-                    self._depth_last = t
-                    self.gray, self.depth_intr, self.depth_t = gray, intr, td
-                    self.depth, self.depth_id = d, self.depth_id + 1
-                    self.pack = (self.depth_id, d, intr, td, gray)              # one atomic hand-over for the adapter
+                    if self.interleave and not self._emitter_on(fr):
+                        if self.has_ir:                                   # emitter OFF: clean IR for the VIO, its (passive) depth is not used
+                            ir = fr.get_infrared_frame(1)
+                            self.gray_clean = (self._cap_time(ir, t), np.array(np.asanyarray(ir.get_data()), np.uint8, copy=True),
+                                               self.depth_raw_intr, "ir1")
+                    else:
+                        with self._jcv:                                   # latest wins: the depth worker filters it (not this thread)
+                            self.dropped += self._job is not None
+                            self._job = (fr, td, self.gray_clean)
+                            self._jcv.notify()
                 self.error, bad_since = "", None
                 if self.c.get("imu", True) and self.imu_pipe is not None and self.imu_last_t is not None and t - self.imu_last_t > 2.0 \
                         and t - self._imu_try_t > 2.0:                       # the IMU went silent while the video runs: new IMU pipeline
@@ -671,6 +770,32 @@ class RealSenseCamera:
                 else:
                     time.sleep(0.1)
 
+    def _depth_loop(self):
+        """Depth worker: the post-processing chain costs 10-60 ms on this laptop (measured, depends on the load); in the capture thread it
+        halved the COLOUR rate (15 Hz). Latest frameset wins; the colour keeps its rate."""
+        while self._run:
+            with self._jcv:
+                if self._job is None:
+                    self._jcv.wait(0.5)
+                job, self._job = self._job, None
+            if job is None:
+                continue
+            fr, td, gray_clean = job
+            try:
+                d, intr, gray = self._depth_frames(fr, td, gray_clean)
+            except Exception as e:
+                self.depth_error = repr(e)
+                continue
+            del fr, job
+            t = time.monotonic()
+            if self._depth_last is not None and t > self._depth_last:
+                self.depth_fps = 0.9 * self.depth_fps + 0.1 / (t - self._depth_last) if self.depth_fps else 1.0 / (t - self._depth_last)
+            self._depth_last = t
+            self.gray, self.depth_intr, self.depth_t = gray, intr, td
+            self.depth, self.depth_id = d, self.depth_id + 1
+            self.pack = (self.depth_id, d, intr, td, gray)                  # one atomic hand-over for the adapter
+            self.depth_error = ""
+
     def diagnosis(self):
         """A sentence for the problems list (None when fine)."""
         if self.error:
@@ -679,17 +804,24 @@ class RealSenseCamera:
             return self.note
         if self.option_errors:
             return "RealSense options not set: " + "; ".join(self.option_errors)
+        if self.depth_error:
+            return f"RealSense depth processing: {self.depth_error}"
         return None
 
     def status(self):
         """Health panel: rates, filter costs, IMU."""
-        return dict(depth_fps=round(self.depth_fps, 1), depth_ms=round(self.depth_ms, 2), latency_ms=self.latency_ms,
-                    filter_ms={k: round(v, 2) for k, v in self.filter_ms.items()}, filters=[n for n, _ in self.chain],
+        return dict(depth_fps=round(self.depth_fps, 1), depth_ms=round(self.depth_ms, 2), latency_ms=self.latency_ms, depth_dropped=self.dropped,
+                    filter_ms={k: round(v, 2) for k, v in self.filter_ms.items()},
+                    filters=([f"stride{self.fast[0]}_numpy"] + (["threshold_numpy"] if self.fast[1] is not None else [])) if self.fast
+                    else [n for n, _ in self.chain],
                     depth_shape=list(self.depth.shape) if self.depth is not None else None,
                     vio_image=self.gray[3] if self.gray is not None else None, imu=self.imu_status(), restarts=self.restarts)
 
     def close(self):
         self._run = False
+        with self._jcv:
+            self._job = None
+            self._jcv.notify_all()
         for p in (self.pipe, self.imu_pipe):
             try:
                 if p is not None:

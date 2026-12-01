@@ -452,6 +452,11 @@ class HardwareIO:
         self.stream.lc, self.stream.ic = cfg["lidar"], cfg["imu"]
         if self.motor is not None:
             self.motor.cfg = cfg
+        if self.cam is not None and hasattr(self.cam, "reconfigure"):
+            try:
+                self.cam.reconfigure(cfg)                     # RealSense filters / emitter / preset follow the config live
+            except Exception as e:
+                self._problem(f"RealSense reconfigure failed: {e!r}", "RealSense reconfigure")
 
     def _want(self, part):
         return self.only is None or part in self.only

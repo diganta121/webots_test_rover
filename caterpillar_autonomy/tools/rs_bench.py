@@ -350,7 +350,9 @@ def cmd_presets(a):
             st = []
             t1 = time.monotonic()
             while time.monotonic() - t1 < a.secs:
-                st.append(to_m(pipe.wait_for_frames(3000).get_depth_frame(), scale))
+                f = pipe.wait_for_frames(3000).get_depth_frame()
+                if len(st) < 45:
+                    st.append(to_m(f, scale))
             if regions is None:
                 regions = plane_regions(np.nanmedian(np.asarray(st), axis=0), di)
             out[name] = depth_stats(st, di, regions)
@@ -372,9 +374,12 @@ def cmd_noise(a):
         for _ in range(20):
             pipe.wait_for_frames(3000)
         t0 = time.monotonic()
+        k = 0
         while time.monotonic() - t0 < a.secs:
             f = pipe.wait_for_frames(3000).get_depth_frame()
-            st.append(to_m(f, scale))
+            k += 1
+            if k % 4 == 0 and len(st) < 60:                       # every 4th frame, at most 60 (nanmedian of 240 x 848x480 takes a minute)
+                st.append(to_m(f, scale))
         di = frame_intrinsics(f)
     finally:
         pipe.stop()
@@ -664,15 +669,63 @@ def cmd_floor(a):
     save("floor", out, a.out)
 
 
+# ----------------------------------------------------------------------------- the adapter end to end
+def cmd_adapter(a):
+    """HardwareIO.connect_camera() only (no serial port is opened) with the RealSense defaults, read_frame at 50 Hz."""
+    from adapters.hardware import HardwareIO
+    from autonomy.config import load_config
+    out = {"t": time.strftime("%Y-%m-%d %H:%M:%S")}
+    sp = {"decimation_mode": "median", "spatial": {"alpha": 0.5, "delta": 20, "magnitude": 2, "holes": 0}}
+    for name, rs_over, vio in (("emitter_on_default", {"emitter": 1}, False),
+                               ("interleave_default", {"emitter": "auto"}, True),
+                               ("emitter_on_median_spatial", {"emitter": 1, "filters": sp}, False)):
+        ov = {"camera": {"source": "realsense", "width": 1280, "height": 720}, "depth": {"enabled": True, "realsense": dict(width=848, height=480, **rs_over)},
+              "imu": {"source": "realsense"}, "vio": {"enabled": vio}}
+        cfg = load_config(profile="hardware", stage=1, overrides=ov)
+        io = HardwareIO(cfg, log=lambda *x: None)
+        n = dict(frames=0, images=0, depth=0, imu=0, gray={})
+        tick = []
+        try:
+            if not io.connect_camera():
+                out[name] = dict(error=io.problems)
+                continue
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 2.0:
+                io.read_frame()
+                time.sleep(0.02)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < a.secs:
+                t1 = time.perf_counter()
+                f = io.read_frame()
+                tick.append((time.perf_counter() - t1) * 1000)
+                n["frames"] += 1
+                n["images"] += f.image_new
+                n["depth"] += bool(f.depth_new)
+                n["imu"] += len(f.imu_batch or [])
+                if f.depth_new and "rs_gray" in f.aux:
+                    k = f.aux["rs_gray"][3]
+                    n["gray"][k] = n["gray"].get(k, 0) + 1
+                time.sleep(0.02)
+            T = time.monotonic() - t0
+            st = io.cam.status()
+            out[name] = dict(chain=st["filters"], depth_fps=st["depth_fps"], dropped=st["depth_dropped"], image_hz=round(n["images"] / T, 1), depth_hz=round(n["depth"] / T, 1), imu_hz=round(n["imu"] / T, 1), gray=n["gray"],
+                             depth_shape=st["depth_shape"], depth_ms=st["depth_ms"], filter_ms=st["filter_ms"], latency_ms=st["latency_ms"],
+                             read_frame_ms=dict(median=round(float(np.median(tick)), 2), p95=round(float(np.percentile(tick, 95)), 2)),
+                             imu=st["imu"], problems=io.health()["problems"], imu_src=f.aux.get("imu_src"), cam_gravity=f.aux.get("cam_gravity"))
+        finally:
+            io.close()
+    save("adapter", out, a.out)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["rates", "filters", "presets", "noise", "imu", "vio", "floor"])
+    ap.add_argument("cmd", choices=["rates", "filters", "presets", "noise", "imu", "vio", "floor", "adapter"])
     ap.add_argument("--secs", type=float, default=None)
     ap.add_argument("--accel-hz", type=int, default=100)
     ap.add_argument("--gyro-hz", type=int, default=200)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
-    a.secs = a.secs or dict(rates=10, filters=12, presets=3, noise=10, imu=60).get(a.cmd, 10)
+    a.secs = a.secs or dict(rates=10, filters=12, presets=3, noise=10, imu=60, adapter=15).get(a.cmd, 10)
     a.secs = min(a.secs, 180.0)                                         # hard cap: never hold the device long
     os.makedirs(OUT_DIR, exist_ok=True)
     globals()["cmd_" + a.cmd](a)

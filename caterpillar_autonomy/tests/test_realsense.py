@@ -34,7 +34,9 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gra
     rs.format = types.SimpleNamespace(bgr8="bgr8", z16="z16", y8="y8", motion_xyz32f="motion_xyz32f")
     rs.timestamp_domain = types.SimpleNamespace(global_time="timestamp_domain.global_time")
     rs.option = types.SimpleNamespace(**{k: k for k in ("visual_preset", "emitter_enabled", "laser_power", "filter_magnitude", "min_distance",
-                                                         "max_distance", "filter_smooth_alpha", "filter_smooth_delta", "holes_fill")})
+                                                         "max_distance", "filter_smooth_alpha", "filter_smooth_delta", "holes_fill",
+                                                         "emitter_on_off")})
+    rs.frame_metadata_value = types.SimpleNamespace(frame_emitter_mode="frame_emitter_mode")
     started, filter_calls, options, imu_pipes = [], [], {}, []
     rs.started, rs.filter_calls, rs.options, rs.imu_pipes = started, filter_calls, options, imu_pipes
     rs.gravity, rs.gyro_bias, rs.gyro_rate = gravity, gyro_bias, gyro_rate
@@ -75,9 +77,15 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gra
                 self.streams[kind] = (a[0], a[1], a[3])
 
     class Frame:
-        def __init__(self, a, kind="color", intr=None, t_ms=None):
-            self.a, self.kind, self.intr = a, kind, intr
+        def __init__(self, a, kind="color", intr=None, t_ms=None, emitter=1):
+            self.a, self.kind, self.intr, self.emitter = a, kind, intr, emitter
             self.t_ms = time.time() * 1000.0 - 30.0 if t_ms is None else t_ms
+
+        def supports_frame_metadata(self, m):
+            return m == "frame_emitter_mode"
+
+        def get_frame_metadata(self, m):
+            return self.emitter
 
         def get_data(self):
             return self.a
@@ -92,18 +100,18 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gra
             return rs.timestamp_domain.global_time
 
     class Frames:
-        def __init__(self, col, dep, ir=None, dintr=None, cintr=None):
-            self.col, self.dep, self.ir, self.dintr, self.cintr = col, dep, ir, dintr, cintr
+        def __init__(self, col, dep, ir=None, dintr=None, cintr=None, emitter=1):
+            self.col, self.dep, self.ir, self.dintr, self.cintr, self.emitter = col, dep, ir, dintr, cintr, emitter
             self.t_ms = time.time() * 1000.0 - 30.0
 
         def get_color_frame(self):
             return Frame(self.col, "color", self.cintr, self.t_ms)
 
         def get_depth_frame(self):
-            return Frame(self.dep, "depth", self.dintr, self.t_ms)
+            return Frame(self.dep, "depth", self.dintr, self.t_ms, self.emitter)
 
         def get_infrared_frame(self, i=1):
-            return Frame(self.ir, "infrared", self.dintr, self.t_ms)
+            return Frame(self.ir, "infrared", self.dintr, self.t_ms, self.emitter)
 
     class Profile:
         def __init__(self, streams):
@@ -184,8 +192,16 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gra
                 raise RuntimeError("Frame didn't arrive within 2000")
             w, h, _ = self.s["color"]
             dw, dh = (self.s["depth"][:2]) if "depth" in self.s else (w, h)
-            ir = (np.arange(dw * dh) % 251).astype(np.uint8).reshape(dh, dw) if "infrared" in self.s else None
-            return Frames(np.zeros((h, w, 3), np.uint8), np.full((dh, dw), 1500, np.uint16), ir, Intr(dw, dh), Intr(w, h))
+            self.n = getattr(self, "n", 0) + 1
+            em = 1 if not options.get("emitter_on_off") else self.n % 2       # interleave: on / off frames alternate
+            if options.get("emitter_enabled") == 0.0:
+                em = 0
+            ir = None
+            if "infrared" in self.s:
+                ir = np.full((dh, dw), 40 if em else 20, np.uint8)
+                if em:
+                    ir[::6, ::6] = 250                        # the dot pattern
+            return Frames(np.zeros((h, w, 3), np.uint8), np.full((dh, dw), 1500 if em else 1600, np.uint16), ir, Intr(dw, dh), Intr(w, h), em)
 
         def stop(self):
             self.run = False
@@ -323,8 +339,23 @@ class NativeDepthTests(_RS):
         self.assertLess(d.t, fr[-1].t)                         # capture time
         self.assertEqual(self.rs.started[-1]["depth"][:2], (848, 480))
 
-    def test_default_chain_order_and_hole_filling_off(self):
-        cfg, io = self.io(depth=True)
+    def test_default_is_the_numpy_fast_path(self):
+        cfg, io = self.io(depth=True, rs={"width": 848, "height": 480, "filters": {"threshold": [0.2, 1.55]}})
+        f = [f for f in self.frames(io, 8) if f.depth is not None][-1]
+        self.assertEqual(self.rs.filter_calls, [])             # no librealsense filter call at all
+        self.assertEqual(io.cam.status()["filters"], ["stride2_numpy", "threshold_numpy"])
+        self.assertEqual(f.depth.depth.shape, (240, 424))
+        fx_raw = 0.5 * 848 / np.tan(np.radians(69.4) / 2)
+        self.assertAlmostEqual(f.depth.fx, fx_raw / 2, places=4)
+        self.assertAlmostEqual(f.depth.cx, (848 / 2 + 3.0) / 2, places=4)   # stride: exact scaling of the raw intrinsics
+        self.assertTrue(np.isfinite(f.depth.depth).all())       # 1.5 m inside [0.2, 1.55]
+        cfg["depth"]["realsense"]["filters"]["threshold"] = [0.2, 1.4]
+        io.rebind(cfg)
+        f = [f for f in self.frames(io, 8) if f.depth is not None][-1]
+        self.assertTrue(np.isnan(f.depth.depth).all())          # 1.5 m now beyond the threshold
+
+    def test_librealsense_chain_order_and_hole_filling_off(self):
+        cfg, io = self.io(depth=True, rs={"filters": {"decimation_mode": "median", "spatial": {"alpha": 0.5}}})
         self.frames(io, 6)
         names = [n for n, _ in io.cam.chain]
         self.assertEqual(names, ["decimation", "threshold", "to_disparity", "spatial", "to_depth"])
@@ -338,7 +369,7 @@ class NativeDepthTests(_RS):
         cfg, io = self.io(depth=True, rs=rs)
         self.frames(io, 6)
         self.assertEqual([n for n, _ in io.cam.chain], ["threshold", "to_disparity", "temporal", "to_depth", "hole_filling"])
-        self.assertEqual(self.rs.options, {"visual_preset": 3.0, "emitter_enabled": 0.0, "laser_power": 240.0})
+        self.assertEqual(self.rs.options, {"emitter_on_off": 0.0, "visual_preset": 3.0, "emitter_enabled": 0.0, "laser_power": 240.0})
         tmp = dict(io.cam.chain)["temporal"]
         self.assertEqual(tmp.opts["filter_smooth_alpha"], 0.3)
         f = [f for f in self.frames(io, 6) if f.depth is not None][-1]
@@ -350,7 +381,7 @@ class NativeDepthTests(_RS):
         self.assertTrue(fr)
         for f in fr:
             t, g, intr, kind = f.aux["rs_gray"]
-            self.assertEqual(kind, "ir1")
+            self.assertEqual(kind, "ir1_dots")                 # emitter on (default without the VIO): the gray carries the dots
             self.assertEqual(g.dtype, np.uint8)
             self.assertEqual(g.shape, (480, 848))
             self.assertEqual(intr[:2], (848, 480))
@@ -358,6 +389,31 @@ class NativeDepthTests(_RS):
             self.assertEqual(g.shape[0] // f.depth.depth.shape[0], k)
             self.assertAlmostEqual(intr[2] / k, f.depth.fx, places=3)
             self.assertAlmostEqual(t, f.depth.t, places=6)
+
+    def test_interleave_gives_dot_free_gray_and_depth_from_emitter_on_frames(self):
+        cfg, io = self.io(depth=True, rs={"width": 848, "height": 480, "emitter": "interleave"})
+        self.assertEqual(self.rs.options.get("emitter_on_off"), 1.0)
+        fr = [f for f in self.frames(io, 16) if f.depth is not None and "rs_gray" in f.aux]
+        self.assertTrue(fr)
+        for f in fr:
+            self.assertAlmostEqual(float(np.nanmedian(f.depth.depth)), 1.5, places=3)   # only emitter-ON depth (the fake: OFF = 1.6 m)
+            t, g, intr, kind = f.aux["rs_gray"]
+            self.assertEqual(kind, "ir1")
+            self.assertEqual(int(g.max()), 20)                 # no dots
+            self.assertLessEqual(t, f.depth.t)
+
+    def test_emitter_auto_follows_the_vio_switch_and_changes_live(self):
+        cfg, io = self.io(depth=True)
+        self.assertEqual(self.rs.options.get("emitter_on_off"), 0.0)
+        cfg["vio"] = {"enabled": True}
+        cfg["depth"]["realsense"]["filters"] = {"decimation": 4}
+        io.rebind(cfg)
+        self.assertEqual(self.rs.options.get("emitter_on_off"), 1.0)
+        self.assertTrue(io.cam.interleave)
+        self.assertEqual([n for n, _ in io.cam.chain][0], "decimation")
+        self.assertEqual(dict(io.cam.chain)["decimation"].opts["filter_magnitude"], 4)
+        f = [f for f in self.frames(io, 16) if f.depth is not None and "rs_gray" in f.aux][-1]
+        self.assertEqual(f.aux["rs_gray"][3], "ir1")
 
     def test_colour_vio_image_is_resampled_to_the_depth_grid(self):
         cfg, io = self.io(depth=True, rs={"width": 848, "height": 480, "vio_image": "color"})
