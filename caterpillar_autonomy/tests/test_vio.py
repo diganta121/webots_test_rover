@@ -1,7 +1,7 @@
 """RGB-D VIO (autonomy/vio.py) on the synthetic RGB-D renderer (autonomy/vio_synth.py).
 
-Gates (PLAN_v7 W6): translation drift < 2 % of the distance, yaw drift < 1 deg / 10 m (with the gyro prior; the run without
-it is reported and held to the same translation gate), a parked camera for 60 s drifts < 1 cm, p95 < 15 ms at 424x240.
+Gates (PLAN_v7 W6): translation drift < 2 % of the distance, yaw drift < 1 deg / 10 m (with the gyro prior, the simulated gyro
+has noise AND a residual bias of up to 0.05 deg/s; the run without the gyro is reported and held to the translation gate only), a parked camera for 60 s drifts < 1 cm, p95 < 15 ms at 424x240.
 Run: python -m unittest tests.test_vio -v      (about 2-4 min: the renderer is numpy)
 Set VIO_TEST_VERBOSE=1 to print every number.
 """
@@ -159,7 +159,10 @@ class SyntheticDriftTests(unittest.TestCase):
 
     results = {}
 
+    BIAS = (0.03, -0.03, 0.05)        # deg/s: residual gyro bias after the RealSense ZUPT estimate (W1 gate: < 0.05 deg/s)
+
     def _run(self, name, **kw):
+        kw.setdefault("gyro_bias_dps", self.BIAS)
         scene, traj = S.make_sequence(name)
         dcfg = S.default_dcfg()
         res = S.run_variants(scene, traj, S.d435_intr(), {g: dict(vio=RgbdVio({"depth": dcfg}), gyro=g) for g in (True, False)}, **kw)

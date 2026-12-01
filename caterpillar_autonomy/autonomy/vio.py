@@ -48,7 +48,8 @@ DEFAULTS = dict(
     gftt_quality=0.002,
     klt_win=11,
     klt_levels=2,                # pyramid levels of the forward track (the gyro predicts fast pivots)
-    klt_back_levels=0,           # the backward (check) track starts at the original position: no pyramid needed
+    klt_back_levels=0,
+    track_from_kf=True,          # KLT from the keyframe image (initial guess = the previous position) instead of frame to frame           # the backward (check) track starts at the original position: no pyramid needed
     detector="fast",             # fast | gftt (keyframe corners; FAST + bucketing by response is ~4x cheaper than GFTT)
     fast_threshold=12,
     fb_max_px=0.5,               # forward-backward error limit of a track
@@ -365,7 +366,7 @@ class RgbdVio:
     def _new_keyframe(self, gray, depth, intr, K, dist, t):
         pts = self._detect(gray, depth)
         P3 = self._depth_at(depth, self._undist(pts, K, dist), intr)
-        self.kf = dict(pts3=P3, n=int(np.isfinite(P3[:, 2]).sum()), n_all=len(pts), t=t)
+        self.kf = dict(pts3=P3, n=int(np.isfinite(P3[:, 2]).sum()), n_all=len(pts), t=t, gray=gray, p0=pts.copy())
         self.pts, self.alive = pts, np.ones(len(pts), bool)
         self.prev_gray = gray
         self.T_kf_prev = np.eye(4)
@@ -377,6 +378,11 @@ class RgbdVio:
         c = self.c
         idx = np.flatnonzero(self.alive)
         p0 = self.pts[idx].reshape(-1, 1, 2)
+        src = self.prev_gray
+        if c["track_from_kf"] and self.kf is not None and self.kf.get("gray") is not None and self.kf["gray"].shape == gray.shape:
+            # match against the KEYFRAME patch (initial guess: where the track was in the previous frame): frame-to-frame
+            # chaining lets the patch slide under perspective deformation (a drift that grows with the keyframe span)
+            src = self.kf["gray"]
         lk = dict(winSize=(int(c["klt_win"]), int(c["klt_win"])), maxLevel=int(c["klt_levels"]),
                   criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03))
         flags = 0
@@ -387,11 +393,17 @@ class RgbdVio:
             Hm = Kc @ guess_R.T @ np.linalg.inv(Kc)
             p1g = cv2.perspectiveTransform(p0.astype(np.float64), Hm).astype(np.float32)
             flags = cv2.OPTFLOW_USE_INITIAL_FLOW
-        p1, st, _ = cv2.calcOpticalFlowPyrLK(self.prev_gray, gray, p0, p1g, flags=flags, **lk)
+        ps = p0
+        if src is not self.prev_gray:
+            ps = self.kf["p0"][idx].reshape(-1, 1, 2)
+            if p1g is None:
+                p1g = p0.copy()
+            flags = cv2.OPTFLOW_USE_INITIAL_FLOW
+        p1, st, _ = cv2.calcOpticalFlowPyrLK(src, gray, ps, p1g, flags=flags, **lk)
         lk["maxLevel"] = int(c["klt_back_levels"])
-        p0b, st2, _ = cv2.calcOpticalFlowPyrLK(gray, self.prev_gray, p1, p0.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **lk)
+        p0b, st2, _ = cv2.calcOpticalFlowPyrLK(gray, src, p1, ps.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **lk)
         h_, w_ = gray.shape
-        fb = np.hypot(*(p0 - p0b).reshape(-1, 2).T)
+        fb = np.hypot(*(ps - p0b).reshape(-1, 2).T)
         p1 = p1.reshape(-1, 2)
         ok = (st.ravel() == 1) & (st2.ravel() == 1) & (fb < c["fb_max_px"])
         ok &= (p1[:, 0] >= 0) & (p1[:, 0] <= w_ - 1) & (p1[:, 1] >= 0) & (p1[:, 1] <= h_ - 1)
