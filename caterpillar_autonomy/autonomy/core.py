@@ -83,6 +83,11 @@ class AutonomyCore:
         self.grid = self._fresh_grid() if (self.range_src or self._md_on) else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.range_src) else None
         self._depth_scan_n = 0
+        self.terrain = None                          # V7 3D terrain (terrain.enabled + depth): local map -> safety, global map -> planner
+        if self.f.get("depth") and (cfg.get("terrain") or {}).get("enabled"):
+            from .terrain.runtime import TerrainRuntime
+            self.terrain = TerrainRuntime(cfg, self._event)
+        self.terrain_stats = {}
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
         self.obstacles = ObstacleMap(cfg)
         self._load_obstacle_prior()
@@ -806,6 +811,12 @@ class AutonomyCore:
                              "(platform edge)", "INFO", "depth", 5.0)
             if dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
                 self.grid.integrate(Pose2D(*self.ekf.x), res.edges, free=False)
+        if self.terrain is not None:
+            self.safety.set_extra("terrain", t, self.terrain.step(frame.depth, frame, self, t))
+            if self.grid is not None:
+                self.grid.set_terrain(self.terrain.planner_mask(self.grid))
+            self.terrain_stats = self.terrain.status()
+            self._toc("terrain")
         if self.range_src == "depth":
             # the depth camera IS the range sensor (LiDAR off): its pseudo-scan feeds SLAM and the grid with free space along each ray
             self._depth_scan_n += 1

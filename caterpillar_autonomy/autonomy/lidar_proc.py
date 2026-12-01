@@ -73,6 +73,7 @@ class OccupancyGrid:
         self._field = None
         self.prior = np.zeros((self.ny, self.nx), bool)          # arena walls, layout rocks, tag poles (LiDAR-visible)
         self.blind = np.zeros((self.ny, self.nx), bool)          # craters & other things the 2D LiDAR cannot see
+        self.terrain = np.zeros((self.ny, self.nx), bool)        # V7: lethal terrain from the depth elevation map (steps, drops, steep slopes)
         self.prior_version = 0
         self.rw = bool(cfg["slam"]["range_weighted_hits"])
 
@@ -195,8 +196,15 @@ class OccupancyGrid:
         self.scans += 1
         self._dirty()
 
+    def set_terrain(self, mask):
+        """Lethal terrain cells (bool, grid shape) from the elevation map; None clears. Bumps rev only when it changed."""
+        new = np.zeros_like(self.terrain) if mask is None else np.asarray(mask, bool)
+        if new.shape == self.terrain.shape and not np.array_equal(new, self.terrain):
+            self.terrain = new
+            self._dirty()
+
     def occupied(self):
-        return (self.L > self.thresh) | self.prior | self.blind
+        return (self.L > self.thresh) | self.prior | self.blind | self.terrain
 
     def inflated(self):
         """The cells the rover body may not enter. potential mode: the lethal set of the potential field (same radius); binary mode: the old dilation."""
