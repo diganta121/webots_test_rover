@@ -15,3 +15,9 @@
    "160 mm wheels, 50 RPM => 0.419 m/s": 50 / 60 * 2 pi * 0.08 = 0.419. Used by encoder odometry (`encoders.py`) and wheel metrics:
    with encoders connected, distances would read 10x too long. Not changed (it changes rover odometry): set it to 0.08 if the wheels
    really are 160 mm.
+3. **D435i IMU vs BNO055: not switched yet, measure first.** The owner called the RealSense IMU "better"; it delivers RAW accel / gyro
+   (BMI055-class), while the BNO055 fuses on-chip. Desk numbers (02:04): D435i gyro bias -0.10 deg/s on x, noise 0.11-0.17 deg/s; an
+   uncorrected bias of 0.1 deg/s is ~6 deg/min of heading drift (robot.yaml assumes 1.5 deg/min for the BNO055). The adapter removes
+   the bias at rest (startup + ZUPT). `imu.source: auto | realsense | bno055` stays configurable; the default is chosen only after
+   both are measured side by side (static drift over minutes, roll / pitch vs the floor plane). Until then: keep the BNO055 for yaw;
+   the D435i accelerometer is still the best gravity reference for the depth cloud (it sits on the camera).
