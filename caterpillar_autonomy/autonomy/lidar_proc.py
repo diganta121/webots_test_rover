@@ -228,11 +228,35 @@ class OccupancyGrid:
         return bool(self.inflated()[iy, ix])
 
 
-def astar(grid, start, goal, goal_tol=0.2):
+NBRS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+        (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142))      # A* neighbour order: bit k of a step_ok mask = NBRS[k]
+
+
+def astar(grid, start, goal, goal_tol=0.2, cost_extra=None, step_ok=None, block=None, seg_ok=None, info=None):
     """8-connected A* on the inflated grid. start/goal are world (x, y). Returns list of world waypoints or None.
-    The start cell and a small disc around the goal are treated as free (we may begin inside the inflation)."""
+    The start cell and a small disc around the goal are treated as free (we may begin inside the inflation).
+
+    V7 terrain hook (autonomy/terrain/planner.py). All optional; with all of them None the paths are the old ones, bit for bit
+    (tests/test_terrain_planner.py compares against a copy of the old function on random grids):
+      cost_extra  float (ny, nx) step-cost multiplier >= 1 (terrain: 1 + w_terrain * soft cost); multiplies the potential-field one
+      step_ok     bool (8, ny, nx): a step FROM cell (iy, ix) in direction NBRS[k] is allowed (terrain: heading vs slope limits).
+                  Not applied to steps that start inside the start clearing (the rover may stand on ground it could not have planned
+                  onto: it must be able to leave it)
+      block       bool (ny, nx): extra blocked cells, ALREADY inflated (ORed into grid.inflated() before the start / goal clearing)
+      seg_ok      callable(a, b) -> bool: a line-of-sight shortcut in _prune must pass it too (terrain: heading along the segment)
+      info        dict, filled with cost (sum of the step costs in metres, multipliers included; inf when no path) and expanded
+    Speed: flat padded lists (no bounds checks, no dicts): ~2x the old loop."""
     occ = grid.inflated().copy()
-    mult = grid.field().cost_map().tolist() if grid.map_mode == "potential" else None      # potential field: clearance costs extra, lethal cells stay blocked
+    if block is not None:
+        occ |= np.asarray(block, bool)
+    pot = grid.field().cost_map() if grid.map_mode == "potential" else None      # potential field: clearance costs extra, lethal cells stay blocked
+    if cost_extra is None:
+        mult = pot
+    else:
+        ce = np.asarray(cost_extra, np.float32)
+        mult = ce if pot is None else (pot * ce).astype(np.float32)
+    if info is not None:
+        info.update(cost=math.inf, expanded=0)
     sx, sy = grid.world_to_cell(*start)
     gx, gy = grid.world_to_cell(*goal)
     if not (0 <= sx < grid.nx and 0 <= sy < grid.ny and 0 <= gx < grid.nx and 0 <= gy < grid.ny):
@@ -241,34 +265,128 @@ def astar(grid, start, goal, goal_tol=0.2):
     occ[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = False
     rg = int(goal_tol / grid.res)
     occ[max(gy - rg, 0):gy + rg + 1, max(gx - rg, 0):gx + rg + 1] = False
-    occl = occ.tolist()                              # plain lists: indexing a numpy array element by element is the slow part of this loop
-    nbrs = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
-            (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142)]
-    openq = [(0.0, 0.0, (sx, sy))]
-    g = {(sx, sy): 0.0}
-    came = {}
-    while openq:
-        _, gc, cur = heapq.heappop(openq)
-        if cur == (gx, gy):
-            path = [cur]
-            while cur in came:
-                cur = came[cur]
-                path.append(cur)
-            path.reverse()
-            return _prune([grid.cell_to_world(*c) for c in path], grid)
-        if gc > g.get(cur, 1e18):
-            continue
-        for dx, dy, cost in nbrs:
-            nx_, ny_ = cur[0] + dx, cur[1] + dy
-            if not (0 <= nx_ < grid.nx and 0 <= ny_ < grid.ny) or occl[ny_][nx_]:
+    # Column-major layout with a blocked 1-cell border: index = (ix + 1) * H + (iy + 1). Index order == (ix, iy) tuple order, so the
+    # heap breaks ties exactly as the old (f, g, (ix, iy)) entries did; the border replaces the bounds checks.
+    nx, ny = grid.nx, grid.ny
+    H = ny + 2
+    pad = np.ones((nx + 2, H), bool)
+    pad[1:-1, 1:-1] = occ.T
+    occl = pad.ravel().tolist()                      # plain lists: indexing a numpy array element by element is the slow part of this loop
+    ml = None
+    if mult is not None:
+        mp = np.ones((nx + 2, H), np.float32)
+        mp[1:-1, 1:-1] = np.asarray(mult, np.float32).T
+        ml = mp.ravel().tolist()
+    okl = None
+    if step_ok is not None:
+        so = np.asarray(step_ok, bool)
+        bits = np.zeros((ny, nx), np.uint8)
+        for k in range(len(NBRS)):
+            bits |= (so[k].astype(np.uint8) << k)
+        bits[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = 255
+        bp = np.full((nx + 2, H), 255, np.uint8)
+        bp[1:-1, 1:-1] = bits.T
+        okl = bp.ravel().tolist()
+    s, gi = (sx + 1) * H + sy + 1, (gx + 1) * H + gy + 1
+    # heuristic per cell: sqrt of an exact integer sum = math.hypot of the old loop, bit for bit (both correctly rounded)
+    hx = (np.arange(nx + 2, dtype=np.float64) - (gx + 1))[:, None]
+    hy = (np.arange(H, dtype=np.float64) - (gy + 1))[None, :]
+    hl = np.sqrt(hx * hx + hy * hy).ravel().tolist()
+    N = (nx + 2) * H
+    g = [1e18] * N
+    came = [-1] * N
+    g[s] = 0.0
+    found, n_exp = _search(s, gi, g, came, occl, ml, okl, hl, H)
+    if info is not None:
+        info["expanded"] = n_exp
+    if not found:
+        return None
+    cur = gi
+    cells = [cur]
+    while came[cur] >= 0:
+        cur = came[cur]
+        cells.append(cur)
+    cells.reverse()
+    if info is not None:
+        info["cost"] = g[gi] * grid.res
+    path = [grid.cell_to_world(c // H - 1, c % H - 1) for c in cells]
+    if cost_extra is None and step_ok is None and block is None and seg_ok is None:
+        return _prune(path, grid)
+    return _prune(path, grid, mult=mult, seg_ok=seg_ok, block=None if block is None else _occ_full(grid, block))
+
+
+def _search(s, gi, g, came, occl, ml, okl, hl, H):
+    """The A* loop of astar on flat padded lists (three copies: plain / multiplier / multiplier + step mask, so the common cases pay
+    nothing for the hooks). Heap entries (f, g, index): index order == (ix, iy) order, the old tie-break."""
+    push, pop = heapq.heappush, heapq.heappop
+    openq = [(0.0, 0.0, s)]
+    n_exp = 0
+    if ml is None and okl is None:
+        nb = [(dx * H + dy, c) for dx, dy, c in NBRS]
+        while openq:
+            _, gc, cur = pop(openq)
+            if cur == gi:
+                return True, n_exp
+            if gc > g[cur]:
                 continue
-            ng = gc + (cost * 0.5 * (mult[cur[1]][cur[0]] + mult[ny_][nx_]) if mult is not None else cost)
-            if ng < g.get((nx_, ny_), 1e18):
-                g[(nx_, ny_)] = ng
-                came[(nx_, ny_)] = cur
-                h = math.hypot(gx - nx_, gy - ny_)
-                heapq.heappush(openq, (ng + h, ng, (nx_, ny_)))
-    return None
+            n_exp += 1
+            for d, cost in nb:
+                n = cur + d
+                if occl[n]:
+                    continue
+                ng = gc + cost
+                if ng < g[n]:
+                    g[n] = ng
+                    came[n] = cur
+                    push(openq, (ng + hl[n], ng, n))
+        return False, n_exp
+    if ml is None:
+        ml = [1.0] * len(occl)                         # cost * 0.5 * (1 + 1) == cost exactly
+    if okl is None:
+        nb = [(dx * H + dy, c * 0.5) for dx, dy, c in NBRS]
+        while openq:
+            _, gc, cur = pop(openq)
+            if cur == gi:
+                return True, n_exp
+            if gc > g[cur]:
+                continue
+            n_exp += 1
+            mc = ml[cur]
+            for d, ch in nb:
+                n = cur + d
+                if occl[n]:
+                    continue
+                ng = gc + ch * (mc + ml[n])
+                if ng < g[n]:
+                    g[n] = ng
+                    came[n] = cur
+                    push(openq, (ng + hl[n], ng, n))
+        return False, n_exp
+    nb = [(dx * H + dy, c * 0.5, 1 << k) for k, (dx, dy, c) in enumerate(NBRS)]
+    while openq:
+        _, gc, cur = pop(openq)
+        if cur == gi:
+            return True, n_exp
+        if gc > g[cur]:
+            continue
+        n_exp += 1
+        mc = ml[cur]
+        bt = okl[cur]
+        for d, ch, bit in nb:
+            n = cur + d
+            if occl[n] or not bt & bit:
+                continue
+            ng = gc + ch * (mc + ml[n])
+            if ng < g[n]:
+                g[n] = ng
+                came[n] = cur
+                push(openq, (ng + hl[n], ng, n))
+    return False, n_exp
+
+
+def _occ_full(grid, block):
+    """grid.inflated() | block (the cells a terrain plan may not cross)."""
+    return grid.inflated() | np.asarray(block, bool)
 
 
 def _line_free(grid, a, b, skip_start=0.0, skip_end=0.0):
@@ -302,17 +420,59 @@ def _line_cost(grid, mult, a, b):
     return float(m.mean()) * length
 
 
-def _prune(path, grid):
+def _step_costs(grid, mult, path):
+    """[_line_cost(grid, mult, a, b) for each consecutive pair], vectorised for the A* steps (one cell, straight or diagonal: 3 samples
+    each, the same float operations as _line_cost, so the same numbers); any longer segment falls back to _line_cost."""
+    P = np.asarray(path, np.float64)
+    if len(P) < 2:
+        return []
+    A, B = P[:-1], P[1:]
+    length = np.hypot(B[:, 0] - A[:, 0], B[:, 1] - A[:, 1])
+    if (np.floor(length / (grid.res * 0.5)) > 2).any():
+        return [_line_cost(grid, mult, a, b) for a, b in zip(path[:-1], path[1:])]
+    t = np.linspace(0.0, 1.0, 3)[None, :]
+    ix = ((A[:, :1] + (B[:, :1] - A[:, :1]) * t - grid.ox) / grid.res).astype(int)
+    iy = ((A[:, 1:] + (B[:, 1:] - A[:, 1:]) * t - grid.oy) / grid.res).astype(int)
+    ok = (ix >= 0) & (ix < grid.nx) & (iy >= 0) & (iy < grid.ny)
+    m = np.where(ok, mult[np.clip(iy, 0, grid.ny - 1), np.clip(ix, 0, grid.nx - 1)], mult.max())
+    mm = m.mean(axis=1)
+    return [float(v) * math.hypot(b[0] - a[0], b[1] - a[1]) for v, a, b in zip(mm, path[:-1], path[1:])]
+
+
+def _mask_line_free(grid, mask, a, b):
+    """True if the straight segment a -> b crosses no True cell of `mask` (grid shape) and stays on the grid."""
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    n = max(2, int(length / (grid.res * 0.5)))
+    t = np.linspace(0.0, 1.0, n + 1)
+    ix = ((a[0] + (b[0] - a[0]) * t - grid.ox) / grid.res).astype(int)
+    iy = ((a[1] + (b[1] - a[1]) * t - grid.oy) / grid.res).astype(int)
+    if ((ix < 0) | (ix >= grid.nx) | (iy < 0) | (iy >= grid.ny)).any():
+        return False
+    return not bool(mask[iy, ix].any())
+
+
+_AUTO = object()
+
+
+def _prune(path, grid, mult=_AUTO, seg_ok=None, block=None):
     """Line-of-sight smoothing: drop intermediate waypoints that are not needed. In potential-field mode a shortcut must also not cost more
-    (integral of the clearance cost) than the A* route it replaces, so smoothing never drags the path back against an obstacle."""
+    (integral of the clearance cost) than the A* route it replaces, so smoothing never drags the path back against an obstacle.
+    V7 (astar's terrain hook): mult = the combined step-cost multiplier A* used (default: the potential field's, as before), block = the
+    blocked cells incl. the extra terrain block (a shortcut may not cross them), seg_ok(a, b) = an extra check of each shortcut (heading
+    vs the slope limits). With the defaults this is the old function."""
     if len(path) < 3:
         return path
-    mult = grid.field().cost_map() if grid.map_mode == "potential" else None
+    if mult is _AUTO:
+        mult = grid.field().cost_map() if grid.map_mode == "potential" else None
     if mult is not None:
-        seg = [_line_cost(grid, mult, a, b) for a, b in zip(path[:-1], path[1:])]
+        seg = _step_costs(grid, mult, path)
         cum = np.concatenate([[0.0], np.cumsum(seg)])
     def ok(i, j):
-        return _line_free(grid, path[i], path[j]) and (mult is None or _line_cost(grid, mult, path[i], path[j]) <= (cum[j] - cum[i]) * 1.02 + 1e-9)
+        if j == i + 1:
+            return True                                  # an A* step: already checked by the search (also near the start / goal clearing)
+        free = _line_free(grid, path[i], path[j]) if block is None else _mask_line_free(grid, block, path[i], path[j])
+        cheap = mult is None or _line_cost(grid, mult, path[i], path[j]) <= (cum[j] - cum[i]) * 1.02 + 1e-9
+        return free and cheap and (seg_ok is None or seg_ok(path[i], path[j]))
 
     # farthest visible waypoint by an exponential, then binary search: ~2 log n segment checks per kept waypoint instead of up to n
     # (the old back-scan from the path end cost up to 120 ms per replan on a laptop, inside the control tick; fuzz_core I7)
