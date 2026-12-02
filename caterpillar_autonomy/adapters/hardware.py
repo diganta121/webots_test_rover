@@ -416,6 +416,9 @@ class Webcam:
 
 
 # ----------------------------------------------------------------------------- the adapter
+DEFAULT_IMU_SOURCE = "bno055"               # when config has no imu.source (robot.yaml sets auto once the core wiring is in)
+
+
 class HardwareIO:
     """Owns every device. Each one can be (re)connected on its own from the dashboard Connections tab."""
 
@@ -434,6 +437,7 @@ class HardwareIO:
         self.truth = None
         self.only = None                    # set of parts to connect (part tools), None = everything the stage needs
         self._imu_last = None
+        self._imu_src = None                # source of _imu_last: "realsense" | "bno055"
 
     @property
     def h(self):
@@ -448,6 +452,11 @@ class HardwareIO:
         self.stream.lc, self.stream.ic = cfg["lidar"], cfg["imu"]
         if self.motor is not None:
             self.motor.cfg = cfg
+        if self.cam is not None and hasattr(self.cam, "reconfigure"):
+            try:
+                self.cam.reconfigure(cfg)                     # RealSense filters / emitter / preset follow the config live
+            except Exception as e:
+                self._problem(f"RealSense reconfigure failed: {e!r}", "RealSense reconfigure")
 
     def _want(self, part):
         return self.only is None or part in self.only
@@ -626,18 +635,33 @@ class HardwareIO:
             if sh is not None and (sh[1], sh[0]) != (cfg["camera"]["width"], cfg["camera"]["height"]):
                 self._problem(f"camera delivers {sh[1]}x{sh[0]} but camera.width/height are {cfg['camera']['width']}x"
                               f"{cfg['camera']['height']}: tag ranges will be wrong (set them to what the camera gives)", "camera delivers")
-            dimg = getattr(cam, "depth", None)
-            if cfg["depth"]["enabled"] and dimg is not None and cam.depth_id != self.last_depth_id:
-                self.last_depth_id = cam.depth_id
-                fx, fy, cx, cy = cam.depth_intr
-                f.depth, f.depth_new = DepthFrame(t=f.t, depth=dimg, fx=fx, fy=fy, cx=cx, cy=cy), True
+            pack = getattr(cam, "pack", None)                         # RealSense: (id, depth, intr, capture t, VIO gray) in one piece
+            if pack is None and getattr(cam, "depth", None) is not None:
+                pack = (cam.depth_id, cam.depth, cam.depth_intr, None, None)
+            if cfg["depth"]["enabled"] and pack is not None and pack[0] != self.last_depth_id:
+                self.last_depth_id = pack[0]
+                fx, fy, cx, cy = pack[2]
+                f.depth, f.depth_new = DepthFrame(t=pack[3] if pack[3] is not None else f.t, depth=pack[1], fx=fx, fy=fy, cx=cx, cy=cy), True
+                if pack[4] is not None:
+                    f.aux["rs_gray"] = pack[4]                        # (t, gray, (w, h, fx, fy, cx, cy), "ir1" | "color"), registered to f.depth
         scan = self.stream.take_scan()
         if scan is not None:
             f.lidar, f.lidar_new = scan, True                         # scan.t = time of its last point (host clock)
-        batch = self.stream.take_imu_all()
+        ic = cfg["imu"]
+        src = self.imu_source(f.t)
+        rs_batch = cam.take_imu() if (cam is not None and hasattr(cam, "take_imu")) else []
+        bno_batch = self.stream.take_imu_all()                        # always drained (the other source is a cross-check only)
+        batch, other = (rs_batch, bno_batch) if src == "realsense" else (bno_batch, rs_batch)
+        if other:
+            f.aux["imu_other"] = other[-1]                            # latest sample of the source NOT in use (disagreement check)
+        if src != self._imu_src:
+            self._imu_last, self._imu_src = None, src                 # never hold a sample of the other source
         imu = batch[-1] if batch else None
         f.imu_batch = batch
-        ic = cfg["imu"]
+        f.aux["imu_src"] = src
+        cg = getattr(cam, "cam_gravity", None) if cam is not None else None
+        if cg is not None:
+            f.aux["cam_gravity"] = cg                                 # (t, gx, gy, gz) unit gravity DOWN, camera optical frame
         if imu is not None:
             self._imu_last = (imu, f.t)
         if self._imu_last and f.t - self._imu_last[1] < 0.2:             # hold the last sample between IMU lines
@@ -657,6 +681,17 @@ class HardwareIO:
         f.aux["beats"] = self.heartbeats()
         return f
 
+    def imu_source(self, now=None):
+        """Which IMU feeds frame.imu: imu.source realsense | bno055 | auto (= the D435i IMU while it streams, else the BNO055 of the
+        sensor ESP32). Missing key = bno055: the core needs the RealSense mount / units wiring before auto may be the default."""
+        want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
+        if want in ("realsense", "rs", "d435i"):
+            return "realsense"
+        if want == "auto":
+            cam = self.cam
+            return "realsense" if (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive(now)) else "bno055"
+        return "bno055"
+
     def heartbeats(self):
         """Seconds since each background piece last did its job (watchdog). Only pieces that were alive are listed: a board that never
         sent anything is a connection problem (problems list), a board that WAS alive and went silent is a fault."""
@@ -673,7 +708,7 @@ class HardwareIO:
         if self._imu_last is not None:
             # report the age as long as the IMU was alive this session (gating on imu_present, which turns false after 1 s, would
             # hide exactly the stall the watchdog is for). A board that says it has no IMU (caps imu=0) is not watched.
-            b["imu"] = None if self.stream.caps.get("imu") == "0" else now - self._imu_last[1]
+            b["imu"] = None if (self._imu_src != "realsense" and self.stream.caps.get("imu") == "0") else now - self._imu_last[1]
         cam = self.cam
         if cam is not None and getattr(cam, "last_t", None):
             b["camera"] = now - cam.last_t
@@ -739,7 +774,19 @@ class HardwareIO:
                         backend=getattr(cam, "backend", None) if cam else None, decode_ms=round(getattr(cam, "decode_ms", 0.0), 1) if cam else None,
                         requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
-            problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else []))
+            imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)),
+                     realsense=cam.imu_status() if (cam is not None and hasattr(cam, "imu_status")) else None),
+            realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
+            problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
+            + self._imu_problems())
+
+    def _imu_problems(self):
+        want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
+        cam = self.cam
+        if want in ("realsense", "rs", "d435i") and not (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive()):
+            note = getattr(cam, "imu_note", "") if cam is not None else ""
+            return [f"imu.source is realsense but the RealSense IMU is not streaming{': ' + note if note else ' (camera.source realsense?)'}"]
+        return []
 
     def traffic(self, since_motor=0, since_sensor=0):
         """Last lines to / from the motor and sensor boards (dashboard traffic panel)."""
@@ -755,10 +802,14 @@ class HardwareIO:
         return self.stream.last_scan_raw
 
     def raw_imu(self):
-        s = self.stream.imu
+        """Last sample of the IMU in use (src says which: the BNO055 mount calibration must not run on RealSense samples)."""
+        if self._imu_src == "realsense":
+            s = self._imu_last[0] if self._imu_last else None
+        else:
+            s = self.stream.imu
         if s is None:
             return None
-        return dict(sys=s.cal[0], gyro=s.cal[1], accel=s.cal[2], mag=s.cal[3], sample=s)
+        return dict(sys=s.cal[0], gyro=s.cal[1], accel=s.cal[2], mag=s.cal[3], sample=s, src=self._imu_src or "bno055")
 
     def close(self):
         for k in ("motor", "mechanism", "camera", "sensor", "imu"):
