@@ -1,19 +1,14 @@
 # Claude Log
 
-## 2026-09-28 — Record the never-merge branch policy
-- Owner clarified that `main` and `machine-vision` are separate personal copies and are never to be merged. Added a "Branch Policy" section (marked repo-specific, not to be copied into new projects) at the top of `.CLAUDE/CLAUDE.md` on `main`, and matching notices on `machine-vision`.
-- Cancelled the TODO item to merge `main` into `machine-vision`; recorded the reason there. The earlier merge of `origin/main` into `main` is unaffected — that was the same branch on the remote.
-- Improvements are shared between the branches by copying text by hand as a separate commit on the target branch, after asking the owner.
+## 2026-12-03 — Adopt the Claude rules library and document the rover project
+- Cloned `KL-Mithunvel/claude` into a temp directory and copied its contents (minus `.git`) into the repo root with no name conflicts; committed as 81137d2. The template's old `TODO.md`, log and branch-policy text described the template repo, not this project, so they were replaced.
+- Read the project: main stack is `caterpillar_autonomy/` (AprilTag marker navigation, Webots and real robot, two ESP32 boards, SmartElex 10D option, dashboard). `rover-waypoints-code/` is an older, separate waypoint approach with a different serial protocol. `webots-sim1..4` are near-duplicate snapshots; `components/` and `simulations/` are a PythonRobotics-style library not imported by the main stack.
+- Filled in `.CLAUDE/CLAUDE.md`: overview and repo map, preflight gates (physical safety, marker facts, wiring, where it runs), run commands, architecture and protocols, key modules, data files, platform constraints, deployment notes, known technical debt, development rules. Removed the template's Branch Policy and About sections; dropped the Schema Reference and Key Conventions sections as not applicable. Copied Standard User Rules and `PROJ_STARTER.md` into User Rules by script (verbatim) and added project overrides.
+- Rewrote `TODO.md` for this project; wrote a root `README.md` (it was empty); updated `CLAUDE_INDEX.md`.
+- Untracked the 197 committed `__pycache__/*.pyc` files (already covered by the new `.gitignore`).
+- Decisions (owner): keep `LICENSE`; untrack `__pycache__`; do **not** change any duplicated files (`webots-sim1..4`, `components/`) — document only. `CLAUDE-COMMON.md` left untouched (shared file).
+- Found but not fixed (in `TODO.md`): tag size 0.40 vs 0.190 m; README mission-ID contradiction; hardcoded `AprilTagVision` args in `main_real.py`; mechanism and encoders still disabled; no tests; `COM23`/camera index committed in `robot.yaml`.
+- Not run: no code was executed and nothing was tested; documentation was derived from reading the source and the existing READMEs.
 
-## 2026-09-28 — Move claude_MV to a branch; bring generic rules back to main
-- Created and pushed branch `machine-vision` (924a9c1) with the full contents of KL-Mithunvel/claude_MV. `main` stays the generic template.
-- Reviewed the vision material for generic value and applied the selected items to `main`:
-  - `.CLAUDE/CLAUDE-COMMON.md`: added Documentation Discipline (non-code docs go in `docs/`, not `project/` — decided to match the new Standard Project Layout), Secrets & Credentials, and Preflight Gates with three generic example gates (understand the existing state, survey the environment, confirm where it will run). Added a "no hardcoded parameters" rule for all projects, a Preflight Gates slot in the template skeleton, and a Standard Project Layout section.
-  - `.CLAUDE/CLAUDE.md`: added a `## Preflight Gates` placeholder section.
-  - New `.gitignore` (generic subset — vision image/weights blocks left on the branch) and `tools/compute_survey.py` (docstring generalised; ran it on this machine, works on Windows: RTX 1000 Ada, 6 GB VRAM, torch not installed).
-  - `.CLAUDE/CLAUDE_INDEX.md` now committed on `main` with a Tooling and Defaults section.
-- Edited `CLAUDE-COMMON.md` at the owner's request, despite the `update-docs` skill's note that it is normally not edited.
-- Not applied (recorded in `TODO.md`): dependency-pin rule, failed-experiments rule, provisional-values rule, honest-reporting rule, rule → evidence style, log-file naming housekeeping, and the personal-preference items.
-- Left for later: merging `main` into `machine-vision` will conflict in `CLAUDE-COMMON.md` and `CLAUDE_INDEX.md`.
-- Decision: `compute_survey.py` was run with system Python because this repo has no venv; it is standard library only and read-only.
-- Push of `main` was rejected: `origin/main` already had PR #3 (Documentation Discipline + "ok KLM" opener in `PROJ_STARTER.md`, merged 2026-06-18). Merged it into local `main` (no force-push). Git merged cleanly but left two Documentation Discipline sections in `CLAUDE-COMMON.md`; removed the remote's copy and kept the `docs/` version (owner's decision). The "ok KLM" opener is now active on `main`.
+## Earlier history (template repo, `KL-Mithunvel/claude`)
+- 2026-09-28 — Moved the machine-vision material to a separate branch there and added generic rules (Documentation Discipline, Secrets, Preflight Gates, Standard Project Layout, `.gitignore`, `tools/compute_survey.py`). Merged PR #3 (the "ok KLM" opener). Recorded that `main` and `machine-vision` are never merged. The branch policy applies to that repo only and is not carried over here.

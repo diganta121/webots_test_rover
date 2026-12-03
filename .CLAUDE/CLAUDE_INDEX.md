@@ -8,7 +8,7 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 
 | File | Role | Read when |
 |------|------|-----------|
-| [CLAUDE.md](CLAUDE.md) | Project template — all `[TO BE FILLED]` sections, plus the IMPORTANT notices at the top | Starting any new project or session |
+| [CLAUDE.md](CLAUDE.md) | Project brief for this rover — overview, gates, run commands, architecture, debt, rules, plus the copied user rules | Starting any session |
 | [CLAUDE-COMMON.md](CLAUDE-COMMON.md) | Universal workflow rules — companion files, deployment model, commands & workflow, template skeleton, examples | Always — read this first |
 | [PROJ_STARTER.md](PROJ_STARTER.md) | Personal preferences — interaction rules, coding standards, tech stack choices, commit style | Always — copy into every new project's User Rules |
 | [CLAUDE_INDEX.md](CLAUDE_INDEX.md) | This file — master document index | Whenever adding a new document to `.CLAUDE/` |
@@ -17,6 +17,10 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 
 | File | Role | Read when |
 |------|------|-----------|
+| [README.md](../README.md) | Project overview and repo map (points to `caterpillar_autonomy/README.md`) | First look at the project |
+| [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md) | Main stack: setup, running, calibration, protocols, safety | Before touching the main stack |
+| [caterpillar_autonomy/ESP32_INTEGRATION.md](../caterpillar_autonomy/ESP32_INTEGRATION.md) | Two-ESP32 layout, pin map, protocols, open-loop travel maths | Before touching firmware or serial code |
+| [caterpillar_autonomy/TEST_BUILD_NOTES.md](../caterpillar_autonomy/TEST_BUILD_NOTES.md) | Staged bench/Webots test checklist | Before a hardware test |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |
 
