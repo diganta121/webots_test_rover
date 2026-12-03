@@ -1,33 +1,34 @@
-# Webots Test Rover — Caterpillar Challenge autonomy
+# Webots Test Rover — Caterpillar rover autonomy
 
-An autonomous rover that finds AprilTag markers (family `tag36h11`) in order **0 → 1 → 2**, digs at one and dumps at another. The same navigation code runs in a **Webots** simulation and on a **real four-wheel robot** driven from a laptop over USB serial (two ESP32 boards, or a SmartElex 10D motor driver).
+Autonomy stack for a Caterpillar / Lunabotics-style rover (skid steer, 1-DOF arm + dump) in a 9 × 5 m arena with three AprilTag markers, rocks and craters. **One Python core, three front ends:** the real rover, Webots, and a fast kinematic simulator. A laptop runs the core; ESP32 boards run the motors, a LiDAR + IMU, and the mechanism.
 
-Version 0.1 · see `LICENSE`.
+Code by the friend who built it (GitHub `diganta121`); taken over by kl mithunvel. Version 0.1 · see `LICENSE`.
+
+> **Status:** this repo holds everything up to the friend's `ai-vlm` branch (v3 → v6 + local VLM + RealSense). Two further branches, `rules-2026` and `calib-lab`, are **not here yet** — see [`docs/BRANCHES.md`](docs/BRANCHES.md).
 
 ## Where things are
 
 | Path | Purpose |
 |------|---------|
-| `caterpillar_autonomy/` | **Main stack** — start here. Its `README.md` covers setup, running, calibration, serial protocols and safety notes; `ESP32_INTEGRATION.md` covers the two-board layout. |
-| `rover-waypoints-code/` | Earlier waypoint-click approach with its own microcontroller sketches and protocol. |
-| `esp-ARM-dump-automation/` | Standalone arm/dump sketch (PCA9685 + time-of-flight sensor). |
-| `webots-sim1` … `webots-sim4` | Near-identical snapshots of earlier Webots projects (kept as-is). |
-| `components/`, `simulations/` | PythonRobotics-style control/localisation/mapping library and demos (not used by the main stack). |
-| `.CLAUDE/` | Rules, index, log and skills for AI-assisted development. Start with `.CLAUDE/CLAUDE.md`. |
-| `TODO.md` | Open tasks, bugs and housekeeping. |
+| [`caterpillar_autonomy/`](caterpillar_autonomy/) | **The stack — start here.** `README.md` (what/quick start), `CONTEXT.md` (status), `USAGE.md`, `CALIBRATION.md`, `FLOW.md`, `CLAUDE.md` (developer handover). |
+| [`docs/`](docs/) | Documentation index (`README.md`), branch/merge record (`BRANCHES.md`), archived v2 docs. |
+| [`.CLAUDE/`](.CLAUDE/) | AI rules, project brief (`CLAUDE.md`), index, log. |
+| [`TODO.md`](TODO.md) | Open work. |
+| `rover-waypoints-code/`, `esp-ARM-dump-automation/` | Older, separate approaches (superseded / experimental). |
+| `webots-sim1` … `webots-sim4`, `components/`, `simulations/` | Near-identical snapshots of the first Webots controller and a PythonRobotics-style library. Kept as-is. |
 
-## Quick start (laptop, PowerShell)
+## Quick start (PowerShell)
 
 ```powershell
 cd caterpillar_autonomy
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+python -m venv .venv ; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python main_real.py --camera 0 --motor-backend none   # vision/navigation only — do this first
-```
 
-Dashboard: `http://127.0.0.1:8765`. For Webots, open the world and set the robot controller to `caterpillar_controller`.
+python main_sim.py                    # simulator + dashboard at http://127.0.0.1:8765
+python main_real.py                   # real rover, stage 1 (camera)
+python -m unittest discover -s tests  # ~300 tests, ~20-25 min, a few known failures
+```
 
 ## Safety
 
-Real-robot runs start with the wheels raised, at the lowest practical speed, with a physical power cut-off within reach. Several hardware values (servo pins/angles, tag size, camera intrinsics, encoders) are still provisional — see `.CLAUDE/CLAUDE.md` and `TODO.md` before powering actuators.
+The rover never moves until **Start** is pressed in the dashboard (or `--autostart`). RC channel CH5 > 1500 (manual) and the dashboard **E-STOP** always win. On a new rover: wheels lifted, power cut-off in reach, run the dashboard **Self-test** top to bottom first. Many hardware values are still provisional or unverified — see `.CLAUDE/CLAUDE.md` → Known Technical Debt and `TODO.md`.

@@ -17,10 +17,12 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 
 | File | Role | Read when |
 |------|------|-----------|
-| [README.md](../README.md) | Project overview and repo map (points to `caterpillar_autonomy/README.md`) | First look at the project |
-| [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md) | Main stack: setup, running, calibration, protocols, safety | Before touching the main stack |
-| [caterpillar_autonomy/ESP32_INTEGRATION.md](../caterpillar_autonomy/ESP32_INTEGRATION.md) | Two-ESP32 layout, pin map, protocols, open-loop travel maths | Before touching firmware or serial code |
-| [caterpillar_autonomy/TEST_BUILD_NOTES.md](../caterpillar_autonomy/TEST_BUILD_NOTES.md) | Staged bench/Webots test checklist | Before a hardware test |
+| [README.md](../README.md) | Project overview and repo map | First look at the project |
+| [docs/README.md](../docs/README.md) | Index of every project document (friend's docs, archive, older code) | Looking for any doc |
+| [docs/BRANCHES.md](../docs/BRANCHES.md) | Branch map and merge record; lists the two branches still missing | Before merging or pushing anything |
+| [caterpillar_autonomy/CLAUDE.md](../caterpillar_autonomy/CLAUDE.md) | Stack developer handover: architecture, 18 invariants, where to change things, tests | **Before touching any stack code** |
+| [caterpillar_autonomy/CONTEXT.md](../caterpillar_autonomy/CONTEXT.md) | Friend's status dump: what was done, test status, open items, next rover steps | Picking up the work |
+| [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md), [USAGE.md](../caterpillar_autonomy/USAGE.md), [CALIBRATION.md](../caterpillar_autonomy/CALIBRATION.md), [FLOW.md](../caterpillar_autonomy/FLOW.md) | What it is, how to use every part, calibration order and accuracy, program flow | Running or calibrating the rover |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |
 

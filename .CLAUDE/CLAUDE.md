@@ -2,7 +2,9 @@
 
 > **IMPORTANT:** Read `CLAUDE-COMMON.md` first — it contains general must-follow instructions (companion files, deployment model, workflow, template structure). This file contains repo-specific instructions. Anything here overrides `CLAUDE-COMMON.md`.
 >
-> **Also read `PROJ_STARTER.md`** — it contains the owner's personal preferences (interaction rules, coding standards, tech stack choices, commit style).
+> **Also read `PROJ_STARTER.md`** — the owner's personal preferences (interaction rules, coding standards, tech stack, commit style).
+>
+> **Then read `../caterpillar_autonomy/CLAUDE.md`** before touching any code in the main stack. It is the stack's developer handover (architecture, frames and units, 18 invariants, "where to change things", testing). This file does not repeat it.
 >
 > `CLAUDE-COMMON.md` is a shared file from another repo — do not edit it; tell the owner if a change is needed.
 
@@ -10,216 +12,170 @@
 
 ## Project Overview
 
-**What it is.** An autonomous rover for a "Caterpillar Challenge" style competition. The rover finds and drives to AprilTag (family `tag36h11`) markers in a fixed order, digs at one marker and dumps at another. The same navigation logic runs in a **Webots simulation** and on a **real four-wheel skid-steer robot** driven from a laptop over USB serial.
+**What it is.** Autonomy stack for a Caterpillar / Lunabotics-style rover (about 1.5 × 0.75 m, skid steer, 1-DOF arm + dump servo) competing in a 9 × 5 m arena with three AprilTag markers (`tag36h11`), rocks and craters. A laptop (later possibly a Jetson Orin Nano) runs the Python core; ESP32 boards drive the motors, read a LiDAR + IMU and run the mechanism. **One core, three front ends:** the real rover (default), Webots, and a fast kinematic simulator.
 
-**Mission (test build).** Marker **0** (start) → **1** (excavation) → **2** (dump). Each marker has a standoff waypoint (`mission.marker_offsets`, 1.00 m along the tag normal). At excavation: arm down → advance 0.30 m (timed) → arm up. At dump: dump servo opens, waits, closes.
+**Who.** The code was written by the owner's friend (GitHub `diganta121`, remote `origin`); `kl mithunvel` (the owner of this brief) is taking the project over. **Licence:** `LICENSE` (kept from the Claude template). **Version:** `VERSION` = 0.1 (not maintained by the friend's work).
 
-**Author / owner:** kl mithunvel. **Licence:** see `LICENSE` (kept from the template repo at the owner's request). **Version:** `VERSION` = 0.1. **Python:** 3.11 venv recommended (README); the committed `.pyc` files were built with 3.13 and are now untracked.
+**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. **Two further branches (`rules-2026`, `calib-lab`) exist only on the friend's laptop and are NOT in this repo** — see `docs/BRANCHES.md`. The friend recommends running the rover from `calib-lab`, so this repo is currently behind the friend's best code.
 
 ### Repository map
 
 | Path | What it is | Status |
 |------|------------|--------|
-| `caterpillar_autonomy/` | **Main, current stack.** Marker navigation, vision, hardware drivers, mechanisms, dashboard, ESP32 firmware, calibration tools. Has its own detailed `README.md`, `ESP32_INTEGRATION.md`, `TEST_BUILD_NOTES.md`. | Active (last commits Nov 2026) |
-| `rover-waypoints-code/` | **Earlier, separate approach**: click waypoints on a map, drive with encoder + heading odometry. `rover-waypoints.py` (Webots *or* physical, `Config.USE_PHYSICAL`), `test_hardware.py`, and three microcontroller sketches (`rover-movement`, `rover-encoders`, `rover-arm-dump-esp`). Uses a different serial protocol (`IDENT?` / `M,l,r`) from `caterpillar_autonomy` (`HELLO,1` / `DRIVE,...`). | Older; not wired into `caterpillar_autonomy` |
-| `esp-ARM-dump-automation/` | Standalone sketch: PCA9685 servo board, one DC motor, time-of-flight sensor that stops scooping. | Experimental |
-| `webots-sim1` … `webots-sim4` | **Four near-identical snapshots** of an earlier Webots project (world + `robot_controller` + protos + AprilTag PNGs + a copy of `components/`). sim2 additionally has `RectangleArena.proto` and a second world `catterpillar-rover2.wbt`. | **Duplicates — see Known Technical Debt. Do not edit.** |
-| `components/` | PythonRobotics-style library: LQR/MPC/MPPI/Stanley/pure-pursuit control, splines, Kalman/particle-filter localisation, grid/NDT mapping, lidar detection, four-wheel vehicle model. **No sign that `caterpillar_autonomy` imports it** (it has its own `core/`). Copies of it live under each `webots-sim*/controllers/robot_controller/components/`. | Reference / unused by the main stack |
-| `simulations/` | Matplotlib demo scripts (+ GIFs) that exercise `components/`. | Reference |
-| `.CLAUDE/` | AI-assistant rules, index, log, skills. | — |
-| `tools/compute_survey.py` | CPU/RAM/disk/GPU survey (from the template). | Template tooling |
+| `caterpillar_autonomy/` | **The stack.** `autonomy/` (core, navigator, mission, safety, SLAM, filters, vision, dashboard; `sim/` simulator, `ai/` VLM + mono depth, `web/` dashboard UI), `adapters/` (hardware, Webots, RealSense, replay), `firmware/` (ESP32 sketches), `config/` (`robot.yaml` ~600 lines, `arena.yaml`), `tools/`, `tests/` (33 files), `worlds/`, `models/`, `data/`, `ai_results/`. Entry points: `main_real.py`, `main_sim.py`, `main_replay.py`, `controllers/caterpillar_controller/` (Webots). | Active |
+| `rover-waypoints-code/` | Older click-waypoint driver with its own serial protocol (`IDENT?`, `M,l,r`) and 3 sketches. | Superseded, undocumented |
+| `esp-ARM-dump-automation/` | Standalone PCA9685 + time-of-flight scoop/dump sketch. | Experimental |
+| `webots-sim1` … `webots-sim4` | Near-identical snapshots of the first Webots controller + worlds + protos, each with a copy of `components/`. | **Duplicates — do not edit** |
+| `components/`, `simulations/` | PythonRobotics-style library and demos; not imported by the stack. | Reference |
+| `docs/` | `README.md` (index of every doc), `BRANCHES.md` (merge record), `archive/` (v2 docs). | New |
+| `.CLAUDE/` | AI rules, index, log, skills. | — |
+| `tools/compute_survey.py` | Compute survey from the template. | Template tooling |
+
+Documentation index: `docs/README.md`.
 
 ---
 
 ## Preflight Gates
 
-Cleared **in order** before writing or changing the code a gate covers. Record the outcome in `.CLAUDE/CLAUDE-LOG.md`. Re-run a gate when its inputs change.
+Cleared **in order** before writing or changing the code a gate covers; record the outcome in `.CLAUDE/CLAUDE-LOG.md`.
 
-1. **Physical safety before any motor command.** Wheels raised, lowest practical speed, a physical motor power cut-off within reach, and the run started in camera-only mode (`--motor-backend none`) first. *Why:* the SmartElex 10D has no watchdog or telemetry, and USB disconnect is not an emergency stop.
-2. **Confirm marker facts.** Marker family, IDs (0 start / 1 excavation / 2 dump), and the **measured** black-square size match `mission.tag_size_m`. *Why:* monocular range scales directly with tag size; the config says 0.40 m but the printed A4 tags are 0.190 m.
-3. **Confirm hardware wiring before enabling an actuator.** Servo pins/angles and encoder wiring are provisional until verified. *Why:* the mechanism firmware ships with `MECHANISM_ENABLED = false` and `USE_ENCODERS = false` for exactly this reason.
-4. **Confirm where it runs.** Webots (sim wheel radius 0.04 m) vs physical (wheel Ø 0.160 m, 50 RPM max) vs vision-only. *Why:* the two geometries are deliberately independent; reusing one for the other breaks timed travel.
+1. **Physical safety before any motor command.** Wheels lifted, a physical power cut-off within reach, lowest practical speed, dashboard E-STOP and RC channel CH5 (> 1500 = manual) working. The rover never moves until **Start** is pressed (or `--autostart`). Run the dashboard **Self-test** top to bottom on a new rover. *Why:* the friend found a closed-loop turn with no sign check that spun until timeout, and a wrong IMU sign that wiggled for 90 s.
+2. **Read the invariants.** `caterpillar_autonomy/CLAUDE.md` → Invariants (safety supervisor is the last step before the motors; any exception stops the rover; motor firmware protocol is the owner's; tests must not touch `user_overrides.yaml` or `data/`). *Why:* each exists because breaking it hurt in testing.
+3. **Confirm which branch/code the rover will run.** This repo lacks `rules-2026` / `calib-lab` (see `docs/BRANCHES.md`). Do not assume the merged `main` is what ran on the rover. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
+4. **Survey the environment before compute-heavy work** (`tools/compute_survey.py`) — YOLO/VLM/mono-depth are GPU-hungry; the stack targets Python 3.10 (Jetson) as a hard floor and runs on 3.13 here.
+5. **Confirm where it runs** — laptop + USB (default), Jetson (untested), Webots, kinematic sim. Hardware last (see `CLAUDE-COMMON.md` → Deployment Model).
 
 ---
 
 ## Running the System
 
-All commands from `caterpillar_autonomy/` (PowerShell). Activate the venv first.
+PowerShell, from `caterpillar_autonomy/`. Create/activate a venv first (`py -3.10` or `py -3.13` both exist here; the stack must stay 3.10-compatible).
 
 ```powershell
 cd caterpillar_autonomy
-py -3.11 -m venv .venv                  # one-time
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt         # one-time
+python -m venv .venv ; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt            # numpy, opencv-python, pyyaml, pyserial (+ optional extras, see file)
+# optional: pupil-apriltags, ultralytics (YOLO), pyrealsense2 (RealSense), see requirements.txt / models/README.md
+
+python main_sim.py                         # kinematic simulator, rulebook arena, stage 6, dashboard
+python main_real.py                        # REAL rover, stage 1 (camera); dashboard http://127.0.0.1:8765
+python main_real.py --stage 5 --lidar tcp://192.168.4.1:8888 --motor-port COM7
+python main_replay.py                      # replay a recorded run
+python tools/run_part.py imu               # one part on its own: lidar imu camera depth map motors calibrate pattern tune
+python -m unittest discover -s tests       # ~300 tests, ~20-25 min, a few known failures (see CLAUDE.md there)
+python -m unittest tests.test_realsense    # one file
 ```
 
-**Simulation (Webots)**
-1. Open `worlds/catterpillar-rover.wbt` (see Platform Constraints — the `.wbt`, `../aprilTags` and `../protos` are **not** all tracked in this folder; they exist in `webots-sim*`).
-2. Robot controller field = `caterpillar_controller`. Start the world; diagnostics print to the Webots console (`[VISION] visible_ids=…`).
-3. `pupil_apriltags`, `numpy`, `opencv-python` must be importable by the interpreter Webots uses.
+Webots: open `worlds/lunar_arena.wbt` (or `catterpillar-rover.wbt`), robot controller `caterpillar_controller`. `tools/make_world.py` regenerates the world from the layout.
 
-**Real robot / laptop (hardware last — see Deployment Notes)**
-```powershell
-python main_real.py --camera 0 --motor-backend none        # vision/nav only (do this first)
-python main_real.py --camera 0 --motor-backend esp32       # ESP32 motor board, auto-discovered
-python main_real.py --camera 0 --motor-backend smartelex10d --motor-port COM7
-python main_real.py --camera 0 --headless                  # no OpenCV window
-```
-`ESC` quits and sends STOP. Dashboard: `http://127.0.0.1:8765`.
+**Stages 0–6** add capability: 0 nothing moves · 1 camera · 2 + IMU · 3 + encoders · 4 + pose filter · 5 + LiDAR + SLAM · 6 + mechanism. Depth, YOLO, visual odometry and the AI modules are switches on top (all AI off by default).
 
-**Calibration and bench tools**
-```powershell
-python tools/calibrate_camera.py --camera 0 --cols 9 --rows 6 --square-m 0.018
-python tools/calibrate_marker.py --camera 0 --tag-id 0 --size-m 0.190
-python tools/generate_a4_apriltags.py --ids 0 2 1 --size-mm 190
-python tools/test_smartelex10d.py --port COM7 --baud 115200   # wheels raised; asks for typed RUN
-python tools/check_coordinates.py
-```
-
-**Lint / tests.** There is **no test suite yet** (see TODO). Until there is: `python -m py_compile` on changed files; `flake8`/`ruff` are not configured.
-
-**Older stack:** `python rover-waypoints-code/rover-waypoints.py` (needs `pyserial`, `opencv-python`, `numpy`; `Config.USE_PHYSICAL` toggles Webots vs physical).
+Calibration order and measured accuracy: `caterpillar_autonomy/CALIBRATION.md`. Step-by-step use of every part: `USAGE.md`.
 
 ---
 
 ## Architecture
 
-### Module responsibilities (`caterpillar_autonomy/`)
-
-| File | Role |
-|------|------|
-| `main_real.py` | Laptop runtime loop: webcam → vision → navigator → device manager; runs excavation/dump sequences; OpenCV overlay; pushes state to dashboard. |
-| `controllers/caterpillar_controller/caterpillar_controller.py` | Webots controller (same navigator, Webots motors/encoders/IMU/camera). |
-| `controllers/robot_controller/robot_controller.py` | Older Webots controller kept in this package (a copy of the sample the stack was built from). |
-| `core/navigation.py` | `MarkerNavigator` — mission state machine, temporary landmark map, dead reckoning. |
-| `core/config.py` | `load_config(path)` — YAML loader. |
-| `core/coordinates.py` | `CoordinateTransform` — competition ↔ Webots axis swap/sign/origin (config only; the marker navigator does not use it). |
-| `vision/apriltag_vision.py` | `AprilTagVision` — `pupil_apriltags` wrapper with five image-filter passes. |
-| `hardware/serial_devices.py` | `SerialDevice`, `DeviceManager` — USB serial auto-discovery by role handshake, drive/stop/action commands, RC state. |
-| `hardware/base.py` | `RobotBackend` abstract interface (`set_wheel_speeds`, `emergency_stop`, …). Not used by `main_real.py` (see debt). |
-| `mechanisms/excavation_sequence.py` | `ExcavationSequence` (arm down → timed 0.30 m advance → arm up) and `DumpSequence`. |
-| `dashboard/server.py` | Flask dashboard (`Dashboard.start/update`): `/`, `/api`, `/video`. |
-| `firmware/motor_esp32/` | ESP32 #1: 4× MDD10A PWM/DIR, FlySky iBUS CH5 override, 300 ms host watchdog. |
-| `firmware/mechanism_esp32/` | ESP32 #2: arm + dump servos (`ESP32Servo`). Disabled until wiring confirmed. |
-| `config/robot.yaml` | **All tunables** for mission, camera, Webots devices, control, hardware, mechanism, dashboard. |
-| `config/coordinates.yaml`, `config/camera_calibration.yaml` | Axis mapping; camera intrinsics (placeholder until calibrated). |
-
-### Data flow
+Full detail in `caterpillar_autonomy/CLAUDE.md` and `FLOW.md`. Summary:
 
 ```
- USB webcam / Webots camera
-          │ frame
-          ▼
- AprilTagVision.detect() ── 5 filter passes, highest-margin same-frame pose (never averaged across moving frames)
-          │ detections {tag_id: pose}
-          ▼
- MarkerNavigator.update(detections, manual) ──► (left, right, status)
-   states: SEARCH → DRIVE → EXCAVATION_READY / DUMP_READY → … → FINISHED
-           BACKOFF, TARGET_NOT_FOUND, MANUAL
-          │                    │ status
-          │                    ▼
-          │        Excavation/DumpSequence ──► DeviceManager.action(ARM_DOWN|ARM_UP|DUMP)
-          ▼
- DeviceManager.drive(left,right,seq) ──USB serial──► ESP32 #1 (motors) / SmartElex 10D
-                                      ──USB serial──► ESP32 #2 (mechanism)
- FlySky RC ─► ESP32 #1 ──RC,ch5,l,r──► laptop (CH5>1500 ⇒ MANUAL: host stops commanding)
+ adapters/ (hardware | webots_io | sim | replay)           autonomy/app.py  App.tick():
+   SensorFrame {image, imu, wheels, lidar, depth, mech,  ──►  frame = io.read_frame()
+                manual, link_ok, truth, aux}                    cmd   = core.step(frame)
+                                                                io.apply(cmd)
+ AutonomyCore.step (autonomy/core.py):
+   IMU heading/motion → odometry choice → PoseUKF (EKF/PF via FilterBank)
+   → VisionWorker thread: tag detect + ground VO + visual gyro (results moved to "now" via PoseHistory)
+   → SLAM (landmarks, scan match, loop closure) → OccupancyGrid / potential field
+   → depth + YOLO (several models) → ObstacleMap
+   → Navigator (inside Mission) → SafetySupervisor → DriveCommand   (safety is ALWAYS last)
 ```
 
-### Modes
-
-- **Webots** vs **real** vs vision-only: `hardware.mode` (`auto|webots|real|sim`) and `--motor-backend esp32|smartelex10d|none`.
-- **Real mode threading:** main loop is single-threaded; `DeviceManager.start_discovery()` runs a background discovery worker; dashboard runs in its own thread.
-- **Manual override:** ESP32 #1 enforces it locally (fresh CH5 > 1500). The laptop never fights RC and aborts any active mechanism sequence on manual.
-
-### Serial protocols (line-oriented, `\n`)
-
-| Board | Laptop → board | Board → laptop |
-|-------|----------------|----------------|
-| Motor ESP32 | `HELLO,1`, `DRIVE,seq,l,r` (−255..255), `STOP,seq`, `PING,seq` | `HELLO_ACK,1,ESP32_ROVER,1`, `RC,ch5,l,r` |
-| Mechanism ESP32 | `HELLO,1`, `ACTION,seq,ARM_DOWN\|ARM_UP\|DUMP`, `CANCEL,seq` | `HELLO_ACK,1,ESP32_MECHANISM,1`, `ACK`/`DONE`/`NACK,seq,…` |
-| SmartElex 10D | `*<M1dir><M1 speed 0-9><M2dir><M2 speed 0-9>#` (no spaces; dir 1=fwd) — **no handshake, never probed** | none |
+- **Config is one dict:** `config/robot.yaml` → profile overlay (`webots|hardware`) → `config/user_overrides.yaml` (written by the dashboard) → code overrides → world injection. Code checks `core.f[...]` features, never the stage number.
+- **Multi-rate:** camera thread, vision worker thread, serial reader threads and the control loop run at their own rates; every datum carries its measured time.
+- **Frames:** internal x right / y up / yaw CCW rad; layout/display y down. Most bugs come from here — read "Frames and units" in the stack's `CLAUDE.md`.
+- **Hardware:** ESP32 #1 motors (`motor_esp32.ino`, `HELLO,1` / `DRIVE,seq,l,r` / `STOP,seq` / `RC,ch5,l,r`, CH5 > 1500 = manual; **protocol is the owner's, do not change**); ESP32 #2 Delta2C-PRO LiDAR + BNO055 IMU (magnetometer **off**, rulebook) (`lidar_imu_esp32`); mechanism ESP32 NACKs every action until servo angles are set and `LIMITS_CONFIRMED = true`. SmartElex is no longer supported ("ESP32-only hardware").
+- **Dashboard:** standard-library `http.server` (`ThreadingHTTPServer`, no Flask) in `autonomy/dashboard.py` + `autonomy/web/`; tabs Dashboard · Setup · Sensors & graphs · Vision/SLAM · Behaviour · Tools · Connections · Log · Runs. **No authentication** — keep `dashboard.host` at 127.0.0.1.
 
 ---
 
 ## Key Modules
 
-- **`MarkerNavigator(cfg)`** — `update(detections, manual=False, odom_delta=None) -> (left, right, status)` with normalised wheel fractions. Also `retry_search()`, `release_excavation_waypoint()`, `release_dump_waypoint()`, property `active_id`. Search is a slow bounded sweep that stops in `TARGET_NOT_FOUND` rather than spinning forever; if a marker vanishes at short range it briefly reverses (`BACKOFF`). Keeps a temporary landmark map (dead reckoning; re-anchored on each fresh detection). It does **not** drive blindly to a stale mapped marker.
-- **`AprilTagVision(family, tag_size_m, camera_params, min_votes, max_pose_disagreement_m, …)`** — `detect(frame) -> {tag_id: {tag, pose_t, votes, passes, held, …}}`; `last_seen_ids`. Passes: grayscale, CLAHE, adaptive threshold, sharpen, brightness. Holds the previous pose for `dropout_hold_frames` misses.
-- **`DeviceManager(cfg)`** — `start_discovery()`, `drive(l, r, seq)`, `stop(seq)`, `action(name, seq)`, `cancel_action(seq)`, `rc_state() -> (mode, l, r)`, `pop_action_event(seq)`, `close()`; attributes `motor`, `mechanism` (None when absent). Only accepts a board whose `HELLO_ACK` role matches `motor_role` / `mechanism_role`.
-- **`ExcavationSequence(cfg, devices)` / `DumpSequence(devices)`** — `start()`, `update(manual=False) -> state` (`IDLE|…|DONE|ERROR|SKIPPED`), `.error`. The 0.30 m advance is **timed open-loop** from wheel geometry (≈2.7 s at fraction 0.35 × calibration 0.75).
-- **`Dashboard(host, port)`** — `start()`, `update(status_dict, frame)`.
-- **`load_config(path)`** — returns the YAML dict; `main_real.py` applies CLI overrides on top.
+Do not duplicate the module list here — the authoritative per-module map is `caterpillar_autonomy/CLAUDE.md` ("Where to change things" and the v5 / A11 / v6 / A12–13 / ai-vlm addition paragraphs) and the tree in `caterpillar_autonomy/README.md`. Entry points to know: `autonomy/app.py` (`App`, `PARAMS`, `TOGGLES` = dashboard sliders/switches), `autonomy/core.py` (`AutonomyCore.step`), `autonomy/navigator.py` + `fsm_spec.py` (search/approach/avoid state machine and its spec), `autonomy/mission.py`, `autonomy/safety.py`, `adapters/hardware.py`, `adapters/webots_io.py`.
 
 ---
 
 ## Data Files
 
-| File | Tracked? | Notes |
-|------|----------|-------|
-| `caterpillar_autonomy/config/robot.yaml` | yes | Machine-specific values inside: `camera.index`, `hardware.smartelex_port` (currently `COM23`). |
-| `config/camera_calibration.yaml` | yes | Placeholder intrinsics until `calibrate_camera.py` is run on the real webcam. |
-| `config/coordinates.yaml` | yes | Reference only. |
-| `rover-waypoints-code/waypoints.json`, `webots-sim*/…/waypoints.json`, `settings.json` | sim copies yes | Runtime-written by the waypoint tools. |
-| `*.pdf`, `*.png`, `*.gif` | yes | Printable AprilTags/chessboard, marker images, demo GIFs. |
-| `__pycache__/`, `*.pyc` | **no** | Were tracked; untracked 2026-12-03 and gitignored. |
-| `.env`, `data/` | never | No secrets are used today. |
+| File / dir | Tracked? | Notes |
+|------------|----------|-------|
+| `caterpillar_autonomy/config/robot.yaml` | yes | Every tunable, commented; `CALIBRATE` marks placeholders. |
+| `caterpillar_autonomy/config/arena.yaml` | yes | Arena drawing; **tag positions are placeholders** (rulebook gives zones, not poses). |
+| `caterpillar_autonomy/config/user_overrides.yaml` | **yes (should not be)** | The friend's personal live settings (e.g. `camera.source = realsense`). CONTEXT.md says never commit/reset. See debt. |
+| `caterpillar_autonomy/data/*` | **yes (should not be)** | Runtime pose/map memory (`last_pose.json`, `grid.npz`, `layout.json`, …). Tests redirect it via `CATERPILLAR_DATA_DIR`. |
+| `caterpillar_autonomy/logs/` | no (gitignored) | Run logs, `.jsonl` etc. |
+| `caterpillar_autonomy/models/` | partly | YOLO weights, licences and checksums in `models/README.md`; rock/crater weights not supplied. |
+| `caterpillar_autonomy/ai_results/` | yes | VLM experiment outputs (one 3,300-line JSON). |
+| `__pycache__/`, `*.pyc` | no | Untracked 2026-12-03. |
+| `.env`, `/data/` (repo root) | never | No secrets used today. |
 
 ---
 
 ## Platform Constraints
 
-- **Dev machine:** Windows 11, PowerShell, PyCharm; Python 3.11 recommended (3.13 bytecode seen). Serial ports are `COMx`.
-- **Webots** supplies `controller`; scripts that may run without Webots guard it (`try: from controller import Robot … except ImportError`).
-- **Libraries:** `pupil_apriltags`, `opencv-python`, `numpy`, `pyyaml`, `pyserial`, `flask` (see `requirements.txt`). The ESP32 sketches need the Arduino ESP32 core (3.x LEDC API, legacy for 2.x) and the `ESP32Servo` library.
-- **Webots world gap:** `caterpillar_autonomy/worlds/` tracks only `.catterpillar-rover.wbproj`. The `.wbt`, `../aprilTags` and `../protos` the README expects are not all present here; working copies are in `webots-sim1..4`. (World filename is spelled `catterpillar` — keep the spelling.)
-- **Geometry kept separate:** Webots ROSbot wheel radius 0.04 m, axle ≈0.22 m; physical wheel Ø 0.160 m, 50 RPM max.
+- Dev machine: Windows 11, PowerShell; Python 3.13.7 and 3.10 installed. Serial ports are `COMx`; Windows timer boost is used for the 20–200 Hz control loop.
+- **Python 3.10 compatibility is a hard requirement** (Jetson); `tests/test_hostinfo.py` fails on newer syntax.
+- Libraries are optional-by-guard: `pupil_apriltags` (falls back to OpenCV), `ultralytics`, `pyrealsense2`, Webots `controller` (adapters guard the import).
+- NVIDIA GPU optional for YOLO (CUDA torch install command in `models/README.md`); Jetson TensorRT/V4L2/GStreamer paths are **untested on a Jetson**.
+- Hardware verified only partly (friend's notes): both new ESP32 sketches are **uncompiled**; RealSense D435i tested on a desk only; 2026 arena-edge protections only in simulation.
 
 ---
 
 ## Deployment Notes
 
-| | Dev machine | Deployment target |
-|--|-------------|-------------------|
-| OS | Windows 11 | Same laptop rides on / tethered to the rover |
-| Hardware | Webots, USB webcam | 2× ESP32, 4× Cytron MDD10A (or SmartElex 10D), FlySky FS-iA10B RX, servos, USB webcam |
-| Entry point | Webots world | `python main_real.py --camera 0 …` |
+| | Dev machine | Rover |
+|--|-------------|-------|
+| OS | Windows 11 | Windows laptop (current) / Jetson Orin Nano (planned) |
+| Hardware | none; Webots + kinematic sim | Motor ESP32 (COM9 last seen), sensor ESP32 LiDAR+BNO055 (COM3), Intel RealSense D435i, FlySky RC, mechanism ESP32 |
+| Entry point | `main_sim.py` / Webots | `main_real.py` |
 
-- **Transport:** USB serial only. Wi-Fi/TCP is *designed* (same line protocol) but **not implemented** — no firmware or credentials.
-- **Motor ESP32 pins:** FL PWM5/DIR17, FR 16/4, RL 18/12, RR 21/22, FlySky iBUS RX GPIO13.
-- **Mechanism ESP32 pins (provisional):** arm GPIO25, dump GPIO26. Use an external regulated 5–6 V servo supply with common ground.
-- **Firmware upload:** Arduino IDE / `arduino-cli`; compile-time switches `USE_ENCODERS` (motor) and `MECHANISM_ENABLED` (mechanism) are both `false`.
-- **Pre-deploy checklist (dev machine):** `py_compile` clean; Webots run reaches `FINISHED` for 0→1→2; `--motor-backend none` run shows correct `[VISION]`/`[NAV]` output; dashboard loads.
-- **Hardware smoke test, in order:** (1) wheels raised, `tools/test_smartelex10d.py` or ESP32 `HELLO,1` handshake; (2) camera-only run; (3) low-speed motor run; (4) mechanism only after pins/angles are verified. Fix discrepancies on the dev machine, never on the device.
+- Transport: USB serial; the sensor board also speaks TCP port 8888.
+- Pre-deploy (dev machine): `python -m unittest discover -s tests` with only the known failures; `python main_sim.py` completes a mission; `python tools/run_part.py <part>` for any part you touched.
+- On the rover, in this order (friend's CONTEXT.md §6): Connections tab (motor, sensor, camera, empty problems list) → depth switch + "Depth floor calibration" self-test on a flat floor → "Turn direction and size" and "Camera focal length" self-tests → for the 2026 arena `arena_edge.walls: acrylic` (**this exists only on `calib-lab`**) → record runs with `--record`.
+- Fix discrepancies on the dev machine, never on the device.
 
 ---
 
 ## Known Technical Debt
 
-Numbers refer to Development Rules below.
-
-1. **Rule 1 (no hardcoded parameters):** `rover-waypoints-code/rover-waypoints.py` has a hardcoded `Config` class (baud, arena size, wheel radius 0.1, axle 0.4, speeds) and `WAYPOINT_FILE`. `main_real.py` hardcodes `min_votes=1`/`confirm` args to `AprilTagVision` and `'config/robot.yaml'`-relative paths.
-2. **Rule 6 (duplicates):** `webots-sim1..4` are near-identical copies, each containing a full copy of `components/`; `components/` itself is unused by `caterpillar_autonomy`. **Owner instruction (2026-12-03): do not change any duplicated files.** Document only.
-3. **No tests** — no `tests/`, no `pytest`, no lint config.
-4. **Dead abstraction:** `hardware/base.py` `RobotBackend` is not used; `main_real.py` talks to `DeviceManager` directly.
-5. **Stale/contradictory docs:** the `caterpillar_autonomy/README.md` top section says mission IDs are 0=start, **2**=excavation, **1**=dump; `robot.yaml` and the test-build section use 0→1→2 with 1=excavation, 2=dump. `main_real.py` comments say "dump after marker 1". README's "marker size 0.40 m" vs printed 0.190 m. `main_real.py` has a no-op `if … pass` block (~line 178) and a bare `except Exception` in `camera_params`.
-6. **Provisional values** (Rule 4): servo pins/angles, `tag_size_m`, camera intrinsics, `open_loop_rpm_calibration`, `axle_track_m`.
-7. **Single-point open-loop:** 30 cm excavation advance is timed, not measured; SmartElex has no watchdog; stale-command safety relies on ESP32 300 ms timeout only for the ESP32 backend.
-8. **Machine-specific config committed:** `smartelex_port: COM23`, `camera.index: 1`.
-9. **`requirements.txt` uses `>=` lower bounds only** (numpy, opencv-contrib-python, pupil-apriltags, PyYAML, pyserial, Flask, reportlab, Pillow) — no upper/major pin, so a future major release can silently break it. `rover-waypoints-code/` has no requirements file at all.
-10. **Two `robot_controller.py` + two protocols:** `caterpillar_autonomy/controllers/robot_controller/` and `rover-waypoints-code/` are older approaches; they are not integrated.
+1. **Missing branches:** `rules-2026` and `calib-lab` are not in this repo (see `docs/BRANCHES.md`).
+2. **Personal state is tracked:** `config/user_overrides.yaml` and `data/*` are committed although the friend says never to. Decide: gitignore + untrack, ship a `user_overrides.example.yaml`.
+3. **Tests.** Full run of the merged branch on this machine (Python 3.13.7, numpy 2.2.6, OpenCV 4.12, no `pupil_apriltags`, no `matplotlib`), 2026-12-03: **319 tests, 3 failures, 2 errors, 723 s**.
+   - `test_runlog` ×2 **error: `matplotlib` is not installed** (`tools/plot_run.py` imports it; it is not in `requirements.txt` — add it or guard the import). Environment/dependency issue, not a logic failure.
+   - `test_tools…test_imu_mount_calibration_on_a_rotated_imu` (10.1° vs limit 8°) — on the friend's known-flaky list.
+   - `test_camera_model…test_vo_scale_flags_a_wrong_camera_height` (message did not name `camera.z_m`) and `test_sim_missions…test_stage1_reaches_standoff_from_several_starts` (heading error 12.3° vs limit 12°) — **not** on the friend's known list; possibly platform/version-sensitive (3.13/numpy 2.x vs the friend's 3.10/3.12) or borderline thresholds. Not yet investigated.
+   - Friend's other known-flaky tests (`test_slam_crosses_the_arena_and_back_with_known_obstacles`, `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again`, `test_rates.test_run_forever_reaches_the_rate`, `test_arena.test_depth_and_yolo_find_unknown_craters`) **passed** in this run.
+4. **Back-off livelock next to a wall** (open item 1 in CONTEXT.md; reproduce with `tools/fuzz_core.py` — only on `calib-lab`); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
+5. **Provisional values:** `camera.pitch_deg` (-10°, never measured), `vision.tag_size_m` 0.2683 (probably a FOV compensation; printed tag must be measured), `depth.z_m/pitch_deg` defaults must equal the camera mount, tag positions in `arena.yaml`, mechanism servo angles/`LIMITS_CONFIRMED`, encoder feed (`USE_ENCODERS=false`).
+6. **Unverified on hardware:** ESP32 sketches uncompiled, BNO055 gyro units (self-test checks), Jetson, sunlight/sand for RealSense, YOLO pothole model (trained on road photos).
+7. **Duplicates:** `webots-sim1..4` and `components/` (copied into each sim). Owner instruction 2026-12-03: **do not edit them**; document only.
+8. **Superseded code kept:** `rover-waypoints-code/` (hardcoded `Config`, own protocol, no requirements file, no docs) and `esp-ARM-dump-automation/`.
+9. **Two docs lists drifted:** `caterpillar_autonomy/README.md` lists CALIBRATION.md twice and says 282/283 tests while CLAUDE.md says about 300; `CONTEXT.md` refers to `CALIB_LAB.md`, `FINDINGS_FUZZ.md`, `RL_NOTES.md` that exist only on `calib-lab`.
+10. **No `requirements.txt` pins** — `numpy`, `opencv-python`, `pyyaml`, `pyserial` unpinned (`requirements-jetson.txt` exists).
+11. **Root-level `VERSION`/`LICENSE`** come from the Claude template and say nothing about the rover.
 
 ---
 
 ## Development Rules
 
-1. **No hardcoded parameters.** Every tunable lives in `config/robot.yaml` (source: `CLAUDE-COMMON.md`).
-2. **Dev machine first, hardware last** — Webots / `--motor-backend none` before any motor (source: `CLAUDE-COMMON.md` → Deployment Model).
-3. **Safety defaults:** a robot that cannot see its required marker stops (`TARGET_NOT_FOUND`); the laptop never issues drive commands while RC is `MANUAL`; the ESP32 stops 300 ms after the last host command. Obstacle avoidance must never silently block marker navigation (`obstacles.enabled: false`, phase 2).
-4. **Provisional values must be labelled** in code/config comments and docs until verified on hardware (servo pins/angles, tag size, intrinsics).
-5. **Do not average poses across moving frames.** Only same-frame filter passes may be combined (fixed Nov 2026; do not regress).
-6. **Do not edit duplicated files** (`webots-sim1..4`, `components/`, `simulations/`) without the owner's say-so; changes go in `caterpillar_autonomy/`.
-7. **Sim and physical geometry stay separate** (`webots.*` vs `physical_drive.*`); never reuse one for the other.
-8. **Update docs in the same commit** as the code change (`CLAUDE-COMMON.md` → Documentation Discipline).
+1. **The stack's invariants in `caterpillar_autonomy/CLAUDE.md` are binding** (safety supervisor last; any core exception stops the rover; spin cap ≤ 720°; turn guards; pose-filter API parity; YOLO never blocks; tests isolated; …). Do not weaken one without the owner.
+2. **No hardcoded parameters** — everything tunable is in `config/robot.yaml` (commented) and, if useful live, `app.PARAMS` / `app.TOGGLES`.
+3. **Dev machine first, hardware last** (`CLAUDE-COMMON.md` → Deployment Model).
+4. **The motor firmware protocol is the owner's — do not change it.** If you change the sensor-board protocol, change `firmware/lidar_imu_esp32/*.ino`, `autonomy/delta2c.py` and `tests/test_imu.py::ParseTests` together.
+5. **Label provisional values** (`CALIBRATE` in `robot.yaml`) until measured on the rover.
+6. **Do not edit duplicated files** (`webots-sim1..4`, `components/`, `simulations/`) without the owner's say-so.
+7. **New branches are cut from `main`** (the friend's rule was "from cac-autonomy-v4"; `main` now contains it). Never push to `main` directly — use a PR.
+8. **Docs in the same commit as the code**, indexed in `docs/README.md` and `.CLAUDE/CLAUDE_INDEX.md`.
 
 ---
 
@@ -227,7 +183,7 @@ Numbers refer to Development Rules below.
 
 Legend: 🔴 Bug / rule violation  |  🟡 Incomplete feature  |  🟢 Not started  |  ✅ Done
 
-The live list is in `TODO.md` (repo root). Highlights: 🔴 tag-size mismatch (0.40 vs 0.190 m) and README mission-ID contradiction; 🟡 mechanism hardware hookup, encoders, Wi-Fi; 🟢 `tests/`, obstacle avoidance.
+Live list: `TODO.md` (repo root). Top items: 🔴 get `rules-2026` + `calib-lab` pushed and merged; 🔴 stop tracking `user_overrides.yaml` and `data/`; 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
 
 ---
 

@@ -3,38 +3,44 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
-- [ ] Document the project for AI sessions — `.CLAUDE/CLAUDE.md` filled in, root `README.md` and `TODO.md` rewritten (2026-12-03).
+- [ ] Merge of the friend's branches into `main` via PR `merge-all-branches` → `main` (2026-12-03). Local merge done; push + PR pending. See `docs/BRANCHES.md`.
 
 ## Done
-- [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — commit 81137d2.
-- [x] Fix ESP32 motor firmware — commit 5917842.
-- [x] Webots search / moving-camera fix: stop averaging poses across moving frames; slow bounded search sweep; stop in `TARGET_NOT_FOUND` (Nov 2026, see `caterpillar_autonomy/README.md`).
-- [x] SmartElex 10D serial backend + `tools/test_smartelex10d.py` + marker-order test build 0 → 1 → 2.
-- [x] Untrack committed `__pycache__/*.pyc` files (now gitignored) — 2026-12-03.
+- [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
+- [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.
+- [x] Merge `ai-vlm` (which already contains `cac-autonomy-v3` and `cac-autonomy-v4`) — 1b8462a. One conflict (`.gitignore`), resolved.
+- [x] Record `cac-aoto-v2` as merged (`-s ours`) and archive its two docs in `docs/archive/` — ddb8f45.
+- [x] Write `docs/BRANCHES.md` (branch map and merge record) and `docs/README.md` (documentation index); rewrite `.CLAUDE/CLAUDE.md`, `README.md`, this file and the log for the merged stack.
 
 ## Not Started
 
-### 🔴 Bugs / inconsistencies
-- [ ] Tag size mismatch: `robot.yaml` `mission.tag_size_m` is 0.40 (Webots estimate) but the printed A4 tags are 0.190 m. Make the sim and real values explicit and separate, or document which applies where. Measure the real tag.
-- [ ] `caterpillar_autonomy/README.md` contradicts itself on mission IDs (top: 0=start, 2=excavation, 1=dump; config and test build: 0→1→2, 1=excavation, 2=dump). Confirm the intended roles with the owner, then fix the README. `main_real.py` comment says dump follows marker 1 — check it too.
-- [ ] `main_real.py` hardcodes `AprilTagVision` args (`min_votes=1` etc.) instead of reading `mission.minimum_filter_votes` / `confirm_frames` from `robot.yaml` (Development Rule 1).
-- [ ] `main_real.py` has a no-op `if … pass` block (~line 178) and a bare `except Exception` in `camera_params`.
+### 🔴 Must do before relying on `main`
+- [ ] **Get `rules-2026` and `calib-lab` into the repo.** They exist only on the friend's laptop (per `caterpillar_autonomy/CONTEXT.md` §1). Ask the friend to push them (`git push origin calib-lab rules-2026`) or send a bundle, then merge on top of this branch. Expect conflicts in `autonomy/core.py`, `config/robot.yaml`, `CLAUDE.md`. The friend recommends running the rover from `calib-lab`.
+- [ ] **Stop tracking personal state:** `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are committed, but CONTEXT.md says never commit/reset them. Gitignore + untrack, add `user_overrides.example.yaml`. (Needs the friend's agreement — it changes what they see after pulling.)
+- [ ] Triage the test run of the merged branch (319 tests, 3 failures, 2 errors; details in `.CLAUDE/CLAUDE.md` → Known Technical Debt): add `matplotlib` to requirements (or guard `tools/plot_run.py`); investigate `test_vo_scale_flags_a_wrong_camera_height` and `test_stage1_reaches_standoff_from_several_starts` (not on the friend's known list); retry on Python 3.10 (the supported floor).
 
-### 🟡 Incomplete features
-- [ ] Mechanism ESP32: confirm servo wiring (GPIO25/26), mechanical endpoints and angles, then set `MECHANISM_ENABLED = true`. Add limit switches or position feedback.
-- [ ] Wheel encoders: define pins, counts-per-revolution and quadrature mode; enable `USE_ENCODERS` and `physical_drive.encoder_enabled`; replace the timed 0.30 m advance.
-- [ ] Camera calibration: run `tools/calibrate_camera.py` on the real webcam (`camera_calibration.yaml` is a placeholder) and verify range against a tape measure.
-- [ ] Calibrate `open_loop_rpm_calibration` and `axle_track_m` on the real robot under load.
-- [ ] Coordinate calibration (`coordinates.yaml`): verify with two known non-collinear field points.
-- [ ] Wi-Fi/TCP transport (same line protocol) — needs SSID, addressing and ESP32 firmware.
-- [ ] SmartElex 10D safety: no watchdog or telemetry — add a host-side stale-command guard and test it.
-- [ ] Obstacle avoidance (phase 2; currently disabled by design).
+### 🟡 First rover run of the merged code (friend's "next steps", `CONTEXT.md` §6)
+- [ ] `python main_real.py` → Connections tab: motor (COM9 last seen), sensor (COM3), camera RealSense; problems list must be empty.
+- [ ] Depth switch on; self-test "Depth floor calibration" on a flat floor (depth mount must equal the camera mount).
+- [ ] Self-tests "Turn direction and size" and "Camera focal length" (measure the printed tag first; `vision.tag_size_m` 0.2683 is probably a FOV compensation).
+- [ ] Measure `camera.pitch_deg` (never measured; -10° is the profile value).
+- [ ] 2026 arena: `arena_edge.walls: acrylic` — exists only on `calib-lab`.
+- [ ] Record runs with `--record` for tuning.
+
+### 🟡 Incomplete / unverified (from the friend's open items)
+- [ ] Compile and test both new ESP32 sketches (`lidar_imu_esp32`, `mechanism_esp32`); set real servo angles and `LIMITS_CONFIRMED`.
+- [ ] Encoders: add the `ENC,ts,fl,fr,rl,rr` feed to the motor firmware (`USE_ENCODERS=false` today) and set `encoders.counts_per_rev`.
+- [ ] Set real tag positions in `config/arena.yaml` (placeholders).
+- [ ] Back-off livelock next to a wall (`tools/fuzz_core.py --gen 2 --replay 28`, `calib-lab` only); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
+- [ ] Jetson path (TensorRT, V4L2/GStreamer) untested on a Jetson.
+- [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
 
 ### 🟢 Housekeeping
-- [ ] Add `tests/` with `pytest` for pure logic (navigator state machine, coordinate transform, SmartElex frame encoding, vision filters) and configure `ruff`/`flake8`.
-- [ ] Move machine-specific values (`smartelex_port: COM23`, `camera.index: 1`) out of the committed `robot.yaml` (local override file or CLI), and fix the venv/pins: `requirements.txt` uses `>=` only; add a requirements file for `rover-waypoints-code/`.
-- [ ] Decide the fate of the older stacks: `rover-waypoints-code/` (own protocol, hardcoded `Config`), `caterpillar_autonomy/controllers/robot_controller/`, and the unused `RobotBackend` in `hardware/base.py`.
-- [ ] Decide what to do with `webots-sim1..4` and `components/` (near-identical duplicates; `components/` is not imported by the main stack). **Owner says do not modify them for now — document only.**
-- [ ] Restore or document the missing Webots assets for `caterpillar_autonomy/worlds/` (`catterpillar-rover.wbt`, `../aprilTags`, `../protos`).
-- [ ] Log file location: `CLAUDE-COMMON.md` says root `Claude_log.md`; this repo uses `.CLAUDE/CLAUDE-LOG.md`. Recorded as a project override in `.CLAUDE/CLAUDE.md`; revisit if desired.
+- [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
+- [ ] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests; references to `CALIB_LAB.md` / `FINDINGS_FUZZ.md` / `RL_NOTES.md` that live only on `calib-lab`).
+- [ ] Pin or constrain `requirements.txt` (all unpinned).
+- [ ] Decide the fate of `rover-waypoints-code/` and `esp-ARM-dump-automation/` (superseded/experimental, undocumented, hardcoded config).
+- [ ] `webots-sim1..4` and `components/` are duplicates — **do not modify (owner)**; decide later whether to archive.
+- [ ] Root `VERSION` (0.1) and `LICENSE` come from the Claude template; set real values for the rover.
+- [ ] Log file location: `CLAUDE-COMMON.md` says root `Claude_log.md`; this repo uses `.CLAUDE/CLAUDE-LOG.md` (recorded as a project override).
 - [ ] Consider migrating to `uv` (planned per `PROJ_STARTER.md`).
