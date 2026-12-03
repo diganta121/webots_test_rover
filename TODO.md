@@ -3,9 +3,9 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
-- [ ] Merge of the friend's branches into `main` via PR `merge-all-branches` → `main` (2026-12-03). Pushed; PR opened: https://github.com/diganta121/webots_test_rover/pull/1 (awaiting review/merge). See `docs/BRANCHES.md`.
 
 ## Done
+- [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.
 - [x] Merge `ai-vlm` (which already contains `cac-autonomy-v3` and `cac-autonomy-v4`) — 1b8462a. One conflict (`.gitignore`), resolved.
