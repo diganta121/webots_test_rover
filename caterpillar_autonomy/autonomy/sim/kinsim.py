@@ -1,0 +1,510 @@
+"""Small kinematic simulator that drives the SAME core and vision code as Webots/hardware.
+
+It exists so every stage can be regression-tested without Webots (python -m unittest) and so the
+stage exit tests can be rehearsed quickly.  It is not a substitute for sand tests: slip is a crude
+multiplicative model (review item 16).
+"""
+import copy
+import math
+
+import cv2
+import numpy as np
+
+from ..mathutil import wrap
+from ..imu import G
+from ..types import DepthFrame, DriveCommand, ImuSample, LidarScan, MechStatus, SensorFrame
+from ..vision import CameraModel, render_tag_image
+
+
+class KinSim:
+    def __init__(self, cfg, seed=0, start=None):
+        self.cfg = cfg
+        self.rng = np.random.default_rng(seed)
+        s = cfg["sim"]
+        p = start or cfg["start_pose"]
+        self.x, self.y, self.yaw = p["x"], p["y"], p["yaw"]
+        self.t = 0.0
+        self.vl = self.vr = 0.0          # lagged nominal wheel rim speeds
+        self.wl = self.wr = 0.0          # wheel angles (encoders), left/right means
+        self.wheel = [0.0, 0.0, 0.0, 0.0]   # FL FR RL RR cumulative wheel angles
+        self.traction = [1.0, 1.0, 1.0, 1.0]   # per-wheel grip (<1 = that wheel spins without pushing the chassis)
+        self.slip_factor = 1.0           # global loss of forward speed (sand)
+        self.v_true = 0.0
+        self.w_true = 0.0
+        self.a_f = 0.0
+        self.a_l = 0.0
+        self.pitch_extra = 0.0
+        self.roll_extra = 0.0
+        sg = s["wheel_gain_sigma"]
+        self.gain_l, self.gain_r = 1 + sg * self.rng.standard_normal(), 1 + sg * self.rng.standard_normal()
+        self.stall_left = self.stall_right = False
+        self.imu_yaw_acc = 0.0
+        self.yaw_start = self.yaw
+        self.sync_world(cfg)
+        self.crater_falls = 0
+        self._in_crater = False
+        self.imu_offset = math.radians(cfg.get("webots", {}).get("imu_yaw_offset_deg", 37.0))
+        self.cam = self._true_cam(cfg)
+        self._tags = {}
+        self.min_dist_to_obstacle = 1e9
+        self.hidden = set()                # marker ids not rendered (tests: tag hidden / occluded)
+        self.collided = False
+
+    @staticmethod
+    def _true_cam(cfg):
+        """The camera the simulator renders: the configured one unless sim.camera_true says the real lens / mount differ."""
+        ct = cfg["sim"].get("camera_true") or {}
+        c = cfg["camera"]
+        if ct.get("hfov_rad"):
+            return CameraModel.from_fov(c["width"], c["height"], float(ct["hfov_rad"]))
+        return CameraModel.from_config(cfg)
+
+    @property
+    def cam_cfg(self):
+        """camera.* as the simulator really has it (mount height / pitch / position may differ from the config: sim.camera_true)."""
+        ct = self.cfg["sim"].get("camera_true") or {}
+        cc = {**self.cfg["camera"], **{k: v for k, v in ct.items() if k in ("z_m", "pitch_deg", "x_m", "y_m")}}
+        cc["yaw_deg"] = float(ct.get("yaw_deg", 0.0))        # the simulated camera points straight ahead unless sim.camera_true says otherwise (camera.yaw_deg is the CONFIG's belief)
+        return cc
+
+    # ------------------------------------------------------------ dynamics
+    def step(self, dt, cmd):
+        rb = self.cfg["robot"]
+        s = self.cfg["sim"]
+        T = rb["track_width_m"]
+        vl_c = cmd.v - cmd.w * T / 2.0
+        vr_c = cmd.v + cmd.w * T / 2.0
+        if s.get("turn_sign", 1) < 0:                      # test: the sides are wired the other way round (turns opposite to the command)
+            vl_c, vr_c = vr_c, vl_c
+        a = min(1.0, dt / max(s["motor_lag_s"], 1e-3))
+        self.vl += a * (vl_c - self.vl)
+        self.vr += a * (vr_c - self.vr)
+        r = rb["wheel_radius_m"]
+        vl_eff = 0.0 if self.stall_left else self.vl
+        vr_eff = 0.0 if self.stall_right else self.vr
+        spin = [vl_eff, vr_eff, vl_eff, vr_eff]
+        for i in range(4):
+            self.wheel[i] += spin[i] / r * dt
+        self.wl = (self.wheel[0] + self.wheel[2]) / 2
+        self.wr = (self.wheel[1] + self.wheel[3]) / 2
+        tr = self.traction
+        ml = (spin[0] * tr[0] + spin[2] * tr[2]) / 2 * self.gain_l
+        mr = (spin[1] * tr[1] + spin[3] * tr[3]) / 2 * self.gain_r
+        v = (ml + mr) / 2.0 * self.slip_factor
+        w = (mr - ml) / T * s["turn_slip"]
+        self.a_f = (v - self.v_true) / max(dt, 1e-3)
+        self.a_l = v * w
+        self.v_true, self.w_true = v, w
+        self.imu_yaw_acc += s.get("imu_yaw_scale", 1.0) * w * dt          # what a mis-scaled IMU heading would have integrated
+        self.x += v * math.cos(self.yaw + w * dt / 2) * dt
+        self.y += v * math.sin(self.yaw + w * dt / 2) * dt
+        self.yaw = wrap(self.yaw + w * dt)
+        self.t += dt
+        # collision bookkeeping for tests
+        for ox, oy, orad in self._circles():
+            d = math.hypot(self.x - ox, self.y - oy) - orad
+            self.min_dist_to_obstacle = min(self.min_dist_to_obstacle, d)
+            if d < 0.5 * min(rb["length_m"], rb["width_m"]) * 0.8:
+                self.collided = True
+        inside = any(math.hypot(self.x - c["x"], self.y - c["y"]) < c["r"] * 0.9 for c in self.craters)
+        if inside and not self._in_crater:
+            self.crater_falls += 1
+        self._in_crater = inside
+
+    def sync_world(self, cfg):
+        """(Re)load rocks, craters and the TRUE tag poses from the config. The true tags differ slightly from the map
+        the rover believes in (setup variance, sim.marker_noise_*)."""
+        s = cfg["sim"]
+        self.obstacles = [dict(o) for o in s["obstacles"]]
+        self.craters = [dict(o) for o in s.get("craters", [])]
+        self.truth_markers = copy.deepcopy(dict(cfg["markers"]))
+        rs = np.random.default_rng(int(self.rng.integers(0, 1 << 30)))
+        for m in self.truth_markers.values():
+            m["x"] += rs.normal(0, s.get("marker_noise_m", 0.02))
+            m["y"] += rs.normal(0, s.get("marker_noise_m", 0.02))
+            m["normal_yaw"] += math.radians(rs.normal(0, s.get("marker_noise_deg", 1.0)))
+
+    def _circles(self):
+        out = [(o["x"], o["y"], o["r"]) for o in self.obstacles]
+        out += [(m["x"], m["y"], self.cfg["sim"]["pole_radius_m"]) for m in self.truth_markers.values()]
+        return out
+
+    # ------------------------------------------------------------ camera
+    def _tag_bitmap(self, tag_id):
+        if tag_id not in self._tags:
+            self._tags[tag_id] = render_tag_image(tag_id, 160)
+        return self._tags[tag_id]
+
+    def render_camera(self):
+        cam, cc = self.cam, self.cam_cfg
+        img = np.full((cam.height, cam.width), 150, np.uint8)
+        if self.cfg["sim"].get("floor_texture"):
+            img = self.floor_texture(img)
+        psi, th = self.yaw, math.radians(cc["pitch_deg"])
+        C = np.array([self.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
+                      self.y + math.sin(psi) * cc["x_m"] + math.cos(psi) * cc["y_m"], cc["z_m"]])
+        pc = psi + math.radians(cc.get("yaw_deg", 0.0))                      # the camera points this far off the rover's front (camera.yaw_deg)
+        fwd = np.array([math.cos(pc) * math.cos(th), math.sin(pc) * math.cos(th), -math.sin(th)])
+        right = np.array([math.sin(pc), -math.cos(pc), 0.0])
+        down = np.cross(fwd, right)
+        for mid, m in self.truth_markers.items():
+            if mid in self.hidden:
+                continue
+            bmp, b = self._tag_bitmap(mid)
+            N = bmp.shape[0]
+            size_px = N - 2 * b
+            s = (self.cfg["sim"].get("camera_true") or {}).get("tag_size_m") or m.get("size_m", self.cfg["vision"]["tag_size_m"])
+            nrm = np.array([math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]), 0.0])
+            tx = np.array([-nrm[1], nrm[0], 0.0])
+            ty = np.array([0.0, 0.0, -1.0])
+            P0 = np.array([m["x"], m["y"], m["center_z"]])
+            src, dst, ok = [], [], True
+            for (u, v) in [(0, 0), (N, 0), (N, N), (0, N)]:
+                pw = P0 + tx * ((u - N / 2) / size_px * s) + ty * ((v - N / 2) / size_px * s)
+                d = pw - C
+                zc = d @ fwd
+                if zc < 0.15:
+                    ok = False
+                    break
+                src.append([u, v])
+                dst.append([cam.fx * (d @ right) / zc + cam.cx, cam.fy * (d @ down) / zc + cam.cy])
+            if not ok or (nrm @ (C - P0)) <= 0:        # behind the camera or seen from behind
+                continue
+            dst = np.array(dst, np.float32)
+            if dst[:, 0].max() < 0 or dst[:, 0].min() > cam.width or dst[:, 1].max() < 0 or dst[:, 1].min() > cam.height:
+                continue
+            H = cv2.getPerspectiveTransform(np.array(src, np.float32), dst)
+            warped = cv2.warpPerspective(bmp, H, (cam.width, cam.height), flags=cv2.INTER_AREA)
+            mask = cv2.warpPerspective(np.full_like(bmp, 255), H, (cam.width, cam.height), flags=cv2.INTER_NEAREST)
+            img = np.where(mask > 0, warped, img)
+        img = cv2.GaussianBlur(img, (0, 0), 0.8)
+        noise = self.rng.normal(0, 3.0, img.shape)
+        return np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8)
+
+    # ------------------------------------------------------------ lidar
+    def lidar_scan(self):
+        lc = self.cfg["lidar"]
+        n = 400
+        ang = np.linspace(-math.pi, math.pi, n, endpoint=False)
+        ox = self.x + math.cos(self.yaw) * lc["x_m"] - math.sin(self.yaw) * lc["y_m"]
+        oy = self.y + math.sin(self.yaw) * lc["x_m"] + math.cos(self.yaw) * lc["y_m"]
+        wa = self.yaw + ang
+        dx, dy = np.cos(wa), np.sin(wa)
+        a = self.cfg["sim"]["arena"]
+        xmin, xmax = a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2
+        ymin, ymax = a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tx = np.where(dx > 0, (xmax - ox) / dx, np.where(dx < 0, (xmin - ox) / dx, np.inf))
+            ty = np.where(dy > 0, (ymax - oy) / dy, np.where(dy < 0, (ymin - oy) / dy, np.inf))
+        rng = np.minimum(tx, ty)
+        for cx, cy, r in self._circles():
+            fx, fy = ox - cx, oy - cy
+            b = fx * dx + fy * dy
+            c = fx * fx + fy * fy - r * r
+            disc = b * b - c
+            hit = disc >= 0
+            t0 = np.where(hit, -b - np.sqrt(np.where(hit, disc, 0)), np.inf)
+            rng = np.where(hit & (t0 > 0.0), np.minimum(rng, t0), rng)
+        rng = rng + self.rng.normal(0, 0.01, n)
+        valid = (rng > lc["min_range_m"]) & (rng < lc["max_range_m"])
+        pts = np.stack([rng * np.cos(ang), rng * np.sin(ang)], 1)[valid]
+        # sensor frame -> robot frame
+        yaw = math.radians(lc["yaw_deg"])
+        c, s = math.cos(yaw), math.sin(yaw)
+        pts = pts @ np.array([[c, s], [-s, c]]) + np.array([lc["x_m"], lc["y_m"]])
+        return LidarScan(t=self.t, xy=pts, n_raw=n)
+
+
+class SimMechanism:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.state, self.seq, self.action, self.result, self.t_end = "idle", 0, "", "", 0.0
+
+    def request(self, action, seq, t):
+        if self.state == "busy" and seq != self.seq:
+            return
+        if seq == self.seq and self.action == action:
+            return                                   # duplicate request: ignore (no replay)
+        d = self.cfg["mechanism"]["sim_dump_s"] if action == "DUMP" else self.cfg["mechanism"]["sim_arm_s"]
+        self.state, self.seq, self.action, self.result, self.t_end = "busy", seq, action, "", t + d
+
+    def status(self, t):
+        if self.state == "busy" and t >= self.t_end:
+            self.state, self.result = "idle", "DONE"
+        return MechStatus(self.state, self.seq, self.action, self.result)
+
+
+class SimIO:
+    """Adapter with the same shape as the Webots and hardware adapters."""
+
+    def __init__(self, cfg, seed=0, start=None, mechanism=True):
+        self.cfg = cfg
+        self.sim = KinSim(cfg, seed, start)
+        self.mech = SimMechanism(cfg) if mechanism else None
+        s = cfg["sim"]
+        self._next_cam = 0.0
+        self._next_lidar = 0.0
+        self._next_depth = 0.0
+        self.cam_dt, self.lidar_dt = 1.0 / s["camera_hz"], 1.0 / s["lidar_hz"]
+        self.manual = False
+        self._cam_q = []
+        self.last_cmd = DriveCommand()
+
+    @property
+    def t(self):
+        return self.sim.t
+
+    def apply(self, cmd):
+        self.last_cmd = cmd
+        if cmd.mech_action and self.mech:
+            self.mech.request(cmd.mech_action, cmd.mech_seq, self.sim.t)
+
+    def advance(self, dt):
+        cmd = DriveCommand() if self.manual else self.last_cmd
+        self.sim.step(dt, cmd)
+
+    def read_frame(self):
+        sm, cfg = self.sim, self.cfg
+        f = SensorFrame(t=sm.t, manual=self.manual)
+        if sm.t >= self._next_cam:
+            self._next_cam = sm.t + self.cam_dt
+            img = sm.render_camera()
+            dly = float(cfg["sim"].get("camera_delay_s", 0.0) or 0.0)
+            if dly > 0.0:
+                self._cam_q.append((sm.t + dly, img))                         # the frame arrives later; it is stamped with its ARRIVAL time minus camera.latency_s
+            else:
+                f.image, f.image_new = img, True
+        if self._cam_q and sm.t + 1e-9 >= self._cam_q[0][0]:
+            _, img = self._cam_q.pop(0)
+            f.image, f.image_new = img, True
+            f.image_t = sm.t - float(cfg["camera"].get("latency_s", 0.0))
+        if sm.t >= self._next_lidar:
+            self._next_lidar = sm.t + self.lidar_dt
+            f.lidar, f.lidar_new = sm.lidar_scan(), True
+        drift = cfg["sim"]["imu_drift_rad_s"] * sm.t
+        f.imu_yaw = wrap(sm.yaw + sm.imu_offset + drift + sm.rng.normal(0, cfg["sim"]["imu_noise_rad"]))
+        f.imu_ok = True
+        if cfg["sim"].get("imu_full", True):
+            f.imu = sm.imu_sample()
+        f.wheel_pos = (sm.wl, sm.wr)
+        f.wheels = tuple(sm.wheel)
+        if cfg["depth"]["enabled"] and sm.t >= self._next_depth:
+            self._next_depth = sm.t + 1.0 / cfg["sim"].get("depth_hz", 8.0)
+            f.depth, f.depth_new = sm.render_depth(), True
+        if cfg["yolo"]["enabled"] and cfg["yolo"]["backend"] == "sim":
+            from .simdetect import sim_detections
+            sd = cfg["yolo"]["sim"]
+            f.aux["detect"] = lambda: sim_detections(sm, drop=sd["drop"], px_noise=sd["px_noise"], false_pos=sd["false_pos"])
+        f.mech = self.mech.status(sm.t) if self.mech else MechStatus()
+        f.truth = (sm.x, sm.y, sm.yaw)
+        return f
+
+
+def _sim_health(self):
+    return dict(motor=dict(connected=False, link_ok=True, ch5=None, rc_valid=False, manual=self.manual, sent_pwm=None, acks=0, errs=0, last_err=""),
+                lidar=dict(connected=True, scan_hz=round(1 / self.lidar_dt, 1), imu_hz=20.0, bytes_per_s=0, pts_last=400, age_s=0.0, status=["kinematic sim"], net=[]),
+                camera=dict(connected=True, ok=True, kind="sim", depth=bool(self.cfg["depth"]["enabled"])), mechanism=dict(connected=self.mech is not None), problems=[])
+
+
+def _teleport(self, x, y, yaw):
+    sm = self.sim
+    sm.x, sm.y, sm.yaw = float(x), float(y), float(yaw)
+    self.last_cmd = DriveCommand()
+    sm.vl = sm.vr = 0.0
+    return True
+
+
+SimIO.teleport = _teleport
+SimIO.health = _sim_health
+SimIO.raw_scan = lambda self: None
+SimIO.raw_imu = lambda self: None
+SimIO.emergency_stop = lambda self: setattr(self, "last_cmd", DriveCommand())
+SimIO.close = lambda self: None
+
+
+def _rebind(self, cfg):
+    self.cfg = cfg
+    self.sim.cfg = cfg
+    self.sim.cam = KinSim._true_cam(cfg)
+    self.sim.sync_world(cfg)
+    if self.mech:
+        self.mech.cfg = cfg
+
+
+def _world_changed(self, cfg):
+    """Setup-tab edit in the simulator: the simulated world follows the layout."""
+    self.sim.sync_world(cfg)
+
+
+SimIO.rebind = _rebind
+SimIO.world_changed = _world_changed
+
+
+def run(core, io, seconds, dt=0.05, until=None):
+    """Fixed-step loop. Returns the list of (t, status) samples taken once a second."""
+    n = int(seconds / dt)
+    log = []
+    for i in range(n):
+        io.advance(dt)
+        frame = io.read_frame()
+        cmd = core.step(frame)
+        io.apply(cmd)
+        if i % int(1 / dt) == 0:
+            log.append((frame.t, dict(core.status)))
+        if until and until(core, io):
+            break
+    return log
+
+
+# ============================================================================= IMU / depth / floor texture
+def _mat_to_quat(R):
+    t = R[0, 0] + R[1, 1] + R[2, 2]
+    if t > 0:
+        S = math.sqrt(t + 1.0) * 2
+        return (0.25 * S, (R[2, 1] - R[1, 2]) / S, (R[0, 2] - R[2, 0]) / S, (R[1, 0] - R[0, 1]) / S)
+    i = int(np.argmax([R[0, 0], R[1, 1], R[2, 2]]))
+    if i == 0:
+        S = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2
+        return ((R[2, 1] - R[1, 2]) / S, 0.25 * S, (R[0, 1] + R[1, 0]) / S, (R[0, 2] + R[2, 0]) / S)
+    if i == 1:
+        S = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2
+        return ((R[0, 2] - R[2, 0]) / S, (R[0, 1] + R[1, 0]) / S, 0.25 * S, (R[1, 2] + R[2, 1]) / S)
+    S = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2
+    return ((R[1, 0] - R[0, 1]) / S, (R[0, 2] + R[2, 0]) / S, (R[1, 2] + R[2, 1]) / S, 0.25 * S)
+
+
+def rot_zyx(rz, ry, rx):
+    cz, sz, cy, sy, cx, sx = math.cos(rz), math.sin(rz), math.cos(ry), math.sin(ry), math.cos(rx), math.sin(rx)
+    Rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    Ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    Rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    return Rz @ Ry @ Rx
+
+
+def imu_sample(self):
+    """BNO055-like sample. The sensor may be mounted rotated (sim.imu_mount_deg = [rz, ry, rx], sensor -> robot)."""
+    s = self.cfg["sim"]
+    rz, ry, rx = (math.radians(a) for a in s.get("imu_mount_deg", [0, 0, 0]))
+    R_rs = rot_zyx(rz, ry, rx)                                     # sensor -> robot
+    ks = s.get("imu_yaw_scale", 1.0)
+    yaw = (self.yaw if ks == 1.0 else self.yaw_start + self.imu_yaw_acc) + self.imu_offset + s["imu_drift_rad_s"] * self.t
+    R_wr = rot_zyx(yaw, -self.pitch_extra, self.roll_extra)        # robot -> world
+    R_ws = R_wr @ R_rs
+    q = _mat_to_quat(R_ws)
+    n = self.rng.normal
+    vib = 0.05 + s.get("vib_gain", 1.2) * abs(self.v_true) + 0.4 * abs(self.w_true)
+    lin_r = np.array([self.a_f + 0.03, self.a_l - 0.02, 0.0]) + n(0, 0.03, 3) + n(0, vib, 3)
+    gyro_r = np.array([0.0, 0.0, ks * self.w_true]) + n(0, 0.004, 3)
+    if s.get("gyro_units") == "deg":                                          # a firmware that sends deg/s: imu.gyro_scale must be 0.017453
+        gyro_r = gyro_r * (180.0 / math.pi)
+    lin_s = R_rs.T @ lin_r
+    acc_s = lin_s + R_ws.T @ np.array([0.0, 0.0, G])
+    gyro_s = R_rs.T @ gyro_r
+    return ImuSample(t=self.t, q=tuple(float(x) for x in q), gyro=tuple(float(x) for x in gyro_s), acc=tuple(float(x) for x in acc_s),
+                     lin=tuple(float(x) for x in lin_s), cal=(3, 3, 3, 0), ts_us=int(self.t * 1e6))
+
+
+@np.errstate(all="ignore")
+def _ray_cyl(O, D, c, r, hmax):
+    """Nearest hit t of rays (D: (N,3)) with a vertical cylinder at c (x,y), radius r, z in [0,hmax]. inf if none."""
+    fx, fy = O[0] - c[0], O[1] - c[1]
+    a = D[:, 0] ** 2 + D[:, 1] ** 2
+    b = 2 * (fx * D[:, 0] + fy * D[:, 1])
+    cc = fx * fx + fy * fy - r * r
+    disc = b * b - 4 * a * cc
+    t = np.full(len(D), np.inf)
+    ok = (disc >= 0) & (a > 1e-12)
+    sq = np.sqrt(np.where(ok, disc, 0))
+    t1 = np.where(ok, (-b - sq) / (2 * np.where(a > 1e-12, a, 1)), np.inf)
+    z1 = O[2] + t1 * D[:, 2]
+    side = ok & (t1 > 0) & (z1 >= 0) & (z1 <= hmax)
+    t = np.where(side, t1, t)
+    tt = np.where(D[:, 2] < 0, (hmax - O[2]) / D[:, 2], np.inf)             # top cap
+    px, py = O[0] + tt * D[:, 0], O[1] + tt * D[:, 1]
+    cap = (tt > 0) & ((px - c[0]) ** 2 + (py - c[1]) ** 2 <= r * r)
+    return np.where(cap, np.minimum(t, tt), t)
+
+
+@np.errstate(all="ignore")
+def render_depth(self, w=160, h=120):
+    """Depth image (z-depth, metres) like a RealSense / Webots RangeFinder: floor, craters (lower floor), rocks, poles, walls."""
+    cfg, dc = self.cfg, self.cfg["depth"]
+    fx = (w / 2.0) / math.tan(self.cam.hfov / 2.0)
+    cx, cy = w / 2.0, h / 2.0
+    psi, th = self.yaw, math.radians(dc["pitch_deg"])
+    C = np.array([self.x + math.cos(psi) * dc["x_m"] - math.sin(psi) * dc["y_m"],
+                  self.y + math.sin(psi) * dc["x_m"] + math.cos(psi) * dc["y_m"], dc["z_m"]])
+    fwd = np.array([math.cos(psi) * math.cos(th), math.sin(psi) * math.cos(th), -math.sin(th)])
+    right = np.array([math.sin(psi), -math.cos(psi), 0.0])
+    down = np.cross(fwd, right)
+    uu, vv = np.meshgrid(np.arange(w), np.arange(h))
+    xn, yn = ((uu - cx) / fx).ravel(), ((vv - cy) / fx).ravel()
+    D = fwd[None, :] + right[None, :] * xn[:, None] + down[None, :] * yn[:, None]     # z-depth == t
+    tf = np.where(D[:, 2] < -1e-6, -C[2] / D[:, 2], np.inf)
+    t = np.where(tf > 0, tf, np.inf)
+    for c in self.craters:                                   # a crater: lower floor inside a vertical-walled pit
+        P = C[None, :] + tf[:, None] * D
+        inside = (P[:, 0] - c["x"]) ** 2 + (P[:, 1] - c["y"]) ** 2 < c["r"] ** 2
+        tc = np.where(D[:, 2] < -1e-6, (-c.get("depth", 0.10) - C[2]) / D[:, 2], np.inf)
+        Q = C[None, :] + tc[:, None] * D
+        floor_in = (Q[:, 0] - c["x"]) ** 2 + (Q[:, 1] - c["y"]) ** 2 < c["r"] ** 2
+        fx_, fy_ = C[0] - c["x"], C[1] - c["y"]                 # far wall = exit point of the ray from the pit's cylinder
+        a2 = D[:, 0] ** 2 + D[:, 1] ** 2
+        b2 = 2 * (fx_ * D[:, 0] + fy_ * D[:, 1])
+        disc = b2 * b2 - 4 * a2 * (fx_ * fx_ + fy_ * fy_ - c["r"] ** 2)
+        tw = np.where(disc > 0, (-b2 + np.sqrt(np.maximum(disc, 0))) / (2 * np.maximum(a2, 1e-12)), np.inf)
+        t = np.where(inside & (tc > 0), np.where(floor_in, tc, tw), t)
+    for o in self.obstacles:
+        t = np.minimum(t, _ray_cyl(C, D, (o["x"], o["y"]), o["r"], o.get("h", 0.18)))
+    for m in self.truth_markers.values():
+        t = np.minimum(t, _ray_cyl(C, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 0.5))
+    a = cfg["sim"]["arena"]
+    for axis, val in ((0, a["cx"] - a["w"] / 2), (0, a["cx"] + a["w"] / 2), (1, a["cy"] - a["h"] / 2), (1, a["cy"] + a["h"] / 2)):
+        tw = np.where(np.abs(D[:, axis]) > 1e-9, (val - C[axis]) / D[:, axis], np.inf)
+        z = C[2] + tw * D[:, 2]
+        t = np.minimum(t, np.where((tw > 0) & (z >= 0) & (z <= 0.5), tw, np.inf))
+    d = t.astype(np.float32)
+    d = d + self.rng.normal(0, 0.004, d.shape).astype(np.float32) * (1 + d)
+    d[(~np.isfinite(d)) | (d < dc["min_range_m"]) | (d > dc["max_range_m"])] = 0.0
+    return DepthFrame(t=self.t, depth=d.reshape(h, w), fx=fx, fy=fx, cx=cx, cy=cy)
+
+
+@np.errstate(all="ignore")
+def floor_texture(self, img):
+    """World-fixed procedural floor texture (needed by visual odometry). Replaces the flat background below the horizon."""
+    cam, cc = self.cam, self.cam_cfg
+    if not hasattr(self, "_tex"):
+        rs = np.random.default_rng(1234)
+        tex = np.zeros((560, 960), np.float32)
+        for sc, amp in ((4, 60), (12, 40), (40, 25)):
+            small = rs.normal(0, 1, (560 // sc + 2, 960 // sc + 2)).astype(np.float32)
+            tex += amp * cv2.resize(small, (960, 560), interpolation=cv2.INTER_CUBIC)
+        self._tex = np.clip(128 + tex, 20, 235)
+    w2, h2 = cam.width // 2, cam.height // 2
+    psi, th = self.yaw, math.radians(cc["pitch_deg"])
+    C = np.array([self.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
+                  self.y + math.sin(psi) * cc["x_m"] + math.cos(psi) * cc["y_m"], cc["z_m"]])
+    pc = psi + math.radians(cc.get("yaw_deg", 0.0))
+    fwd = np.array([math.cos(pc) * math.cos(th), math.sin(pc) * math.cos(th), -math.sin(th)])
+    right = np.array([math.sin(pc), -math.cos(pc), 0.0])
+    down = np.cross(fwd, right)
+    uu, vv = np.meshgrid(np.arange(w2) * 2.0, np.arange(h2) * 2.0)
+    xn, yn = (uu - cam.cx) / cam.fx, (vv - cam.cy) / cam.fy
+    Dz = fwd[2] + right[2] * xn + down[2] * yn
+    t = np.where(Dz < -1e-4, -C[2] / Dz, np.inf)
+    gx = C[0] + t * (fwd[0] + right[0] * xn + down[0] * yn)
+    gy = C[1] + t * (fwd[1] + right[1] * xn + down[1] * yn)
+    ok = np.isfinite(t) & (t < 12.0)
+    mx = np.where(ok, (gx + 0.2) * 100.0, 0).astype(np.float32)
+    my = np.where(ok, (gy + 0.2) * 100.0, 0).astype(np.float32)
+    tex = cv2.remap(self._tex, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    tex = cv2.resize(tex, (cam.width, cam.height), interpolation=cv2.INTER_LINEAR)
+    okf = cv2.resize(ok.astype(np.uint8), (cam.width, cam.height), interpolation=cv2.INTER_NEAREST) > 0
+    out = img.copy()
+    out[okf] = tex[okf].astype(np.uint8)
+    return out
+
+
+KinSim.imu_sample = imu_sample
+KinSim.render_depth = render_depth
+KinSim.floor_texture = floor_texture

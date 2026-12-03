@@ -1,255 +1,135 @@
-# Caterpillar Challenge Autonomy — starter environment
+# Caterpillar rover autonomy
 
-This package adapts the supplied working Webots AprilTag controller into a reusable Python autonomy stack. It keeps the sample's `pupil_apriltags` pose estimation and camera-relative target transform, but separates vision/navigation from the Webots and physical-hardware interfaces.
+One shared autonomy core with three front ends: the **real rover** (default), **Webots**, and a fast **kinematic simulator**.
+It is built around your `motor_esp32.ino` protocol, your Delta2C-PRO LiDAR sketch (now extended with a BNO055 IMU),
+the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start zone, obstacle zone, excavation zone,
+construction zone with the berm).
 
-## Important scope / assumptions
+* **CONTEXT.md**: START HERE. Which folder / branch has what, everything done so far, test status, open items, next steps.
+* **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
+* **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
+* **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
+* **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
+* **PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
+* **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 
-- AprilTag family defaults to `tag36h11` (not ArUco), because the supplied working code uses `pupil_apriltags`.
-- Default mission IDs follow the supplied code: **0=start, 2=excavation, 1=dump**. Edit `config/robot.yaml` if your printed/simulated IDs differ.
-- Marker size defaults to 0.40 m as an estimate from your current world. Measure the black tag square itself and update `mission.tag_size_m`.
-- The 1.0 m offset is the desired target point measured along the tag's local normal from its centre. The controller drives until that target point is within `arrival_tolerance_m` of the camera reference point. Set camera offsets / robot front offset after measurement.
-- The supplied `worlds/catterpillar-rover.wbt` is included, with the robot controller field changed to `caterpillar_controller`. The world still expects its sibling `../aprilTags` and `../protos` folders from your original Webots project. The controller uses the device names in your sample; verify them against the robot's device tree.
-- The mechanism sketch supports one arm servo and one dump servo. Its GPIO25/GPIO26 assignments and servo angles are provisional because your servo pinout and mechanical endpoints are not yet supplied; confirm them before powering actuators.
-- Phase-2 obstacle avoidance is deliberately disabled. Marker navigation is the first validation target.
-
-## Install laptop environment (Windows PowerShell)
-
-```powershell
-cd path\to\caterpillar_autonomy
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+```
+autonomy/            the core (pure Python + NumPy + OpenCV)
+  core.py              one step(): sensors -> odometry -> pose filter -> SLAM -> perception -> mission -> safety
+  world.py             arena layout, flips, the three coordinate frames          memory.py   data/ persistence
+  imu.py imu_motion.py BNO055 parsing, mount calibration, attitude, velocity, slip/stall/tilt
+  ukf.py ekf.py slam.py  3-state pose filter (UKF default, EKF fallback); scan matching, landmarks, pose graph, loop closure
+  channels.py workers.py  time-stamped samples, pose history (latency compensation), vision worker thread
+  marker_memory.py explore.py  remembered tag positions; camera coverage map and search-spot planner
+  lidar_proc.py        occupancy grid (+ prior and crater layers), A*, path follower
+  depth.py yolo.py vo.py   depth camera, YOLO (several models, one thread each: rocks, potholes -> craters, COCO objects), visual odometry
+  zones.py             arena zone readout with confidence, pose plausibility check (tags / LiDAR walls)
+  filters.py           particle filter + filter bank (EKF / UKF / PF: single, shadow, fuse, chain) + calibration against the tag fixes
+  potential.py         potential-field map for planning (repulsive / attractive field built from the occupancy grid)
+  navigator.py mission.py safety.py    search / approach / avoidance, the mission, the safety supervisor
+  metrics.py pattern.py autotune.py selftest.py   wheel slip & odometry %, pattern test, auto-tuner, self-test
+  app.py dashboard.py web/   the orchestrator and the browser dashboard
+  sim/                 kinematic simulator (camera, LiDAR, IMU, 4 encoders, depth, simulated YOLO)
+adapters/            hardware.py (motor, sensor board, mechanism, webcam / RealSense)   webots_io.py   realsense.py
+firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + BNO055, NEW) · mechanism_esp32
+config/robot.yaml    every setting, commented     config/arena.yaml   the arena drawing (factory layout)
+data/                persistent memory: setup edits, LiDAR map, learned obstacles, last pose (created at run time)
+tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
+tests/               282 automated tests, each file runnable on its own
+main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
 ```
 
-For Webots, install the Python packages into the Python interpreter configured for Webots. `pupil_apriltags`, `numpy`, and `opencv-python` must be importable by the Webots controller interpreter. If Webots uses its bundled Python, install into that interpreter or configure Webots to use your venv.
+## Quick start
 
-## Run in Webots
+```bash
+pip install -r requirements.txt                      # numpy, opencv, pyyaml, pyserial (+ optional extras, see the file)
 
-1. Open `worlds/catterpillar-rover.wbt` from this project.
-2. The robot controller field in this copy is already set to `caterpillar_controller`.
-3. The supplied world refers to sibling `../aprilTags` and `../protos` folders. Copy those two folders from your original Webots project into this project's root if they are not already present.
-3. Ensure the controller folder is `controllers/caterpillar_controller/` and contains `caterpillar_controller.py`.
-4. Check `config/robot.yaml` device names. Defaults are taken from the sample:
-   - camera: `camera rgb`
-   - motors: `fl_wheel_joint`, `fr_wheel_joint`, `rl_wheel_joint`, `rr_wheel_joint`
-   - encoders: `front left wheel motor sensor`, `front right wheel motor sensor`
-   - IMU: `imu compass`
-5. Start the world. The controller prints tag/state diagnostics to the Webots console.
-
-The supplied world has camera `camera rgb`, four wheel motors `fl_wheel_joint`, `fr_wheel_joint`, `rl_wheel_joint`, `rr_wheel_joint`, left/right position sensors, and IMU devices. The controller tolerates missing encoders/IMU but requires the camera and all four drive motors. Its simulation wheel radius is 0.04 m (80 mm diameter), not the physical robot's 0.08 m radius.
-
-## Run with laptop USB webcam + ESP32
-
-```powershell
-python main_real.py --camera 0
+python main_sim.py                                   # simulator: rulebook arena with rocks/craters, stage 6, dashboard
+python main_real.py                                  # REAL rover, stage 1 (camera); open http://127.0.0.1:8765
+python main_real.py --stage 5 --lidar tcp://192.168.4.1:8888 --motor-port COM7
+python tools/run_part.py imu                         # one part on its own (lidar, imu, camera, depth, map, motors, calibrate, pattern, tune)
+python -m unittest discover -s tests                 # all 283 tests (about 20 minutes; 1-2 known failures, see CLAUDE.md)
 ```
 
-- `ESC` closes the program and sends STOP.
-- `--headless` disables the OpenCV display.
-- The laptop scans serial ports and sends `HELLO,1` to identify roles. It only accepts `HELLO_ACK,1,ESP32_ROVER,1` as the motor controller and `HELLO_ACK,1,ESP32_MECHANISM,1` as the mechanism controller.
-- No motor ESP32 means motor output is inhibited; vision and diagnostics can still run.
-- The motor firmware sends `RC,ch5,left,right`. Fresh `CH5 > 1500` means manual. Fresh `CH5 <= 1500` means autonomy. `RC,0,0,0` means no valid receiver, so host autonomy is permitted by the motor firmware.
-- When CH5 is manual, the laptop stops issuing drive commands and the ESP32 applies RC locally.
-- This code does not yet implement a complete mission-level mechanism transaction (arm down → 0.30 m chassis motion → arm up). The second ESP32's hardware hooks are disabled pending actuator details; see `firmware/mechanism_esp32`.
-
-## Calibration
-
-### Camera intrinsics
-
-Print a 9x6 inner-corner chessboard with known square spacing. Run:
-
-```powershell
-python tools/calibrate_camera.py --camera 0 --cols 9 --rows 6 --square-m 0.025
-```
-
-Capture at least 12 varied views (different distances and angles). The output is `config/camera_calibration.yaml`.
-
-### Marker size and range
-
-Measure the outside width of the black AprilTag square, not the paper border. Run:
-
-```powershell
-python tools/calibrate_marker.py --camera 0 --tag-id 0 --size-m 0.40
-```
-
-Compare the displayed range against a tape-measured camera-to-tag range. Adjust `mission.tag_size_m` if the estimate is consistently scaled. The same size must be used in Webots and on the physical marker.
-
-### Marker offsets
-
-`mission.marker_offsets` configures a target point in each marker's coordinate frame:
-
-```yaml
-marker_offsets:
-  0: {distance_m: 1.0, angle_deg: 0.0}
-  2: {distance_m: 1.0, angle_deg: 0.0}
-```
-
-Angle is an in-plane offset from the tag's local +Z normal, using the same transform convention as the supplied sample. The marker's printed orientation therefore defines the approach direction. Validate sign/orientation in Webots before using real motors.
-
-## Coordinate-frame calibration
-
-`config/coordinates.yaml` is the single place to set competition-to-Webots axis swap, signs, origin and rotation. The uploaded world is Z-up and its floor is the X/Y plane (not X/Z). The initial transform uses the RectangleArena bounds derived from its centre `(4.29, 2.22)` and size `(9, 5)`; verify the corner orientation against your field before relying on global coordinates. It is currently a reference/configuration file; the marker-relative navigation controller does not need global field coordinates. To calibrate the world map, identify at least two known non-collinear field points in both the competition drawing and Webots world, then set the axis mapping. Do not guess the signs from the screenshot alone.
-
-## Protocol
-
-Motor ESP32:
-
-```text
-Laptop -> HELLO,1\n
-ESP32  -> HELLO_ACK,1,ESP32_ROVER,1\n
-Laptop -> DRIVE,sequence,left_pwm,right_pwm\n   # each side -255..255
-Laptop -> STOP,sequence\nESP32  -> RC,ch5,left_pwm,right_pwm\n```
-
-Mechanism ESP32 identity:
-
-```text
-HELLO_ACK,1,ESP32_MECHANISM,1
-```
-
-Mechanism action protocol shell accepts `ACTION,seq,ARM_DOWN`, `ACTION,seq,ARM_UP`, and `ACTION,seq,DUMP` only after actuator hooks are implemented. At present it returns `ACTUATOR_NOT_CONFIGURED` safely.
-
-## Hardware pin mapping in included motor sketch
-
-This matches the supplied ESP32 firmware pin map:
-
-| Motor | PWM | DIR |
-|---|---:|---:|
-| Front left | GPIO 5 | GPIO 17 |
-| Front right | GPIO 16 | GPIO 4 |
-| Rear left | GPIO 18 | GPIO 12 |
-| Rear right | GPIO 21 | GPIO 22 |
-| FlySky iBUS RX | GPIO 13 | — |
-
-The sketch uses ESP32 Arduino core 3.x LEDC APIs when available and the legacy API for core 2.x.
-
-## Safety notes
-
-- First run with the wheels lifted and a low speed limit.
-- Check wheel direction and camera/tag coordinate sign before floor testing.
-- Keep a physical emergency stop available. Software STOP is not a substitute.
-- Monocular camera range is sensitive to tag-size and calibration errors. Use a measured tag size and camera calibration; do not use the placeholder intrinsics for final stopping accuracy.
-- No obstacle avoidance is included in this first marker-navigation build.
-
-
-## ESP32 hardware details
-
-See [ESP32_INTEGRATION.md](ESP32_INTEGRATION.md). The physical drivetrain is configured for 160 mm wheels and 50 RPM maximum. Encoders are disabled by default; the 0.30 m excavation advance is estimated from wheel geometry and timed open-loop motion. The ROSbot Webots model uses its own 40 mm wheel radius and simulated encoders.
-
-### Physical ESP32 configuration
-
-- ESP32 #1 is the motor/encoder/IBUS board. Its PWM/DIR pins match your supplied mapping. `USE_ENCODERS = false` is a compile-time switch until encoder wiring and counts-per-revolution are supplied.
-- ESP32 #2 is the mechanism board with one arm servo and one dump servo. Install the `ESP32Servo` Arduino library. Its provisional pins/angles are in the firmware, but `MECHANISM_ENABLED = false` until you confirm wiring and calibrate the mechanical endpoints.
-- Physical wheels are configured as 160 mm diameter, 50 RPM maximum. The 30 cm excavation chassis advance is open-loop timed because encoders are disabled. It is not precision odometry.
-- `ESP32_INTEGRATION.md` documents protocol, wiring and the estimated travel-time calculation.
-
-
-**Transport scope:** this package currently implements USB serial auto-discovery and role handshake. The protocol is line-oriented and Wi-Fi/TCP can use the same messages, but Wi-Fi client/server firmware and network credentials are not enabled in this build.
-
-
-## A4 AprilTag printing
-
-The included `calibration/AprilTags_A4_ID0_ID2_ID1.pdf` contains IDs 0, 2 and 1, one per A4 page. Each black tag square is 190 mm. Print using **Actual Size / 100%**, not Fit to Page. Measure the printed black square; set `mission.tag_size_m: 0.190` in `config/robot.yaml` (the tag size means the outer black square).
-
-Regenerate with `python tools/generate_a4_apriltags.py --ids 0 2 1 --size-mm 190`.
-
-## Camera calibration target
-
-The included `calibration/Camera_Chessboard_A4.pdf` is a 9x6-inner-corner OpenCV chessboard with 18 mm squares. Print at 100%. Run `python tools/calibrate_camera.py --camera 0 --cols 9 --rows 6 --square-m 0.018`. Capture 15-25 varied views.
-
-## Detection flicker
-
-Five passes run on every frame: grayscale, CLAHE, adaptive threshold, sharpen and brightness adjusted. A detection from **any one pass** is accepted. Same-frame pose estimates and the last five detected frames are averaged. The previous pose is held for two missed frames to bridge brief flicker. Set `dropout_hold_frames: 0` to disable this hold. This is intentionally permissive; test for false positives.
-
-## Browser dashboard
-
-Run `python main_real.py --camera 0`, then open `http://127.0.0.1:8765`. The dashboard displays camera feed, mission state, marker ID/range/bearing, detection votes, motor/mechanism ESP32 presence, FlySky, encoder/IMU capability flags and motor/mechanism status. Disable with `dashboard.enabled: false`.
-
-## November 2026: Webots search / moving-camera fix
-
-The earlier controller averaged camera-relative XYZ poses across five different frames. That is invalid while the robot moves: each frame has a different camera origin. The updated detector now selects the highest-decision-margin pose among same-frame filter passes and does not average pose across moving frames. It still tests grayscale, CLAHE, sharpened, brightened and adaptive-threshold images.
-
-The previous SEARCH output was `(+0.22, -0.22)` normalized wheel commands, which is an aggressive continuous spin. Search is now a slow bounded sweep (`search_turn_fraction: 0.045`, `search_sweep_seconds: 14`). If the requested ID is not acquired during one sweep, it stops in `TARGET_NOT_FOUND` rather than rotating forever. Driving is reduced to 0.20 maximum normalized speed to reduce motion blur and overshoot.
-
-The controller prints `[VISION] visible_ids=[...] active_id=...`. Interpret it as follows:
-- `visible_ids=[]`: the camera image/detector cannot decode any tag. Check family, tag size, lighting, camera focus, resolution and whether the marker is actually in frame.
-- `visible_ids=[0]` but `active_id=2`: camera sees the start marker, not the excavation marker; the next marker is not in view yet.
-- `visible_ids=[0, 2]` but active ID is not accepted: inspect pose estimation / tag-size configuration.
-- `visible_ids=[2]` and `active_id=2` but state does not become DRIVE: inspect detection pose validity and the controller log.
-
-Set `mission.tag_size_m` to the measured black-square edge length in metres. In the supplied Webots world it was estimated as 0.40 m, but verify the actual rendered marker outer black square. The detector family must match the actual marker family (`tag36h11`).
-
-After a full sweep without a match, fix the ID/view and call `nav.retry_search()` from a future dashboard control or temporarily add a key binding. Do not automatically keep spinning: a robot that cannot see its required waypoint should stop safely.
-
----
-
-# Test build: SmartElex 10D + ESP32 + marker map
-
-This test build runs the laptop webcam/autonomy process against one of three drive backends:
-
-- `esp32`: existing ESP32 motor controller (`HELLO,1` / `DRIVE,...` protocol), auto-discovered by role.
-- `smartelex10d`: SmartElex 10D connected directly to the laptop USB serial port.
-- `none`: vision/navigation-only test; no drive commands are sent.
-
-## Mission order and marker standoff
-
-The configured test sequence is **AprilTag ID 0 → ID 1 → ID 2**. Each marker has a waypoint offset configured under `mission.marker_offsets`. `distance_m` is the distance along the marker's local +Z normal to the robot's target point. For the requested X-distance from marker 0, change:
-
-```yaml
-mission:
-  marker_offsets:
-    0: {distance_m: 1.00, angle_deg: 0.0}
-```
-
-For example, set `distance_m: 1.25` to target a point 1.25 m from marker 0. The same independent setting exists for IDs 1 and 2. `arrival_tolerance_m` controls how close the robot must get to that offset waypoint.
-
-## SmartElex 10D serial mode
-
-The supplied SmartElex serial instructions describe a character protocol, not the ESP32 newline protocol. The adapter sends one complete update frame:
-
-```text
-* <M1 direction> <M1 speed digit> <M2 direction> <M2 speed digit> #
-```
-
-There are no spaces in the actual byte stream. Example `*150150#` means motor 1 forward at digit 5 and motor 2 forward at digit 5. Direction `1` means forward, `0` reverse; speed is a single digit 0–9. Every frame starts with `*` and ends with `#`.
-
-**SmartElex cannot be safely auto-identified using the supplied protocol.** Its port is explicitly configured and is never probed with an ESP32 handshake. Set `hardware.motor_backend: smartelex10d`, `hardware.smartelex_port: COM7` (replace COM7), and baud 9600 or 115200. Or use CLI overrides:
-
-```powershell
-python main_real.py --camera 0 --motor-backend smartelex10d --motor-port COM7
-```
-
-For the normal ESP32 motor controller:
-
-```powershell
-python main_real.py --camera 0 --motor-backend esp32
-```
-
-For camera-only testing:
-
-```powershell
-python main_real.py --camera 0 --motor-backend none
-```
-
-SmartElex speed digits are mapped from the normalized motor command (0.0–1.0 to 0–9); the configured 0.45 command cap therefore limits the test build to about 4/9 of the board's digit range. The SmartElex manual supplied here documents no identity handshake, telemetry, RC channel reporting, or command watchdog. Consequently SmartElex mode assumes no FlySky receiver telemetry and selects autonomy. CH5 manual override remains available through the normal ESP32 motor-controller backend. A physical motor power cut-off is required during SmartElex testing; do not rely on USB disconnection as an emergency stop.
-
-## Safe SmartElex bench test
-
-Raise the wheels clear of the ground, keep a physical power cut-off reachable, then:
-
-```powershell
-python tools/test_smartelex10d.py --port COM7 --baud 115200
-```
-
-The test sends zero speed on opening and requires typing `RUN` before a low-speed forward pulse. It then sends zero speed. An optional low-speed reverse pulse requires typing `REVERSE`.
-
-## Navigation and temporary map
-
-- Fresh detections steer toward the target point and proportionally centre the marker in the camera.
-- Search rotates slowly. If a marker drifts out of frame to one side, the last bearing biases the search back toward that side rather than choosing an unrelated direction.
-- If the marker was getting closer and disappears at very short range, the rover briefly reverses before searching again.
-- A local temporary map stores each seen marker's estimated world X/Z position and waypoint position, including markers that are visible before they become the active target. It is updated using camera pose plus dead reckoning. Webots wheel encoders are used when available; the laptop/physical test falls back to command-based dead reckoning.
-- Without physical encoders/IMU this map is only a short-term estimate: wheel slip, motor deadband, floor friction and SmartElex speed quantization cause drift. A fresh AprilTag observation re-anchors the map.
-- The robot does not blindly drive toward a stale mapped marker when it is not visible; it uses the map to bias search direction and stops if a complete slow search sweep fails.
-
-The dashboard shows the current target, commands, detections and temporary landmark map at `http://127.0.0.1:8765`.
+The rover never moves until you press **Start** (or pass `--autostart`). CH5 > 1500 (manual, as in your firmware) and
+**E-STOP** always win. On a new rover: lift the wheels and run the **Self-test** top to bottom before anything else.
+Ports and the camera can be picked in the dashboard **Connections** tab and are remembered.
+
+## What is new in this version
+
+| Area | What changed |
+|---|---|
+| Arena | Rulebook layout (`config/arena.yaml`) with 13 rocks and 6 craters (extra ones added for testing). **Setup tab**: drag tags, start pose, task points, rocks, craters; give each tag a position uncertainty; **flip horizontal / vertical** to match the real room; capture a tag's position with the camera. Saved in `data/layout.json`. |
+| Search | Continuous **one-direction** sweep (no more +x / -x oscillation), speed capped by the camera frame rate so a tag is never skipped. Uses the map to **aim at the expected tag first**. If the tag was seen and lost, it first **retraces its own path** to where it was seen. Then it recovers by moving and looking again instead of giving up. About 2-3x faster in the simulator. |
+| Memory | The LiDAR map, YOLO/depth-learned rocks and craters, the last pose and setup edits persist across restarts (`data/`), only for the same arena and flips. |
+| IMU | New sensor firmware: Delta2C LiDAR + **BNO055 in IMUPLUS mode (magnetometer off)** with HELLO/CAPS handshake, ACK/NACK replies, hot-plug detection and **LiDAR-only fallback** if the IMU is missing. Mount-orientation calibration, BNO055 calibration stored on the board, gyro units check, drift measurement. Attitude, acceleration, velocity, distance, **slip / stall / tilt / impact** detection, and a small automatic slow-down while slipping. |
+| SLAM | Scan-to-map matching against the learned map **plus a prior map** (walls, known rocks, tag poles), rocks and poles as **landmarks**, keyframe **pose graph with loop closure** and map rebuild. Far LiDAR returns count less and the map sharpens as the rover gets closer. |
+| Perception | **YOLO** on up to three models, each on its own thread with its own switch, confidence and rate: your rock / crater weights, a **pothole** model (potholes become craters) and a general **COCO** model (people and unknown things in the path become obstacles; every object is labelled on the camera view and in the narrative); GPU when torch sees one, else CPU at a smaller input size; a simulated detector for testing; projected onto the floor (a box cut off by the image bottom is placed by its width, never at the cut edge; `tools/vision_accuracy.py` measures object / tag distance on rendered images and calibrates the camera pitch from one photo); **RealSense depth** (and the Webots depth camera) for obstacles and **craters the 2D LiDAR cannot see**; optional **visual odometry**. All switchable in the dashboard. |
+| Tag detector | Optional **multi-pass** AprilTag search: raw, CLAHE, sharpened, morphologically cleaned and gamma passes run in parallel threads every frame and are merged by tag id (best margin, passes agreeing = confidence); per-pass hit counts on the dashboard. Numbers in USAGE.md. |
+| Pose filters | **EKF, UKF and a particle filter** behind one API: swap the driver live, run the others in shadow for comparison, fuse them (covariance intersection) or **chain** them (the first healthy one drives; a lost one hands over and is re-seeded; the PF recovers from a wrong start pose in two tag fixes). **Calibrated with the markers**: every tag fix is compared with each filter's pose before the update (error, NIS, verdict, suggested noise scale), plus a tag-scatter self-test. Vision tab card and `/api/filters`. |
+| Planning map | A **potential field** (repulsive around obstacles, attractive to a goal) built from the LiDAR occupancy evidence replaces the binary inflated map for the A* clearance cost, the dashboard map and (optional, off by default) path steering; the forbidden zone is unchanged and the old binary mode is one switch away (`lidar.map_mode`). |
+| Where am I | The arena **zone** (start / obstacle / excavation / construction) from the pose and the layout with its confidence, on the dashboard and in the narrative, plus a **"pose doubtful"** warning when tags or LiDAR walls disagree with the pose. |
+| Tools | **Pattern test** (square, figure 8 ...) comparing command model, encoders, IMU, VO, filter, SLAM and truth. **Auto-tuner** that finds the search sweep speed, minimum PWM, turn PID, acceleration limit and approach gains on the real rover. New self-test steps for IMU, camera/LiDAR alignment, depth floor, YOLO projection and VO scale. |
+| Dashboard | Tabs: Dashboard · Setup · Sensors & graphs (3D attitude, 4-wheel slip, odometry % error, sand-collection index, live graphs of ~70 signals with CSV export) · Vision/SLAM · Tools · Connections (ports, camera index, RealSense) · Log (5000 events, filters, search, download). Camera and motion inversion switches. |
+| v4 | Multi-rate threads with time-stamped data, UKF pose filter, faster tag detection and scan matching, LiDAR deskew, every 100 Hz IMU sample, camera gyro, sand-safe search (720 deg cap per spot, vantage point / open space / explore), marker memory. |
+| v5 | Dashboard: what-it-is-doing text, command chain, ESP serial traffic, timing graphs. Behaviour tab (editable mission plan, thresholds, search order). Waypoints and routes. 30 fps vision, 20-200 Hz control loop. Camera focal-length calibration without a chessboard, turn check and turn guards, budgeted calibration motions, worker watchdog. |
+| v6 | **Record and replay** real runs (REC button / `--record`, `tools/replay.py`, `main_replay.py`). **Path drawing** of what the rover did and tried to do (`tools/plot_run.py`, dashboard Runs tab). **Jetson Orin Nano** ready (Python 3.10, platform settings, TensorRT, V4L2 / GStreamer camera; JETSON.md). YOLO on the laptop GPU. Pose-filter presets; particle filter dropped. Flat tags in Webots. See USAGE.md section 17 and PLAN_v6.md. |
+| Webots | `tools/make_world.py` builds `worlds/lunar_arena.wbt` from the layout (rocks, craters, zones, tags, supervisor truth). The adapter now reads the accelerometer, gyro and the `camera depth` RangeFinder of your world. |
+
+## The arena and coordinates (short version)
+
+The Setup map is the arena seen from above, like the rulebook drawing: origin top-left, **x right, y down, metres**,
+headings 0 = right, 90 = down. If your real arena is mirrored compared to the drawing, use the two flip switches;
+everything (tags, start, tasks, obstacles, saved map) follows. Internally the code uses x right, **y up** (the same as
+Webots). Details in USAGE.md section 3.
+
+**The tag positions in `config/arena.yaml` are placeholders.** Set yours in the Setup tab (drag, type, or capture
+with the camera from the start pose) and set each tag's `sigma` to how far the real tag may be from that spot.
+
+## Stages
+
+| Stage | Adds | Notes |
+|---|---|---|
+| 0 | nothing moves | bench tests, part tools |
+| 1 | camera | tag approach; the pose filter runs only as a search hint |
+| 2 | + IMU | heading hold, slip/stall/tilt, attitude |
+| 3 | + encoders | 4-wheel slip, health checks (hardware needs an encoder feed first) |
+| 4 | + pose filter | drives to tags and task points by map |
+| 5 | + LiDAR + SLAM | obstacle avoidance, scan matching, loop closure, persistent map |
+| 6 | + mechanism | excavate / dump cycles |
+
+Depth, YOLO and visual odometry are switches on top of any stage (Dashboard > Sensors on / off).
+
+## Hardware notes
+
+* **Motor ESP32**: your protocol (`HELLO,1` / `DRIVE,seq,l,r` / `STOP,seq` / `RC,ch5,l,r`), 20 Hz resend, 0.25 s host
+  deadman on top of the firmware's 300 ms timeout. CH5 > 1500 = manual (per the firmware). Pins per the sketch:
+  FR is PWM 16 / DIR 4 (the old README table had them swapped). GPIO12 (rear-left DIR) is a boot strapping pin.
+* **Sensor ESP32** (`firmware/lidar_imu_esp32`): your Delta2C Stage 1 code plus a BNO055 on I2C (SDA 21, SCL 22).
+  Compact point lines (about 21 bytes) + 50 Hz IMU need about 60 % of a 921600 serial link (`python tools/serial_budget.py`);
+  your original sketch needed 94 % without an IMU. TCP port 8888 still works. **Not compiled here**: build it first.
+* **IMU**: magnetometer off as the rulebook requires, so yaw drifts slowly; the filter re-zeroes it on every tag and
+  is told how stale that is. Mount it anyhow: the mount calibration finds its orientation.
+* **RealSense**: `pip install pyrealsense2`, pick "Intel RealSense" in Connections (or `--camera-source realsense --depth`).
+* **YOLO**: `pip install ultralytics`. The pothole (Apache-2.0) and COCO YOLOv8n (AGPL-3.0) weights are in `models/` (sources, licences and
+  checksums in `models/README.md`); your own rock / crater weights go to `models/rocks_craters.pt` (not supplied, USAGE.md section 9).
+  For the NVIDIA GPU install a CUDA build of torch (command in `models/README.md`); without it the CPU is used.
+* **Encoders**: your firmware has `USE_ENCODERS=false`; the code accepts `ENC,ts,fl,fr,rl,rr` lines when you add them.
+* **Mechanism**: `firmware/mechanism_esp32` NACKs every action until you set real servo angles and `LIMITS_CONFIRMED = true`.
+
+## What was and was not verified
+
+**Verified here** (283 tests in `tests/`; 1-2 known failures listed in CLAUDE.md). v5 calibration steps were also checked in headless Webots (CALIBRATION.md has the accuracy table). Earlier list: unit tests of every module; the motor protocol against a fake of
+your firmware; the sensor-board protocol parser; IMU mount calibration on simulated IMUs mounted at several
+orientations; slip, stall and tilt detection; depth obstacle/crater/floor processing; the YOLO ground projection and
+pitch calibration with a simulated detector; visual odometry on a textured floor (and refusing a featureless one); SLAM
+scan matching, landmarks, pose graph and loop closure; persistence and setup edits; search speed and the absence of
+direction reversals; retracing; recovery; wrong-start-pose recovery; task points; the pattern test, auto-tuner and
+self-test steps running on the simulator; the dashboard HTTP API and every tab rendering in a headless browser without
+script errors; full missions across the cluttered arena (no collisions, SLAM pose error under 0.2 m, and with depth +
+YOLO no crater falls versus two without them); and the real Webots controller script against a mocked `controller` module.
+
+**Not verified**: v4 / v5 on the real rover, both new ESP32 sketches (not compiled), the BNO055, RealSense, any YOLO model on the rover (the pothole model was trained on road photos), your
+camera and LiDAR, and sand. The simulator's sand, vibration and camera are simplified (rocks are not drawn in the
+simulated camera image; the simulated YOLO uses ground truth). Tune speeds, `pwm_min`, slip thresholds and stopping
+distances on the real floor, ideally with the auto-tuner and the pattern test.

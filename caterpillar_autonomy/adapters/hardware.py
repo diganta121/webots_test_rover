@@ -1,0 +1,756 @@
+"""Real-rover adapter: motor ESP32 (your motor_esp32.ino protocol), Delta2C LiDAR ESP32 (serial or TCP),
+optional IMU lines, optional mechanism ESP32, and a USB webcam."""
+import math
+import socket
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from autonomy.delta2c import Delta2CStream
+from autonomy.linetap import LineTap
+from autonomy.mathutil import clamp
+from autonomy.mixer import mix as mix_pwm
+from autonomy.types import DepthFrame, DriveCommand, MechStatus, SensorFrame
+
+
+# ----------------------------------------------------------------------------- links
+# Jetson CSI camera (camera.backend: gstreamer, camera.gstreamer empty). For a USB camera through GStreamer use e.g.
+# "v4l2src device=/dev/video{index} ! image/jpeg,width={width},height={height},framerate={fps}/1 ! jpegdec ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1"
+GST_CSI = ("nvarguscamerasrc sensor-id={index} ! video/x-raw(memory:NVMM),width={width},height={height},framerate={fps}/1 ! "
+           "nvvidconv ! video/x-raw,format=BGRx ! videoconvert ! video/x-raw,format=BGR ! appsink drop=1 max-buffers=1")
+
+
+class LineLink:
+    """Text line transport with a background reader. Subclasses implement _open/_read/_write/_close."""
+
+    def __init__(self, name):
+        self.name = name
+        self.lines = []
+        self.lock = threading.Lock()
+        self.alive = False
+        self.on_line = None
+        self.rx_bytes = 0
+        self.error = ""
+        self.tap = LineTap(name, 200)                        # last lines both ways (dashboard traffic panel)
+
+    def start(self):
+        self._open()
+        self.alive = True
+        threading.Thread(target=self._loop, daemon=True, name=f"link-{self.name}").start()
+        return self
+
+    def _loop(self):
+        buf = b""
+        while self.alive:
+            try:
+                chunk = self._read()
+            except Exception as e:
+                self.error = repr(e)
+                self.alive = False
+                break
+            if not chunk:
+                time.sleep(0.002)
+                continue
+            self.rx_bytes += len(chunk)
+            buf += chunk
+            if len(buf) > 65536:
+                buf = buf[-4096:]
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                text = line.decode("ascii", "ignore").strip("\r")
+                self.tap.rx(text)
+                if self.on_line:
+                    self.on_line(text)
+                else:
+                    with self.lock:
+                        self.lines.append(text)
+                        self.lines = self.lines[-500:]
+
+    def write_line(self, s):
+        self.tap.tx(s)
+        try:
+            self._write((s + "\n").encode("ascii"))
+        except Exception as e:
+            self.error = repr(e)
+            self.alive = False
+
+    def drain(self):
+        with self.lock:
+            out, self.lines = self.lines, []
+        return out
+
+    def close(self):
+        self.alive = False
+        try:
+            self._close()
+        except Exception:
+            pass
+
+
+class SerialLink(LineLink):
+    def __init__(self, port, baud):
+        super().__init__(port)
+        self.port, self.baud = port, baud
+        self.ser = None
+
+    def _open(self):
+        import serial
+        self.ser = serial.Serial(self.port, self.baud, timeout=0.01, write_timeout=0.2)
+
+    def _read(self):
+        n = self.ser.in_waiting
+        return self.ser.read(n if n else 1) if n else b""
+
+    def _write(self, data):
+        self.ser.write(data)
+
+    def _close(self):
+        self.ser.close()
+
+
+class TcpLink(LineLink):
+    def __init__(self, host, port):
+        super().__init__(f"{host}:{port}")
+        self.host, self.port = host, port
+        self.sock = None
+
+    def _open(self):
+        self.sock = socket.create_connection((self.host, self.port), timeout=4.0)
+        self.sock.settimeout(0.01)
+
+    def _read(self):
+        try:
+            d = self.sock.recv(8192)
+            if d == b"":
+                raise ConnectionError("TCP closed by LiDAR ESP32")
+            return d
+        except socket.timeout:
+            return b""
+
+    def _write(self, data):
+        self.sock.sendall(data)
+
+    def _close(self):
+        self.sock.close()
+
+
+SENSOR_DATA_PREFIXES = ("P,", "SCAN,", "IMU,", "STAT,", "ENC,")      # counted, not stored (LiDAR points / IMU samples)
+
+
+def open_link(spec, baud):
+    if spec.startswith("tcp://"):
+        host, port = spec[6:].split(":")
+        link = TcpLink(host, int(port))
+    else:
+        link = SerialLink(spec, baud)
+    link.tap.data_prefixes = SENSOR_DATA_PREFIXES
+    return link.start()
+
+
+def list_serial_ports():
+    try:
+        from serial.tools import list_ports
+        return [p.device for p in list_ports.comports()]
+    except Exception:
+        return []
+
+
+# ----------------------------------------------------------------------------- motor ESP32
+class MotorEsp32:
+    """Speaks the protocol of motor_esp32.ino:  HELLO,1 | DRIVE,seq,l,r | STOP,seq  ->  RC,ch5,l,r  ACK/ERR lines.
+    The firmware stops by itself after 300 ms without DRIVE, so we resend at cmd_hz and add a host deadman."""
+
+    def __init__(self, link, cfg):
+        self.link, self.cfg = link, cfg
+        self.h = cfg["hardware"]
+        self.seq = 0
+        self.rc = (0, 0, 0)
+        self.rc_t = 0.0
+        self.tele_t = 0.0
+        self.acks = self.errs = 0
+        self.last_err = ""
+        self.target = (0, 0, 0.0)          # target pwm left/right, time stamp
+        self.cur = [0.0, 0.0]
+        self.sent = (0, 0)
+        self.stop_flag = False
+        self._run = True
+        self.sender_t = time.monotonic()          # heartbeat of the sender thread (watchdog)
+        link.on_line = self._on_line
+        threading.Thread(target=self._sender, daemon=True, name="motor-sender").start()
+
+    def _on_line(self, s):
+        self.tele_t = time.time()
+        if s.startswith("RC,"):
+            try:
+                p = s.split(",")
+                self.rc, self.rc_t = (int(p[1]), int(p[2]), int(p[3])), time.time()
+            except (ValueError, IndexError):
+                pass
+        elif s.startswith("ACK,"):
+            self.acks += 1
+        elif s.startswith("ERR,"):
+            self.errs += 1
+            self.last_err = s
+
+    @property
+    def manual(self):
+        ch5, _, _ = self.rc
+        return (time.time() - self.rc_t) < 0.5 and ch5 > 1500
+
+    @property
+    def rc_valid(self):
+        return (time.time() - self.rc_t) < 0.5 and self.rc[0] != 0
+
+    @property
+    def link_ok(self):
+        return self.link.alive and (time.time() - self.tele_t) < self.cfg["safety"]["link_timeout_s"]
+
+    def set_pwm(self, left, right):
+        self.target = (clamp(left, -255, 255), clamp(right, -255, 255), time.time())
+
+    def emergency_stop(self):
+        self.target = (0, 0, time.time())
+        self.cur = [0.0, 0.0]
+        self.seq += 1
+        self.link.write_line(f"STOP,{self.seq}")
+
+    def _ramp(self, i, tgt, dt):
+        h, cur = self.h, self.cur[i]
+        if cur != 0 and tgt * cur < 0:
+            tgt = 0.0                                          # reversing: go through zero first
+        pmin = h["pwm_min"]
+        if abs(tgt) > abs(cur):                                 # speeding up: steep ramp above the motor deadband
+            if abs(cur) < pmin and tgt != 0:
+                cur = math.copysign(pmin, tgt)                  # jump over the deadband, it cannot be ramped
+            cur = cur + clamp(tgt - cur, -h["ramp_up_pwm_s"] * dt, h["ramp_up_pwm_s"] * dt)
+        else:                                                   # slowing down: steeper ramp
+            cur = cur + clamp(tgt - cur, -h["ramp_down_pwm_s"] * dt, h["ramp_down_pwm_s"] * dt)
+            if 0 < abs(cur) < pmin:
+                cur = 0.0
+        self.cur[i] = cur
+        return int(round(cur))
+
+    def _sender(self):
+        last = time.time()
+        while self._run:
+            self.sender_t = time.monotonic()
+            time.sleep(1.0 / max(float(self.h["cmd_hz"]), 1.0))        # read every cycle: hardware.cmd_hz (20 / 50) can change live
+            now = time.time()
+            dt, last = now - last, now
+            if not self.link.alive:
+                continue
+            tl, tr, ts = self.target
+            if now - ts > self.h["deadman_s"]:                 # host deadman: nobody is commanding
+                tl = tr = 0
+            l, r = self._ramp(0, tl, dt), self._ramp(1, tr, dt)
+            self.seq += 1
+            if l == 0 and r == 0 and tl == 0 and tr == 0:
+                self.link.write_line(f"STOP,{self.seq}")
+            else:
+                self.link.write_line(f"DRIVE,{self.seq},{l},{r}")
+            self.sent = (l, r)
+
+    def handshake(self, timeout=1.5):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            self.link.write_line("HELLO,1")
+            time.sleep(0.25)
+            if self.tele_t:
+                return True
+        return False
+
+    def close(self):
+        self._run = False
+        for _ in range(3):
+            self.link.write_line("STOP,0")
+            time.sleep(0.02)
+        self.link.close()
+
+
+# ----------------------------------------------------------------------------- mechanism ESP32
+class MechanismEsp32:
+    """HELLO,1 -> HELLO_ACK,1,ESP32_MECHANISM,1 ; ACTION,seq,ARM_DOWN|ARM_UP|DUMP -> ACK,ACTION,seq ... DONE,seq,NAME | NACK,seq,CODE"""
+
+    def __init__(self, link):
+        self.link = link
+        self.st = MechStatus("idle")
+        self.last_seq = 0
+        link.on_line = self._on_line
+
+    def _on_line(self, s):
+        p = s.split(",")
+        if p[0] == "DONE" and len(p) >= 3:
+            self.st = MechStatus("idle", int(p[1]), p[2], "DONE")
+        elif p[0] == "NACK" and len(p) >= 3:
+            self.st = MechStatus("error", int(p[1]), self.st.action, p[2])
+
+    def request(self, action, seq):
+        if seq == self.last_seq:
+            return                                             # never replay a command (review: idempotent)
+        self.last_seq = seq
+        self.st = MechStatus("busy", seq, action, "")
+        self.link.write_line(f"ACTION,{seq},{action}")
+
+    def abort(self):
+        self.link.write_line(f"ABORT,{self.last_seq}")
+
+    def close(self):
+        self.link.close()
+
+
+# ----------------------------------------------------------------------------- camera
+class Webcam:
+    """USB webcam on its own thread, at the camera's full rate. Each frame is time-stamped when it is grabbed, minus
+    camera.latency_s (exposure + USB transfer, measured by the auto-tuner), so the core can line it up with the IMU.
+    720p at 30 fps over USB 2 needs MJPG (raw YUY2 720p is usually limited to ~10 fps); the JPEG is decoded here, in the capture thread.
+
+    Backend (camera.backend): auto = DirectShow first on Windows (MSMF is the fallback when DirectShow cannot open the device),
+    dshow | msmf | any. Webcams in dim light with AUTO exposure drop to 8-15 fps (long exposures): a fixed exposure
+    (camera.exposure, DirectShow log2 seconds, e.g. -6) keeps 30 fps and also stops motion blur; it is applied live.
+    `actual` / `backend` / `fps` say what the camera really delivers (dashboard health panel)."""
+
+    def __init__(self, cfg):
+        import cv2
+        self.cv2 = cv2
+        self.cfg = cfg
+        c = cfg["camera"]
+        idx = cfg["hardware"]["camera_index"]
+        self.index = idx
+        self.cap, self.backend, self.tried = None, "", []
+        want = str(c.get("backend", "auto")).lower()
+        win = sys.platform.startswith("win")
+        order = [want] if want in ("dshow", "msmf", "any", "v4l2", "gstreamer") else (["dshow", "msmf"] if win else ["v4l2", "any"])
+        if want == "v4l2" and win:
+            order = ["dshow", "msmf"]                         # a Jetson setting copied to Windows: use the Windows backends
+        ids = {"dshow": getattr(cv2, "CAP_DSHOW", 0), "msmf": getattr(cv2, "CAP_MSMF", 0), "any": 0,
+               "v4l2": getattr(cv2, "CAP_V4L2", 0), "gstreamer": getattr(cv2, "CAP_GSTREAMER", 0)}
+        for name in order:
+            if name == "gstreamer":                           # Jetson CSI camera / custom pipeline (OpenCV built with GStreamer: JetPack's)
+                pipe = str(c.get("gstreamer") or GST_CSI).format(index=idx, width=c["width"], height=c["height"], fps=int(c.get("fps") or 30))
+                cap = cv2.VideoCapture(pipe, ids["gstreamer"])
+            else:
+                cap = cv2.VideoCapture(idx, ids[name]) if ids[name] else cv2.VideoCapture(idx)
+            self.tried.append(name)
+            if cap.isOpened():
+                self.cap, self.backend = cap, name
+                break
+            cap.release()
+        if self.cap is None:                                  # keep an unopened capture so callers can test isOpened()
+            self.cap = cv2.VideoCapture(idx)
+        if c.get("fourcc"):
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*str(c["fourcc"])[:4].ljust(4)))   # before the size
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, c["width"])
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, c["height"])
+        if c.get("fps"):
+            self.cap.set(cv2.CAP_PROP_FPS, float(c["fps"]))
+        self.set_exposure(c.get("exposure"))
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        fc = int(self.cap.get(cv2.CAP_PROP_FOURCC))
+        self.actual = dict(width=int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)), height=int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                           fps=round(float(self.cap.get(cv2.CAP_PROP_FPS)), 1), backend=self.backend,
+                           fourcc="".join(chr((fc >> 8 * i) & 0xFF) for i in range(4)) if fc > 0 else "")
+        self.frame, self.id, self.ok = None, 0, False
+        self.frame_t = 0.0
+        self.last_t = None                                    # monotonic time of the last good frame (heartbeat)
+        self.fps = 0.0
+        self.decode_ms = 0.0
+        self._run = True
+        threading.Thread(target=self._loop, daemon=True, name="camera").start()
+
+    def set_exposure(self, exposure):
+        """None = automatic exposure, else a manual value (DirectShow: log2 seconds, -4 = 62 ms ... -8 = 4 ms). Safe to call live."""
+        try:
+            if exposure in (None, 0):
+                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+            else:
+                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)                  # DirectShow / V4L2: manual exposure
+                self.cap.set(self.cv2.CAP_PROP_EXPOSURE, float(exposure))
+        except Exception:
+            pass
+
+    def diagnosis(self):
+        """A sentence when the camera delivers clearly less than asked (None if fine or not measured yet)."""
+        want = float(self.cfg["camera"].get("fps") or 0)
+        if not want or self.fps <= 0 or self.fps >= 0.8 * want:
+            return None
+        hint = ("low light with automatic exposure makes webcams drop their frame rate: set the camera exposure (e.g. -6) or add light"
+                if self.cfg["camera"].get("exposure") in (None, 0) else "try another backend (dshow / msmf) or a smaller size")
+        return (f"camera delivers {self.fps:.0f} fps (asked {want:.0f}) with {self.backend or '?'} {self.actual.get('fourcc') or 'default format'} "
+                f"{self.actual.get('width')}x{self.actual.get('height')}: {hint}; camera.width / height can be lowered to 960x540 or 640x480")
+
+    def _loop(self):
+        n, t0 = 0, time.monotonic()
+        while self._run:
+            ok = self.cap.grab()
+            t = time.monotonic()
+            if ok:
+                ok, f = self.cap.retrieve()                     # MJPG decode happens here, in the capture thread
+            if ok:
+                self.decode_ms += 0.1 * ((time.monotonic() - t) * 1000.0 - self.decode_ms)
+                self.frame, self.frame_t, self.id, self.ok = f, t - float(self.cfg["camera"].get("latency_s", 0.0)), self.id + 1, True
+                self.last_t = t
+                n += 1
+                if t - t0 > 2.0:
+                    self.fps, n, t0 = n / (t - t0), 0, t
+            else:
+                self.ok = False
+                time.sleep(0.05)
+
+    def close(self):
+        self._run = False
+        self.cap.release()
+
+
+# ----------------------------------------------------------------------------- the adapter
+class HardwareIO:
+    """Owns every device. Each one can be (re)connected on its own from the dashboard Connections tab."""
+
+    def __init__(self, cfg, log=print):
+        self.cfg, self.log = cfg, log
+        self.motor = self.mech = self.cam = None
+        self.sensor_link = None
+        self.stream = Delta2CStream(cfg)
+        self.imu_link = None
+        self.last_cam_id = 0
+        self.last_depth_id = 0
+        self.problems = []
+        self.t0 = time.time()
+        self.cmd_seq_done = 0
+        self.used = {}
+        self.truth = None
+        self.only = None                    # set of parts to connect (part tools), None = everything the stage needs
+        self._imu_last = None
+
+    @property
+    def h(self):
+        return self.cfg["hardware"]
+
+    @property
+    def lidar_link(self):                   # older name
+        return self.sensor_link
+
+    def rebind(self, cfg):
+        self.cfg = cfg
+        self.stream.lc, self.stream.ic = cfg["lidar"], cfg["imu"]
+        if self.motor is not None:
+            self.motor.cfg = cfg
+
+    def _want(self, part):
+        return self.only is None or part in self.only
+
+    def _problem(self, msg, prefix):
+        """Add / replace a problem. `prefix` must be how the message STARTS: the camera-size message used the prefix "camera size"
+        while it starts with "camera delivers", so it was appended again on every frame (found on the rover with a RealSense)."""
+        self.problems = [p for p in self.problems if not p.startswith(prefix) and p != msg] + [msg]
+
+    def _clear(self, prefix):
+        self.problems = [p for p in self.problems if not p.startswith(prefix)]
+
+    # ------------------------------------------------------------ discovery
+    def list_ports(self):
+        return list_serial_ports()
+
+    def probe_cameras(self, n=6):
+        found = []
+        for i in range(n):
+            if self.cam is not None and getattr(self.cam, "index", None) == i:
+                found.append(dict(index=i, ok=True, size=None, note="in use"))
+                continue
+            cap = cv2.VideoCapture(i, cv2.CAP_DSHOW) if sys.platform.startswith("win") else cv2.VideoCapture(i)
+            if cap.isOpened():
+                ok, fr = cap.read()
+                found.append(dict(index=i, ok=bool(ok), size=list(fr.shape[1::-1]) if ok else None))
+            cap.release()
+        return found
+
+    # ------------------------------------------------------------ connect, one device at a time
+    def connect_motor(self, port="auto"):
+        self.disconnect("motor")
+        cands = [port] if port not in (None, "", "auto") else [p for p in self.list_ports() if p not in self.used.values()]
+        for p in cands:
+            try:
+                link = SerialLink(p, self.h["motor_baud"]).start()
+                time.sleep(1.6)                              # opening a port usually resets an ESP32 dev board
+                m = MotorEsp32(link, self.cfg)
+                if m.handshake(1.5):
+                    self.motor, self.used["motor"] = m, p
+                    self.log(f"motor ESP32 on {p}")
+                    self._clear("motor")
+                    return True
+                m._run = False
+                link.close()
+            except Exception as e:
+                self.log(f"  {p}: {e!r}")
+        self._problem("motor ESP32 not found (pick its port in the Connections tab, or check USB)", "motor")
+        return False
+
+    def connect_sensor(self, spec="auto"):
+        """LiDAR (+ BNO055) ESP32: serial port at lidar_baud, or tcp://host:8888. Found by HELLO_ACK or by its traffic."""
+        self.disconnect("sensor")
+        cfg = self.cfg
+        try:
+            if spec and str(spec).startswith("tcp://"):
+                self.sensor_link = open_link(spec, 0)
+                self.stream = Delta2CStream(cfg)
+                self.sensor_link.on_line = lambda s: self.stream.feed_line(s)
+                self.sensor_link.write_line("HELLO,1")
+                self.used["sensor"] = spec
+                self._clear("LiDAR")
+                return True
+            cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
+            for p in cands:
+                link = SerialLink(p, self.h["lidar_baud"])
+                link.tap.data_prefixes = SENSOR_DATA_PREFIXES
+                link.start()
+                probe = Delta2CStream(cfg)
+                link.on_line = lambda s, pr=probe: pr.feed_line(s)
+                time.sleep(1.8)
+                link.write_line("HELLO,1")
+                time.sleep(0.9)
+                if probe.hello or (probe.lines > 5 and (probe.cur or probe.last_scan is not None or probe.status or probe.stat)):
+                    self.sensor_link = link
+                    self.used["sensor"] = p
+                    self.stream = probe
+                    link.on_line = lambda s: self.stream.feed_line(s)
+                    imu = probe.caps.get("imu")
+                    self.log(f"sensor ESP32 on {p}: LiDAR" + (" + BNO055" if imu == "1" else " (no IMU reported)" if imu == "0" else ""))
+                    self._clear("LiDAR")
+                    return True
+                link.close()
+        except Exception as e:
+            self._problem(f"LiDAR link failed: {e!r}", "LiDAR")
+            return False
+        self._problem("LiDAR/IMU ESP32 not found (set its port in Connections, or tcp://192.168.4.1:8888)", "LiDAR")
+        return False
+
+    def connect_mechanism(self, port="auto"):
+        self.disconnect("mechanism")
+        cands = [port] if port not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
+        for p in cands:
+            try:
+                link = SerialLink(p, self.h["mechanism_baud"]).start()
+                got = []
+                link.on_line = got.append
+                time.sleep(1.6)
+                link.write_line("HELLO,1")
+                time.sleep(0.6)
+                if any("ESP32_MECHANISM" in g for g in got):
+                    self.mech, self.used["mechanism"] = MechanismEsp32(link), p
+                    self.log(f"mechanism ESP32 on {p}")
+                    self._clear("mechanism")
+                    return True
+                link.close()
+            except Exception:
+                pass
+        self._problem("mechanism ESP32 not found: mechanism actions will be NACKed", "mechanism")
+        return False
+
+    def connect_camera(self):
+        self.disconnect("camera")
+        cfg = self.cfg
+        try:
+            if cfg["camera"].get("source") == "realsense":
+                from .realsense import RealSenseCamera
+                self.cam = RealSenseCamera(cfg)
+            else:
+                self.cam = Webcam(cfg)
+                self.cam.index = cfg["hardware"]["camera_index"]
+                if not self.cam.cap.isOpened():
+                    self._problem(f"camera index {cfg['hardware']['camera_index']} did not open (pick another in Connections)", "camera")
+                    return False
+            self._clear("camera")
+            return True
+        except Exception as e:
+            self._problem(f"camera failed: {e!r}", "camera")
+            return False
+
+    def disconnect(self, kind):
+        attr = {"motor": "motor", "mechanism": "mech", "camera": "cam", "sensor": "sensor_link", "imu": "imu_link"}.get(kind)
+        o = getattr(self, attr, None) if attr else None
+        if o is None:
+            return
+        try:
+            o.close()
+        except Exception:
+            pass
+        setattr(self, attr, None)
+        self.used.pop(kind, None)
+
+    def connect(self):
+        h, cfg = self.h, self.cfg
+        self.log(f"serial ports: {self.list_ports()}")
+        if self._want("motor"):
+            self.connect_motor(h["motor_port"])
+        if self._want("sensor"):
+            self.connect_sensor(h["lidar_port"])
+        if h.get("imu_port") and self._want("sensor"):
+            try:
+                self.imu_link = open_link(h["imu_port"], h["imu_baud"])
+                self.imu_link.on_line = lambda s: self.stream.feed_line(s)
+            except Exception as e:
+                self._problem(f"IMU link failed: {e!r}", "IMU")
+        if (cfg["features"]["mechanism"] or self.only) and self._want("mechanism"):
+            self.connect_mechanism(h["mechanism_port"])
+        if (cfg["features"]["camera"] or self.only) and self._want("camera"):
+            self.connect_camera()
+        return self
+
+    # ------------------------------------------------------------ frame
+    def read_frame(self):
+        cfg = self.cfg
+        f = SensorFrame(t=time.monotonic())
+        cam = self.cam
+        if cam is not None and hasattr(cam, "depth_on"):
+            cam.depth_on = bool(cfg["depth"]["enabled"])             # the RealSense keeps its depth stream; this switch is live
+        if cam is not None and cam.ok and cam.id != self.last_cam_id:
+            self.last_cam_id = cam.id
+            if getattr(cam, "intr", None):
+                f.aux["cam_intr"] = cam.intr                          # factory intrinsics (RealSense): the core prefers them to hfov
+            f.image, f.image_new = cam.frame, True
+            f.image_t = getattr(cam, "frame_t", None) or None
+            sh = getattr(cam.frame, "shape", None)
+            if sh is not None and (sh[1], sh[0]) != (cfg["camera"]["width"], cfg["camera"]["height"]):
+                self._problem(f"camera delivers {sh[1]}x{sh[0]} but camera.width/height are {cfg['camera']['width']}x"
+                              f"{cfg['camera']['height']}: tag ranges will be wrong (set them to what the camera gives)", "camera delivers")
+            dimg = getattr(cam, "depth", None)
+            if cfg["depth"]["enabled"] and dimg is not None and cam.depth_id != self.last_depth_id:
+                self.last_depth_id = cam.depth_id
+                fx, fy, cx, cy = cam.depth_intr
+                f.depth, f.depth_new = DepthFrame(t=f.t, depth=dimg, fx=fx, fy=fy, cx=cx, cy=cy), True
+        scan = self.stream.take_scan()
+        if scan is not None:
+            f.lidar, f.lidar_new = scan, True                         # scan.t = time of its last point (host clock)
+        batch = self.stream.take_imu_all()
+        imu = batch[-1] if batch else None
+        f.imu_batch = batch
+        ic = cfg["imu"]
+        if imu is not None:
+            self._imu_last = (imu, f.t)
+        if self._imu_last and f.t - self._imu_last[1] < 0.2:             # hold the last sample between IMU lines
+            s = self._imu_last[0]
+            f.imu = s
+            f.imu_ok = s.cal[1] >= ic["min_gyro_cal"] and s.cal[0] >= ic["min_sys_cal"]
+        if self.stream.enc_ticks is not None and cfg["encoders"].get("counts_per_rev"):
+            k = 2 * math.pi / float(cfg["encoders"]["counts_per_rev"])
+            f.wheels = tuple(x * k for x in self.stream.enc_ticks)
+            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
+        if self.motor is not None:
+            f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
+            f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
+        else:
+            f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
+        f.mech = self.mech.st if self.mech is not None else MechStatus("unavailable")
+        f.aux["beats"] = self.heartbeats()
+        return f
+
+    def heartbeats(self):
+        """Seconds since each background piece last did its job (watchdog). Only pieces that were alive are listed: a board that never
+        sent anything is a connection problem (problems list), a board that WAS alive and went silent is a fault."""
+        now = time.monotonic()
+        b = {}
+        m = self.motor
+        if m is not None:
+            b["motor"] = now - m.sender_t
+        sl = self.sensor_link
+        if sl is not None and self.stream.last_rx:
+            b["sensor"] = now - self.stream.last_rx
+        if self.stream.scan_times:
+            b["lidar"] = now - self.stream.scan_times[-1]
+        if self._imu_last is not None:
+            # report the age as long as the IMU was alive this session (gating on imu_present, which turns false after 1 s, would
+            # hide exactly the stall the watchdog is for). A board that says it has no IMU (caps imu=0) is not watched.
+            b["imu"] = None if self.stream.caps.get("imu") == "0" else now - self._imu_last[1]
+        cam = self.cam
+        if cam is not None and getattr(cam, "last_t", None):
+            b["camera"] = now - cam.last_t
+        return {k: v for k, v in b.items() if v is not None}
+
+    # ------------------------------------------------------------ actuation
+    def mix(self, cmd):
+        """(v, w) -> (left_pwm, right_pwm) honouring the motion fixes (hardware.swap_sides / invert_*)."""
+        return mix_pwm(cmd, self.h, self.cfg["robot"])
+
+    def pwm_to_slots(self, l, r):
+        """Slot-level PWM for bench tests: applies swap / invert_forward / invert_left / invert_right (not invert_turn)."""
+        h = self.h
+        if h.get("invert_forward"):
+            l, r = -l, -r
+        if h["swap_sides"]:
+            l, r = r, l
+        if h["invert_left"]:
+            l = -l
+        if h["invert_right"]:
+            r = -r
+        return l, r
+
+    def apply(self, cmd):
+        if self.motor is not None:
+            l, r = self.mix(cmd)
+            self.motor.set_pwm(l, r)
+        if cmd.mech_action and cmd.mech_seq:
+            if self.mech is not None:
+                self.mech.request(cmd.mech_action, cmd.mech_seq)
+            else:
+                self.cmd_seq_done = cmd.mech_seq
+
+    def emergency_stop(self):
+        if self.motor is not None:
+            self.motor.emergency_stop()
+        if self.mech is not None:
+            self.mech.abort()
+
+    def sensor_cmd(self, line):
+        """Send a command to the LiDAR/IMU board (IMU_CAL? / IMU_SAVE / IMU_CLEAR / IMU_REINIT / HELLO,1)."""
+        if self.sensor_link is None:
+            return False
+        self.sensor_link.write_line(line)
+        return True
+
+    # ------------------------------------------------------------ misc
+    def health(self):
+        now = time.time()
+        sl = self.sensor_link
+        lb = self.h["lidar_baud"] if sl is not None and sl.__class__.__name__ == "SerialLink" else None
+        cam = self.cam
+        m = self.motor
+        return dict(
+            motor=dict(connected=m is not None, link_ok=bool(m and m.link_ok), ch5=m.rc[0] if m else None, rc_valid=bool(m and m.rc_valid),
+                       manual=bool(m and m.manual), sent_pwm=list(m.sent) if m else None, acks=m.acks if m else 0, errs=m.errs if m else 0,
+                       last_err=m.last_err if m else "", port=self.used.get("motor")),
+            lidar=dict(connected=sl is not None, port=self.used.get("sensor"), **self.stream.health(lb),
+                       status=self.stream.status[-3:], net=self.stream.net[-2:]),
+            camera=dict(connected=cam is not None, ok=bool(cam and cam.ok), kind=(cam.__class__.__name__ if cam else None),
+                        index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None),
+                        fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None,
+                        backend=getattr(cam, "backend", None) if cam else None, decode_ms=round(getattr(cam, "decode_ms", 0.0), 1) if cam else None,
+                        requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
+            mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
+            problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else []))
+
+    def traffic(self, since_motor=0, since_sensor=0):
+        """Last lines to / from the motor and sensor boards (dashboard traffic panel)."""
+        m, sl = self.motor, self.sensor_link
+        return dict(simulated=False, motor=m.link.tap.snapshot(since_motor) if m is not None else None,
+                    sensor=sl.tap.snapshot(since_sensor) if sl is not None else None)
+
+    def last_line(self):
+        m = self.motor
+        return m.link.tap.last["TX"] if m is not None else ""
+
+    def raw_scan(self):
+        return self.stream.last_scan_raw
+
+    def raw_imu(self):
+        s = self.stream.imu
+        if s is None:
+            return None
+        return dict(sys=s.cal[0], gyro=s.cal[1], accel=s.cal[2], mag=s.cal[3], sample=s)
+
+    def close(self):
+        for k in ("motor", "mechanism", "camera", "sensor", "imu"):
+            self.disconnect(k)

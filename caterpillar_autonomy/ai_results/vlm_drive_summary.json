@@ -1,0 +1,3308 @@
+{
+ "summary": {
+  "backend": "ollama:qwen2.5vl:3b",
+  "runs": 6,
+  "success": 0,
+  "steps_mean": 25.0,
+  "said_done": 0,
+  "ms_med": 1683,
+  "final_dist": [
+   1.64,
+   0.17,
+   0.05,
+   0.17,
+   2.69,
+   2.04
+  ]
+ },
+ "runs": [
+  {
+   "run": 0,
+   "start": [
+    1.41,
+    2.53,
+    -2.91
+   ],
+   "steps": [
+    {
+     "i": 0,
+     "t": 14.72,
+     "truth": [
+      1.41,
+      2.53,
+      -2.91
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the black-and-white AprilTag marker board.",
+     "ms": 1866,
+     "error": "",
+     "near": [
+      false,
+      1,
+      2.21,
+      40.4
+     ],
+     "collided": false
+    },
+    {
+     "i": 1,
+     "t": 23.94,
+     "truth": [
+      0.736,
+      2.371,
+      -2.91
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Moving forward to get closer to the marker.",
+     "ms": 1620,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.74,
+      55.3
+     ],
+     "collided": false
+    },
+    {
+     "i": 2,
+     "t": 33.92,
+     "truth": [
+      0.608,
+      2.318,
+      -3.135
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1628,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      71.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 3,
+     "t": 50.94,
+     "truth": [
+      0.608,
+      2.317,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1617,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 4,
+     "t": 69.25,
+     "truth": [
+      0.608,
+      2.317,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1627,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 5,
+     "t": 86.98,
+     "truth": [
+      0.608,
+      2.316,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to locate the AprilTag marker.",
+     "ms": 1636,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 6,
+     "t": 105.09,
+     "truth": [
+      0.608,
+      2.316,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to locate the AprilTag marker.",
+     "ms": 1643,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 7,
+     "t": 122.88,
+     "truth": [
+      0.608,
+      2.316,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1646,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 8,
+     "t": 140.61,
+     "truth": [
+      0.608,
+      2.315,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1655,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 9,
+     "t": 158.14,
+     "truth": [
+      0.608,
+      2.315,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1659,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 10,
+     "t": 176.0,
+     "truth": [
+      0.608,
+      2.315,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1624,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.65,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 11,
+     "t": 193.66,
+     "truth": [
+      0.608,
+      2.314,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1646,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 12,
+     "t": 211.65,
+     "truth": [
+      0.608,
+      2.314,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1657,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 13,
+     "t": 229.63,
+     "truth": [
+      0.608,
+      2.314,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1682,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 14,
+     "t": 247.23,
+     "truth": [
+      0.608,
+      2.313,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1625,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 15,
+     "t": 264.58,
+     "truth": [
+      0.608,
+      2.313,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1668,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 16,
+     "t": 282.11,
+     "truth": [
+      0.608,
+      2.313,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1663,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 17,
+     "t": 299.78,
+     "truth": [
+      0.608,
+      2.313,
+      -3.142
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1651,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 18,
+     "t": 317.44,
+     "truth": [
+      0.608,
+      2.312,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1642,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 19,
+     "t": 335.1,
+     "truth": [
+      0.608,
+      2.312,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1663,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 20,
+     "t": 352.64,
+     "truth": [
+      0.608,
+      2.312,
+      -3.142
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1669,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 21,
+     "t": 370.88,
+     "truth": [
+      0.608,
+      2.311,
+      -3.141
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1692,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 22,
+     "t": 388.8,
+     "truth": [
+      0.608,
+      2.311,
+      -3.142
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1634,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 23,
+     "t": 406.53,
+     "truth": [
+      0.608,
+      2.311,
+      -3.142
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1617,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 24,
+     "t": 424.19,
+     "truth": [
+      0.608,
+      2.311,
+      -3.142
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1633,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.64,
+      72.0
+     ],
+     "collided": false
+    }
+   ],
+   "ok": false,
+   "final": [
+    0.608,
+    2.311,
+    -3.142
+   ],
+   "final_near": [
+    false,
+    1,
+    1.64,
+    72.0
+   ],
+   "n_steps": 25
+  },
+  {
+   "run": 1,
+   "start": [
+    1.63,
+    2.24,
+    2.05
+   ],
+   "steps": [
+    {
+     "i": 0,
+     "t": 14.4,
+     "truth": [
+      1.63,
+      2.24,
+      2.05
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 2028,
+     "error": "",
+     "near": [
+      false,
+      1,
+      2.14,
+      106.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 1,
+     "t": 26.56,
+     "truth": [
+      1.311,
+      2.854,
+      2.05
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "To move closer to the marker and align it in the frame.",
+     "ms": 1728,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.38,
+      3.2
+     ],
+     "collided": false
+    },
+    {
+     "i": 2,
+     "t": 38.46,
+     "truth": [
+      0.992,
+      3.468,
+      2.05
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "The marker is now filling about a third of the image width, indicating that the ",
+     "ms": 1834,
+     "error": "",
+     "near": [
+      false,
+      0,
+      1.69,
+      4.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 3,
+     "t": 47.62,
+     "truth": [
+      0.673,
+      4.083,
+      2.05
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive further and ensure the marker is fully visible in the image.",
+     "ms": 1700,
+     "error": "",
+     "near": [
+      true,
+      0,
+      1.0,
+      7.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 4,
+     "t": 64.19,
+     "truth": [
+      0.258,
+      4.902,
+      1.567
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive 1.5 m to ensure the marker is visible and within reach.",
+     "ms": 1789,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.16,
+      90.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 5,
+     "t": 82.43,
+     "truth": [
+      0.263,
+      4.902,
+      1.569
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1624,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.16,
+      90.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 6,
+     "t": 100.03,
+     "truth": [
+      0.266,
+      4.902,
+      1.57
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1634,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 7,
+     "t": 118.14,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1635,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 8,
+     "t": 135.62,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1662,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 9,
+     "t": 153.41,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1677,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 10,
+     "t": 171.78,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1660,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 11,
+     "t": 190.02,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the current obstacle and align with the marker.",
+     "ms": 1717,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 12,
+     "t": 208.06,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1729,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 13,
+     "t": 225.98,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1662,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 14,
+     "t": 244.03,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 577,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 15,
+     "t": 256.0,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1684,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 16,
+     "t": 273.73,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1688,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 17,
+     "t": 292.29,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1631,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 18,
+     "t": 310.72,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1635,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 19,
+     "t": 328.96,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 627,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 20,
+     "t": 341.7,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1729,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 21,
+     "t": 358.21,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1836,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 22,
+     "t": 375.55,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1667,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 23,
+     "t": 393.73,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the current obstacle and align with the marker.",
+     "ms": 1748,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 24,
+     "t": 412.61,
+     "truth": [
+      0.267,
+      4.902,
+      1.571
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1674,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.17,
+      90.6
+     ],
+     "collided": false
+    }
+   ],
+   "ok": false,
+   "final": [
+    0.267,
+    4.902,
+    1.571
+   ],
+   "final_near": [
+    false,
+    0,
+    0.17,
+    90.6
+   ],
+   "n_steps": 25
+  },
+  {
+   "run": 2,
+   "start": [
+    7.83,
+    0.96,
+    2.25
+   ],
+   "steps": [
+    {
+     "i": 0,
+     "t": 14.53,
+     "truth": [
+      7.83,
+      0.96,
+      2.25
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1899,
+     "error": "",
+     "near": [
+      false,
+      2,
+      1.88,
+      -73.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 1,
+     "t": 26.94,
+     "truth": [
+      7.395,
+      1.499,
+      2.25
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1643,
+     "error": "",
+     "near": [
+      false,
+      2,
+      1.81,
+      -95.3
+     ],
+     "collided": false
+    },
+    {
+     "i": 2,
+     "t": 38.72,
+     "truth": [
+      6.96,
+      2.037,
+      2.25
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive further and align the marker in the image.",
+     "ms": 1651,
+     "error": "",
+     "near": [
+      false,
+      2,
+      1.99,
+      -115.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 3,
+     "t": 54.14,
+     "truth": [
+      5.656,
+      3.653,
+      2.25
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the path and check for the marker.",
+     "ms": 1770,
+     "error": "",
+     "near": [
+      false,
+      2,
+      3.44,
+      -148.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 4,
+     "t": 69.63,
+     "truth": [
+      4.556,
+      4.885,
+      2.828
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to increase the distance to the marker.",
+     "ms": 1785,
+     "error": "",
+     "near": [
+      false,
+      0,
+      4.46,
+      17.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 5,
+     "t": 87.3,
+     "truth": [
+      2.565,
+      4.882,
+      3.103
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To move closer to the marker and align it more centrally in the image.",
+     "ms": 1783,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.47,
+      1.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 6,
+     "t": 105.22,
+     "truth": [
+      0.49,
+      4.882,
+      3.112
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check if the marker is visible.",
+     "ms": 1788,
+     "error": "",
+     "near": [
+      true,
+      0,
+      0.39,
+      -0.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 7,
+     "t": 122.24,
+     "truth": [
+      0.046,
+      4.882,
+      3.125
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to continue searching for the AprilTag marker.",
+     "ms": 1730,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -161.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 8,
+     "t": 140.93,
+     "truth": [
+      0.046,
+      4.883,
+      3.125
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1721,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 9,
+     "t": 158.66,
+     "truth": [
+      0.046,
+      4.884,
+      3.126
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1869,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.2
+     ],
+     "collided": false
+    },
+    {
+     "i": 10,
+     "t": 178.11,
+     "truth": [
+      0.046,
+      4.884,
+      3.127
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1675,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.3
+     ],
+     "collided": false
+    },
+    {
+     "i": 11,
+     "t": 196.54,
+     "truth": [
+      0.046,
+      4.884,
+      3.128
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1669,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.4
+     ],
+     "collided": false
+    },
+    {
+     "i": 12,
+     "t": 215.17,
+     "truth": [
+      0.046,
+      4.884,
+      3.129
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1624,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 13,
+     "t": 233.6,
+     "truth": [
+      0.046,
+      4.884,
+      3.13
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1831,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 14,
+     "t": 253.25,
+     "truth": [
+      0.046,
+      4.884,
+      3.131
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1640,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 15,
+     "t": 271.81,
+     "truth": [
+      0.047,
+      4.884,
+      3.132
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to continue searching for the AprilTag marker.",
+     "ms": 1654,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 16,
+     "t": 290.37,
+     "truth": [
+      0.047,
+      4.884,
+      3.132
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1829,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 17,
+     "t": 310.53,
+     "truth": [
+      0.047,
+      4.884,
+      3.133
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1841,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 18,
+     "t": 331.07,
+     "truth": [
+      0.047,
+      4.884,
+      3.134
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the path and check for the marker.",
+     "ms": 1715,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 19,
+     "t": 350.53,
+     "truth": [
+      0.047,
+      4.884,
+      3.134
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to continue searching for the AprilTag marker.",
+     "ms": 1743,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 20,
+     "t": 368.7,
+     "truth": [
+      0.047,
+      4.884,
+      3.134
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1799,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 21,
+     "t": 387.78,
+     "truth": [
+      0.047,
+      4.884,
+      3.135
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1693,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 22,
+     "t": 406.34,
+     "truth": [
+      0.047,
+      4.884,
+      3.135
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1670,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 23,
+     "t": 424.19,
+     "truth": [
+      0.047,
+      4.884,
+      3.136
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1842,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.06,
+      -162.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 24,
+     "t": 443.46,
+     "truth": [
+      0.047,
+      4.884,
+      3.135
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to continue searching for the AprilTag marker.",
+     "ms": 1722,
+     "error": "",
+     "near": [
+      false,
+      0,
+      0.05,
+      -162.7
+     ],
+     "collided": false
+    }
+   ],
+   "ok": false,
+   "final": [
+    0.048,
+    4.884,
+    3.135
+   ],
+   "final_near": [
+    false,
+    0,
+    0.05,
+    -162.7
+   ],
+   "n_steps": 25
+  },
+  {
+   "run": 3,
+   "start": [
+    6.71,
+    1.41,
+    0.51
+   ],
+   "steps": [
+    {
+     "i": 0,
+     "t": 14.08,
+     "truth": [
+      6.71,
+      1.41,
+      0.51
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 2073,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.45,
+      -2.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 1,
+     "t": 26.11,
+     "truth": [
+      7.314,
+      1.748,
+      0.51
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "The marker is now filling about a third of the image width, indicating that the ",
+     "ms": 1917,
+     "error": "",
+     "near": [
+      false,
+      2,
+      1.76,
+      -3.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 2,
+     "t": 38.02,
+     "truth": [
+      7.918,
+      2.086,
+      0.51
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "The marker is now filling about a third of the image width, indicating that the ",
+     "ms": 1927,
+     "error": "",
+     "near": [
+      true,
+      2,
+      1.07,
+      -6.3
+     ],
+     "collided": false
+    },
+    {
+     "i": 3,
+     "t": 48.58,
+     "truth": [
+      8.522,
+      2.424,
+      0.51
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1736,
+     "error": "",
+     "near": [
+      true,
+      2,
+      0.39,
+      -17.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 4,
+     "t": 58.37,
+     "truth": [
+      8.902,
+      2.65,
+      0.007
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1718,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.15,
+      -91.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 5,
+     "t": 74.5,
+     "truth": [
+      8.902,
+      2.659,
+      0.003
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1639,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.16,
+      -90.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 6,
+     "t": 91.52,
+     "truth": [
+      8.902,
+      2.663,
+      0.001
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to check for the marker.",
+     "ms": 1747,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.16,
+      -90.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 7,
+     "t": 108.8,
+     "truth": [
+      8.902,
+      2.665,
+      0.001
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1699,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.16,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 8,
+     "t": 125.63,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to locate the AprilTag marker.",
+     "ms": 1710,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 9,
+     "t": 141.95,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1690,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 10,
+     "t": 158.72,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1717,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 11,
+     "t": 175.49,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1656,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 12,
+     "t": 192.26,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1730,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 13,
+     "t": 209.22,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1720,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 14,
+     "t": 226.3,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1647,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 15,
+     "t": 242.82,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1715,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 16,
+     "t": 259.97,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1641,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 17,
+     "t": 276.1,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1660,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 18,
+     "t": 292.74,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1661,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 19,
+     "t": 309.57,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1659,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 20,
+     "t": 326.66,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1652,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 21,
+     "t": 343.49,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 592,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 22,
+     "t": 355.33,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1760,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 23,
+     "t": 371.84,
+     "truth": [
+      8.902,
+      2.666,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1784,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 24,
+     "t": 388.99,
+     "truth": [
+      8.902,
+      2.666,
+      0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 606,
+     "error": "",
+     "near": [
+      false,
+      2,
+      0.17,
+      -90.6
+     ],
+     "collided": false
+    }
+   ],
+   "ok": false,
+   "final": [
+    8.902,
+    2.666,
+    -0.0
+   ],
+   "final_near": [
+    false,
+    2,
+    0.17,
+    -90.6
+   ],
+   "n_steps": 25
+  },
+  {
+   "run": 4,
+   "start": [
+    1.42,
+    1.5,
+    1.13
+   ],
+   "steps": [
+    {
+     "i": 0,
+     "t": 12.35,
+     "truth": [
+      1.42,
+      1.5,
+      1.13
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the black-and-white AprilTag marker board.",
+     "ms": 1926,
+     "error": "",
+     "near": [
+      false,
+      1,
+      1.52,
+      144.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 1,
+     "t": 20.74,
+     "truth": [
+      1.715,
+      2.126,
+      1.13
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1672,
+     "error": "",
+     "near": [
+      false,
+      1,
+      2.12,
+      155.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 2,
+     "t": 28.99,
+     "truth": [
+      2.011,
+      2.752,
+      1.13
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1612,
+     "error": "",
+     "near": [
+      false,
+      1,
+      2.77,
+      161.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 3,
+     "t": 36.93,
+     "truth": [
+      2.306,
+      3.378,
+      1.13
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the marker.",
+     "ms": 1601,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.68,
+      80.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 4,
+     "t": 45.12,
+     "truth": [
+      2.601,
+      4.004,
+      1.13
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive further and align the marker in the image.",
+     "ms": 1681,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.66,
+      95.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 5,
+     "t": 60.61,
+     "truth": [
+      2.744,
+      4.392,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 1774,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 6,
+     "t": 78.91,
+     "truth": [
+      2.744,
+      4.392,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1841,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 7,
+     "t": 97.02,
+     "truth": [
+      2.744,
+      4.391,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 1779,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 8,
+     "t": 115.07,
+     "truth": [
+      2.744,
+      4.391,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 1783,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 9,
+     "t": 134.08,
+     "truth": [
+      2.744,
+      4.391,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 1788,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 10,
+     "t": 152.19,
+     "truth": [
+      2.744,
+      4.39,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1792,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 11,
+     "t": 169.66,
+     "truth": [
+      2.744,
+      4.39,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1689,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 12,
+     "t": 187.14,
+     "truth": [
+      2.744,
+      4.39,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1686,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 13,
+     "t": 204.35,
+     "truth": [
+      2.744,
+      4.389,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker board and stop about 1 metre in front of it",
+     "ms": 1847,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 14,
+     "t": 222.46,
+     "truth": [
+      2.744,
+      4.389,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive towards the AprilTag marker and align it in the image.",
+     "ms": 1807,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 15,
+     "t": 240.58,
+     "truth": [
+      2.744,
+      4.388,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1803,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 16,
+     "t": 257.79,
+     "truth": [
+      2.744,
+      4.388,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 2057,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 17,
+     "t": 276.22,
+     "truth": [
+      2.744,
+      4.388,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 1892,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 18,
+     "t": 294.78,
+     "truth": [
+      2.744,
+      4.388,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1713,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 19,
+     "t": 311.94,
+     "truth": [
+      2.744,
+      4.387,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1868,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 20,
+     "t": 329.79,
+     "truth": [
+      2.744,
+      4.387,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1687,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 21,
+     "t": 347.14,
+     "truth": [
+      2.744,
+      4.387,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1681,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 22,
+     "t": 364.67,
+     "truth": [
+      2.744,
+      4.387,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive closer to the marker and align it more centrally in the image.",
+     "ms": 1775,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 23,
+     "t": 382.85,
+     "truth": [
+      2.744,
+      4.387,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1700,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 24,
+     "t": 400.51,
+     "truth": [
+      2.744,
+      4.386,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1704,
+     "error": "",
+     "near": [
+      false,
+      0,
+      2.69,
+      169.0
+     ],
+     "collided": false
+    }
+   ],
+   "ok": false,
+   "final": [
+    2.744,
+    4.386,
+    -0.0
+   ],
+   "final_near": [
+    false,
+    0,
+    2.69,
+    169.0
+   ],
+   "n_steps": 25
+  },
+  {
+   "run": 5,
+   "start": [
+    3.99,
+    1.87,
+    0.54
+   ],
+   "steps": [
+    {
+     "i": 0,
+     "t": 15.94,
+     "truth": [
+      3.99,
+      1.87,
+      0.54
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 2000,
+     "error": "",
+     "near": [
+      false,
+      1,
+      4.05,
+      165.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 1,
+     "t": 27.46,
+     "truth": [
+      4.584,
+      2.226,
+      0.54
+     ],
+     "action": "forward",
+     "see": true,
+     "why": "Drive forward to get closer to the AprilTag marker.",
+     "ms": 1657,
+     "error": "",
+     "near": [
+      false,
+      2,
+      4.33,
+      -27.3
+     ],
+     "collided": false
+    },
+    {
+     "i": 2,
+     "t": 35.78,
+     "truth": [
+      5.177,
+      2.582,
+      0.54
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1596,
+     "error": "",
+     "near": [
+      false,
+      2,
+      3.72,
+      -32.2
+     ],
+     "collided": false
+    },
+    {
+     "i": 3,
+     "t": 44.35,
+     "truth": [
+      5.771,
+      2.938,
+      0.54
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the marker.",
+     "ms": 1570,
+     "error": "",
+     "near": [
+      false,
+      2,
+      3.16,
+      -38.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 4,
+     "t": 52.99,
+     "truth": [
+      6.365,
+      3.293,
+      0.54
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the black-and-white AprilTag marker board.",
+     "ms": 1683,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.66,
+      -48.3
+     ],
+     "collided": false
+    },
+    {
+     "i": 5,
+     "t": 61.76,
+     "truth": [
+      6.958,
+      3.649,
+      0.54
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the marker.",
+     "ms": 1554,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.26,
+      -61.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 6,
+     "t": 69.82,
+     "truth": [
+      7.552,
+      4.005,
+      0.54
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the marker.",
+     "ms": 1598,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.02,
+      -79.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 7,
+     "t": 78.02,
+     "truth": [
+      8.146,
+      4.361,
+      0.54
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to approach the marker.",
+     "ms": 1604,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.01,
+      -98.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 8,
+     "t": 87.1,
+     "truth": [
+      8.302,
+      4.449,
+      -0.003
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Drive forward to get closer to the marker.",
+     "ms": 1628,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.8
+     ],
+     "collided": false
+    },
+    {
+     "i": 9,
+     "t": 97.98,
+     "truth": [
+      8.302,
+      4.448,
+      -0.0
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1529,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 10,
+     "t": 108.22,
+     "truth": [
+      8.302,
+      4.448,
+      -0.0
+     ],
+     "action": "forward",
+     "see": false,
+     "why": "Continue driving forward to approach the marker.",
+     "ms": 1552,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 11,
+     "t": 118.59,
+     "truth": [
+      8.302,
+      4.447,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": true,
+     "why": "To drive further and align the rover with the AprilTag marker board.",
+     "ms": 1743,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 12,
+     "t": 135.68,
+     "truth": [
+      8.302,
+      4.447,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the path and check for the marker.",
+     "ms": 1695,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 13,
+     "t": 152.06,
+     "truth": [
+      8.302,
+      4.446,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive further to ensure the marker is visible.",
+     "ms": 1658,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 14,
+     "t": 168.64,
+     "truth": [
+      8.302,
+      4.446,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Continue driving forward to find the AprilTag marker.",
+     "ms": 1585,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 15,
+     "t": 185.47,
+     "truth": [
+      8.302,
+      4.445,
+      -0.0
+     ],
+     "action": "left",
+     "see": true,
+     "why": "The marker is on the left side of the image.",
+     "ms": 1643,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.03,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 16,
+     "t": 194.37,
+     "truth": [
+      8.286,
+      4.438,
+      0.288
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align the rover with the AprilTag marker board.",
+     "ms": 1687,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.03,
+      -88.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 17,
+     "t": 203.46,
+     "truth": [
+      8.267,
+      4.435,
+      0.545
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the current obstacle and align with the marker.",
+     "ms": 1683,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -103.1
+     ],
+     "collided": false
+    },
+    {
+     "i": 18,
+     "t": 219.97,
+     "truth": [
+      8.302,
+      4.453,
+      -0.0
+     ],
+     "action": "forward_far",
+     "see": false,
+     "why": "Drive forward to clear the path and align with the marker.",
+     "ms": 1763,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -73.0
+     ],
+     "collided": false
+    },
+    {
+     "i": 19,
+     "t": 236.99,
+     "truth": [
+      8.302,
+      4.452,
+      -0.0
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align the rover with the AprilTag marker board.",
+     "ms": 1802,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -72.9
+     ],
+     "collided": false
+    },
+    {
+     "i": 20,
+     "t": 246.59,
+     "truth": [
+      8.285,
+      4.444,
+      0.28
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align the rover with the AprilTag marker board.",
+     "ms": 1656,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -88.5
+     ],
+     "collided": false
+    },
+    {
+     "i": 21,
+     "t": 254.98,
+     "truth": [
+      8.266,
+      4.442,
+      0.535
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align with the AprilTag marker.",
+     "ms": 1624,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -102.6
+     ],
+     "collided": false
+    },
+    {
+     "i": 22,
+     "t": 263.87,
+     "truth": [
+      8.253,
+      4.441,
+      0.84
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align with the AprilTag marker.",
+     "ms": 1627,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.05,
+      -119.7
+     ],
+     "collided": false
+    },
+    {
+     "i": 23,
+     "t": 272.19,
+     "truth": [
+      8.256,
+      4.441,
+      1.179
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align the rover with the AprilTag marker board.",
+     "ms": 1721,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.05,
+      -139.2
+     ],
+     "collided": false
+    },
+    {
+     "i": 24,
+     "t": 279.23,
+     "truth": [
+      8.269,
+      4.441,
+      1.57
+     ],
+     "action": "left",
+     "see": false,
+     "why": "Turn left to align the rover with the AprilTag marker board.",
+     "ms": 1848,
+     "error": "",
+     "near": [
+      false,
+      2,
+      2.04,
+      -162.0
+     ],
+     "collided": false
+    }
+   ],
+   "ok": false,
+   "final": [
+    8.264,
+    4.439,
+    1.945
+   ],
+   "final_near": [
+    false,
+    2,
+    2.04,
+    176.7
+   ],
+   "n_steps": 25
+  }
+ ]
+}

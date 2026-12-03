@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Caterpillar rover</title>
+<style>
+:root{--bg:#0f1318;--card:#171d25;--line:#26303c;--tx:#e6ebf1;--mut:#8c99a8;--ok:#3ecf8e;--warn:#f5b83d;--bad:#ff5c5c;--acc:#4da3ff;--r:12px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 14px;background:#0c1015f2;backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0 8px 0 0}
+.chip{padding:3px 10px;border-radius:99px;background:#222b36;color:var(--mut);font-size:12px;white-space:nowrap}
+.chip.ok{background:#12372a;color:var(--ok)}.chip.warn{background:#3d3010;color:var(--warn)}.chip.bad{background:#47191b;color:var(--bad)}.chip.acc{background:#143056;color:var(--acc)}
+button{border:1px solid var(--line);background:#222b36;color:var(--tx);border-radius:8px;padding:6px 11px;font:inherit;cursor:pointer}
+button:hover{background:#2b3745}button:active{transform:translateY(1px)}
+button.go{background:#14513a;border-color:#1c7a57}button.stop{background:#5b2224;border-color:#8a3336}button.estop{background:#c62b2f;border-color:#ff6064;font-weight:700}
+button.acc{background:#17427a;border-color:#2c6cc0}button.sel{background:#2c6cc0;border-color:#4da3ff}button:disabled{opacity:.45;cursor:default}
+select,input[type=text],input[type=number]{background:#10151b;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:5px 7px;font:inherit;max-width:100%}
+nav{display:flex;gap:4px;padding:6px 14px 0;border-bottom:1px solid var(--line);overflow-x:auto;background:#0c1015}
+nav button{border-radius:8px 8px 0 0;border-bottom:none;background:transparent;color:var(--mut)}nav button.on{background:var(--card);color:var(--tx);border-color:var(--line)}
+.tab{display:none;padding:12px;max-width:1750px;margin:auto}.tab.on{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+.wide{grid-column:1/-1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px;min-width:0}
+.card h2{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.card img,.card canvas{width:100%;border-radius:8px;background:#000;display:block}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px}.kv b{color:var(--mut);font-weight:500}.kv span{text-align:right;word-break:break-word}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.pad{display:grid;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;margin:8px 0}.pad button{height:46px;font-size:18px}
+.sl{margin:8px 0}.sl label{display:flex;justify-content:space-between;font-size:13px}.sl small{color:var(--mut);display:block}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.grp{margin:12px 0 2px;color:var(--acc);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+.tg{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);gap:8px}
+.sw{position:relative;width:42px;height:22px;background:#33404f;border-radius:99px;cursor:pointer;flex:none}.sw::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}.sw.on{background:var(--ok)}.sw.on::after{left:23px}
+.banner{display:none;margin:10px 12px 0;padding:10px 14px;border-radius:10px;background:#47191b;border:1px solid #8a3336}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:flex-start;justify-content:center;padding:24px 10px;overflow:auto;z-index:20}
+.modal.open{display:flex}.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;width:min(920px,100%);padding:16px}
+.step{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.step .t{font-weight:600}.step .d{color:var(--mut);font-size:12px}.step .m{font-size:13px;margin-top:3px}
+.badge{padding:3px 8px;border-radius:6px;font-size:12px;text-align:center;background:#222b36;color:var(--mut)}
+.badge.pass,.badge.done,.badge.ok{background:#12372a;color:var(--ok)}.badge.warn,.badge.skipped{background:#3d3010;color:var(--warn)}.badge.fail,.badge.error{background:#47191b;color:var(--bad)}.badge.running,.badge.waiting{background:#143056;color:var(--acc)}
+.prompt{background:#14263d;border:1px solid #2c6cc0;border-radius:10px;padding:12px;margin:10px 0}
+table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t td{border-bottom:1px solid var(--line);padding:3px 6px;text-align:right}table.t th{color:var(--mut);font-weight:500}table.t td:first-child,table.t th:first-child{text-align:left}
+.bar{height:14px;background:#1d2631;border-radius:4px;position:relative;overflow:hidden}.bar i{position:absolute;top:0;bottom:0;background:var(--acc)}.bar i.neg{background:var(--warn)}
+#log{font:12px ui-monospace,Consolas,monospace;height:70vh;overflow:auto;background:#0b0f14;border-radius:8px;padding:6px}
+#log div{white-space:pre-wrap;border-bottom:1px solid #151c24;padding:1px 0}.lv-WARN{color:var(--warn)}.lv-ERROR{color:var(--bad)}.lv-DEBUG{color:#667}.lv-INFO{color:#cdd6e0}
+.legend span{display:inline-flex;align-items:center;gap:4px;margin-right:10px;font-size:12px}.legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.sig{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px}.sig label{display:block;font-size:12px;white-space:nowrap}
+.two{display:grid;grid-template-columns:3fr 1fr;gap:12px}@media(max-width:900px){.two{grid-template-columns:1fr}.step{grid-template-columns:1fr}}
+.small{font-size:12px;color:var(--mut)}
+.fld{display:inline-flex;align-items:center;gap:4px;margin-right:6px}
+.narr{background:#10243a;border:1px solid #2c6cc0;border-radius:var(--r);padding:12px 16px;margin:12px 12px 0;font-size:18px;line-height:1.35}
+.narr small{display:block;color:var(--mut);font-size:12px;margin-top:4px}
+.narr.warn{background:#3d3010;border-color:#8a6a12}.narr.bad{background:#47191b;border-color:#8a3336}
+.hist{font-size:12px;color:var(--mut);max-height:170px;overflow:auto;margin-top:6px}.hist div{padding:1px 0;border-bottom:1px solid #1b2430}
+.chain{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:stretch}
+.chain .st{background:#10151b;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px;min-width:0}
+.chain .st b{display:block;color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.chain .st.chg{border-color:var(--warn)}.chain .st.zero{border-color:var(--bad)}
+.chain .st span{font-family:ui-monospace,Consolas,monospace;word-break:break-all}
+@media(max-width:900px){.chain{grid-template-columns:1fr 1fr}}
+.tap{font:12px ui-monospace,Consolas,monospace;background:#0b0f14;border-radius:8px;padding:6px;overflow:auto}
+.tap div{white-space:pre-wrap;border-bottom:1px solid #151c24;padding:1px 0}.tap .TX{color:#7fb8ff}.tap .RX{color:#8ee0b0}.tap .n{color:var(--warn)}
+table.t td.over{color:var(--bad);font-weight:600}
+svg.fsm{width:100%;background:#10151b;border-radius:10px;border:1px solid var(--line)}
+svg.fsm text{font:12px system-ui,sans-serif;fill:#cdd6e0;pointer-events:none}svg.fsm .node{cursor:pointer}
+svg.fsm .node rect{fill:#1b2430;stroke:#3a4757;stroke-width:1.5}svg.fsm .node.approach rect{stroke:#4da3ff}svg.fsm .node.search rect{stroke:#ffca28}svg.fsm .node.end rect{stroke:#8c99a8}
+svg.fsm .node.cur rect{fill:#17427a;stroke:#fff;stroke-width:2.5}svg.fsm .node.done rect{opacity:.45}svg.fsm .node.sel rect{stroke:#3ecf8e;stroke-width:3}
+svg.fsm .node.err rect{stroke:var(--bad);stroke-width:3}svg.fsm .node.side rect{stroke-dasharray:4 3}
+svg.fsm .edge{stroke:#5a6675;stroke-width:1.5;fill:none}svg.fsm .edge.flash{stroke:#ff9800;stroke-width:4}svg.fsm .edge.fault{stroke-dasharray:5 4;stroke:#8a4a4a}
+svg.fsm .badge circle{fill:#26303c;stroke:#5a6675;cursor:pointer}svg.fsm .badge.sel circle{fill:#3ecf8e}svg.fsm .badge text{font-size:10px}
+svg.fsm .grp{fill:#667;font-size:12px;text-transform:uppercase}
+.edgelist{font-size:12px;columns:2;column-gap:20px}.edgelist div{break-inside:avoid;padding:2px 0;cursor:pointer}.edgelist div.sel{color:var(--ok)}
+.chip.mini{padding:1px 7px;font-size:11px}
+svg.fsm .edge.sel{stroke:#3ecf8e;stroke-width:3}svg.fsm .edge.dead{stroke-dasharray:3 4;opacity:.6}
+svg.fsm .sbox{fill:#131a22;stroke:#6a5a1a;stroke-dasharray:6 4;stroke-width:1.5}svg.fsm .sbox.cur{stroke:#ffca28;stroke-width:2.5}
+svg.fsm .node.pill rect{fill:#161d26;stroke:#5a6675;stroke-dasharray:3 3}svg.fsm .node.pill.cur rect{stroke:#fff}
+svg.fsm .node.virtual rect{stroke-dasharray:3 3;fill:#161d26}svg.fsm .node.step rect{stroke:#4da3ff}svg.fsm .node.start rect{stroke:#4da3ff}
+svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;fill:#cdd6e0}
+.now{margin-top:6px;padding:6px 8px;background:#10243a;border:1px solid #2c6cc0;border-radius:8px;color:var(--tx);font-size:13px}.now i{color:var(--mut)}
+.gz-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin:8px 0}
+.gz{background:#10151b;border:1px solid var(--line);border-radius:8px;padding:6px 8px;opacity:.6}.gz.act{opacity:1;border-color:#2c6cc0}.gz.alert{border-color:var(--bad)}
+.gz .gl{display:flex;justify-content:space-between;font-size:12px;gap:6px}.gz .gb{position:relative;height:10px;background:#1d2631;border-radius:5px;margin:5px 0}
+.gz .gb i{position:absolute;left:0;top:0;bottom:0;background:var(--acc);border-radius:5px}.gz.alert .gb i{background:var(--bad)}
+.gz .gb u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--warn);text-decoration:none}
+.gz .gt{font-size:11px;color:var(--mut)}.gz .lg{color:#6b7886}
+.fstep{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:#0e1319}.fstep .ft{font-weight:600;margin-bottom:2px}
+.fbr{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.pill2{display:inline-block;padding:2px 9px;border-radius:99px;background:#1b2430;border:1px solid var(--line);font-size:12px;color:var(--mut)}
+.pill2.on{background:#17427a;color:#fff;border-color:#4da3ff}.pill2.used{text-decoration:line-through}
+.tlbox{max-height:340px;overflow:auto;font-size:12.5px;border:1px solid var(--line);border-radius:8px;background:#0b0f14}
+.tle{padding:3px 8px;border-bottom:1px solid #151c24;cursor:pointer}.tle:hover{background:#151c24}.tle.pin{background:#143056}.tle.now{background:#3d3010}.tle.jump{border-left:3px solid var(--bad)}
+.tle .tt{color:var(--mut);display:inline-block;width:56px}.tle .tw{display:inline-block;width:58px;font-size:11px;text-transform:uppercase;color:#7fb8ff}.tle .tw.mission{color:#e0b060}
+.edgelist div.dead{opacity:.6;text-decoration:line-through}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}.tbl td,.tbl th{padding:2px 6px;text-align:left;border-bottom:1px solid #222b36;vertical-align:top}.tbl .ok{color:var(--ok)}.tbl .bad{color:var(--bad)}
+.errtxt{color:var(--bad);font-size:12px}
+</style></head><body>
+<header>
+  <h1>Caterpillar rover</h1>
+  <span id="cMission" class="chip">-</span><span id="cNav" class="chip">-</span><span id="cLink" class="chip">-</span><span id="cMan" class="chip warn" style="display:none">MANUAL (RC)</span>
+  <span style="flex:1"></span>
+  <select id="stage" title="Stage: turns sensors on cumulatively"></select>
+  <button class="go" onclick="cmd('start')">Start</button>
+  <button class="stop" onclick="cmd('stop')">Stop</button>
+  <button onclick="cmd('retry')">Retry</button>
+  <button class="estop" onclick="cmd('estop')">E-STOP</button>
+  <button onclick="cmd('clear_estop')">Clear</button>
+  <button class="acc" onclick="openST()">Self-test</button>
+  <button id="recBtn" onclick="toggleRec()" title="Record every control tick (camera + sensors + commands) for replay: main_replay.py / tools/replay.py">&#9679; Rec</button>
+</header>
+<nav id="tabs"></nav>
+<div id="banner" class="banner"></div>
+
+<section class="tab on" id="tab-dash">
+<div class="narr" id="narr"><span id="narrTxt">...</span><small id="narrKey"></small></div>
+<details style="margin:6px 12px 0"><summary class="small" style="cursor:pointer">What happened (last 20 changes)</summary><div class="hist" id="narrHist"></div></details>
+<div class="grid" style="margin-top:10px">
+  <div class="card"><h2>Camera <span><label class="small"><input type="checkbox" id="ovl"> check overlay</label> <span id="camNote" class="chip"></span></span></h2><img id="vid" alt="camera"><div class="small" id="camInfo"></div></div>
+  <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>
+  <div class="card" style="grid-column:span 2;min-width:340px"><h2>World map <span class="small">cyan = estimate, white x = truth (sim), orange + = target</span></h2><canvas id="mapDash" height="330"></canvas></div>
+  <div class="card wide"><h2>Command chain <span class="small" id="chainNote">what the navigator wants -&gt; what is left after safety -&gt; after the ramps -&gt; the PWM -&gt; the line sent</span></h2>
+    <div class="chain" id="chain"></div></div>
+  <div class="card"><h2>Status</h2><div class="kv" id="kv"></div></div>
+  <div class="card"><h2>Motor ESP32 traffic <span id="tapMode" class="chip mini"></span> <span><button id="tapPause">Pause</button><button id="tapCopy">Copy</button></span></h2>
+    <div class="small" id="tapStats"></div><div class="tap" id="tapMini" style="height:230px"></div></div>
+  <div class="card"><h2>Drive &amp; quick fixes</h2>
+    <div class="small">Hold a button to drive (goes through the safety filter). Wheels off the ground for first tests.</div>
+    <div class="pad">
+      <span></span><button data-v="0.12" data-w="0">&#9650;</button><span></span>
+      <button data-v="0" data-w="0.5">&#10226;</button><button class="stop" data-v="0" data-w="0">&#9632;</button><button data-v="0" data-w="-0.5">&#10227;</button>
+      <span></span><button data-v="-0.1" data-w="0">&#9660;</button><span></span></div>
+    <div class="grp">Motion / camera / LiDAR inversion (live)</div><div id="toggles"></div>
+    <div class="grp">Control loop</div>
+    <div class="row"><label class="small">Rate (Hz)</label><select id="hzSel"></select><label class="small">Motor commands (Hz)</label><select id="cmdHzSel"></select>
+      <span class="small" id="hzNote"></span></div>
+    <div class="grp">Mission</div>
+    <div class="row"><label class="small">Mode</label><select id="mode"><option>auto</option><option>tour</option><option>cycle</option></select>
+      <label class="small">Tour order</label><input id="tour" type="text" size="14" placeholder="0,1,2 or p:dump"><button onclick="setTour()">Set</button></div>
+    <div class="row" id="roles"></div>
+    <div class="grp">Sensors on / off (rebuilds the controller)</div><div id="features"></div></div>
+  <div class="card"><h2>Tuning <span class="chip ok">saved automatically</span></h2><div id="params"></div></div>
+  <div class="card"><h2>Recent events <button onclick="showTab('log')">Full log</button></h2><div id="logTail" class="small" style="font-family:ui-monospace,Consolas,monospace;max-height:340px;overflow:auto"></div></div>
+</div></section>
+
+<section class="tab" id="tab-beh"><div class="two" style="grid-template-columns:2fr 1fr">
+  <div>
+    <div class="card"><h2>Mission <span class="chip mini" id="behMState"></span></h2>
+      <div class="small" id="behMNote"></div><svg id="svgM" class="fsm" viewBox="0 0 1000 300"></svg>
+      <div class="small">The plan: the highlighted box is the step being run; dimmed boxes are done. Click a step to edit it. Below: the states the mission goes through (every step kind ends in one of them).</div>
+      <svg id="svgS" class="fsm" viewBox="0 0 1000 335" style="margin-top:8px"></svg></div>
+    <div class="card" style="margin-top:12px"><h2>Navigator: overview <span class="chip mini" id="behNState"></span></h2>
+      <div class="small" id="behNNote"></div><svg id="svgN" class="fsm" viewBox="0 0 1000 590"></svg>
+      <details open><summary class="small">Every arrow, with its condition and the live threshold values (click one)</summary><div class="edgelist" id="edgeList"></div></details></div>
+    <div class="card" style="margin-top:12px"><h2>Timeline: every state change, in order
+        <span><label class="small"><input type="checkbox" id="tlReplay" checked> replay new changes in the diagrams</label> <button onclick="B.live()">Live</button></span></h2>
+      <div class="small" id="tlNote"></div><div id="tlBox" class="tlbox"></div>
+      <div class="small">Recorded where the change happens (not sampled), so fast changes between two screen updates are there too. Click a line: its arrow lights up in the diagrams and its thresholds show on the right.</div></div>
+    <div class="card" style="margin-top:12px"><h2>Search: how it looks for the tag</h2>
+      <svg id="svgR" class="fsm" viewBox="0 0 1000 530"></svg>
+      <div class="gz-grid" id="gSearch"></div><div id="spotBox" class="small"></div></div>
+    <div class="card" style="margin-top:12px"><h2>Approach and align: how it steers to the stand-off point</h2>
+      <div id="flowBox"></div><div class="small errtxt" id="flowNote"></div></div>
+  </div>
+  <div>
+    <div class="card"><h2>Mission plan <span id="planState" class="chip mini"></span></h2>
+      <div class="row"><button onclick="B.undo()">Undo</button><button onclick="B.redo()">Redo</button><select id="addKind"></select><button onclick="B.addStep()">Add step</button></div>
+      <div id="stepEd" class="small">Click a step in the diagram.</div>
+      <div id="planErr" class="errtxt"></div>
+      <div class="row"><button class="acc" onclick="B.apply()">Apply now</button><button class="go" onclick="B.savePlan()">Save</button>
+        <button onclick="B.validate()">Check</button><button onclick="B.revertPlan()">Revert to robot.yaml</button></div>
+      <div class="small" id="planHelp">Apply = use it now (only while the mission is stopped). Save = also keep it in user_overrides.yaml. Revert = back to the plan generated from tour / roles / cycles.</div></div>
+    <div class="card" style="margin-top:12px"><h2>State / arrow / thresholds <span><button class="go" onclick="B.saveParams()">Save</button><button onclick="B.revertParams()">Revert</button></span></h2>
+      <div id="thrEd" class="small">Click a state or a numbered arrow in any diagram.</div>
+      <div class="small" id="thrNote"></div></div>
+    <div class="card" style="margin-top:12px"><h2>Search: what to try after a failed look-around</h2><div id="recEd"></div>
+      <div class="small">Tried top to bottom. At least one must stay on; if none gives a spot and step_move is off, the search ends with NOT_FOUND.</div></div>
+  </div>
+</div></section>
+
+<section class="tab" id="tab-setup"><div class="two">
+  <div class="card"><h2>Arena setup <span class="small">drag tags (square + arrow tip), the start pose, task points and obstacles; edits save instantly</span></h2>
+    <div class="row" id="toolbar"></div>
+    <canvas id="mapSetup" height="520" style="cursor:crosshair"></canvas>
+    <div class="row legend small"><label><input type="checkbox" data-layer="grid" checked> LiDAR map</label><label><input type="checkbox" data-layer="scan" checked> scan</label>
+      <label><input type="checkbox" data-layer="trail" checked> trail</label><label><input type="checkbox" data-layer="slam"> SLAM keyframes</label>
+      <label><input type="checkbox" data-layer="crumbs"> breadcrumbs</label><label><input type="checkbox" data-layer="learned" checked> learned obstacles</label><label><input type="checkbox" data-layer="sigma" checked> uncertainty</label>
+      <label><input type="checkbox" data-layer="wp" checked> waypoints / routes</label><label><input type="checkbox" data-layer="tags" checked> remembered tags</label><label><input type="checkbox" data-layer="seen"> camera coverage</label></div></div>
+  <div>
+    <div class="card"><h2>Selected</h2><div id="selBox" class="small">Click an item on the map.</div></div>
+    <div class="card" style="margin-top:12px"><h2>Match the real arena</h2>
+      <div class="tg"><span>Flip horizontal (left &harr; right)</span><div class="sw" id="flipH"></div></div>
+      <div class="tg"><span>Flip vertical (top &harr; bottom)</span><div class="sw" id="flipV"></div></div>
+      <div class="small" style="margin:6px 0">The map is the arena seen from above. The default layout is the rulebook drawing (start zone top-left, x right, y down, metres).</div>
+      <div class="row"><button onclick="world({op:'apply_start'})">Reset the pose estimate to the start pose</button></div>
+      <div class="row"><button onclick="if(confirm('Reset all setup edits to the factory layout?'))world({op:'reset_layout'})">Reset layout</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Capture a tag position</h2>
+      <div class="small">Put the rover on the start pose, turn it so the tag is in view, then capture: the tag's position is measured by the camera.</div>
+      <div class="row"><select id="capId"></select><select id="capUse"><option value="start">rover is on the start pose</option><option value="ekf">use the current estimate</option></select><button class="acc" onclick="world({op:'capture_marker',id:+$('capId').value,use:$('capUse').value})">Capture</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Waypoints and routes <span class="small">use + Waypoint, click the map</span></h2>
+      <div class="small">Click the map with the + Waypoint tool to add one, drag it to move it, Delete / right-click removes it. A route is an ordered list of waypoints; use it in the Behaviour tab (follow_route r:name) or drive it now. Needs stage 4+.</div>
+      <div class="row"><select id="routeSel"></select><input id="newRoute" type="text" size="9" placeholder="new route"><button onclick="routeNew()">Create</button><button onclick="routeDel()">Delete route</button></div>
+      <div id="routeList" class="small"></div>
+      <div class="row"><button class="acc" onclick="routeAddSel()">Add selected waypoint to the route</button><button class="go" onclick="routeDrive()">Drive route now</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Task points</h2><div class="small">Drive targets without a tag (need stage 4+). Use them as <b>p:name</b> in the tour or roles.</div>
+      <div class="row"><input id="newTask" type="text" size="12" placeholder="name"><button onclick="addTask()">Add at arena centre</button></div></div>
+  </div>
+</div></section>
+
+<section class="tab" id="tab-sens"><div class="grid">
+  <div class="card"><h2>Attitude (IMU) <span class="small">drag to rotate the view</span></h2><canvas id="att" height="260"></canvas>
+    <div class="kv" id="attKv" style="margin-top:6px"></div><div class="grp">BNO055 calibration (0-3, magnetometer off)</div><div id="calBars"></div>
+    <div class="row"><button onclick="cmd('sensor','IMU_CAL?')">Ask status</button><button onclick="cmd('sensor','IMU_SAVE')">Save calibration on the board</button><button onclick="cmd('sensor','IMU_REINIT')">Re-detect IMU</button></div></div>
+  <div class="card"><h2>Wheels (4 encoders)</h2><div id="wheelBars"></div><div class="kv" id="wheelKv" style="margin-top:8px"></div><div class="small" id="wheelNote"></div></div>
+  <div class="card"><h2>Odometry: % difference vs best source <span class="small" id="odoRef"></span></h2><div id="odoBars"></div><div class="kv" id="odoKv" style="margin-top:8px"></div></div>
+  <div class="card"><h2>Timing per tick <span class="small" id="timingNote"></span> <button onclick="presetTiming()">Graph it</button></h2><div id="timingTbl"></div></div>
+  <div class="card"><h2>Excavation / sand collection</h2><div class="kv" id="collKv"></div>
+    <div class="row"><input id="kg" type="number" step="0.1" placeholder="weighed kg"><button onclick="cmd('collect_kg',$('kg').value)">Calibrate last pass</button></div>
+    <div class="small">Rough index from the speed deficit under load and the pitch change after lifting. Enter the real mass of a pass to scale it to kg.</div></div>
+  <div class="card wide"><h2>Live graphs <span><select id="win"><option value="30">30 s</option><option value="120" selected>2 min</option><option value="600">10 min</option></select>
+      <button id="gPause">Pause</button><label class="small"><input type="checkbox" id="sep" checked> separate scales</label><a href="/api/series.csv"><button>CSV</button></a></span></h2>
+    <div class="two"><div><canvas id="chart" height="360"></canvas><div class="legend" id="chartLegend"></div></div>
+      <div><div class="row" id="presets"></div><input id="sigFilter" type="text" placeholder="filter signals" style="width:100%"><div class="sig" id="sigList"></div></div></div></div>
+</div></section>
+
+<section class="tab" id="tab-vis"><div class="grid">
+  <div class="card" style="grid-column:1/-1"><h2>Pose filters (UKF / EKF)</h2>
+    <div class="row"><label class="small"><b>preset</b></label><select id="fPreset" onchange="if(this.value!=='custom')post('/api/filters',{action:'preset',name:this.value})"></select>
+      <span class="small">one click; or set it by hand below (shows "custom")</span></div>
+    <div class="row"><label class="small">mode</label><select id="fMode"><option value="single">single: only the driver runs</option><option value="shadow">shadow: the others run for comparison</option><option value="fuse">fuse: covariance-intersection of all ticked</option><option value="chain">chain: first healthy one drives</option></select>
+      <label class="small">driver</label><select id="fKind"><option>ukf</option><option>ekf</option></select>
+      <label class="small">also run / fuse</label><label class="small"><input type="checkbox" id="fB_ekf">ekf</label><label class="small"><input type="checkbox" id="fB_ukf">ukf</label>
+      <label class="small">chain order</label><input type="text" id="fChain" size="12" placeholder="ukf,pf"><button onclick="filtersApply()">Apply</button></div>
+    <div id="fTable" style="margin:6px 0"></div>
+    <div class="row"><button onclick="post('/api/filters',{action:'apply_calibration'})">Apply suggested noise scales</button><button onclick="post('/api/filters',{action:'reset_calibration'})">Reset statistics</button><button onclick="stPost('run','filter_cal');openST()">Tag scatter self-test</button></div>
+    <div class="small">Every tag fix is compared with each filter's pose BEFORE the fix: error against the tag and NIS (3 = consistent; above 4.5 the filter is too confident, below 1.5 too cautious). The suggested scale multiplies that filter's process noise. Chain: the head drives until its tag gate rejects <b>ekf.chain_lost_rejects</b> close-range fixes in a row; the next healthy filter takes over and the lost one is re-seeded from it.</div></div>
+  <div class="card"><h2>Camera + tags + YOLO boxes</h2><img id="vid2" alt="camera"></div>
+  <div class="card"><h2>Depth camera</h2><img id="depthImg" alt="depth"><div class="kv" id="depthKv" style="margin-top:6px"></div>
+    <div class="row"><button onclick="stPost('run','depth_floor');openST()">Floor calibration</button></div></div>
+  <div class="card"><h2>Where am I (arena zone)</h2><div class="kv" id="zoneKv"></div>
+    <div class="small">Zone from the pose estimate and the layout; the percentage is the share of the pose uncertainty that lies inside the zone. "Pose doubtful" = the tags / LiDAR walls disagree with the pose.</div></div>
+  <div class="card"><h2>Tag detector passes</h2><div class="kv" id="passKv"></div>
+    <div class="small">Switch "Tag detector: ALL preprocessing passes" in the Live tab. Hits = tags found by that pass; best = times it gave the winning measurement; "x3" on the camera view = 3 passes agree.</div></div>
+  <div class="card"><h2>AI (vision-language model, mono depth)</h2><div class="kv" id="aiKv"></div>
+    <div class="small">ai branch, off by default: <code>ai.enabled</code> (VLM search guide) and <code>ai.monodepth.enabled</code> in config/robot.yaml. Results: AI_RESULTS.md.</div></div>
+  <div class="card"><h2>YOLO models (rocks / craters / potholes / objects)</h2><div class="kv" id="yoloKv"></div><div id="yoloModels" class="small" style="margin:6px 0"></div>
+    <div class="row"><label class="small">model</label><input type="text" id="yoloModel" size="26" placeholder="models/rocks_craters.pt"><button onclick="setParamText('yolo.model',$('yoloModel').value)">Set</button></div>
+    <div class="sl"><label><span>Confidence</span><b id="v_yolo.conf"></b></label><input type="range" id="r_yolo.conf" min="0.1" max="0.95" step="0.05"></div>
+    <div class="row"><button onclick="stPost('run','yolo_cal');openST()">Ground-projection calibration</button></div>
+    <div class="small">Detections become rock / crater landmarks on the map; the planner avoids them and the safety corridor slows for them. Craters are invisible to the 2D LiDAR.</div></div>
+  <div class="card"><h2>SLAM</h2><div class="kv" id="slamKv"></div></div>
+  <div class="card"><h2>Visual odometry</h2><div class="kv" id="voKv"></div><div class="small">Turn it on in "Sensors on / off". Tilt the camera down so it sees the floor and calibrate camera height and pitch.</div></div>
+  <div class="card"><h2>Learned obstacles</h2><div id="learned" class="small"></div></div>
+  <div class="card"><h2>Remembered tags (real positions from sightings)</h2><div id="tagsLearned" class="small"></div>
+    <div class="row"><button onclick="if(confirm('Copy the CONFIRMED remembered tag positions into the layout? The pose filter will then use them.'))cmd('memory','apply_markers')">Use them in the layout</button>
+      <button onclick="if(confirm('Forget the remembered tags?'))cmd('memory','clear_markers')">Forget</button></div></div>
+</div></section>
+
+<section class="tab" id="tab-tools"><div class="grid">
+  <div class="card"><h2>Pattern test <span class="chip" id="patState"></span></h2>
+    <div class="small">Drives a pattern and compares how far each odometry source drifts (command model, encoders, IMU, visual odometry, filter, SLAM; truth in simulation). Needs free floor.</div>
+    <div class="row"><select id="patName"></select><span class="fld"><label class="small">size m</label><input id="patSize" type="number" step="0.1" value="1.0" style="width:64px"></span>
+      <span class="fld"><label class="small">speed</label><input id="patSpeed" type="number" step="0.02" value="0.12" style="width:64px"></span><span class="fld"><label class="small">turn rad/s</label><input id="patTurn" type="number" step="0.1" value="0.5" style="width:64px"></span>
+      <button class="go" onclick="patStart()">Run</button><button onclick="post('/api/pattern',{action:'cancel'})">Cancel</button></div>
+    <div class="bar"><i id="patBar" style="left:0;width:0"></i></div>
+    <canvas id="patCv" height="300" style="margin-top:8px"></canvas><div class="legend" id="patLegend"></div><div id="patTable"></div>
+    <div class="row"><span class="small">Real end offset from the start, tape-measured (forward m, left m, deg):</span><input id="mx" type="number" step="0.01" style="width:70px"><input id="my" type="number" step="0.01" style="width:70px"><input id="mt" type="number" step="1" style="width:70px"><button onclick="patMeasured()">Add</button></div></div>
+  <div class="card" style="grid-column:span 2"><h2>Auto-tuner <span><button class="stop" onclick="post('/api/tune',{action:'cancel'})">Cancel</button><button onclick="post('/api/tune',{action:'apply'})">Apply (live)</button><button class="go" onclick="post('/api/tune',{action:'save'})">Save</button></span></h2>
+    <div class="small">Measures instead of guessing: sweep speed vs how reliably a marker is seen, minimum PWM, turn PID, acceleration vs slip, approach trials. Results are pending until Apply / Save. Edit the value lists to change the ranges tried.</div>
+    <div id="tunePrompt"></div><div id="tuneList"></div><div id="tunePending" class="small"></div></div>
+  <div class="card"><h2>Persistent memory</h2><div id="memTable"></div>
+    <div class="row"><button class="go" onclick="cmd('memory','save')">Save now</button><button onclick="cmd('memory','load')">Load</button><button onclick="cmd('memory','resume_pose')">Resume last pose</button></div>
+    <div class="row"><button onclick="if(confirm('Forget the LiDAR map?'))cmd('memory','clear_map')">Clear map</button><button onclick="if(confirm('Forget learned obstacles?'))cmd('memory','clear_obstacles')">Clear obstacles</button>
+      <button class="stop" onclick="if(confirm('Delete ALL saved memory including the setup edits?'))cmd('memory','clear_all')">Clear all</button></div>
+    <div class="small">The map, learned rocks/craters, the last pose and the setup edits are saved in data/ (every 15 s and on exit) and loaded at start when the arena and flips match.</div></div>
+</div></section>
+
+<section class="tab" id="tab-conn"><div class="grid">
+  <div class="card wide" id="connNote" style="display:none"></div>
+  <div class="card"><h2>Motor ESP32 <span id="cMotor" class="chip"></span></h2>
+    <div class="row"><select id="motorPort"></select><button onclick="conn('motor',$('motorPort').value)">Connect</button><button onclick="conn('disconnect','motor')">Disconnect</button></div>
+    <div class="small">auto = try every serial port with HELLO,1 and wait for HELLO_ACK,1,ESP32_ROVER,1</div><div class="kv" id="motorKv"></div></div>
+  <div class="card"><h2>LiDAR + IMU ESP32 <span id="cSensor" class="chip"></span></h2>
+    <div class="row"><select id="sensorPort"></select><input type="text" id="sensorTcp" size="22" placeholder="or tcp://192.168.4.1:8888"><button onclick="conn('sensor',$('sensorTcp').value||$('sensorPort').value)">Connect</button><button onclick="conn('disconnect','sensor')">Disconnect</button></div>
+    <div class="row"><label class="small">baud</label><input id="sensorBaud" type="number" style="width:100px"><button onclick="post('/api/param',{path:'hardware.lidar_baud',value:+$('sensorBaud').value})">Set</button></div>
+    <div class="kv" id="sensorKv"></div></div>
+  <div class="card"><h2>Camera <span id="cCam" class="chip"></span></h2>
+    <div class="row"><select id="camSource"><option value="webcam">webcam</option><option value="realsense">Intel RealSense</option></select>
+      <label class="small">index</label><select id="camIndex"></select><button onclick="post('/api/cmd',{name:'connect',arg:{kind:'camera',source:$('camSource').value,index:+$('camIndex').value}})">Connect</button><button onclick="probeCams()">Find cameras</button></div>
+    <div class="small" id="camProbe"></div></div>
+  <div class="card"><h2>Mechanism ESP32 <span id="cMech" class="chip"></span></h2>
+    <div class="row"><select id="mechPort"></select><button onclick="conn('mechanism',$('mechPort').value)">Connect</button><button onclick="conn('disconnect','mechanism')">Disconnect</button></div></div>
+  <div class="card wide"><h2>Camera setup <span class="small">what the camera really delivers</span></h2>
+    <div class="row"><label class="small">backend</label><select id="camBackend"><option>auto</option><option>dshow</option><option>msmf</option><option>any</option></select>
+      <label class="small">size</label><select id="camSize"><option value="1280x720">1280x720</option><option value="960x540">960x540</option><option value="640x480">640x480</option></select>
+      <label class="small">fps</label><select id="camFps"><option>30</option><option>15</option></select>
+      <button onclick="camSetup()">Apply and reconnect the camera</button></div><div class="small" id="camDeliv"></div></div>
+  <div class="card wide"><h2>Motor ESP32 lines <span id="tapMode2" class="chip mini"></span> <span><button id="tapPause2">Pause</button><button id="tapCopy2">Copy</button></span></h2>
+    <div class="small" id="tapStats2"></div><div class="tap" id="tapFull" style="height:320px"></div></div>
+  <div class="card wide"><h2>Sensor board lines (LiDAR + IMU) <span><button id="tapPause3">Pause</button><button id="tapCopy3">Copy</button></span></h2>
+    <div class="small" id="tapStats3"></div><div class="tap" id="tapSensor" style="height:220px"></div></div>
+  <div class="card"><h2>Status</h2><div id="connMsg" class="small"></div><div class="row"><button onclick="loadPorts()">Refresh port list</button></div><div id="portList" class="small"></div><div id="hwProblems" style="color:var(--warn)"></div></div>
+</div></section>
+
+<section class="tab" id="tab-runs"><div class="two" style="grid-template-columns:2fr 1fr">
+  <div class="card"><h2>Run path <span class="row" style="margin:0"><select id="runSel" style="max-width:340px"></select>
+      <button onclick="R.list()">Refresh</button><button class="acc" onclick="R.load()">Show</button>
+      <a id="runPng" target="_blank"><button>Full plot (PNG)</button></a></span></h2>
+    <canvas id="runCv" width="900" height="520" style="width:100%;background:#0b0f14;border-radius:8px"></canvas>
+    <div class="row"><input type="range" id="runT" min="0" max="1000" value="1000" style="flex:1" oninput="R.draw()"><span id="runTt" class="small" style="min-width:70px"></span>
+      <label class="small"><input type="checkbox" id="runTruth" checked onchange="R.draw()"> true path</label>
+      <label class="small"><input type="checkbox" id="runPlan" checked onchange="R.draw()"> planned route</label></div>
+    <div id="runLeg" class="small"></div></div>
+  <div class="card"><h2>At the slider time</h2><div class="kv" id="runNow"></div>
+    <h2 style="margin-top:12px">Summary</h2><pre id="runSum" class="small" style="white-space:pre-wrap;max-height:520px;overflow:auto"></pre></div>
+</div></section>
+
+<section class="tab" id="tab-log"><div class="card"><h2>Event log <span id="logCount" class="small"></span></h2>
+  <div class="row"><select id="lvl"><option>DEBUG</option><option selected>INFO</option><option>WARN</option><option>ERROR</option></select>
+    <input id="logQ" type="text" placeholder="search text" size="22"><span id="catBox"></span>
+    <label class="small"><input type="checkbox" id="logScroll" checked> follow</label><button onclick="logEvents=[];renderLog()">Clear view</button><a href="/api/log/download"><button>Download</button></a></div>
+  <div id="log"></div></div></section>
+
+<div class="modal" id="st"><div class="panel">
+  <div class="row"><h2 style="margin:0;flex:1;font-size:18px">Self-test and calibration</h2>
+    <button class="go" onclick="stPost('run','all')">Run all</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
+  <div class="small" style="margin-bottom:6px">Every step can be run on its own, skipped, or disabled (turns that sensor off). Fixes apply live; press <b>Save fixes</b> to keep them.</div>
+  <div id="prompt"></div><div id="steps"></div>
+  <div class="row" style="margin-top:12px"><span id="fixes" style="flex:1;color:var(--mut)"></span><button class="go" id="saveBtn" onclick="stPost('save')">Save fixes</button></div>
+</div></div>
+<script src="/app.js"></script>
+<script src="/runs.js"></script>
+</body></html>

@@ -1,127 +1,626 @@
-# Edit this file to match the ROSbot PROTO/device names and physical hardware.
-mission:
-  # TEST MISSION ORDER: marker 0 -> marker 1 -> marker 2.
-  start_tag_id: 0
-  excavation_tag_id: 1
-  dump_tag_id: 2
-  enable_dump_waypoint: true
-  tag_family: tag36h11
-  tag_size_m: 0.40             # Approximate in the current Webots world; measure black square.
-  target_clearance_m: 1.00    # Robot camera reference point to tag plane/target point.
-  arrival_tolerance_m: 0.10
-  slowdown_distance_m: 1.50
-  marker_loss_timeout_s: 0.30
-  search_sweep_seconds: 15.0
-  webots_search_sweep_seconds: 27.0
-  close_marker_reverse_range_m: 0.72
-  close_marker_reverse_seconds: 0.65
-  side_marker_bearing_deg: 22.0
-  enable_temporary_map: true
-  confirm_frames: 1
-  minimum_filter_votes: 1
-  max_pose_disagreement_m: 0.25
-  average_frames: 1
-  dropout_hold_frames: 1
-  # Per-tag offsets are measured in tag coordinates: distance along tag normal + in-plane angle.
-  marker_offsets:
-    0: {distance_m: 1.00, angle_deg: 0.0}
-    1: {distance_m: 1.00, angle_deg: 0.0}
-    2: {distance_m: 1.00, angle_deg: 0.0}
+# Caterpillar autonomy: single configuration file.
+# Order of precedence: this file -> profiles.<profile> overlay -> command-line overrides.
+# Values marked CALIBRATE are placeholders you must measure on the real rover.
 
+stage: 1            # 0 bench only | 1 camera | 2 +IMU | 3 +encoders | 4 +pose filter | 5 +LiDAR | 6 +mechanism & cycles
+                    # (the Webots profile overrides this to 6 so every simulated device is on)
+profile: hardware   # hardware (real rover, default) | webots
+features: {}        # optional per-feature override on top of the stage, e.g. {encoders: false}
+
+# ---------------------------------------------------------------- mission
+mission:
+  mode: auto                   # auto = 'tour' below stage 6, 'cycle' at stage 6 | tour | cycle
+  tour: [0, 1, 2]              # tour mode: drive to the standoff of each tag in this order, stop, next
+  tour_loop: false
+  tour_pause_s: 1.0
+  roles: {start: 0, excavation: 2, dump: 1}   # starter default 0=start 2=excavation 1=dump. CONFIRM against the rulebook.
+  cycles_total: 3              # used only when the mechanism stage (6) is enabled; earlier stages run 1 cycle
+  # Standoff point per marker, in the marker's own frame:
+  #   distance_m = along the tag outward normal; lateral_m = toward the viewer's left when facing the tag.
+  offsets:
+    0: {distance_m: 1.0, lateral_m: 0.0}
+    1: {distance_m: 1.0, lateral_m: 0.0}
+    2: {distance_m: 1.0, lateral_m: 0.0}
+  plan: null                   # editable step list (dashboard Behaviour tab). null = generated from tour / roles / cycles_total.
+                               # [{kind: goto, target: 1, distance_m: 1.0, lateral_m: 0.0, pause_s: 1.0, timeout_s: 0},
+                               #  {kind: excavate, target: 2, advance_m: 0.3, retreat: true}, {kind: dump, target: 1}, {kind: pause, pause_s: 5}]
+  arrival_tol_m: 0.12
+  point_arrival_tol_m: 0.20     # map-point targets (no tag to refine against)
+  heading_tol_deg: 6.0
+  excavate:
+    advance_m: 0.30            # chassis advance into the sand
+    speed_mps: 0.08
+    retreat: true              # reverse the same distance afterwards (retrace; see allow_retrace_reverse)
+    allow_retrace_reverse: true   # reverse without rear LiDAR evidence because we just drove that path (review item 8)
+    settle_s: 0.5
+    action_timeout_s: 15.0
+  dump:
+    settle_s: 0.5
+    action_timeout_s: 15.0
+
+# ---------------------------------------------------------------- vision
 camera:
-  index: 1
   width: 640
   height: 480
-  fps: 30
-  # Used by Webots automatically from its FOV; USB webcam requires calibration file.
-  calibration_file: config/camera_calibration.yaml
-  # Camera position relative to robot centre, metres. +x right, +z forward.
-  offset_x_m: 0.0
-  offset_z_m: 0.0
+  hfov_rad: 1.04               # used when no calibration file is present (Webots camera rgb)
+  calibration_file: null       # e.g. config/camera_calibration.yaml from tools/calibrate_camera.py
+  x_m: 0.0                     # camera position in the robot frame (forward)
+  y_m: 0.011                   # left
+  z_m: 0.199                   # height above ground
+  source: webcam               # webcam | realsense (colour stream of the RealSense; depth via depth.enabled)
+  # backend (hardware profile): auto (Windows: DirectShow then MSMF; Linux / Jetson: V4L2) | dshow | msmf | v4l2 | gstreamer | any
+  gstreamer: ""                # backend gstreamer: the pipeline ({index} {width} {height} {fps} are filled in); "" = Jetson CSI camera (nvarguscamerasrc)
+  rotate_180: false            # camera mounted upside down? (live toggle in the dashboard)
+  flip_h: false                # mirror the image left/right (some webcams). A mirrored tag cannot be decoded
+  flip_v: false                # flip upside down only (rotate_180 = both flips)
+  pitch_deg: 0.0               # positive = tilted DOWN. Tilt UP (negative) if tags sit high above the camera.
+  yaw_deg: 0.0                 # camera pointing direction on the robot (CCW +). CALIBRATE: self-test 'Camera yaw offset'
+  latency_s: 0.0               # exposure + USB delay: frames are time-stamped this much earlier. CALIBRATE: auto-tuner 'latency'
+  fps: 30                      # requested camera frame rate (webcam; MJPG is needed for 720p at 30 fps over USB 2)
+  fourcc: MJPG                 # MJPG | YUY2 | "" (driver default)
+  exposure: null               # null = auto. A short fixed exposure (e.g. -6 on DirectShow) stops motion blur while turning AND keeps 30 fps
+                               # (a webcam with automatic exposure in dim light drops to 8-15 fps). Live slider in the dashboard.
+  backend: auto                # webcam capture backend: auto (DirectShow, then MSMF, on Windows) | dshow | msmf | any
+vision:
+  backend: auto                # auto | pupil_apriltags | aruco
+  family: tag36h11
+  tag_size_m: 0.40             # outer black square. MEASURE the printed tag (review item 10)
+  min_decision_margin: 25.0    # pupil_apriltags only
+  max_pose_err: 5.0e-3         # pupil_apriltags only (object-space error)
+  max_reproj_px: 2.5           # aruco backend only
+  max_range_m: 7.0
+  fallback_passes: [clahe, sharpen, bright]   # only tried when the first pass misses the wanted tag
+  nthreads: 2                  # AprilTag detector threads (laptop with 10 cores: 4 on the rover profile)
+  quad_decimate: 1.0           # >1 = find tag outlines on a smaller image (2.0 at 720p: ~3x faster; edges still refined at full res)
+  roi_tracking: true           # wanted tag missing: look again at full resolution around where it was last seen (cheap)
+  roi_scale: 2.5               # crop half-size = tag size in pixels * this
+  roi_max_frames: 8            # ... only for this many frames after the last sighting
+  full_every_n: 5              # a tag seen in the previous frame is searched only in a crop around it; the whole frame every N-th frame
+  fallback_every_n: 1          # extra preprocessing passes (when the wanted tag is missing and the rover is not turning): one whole-frame pass per frame
+  budget_ms: 0                 # vision time budget per frame (hardware: 30 = 30 fps). Over it, visual odometry runs on every 2nd frame. 0 = off
+  undistort: true              # remove lens distortion (only when the camera model has distortion coefficients, i.e. a calibration file)
+  pass_mode: fallback          # fallback = one tuned pass, the extra passes only on a miss | all = EVERY pass of `passes` on every search, in parallel threads,
+                               # merged by tag id (best margin / lowest error; passes agreeing = confidence). The hardware profile sets its own default.
+  passes: [gray, clahe, sharpen, morph, gamma]   # multi-pass list: gray clahe sharpen morph (edge cleaning) gamma (bright) bright dark (over-exposed) adaptive
+  pass_nthreads: 1             # detector threads inside EACH pass (the passes themselves run in parallel)
 
-webots:
-  camera_device: "camera rgb"
-  motors: ["fl_wheel_joint", "fr_wheel_joint", "rl_wheel_joint", "rr_wheel_joint"]
-  left_encoder: "front left wheel motor sensor"
-  right_encoder: "front right wheel motor sensor"
-  imu: "imu compass"
-  wheel_radius_m: 0.04       # Actual ROSbot wheel radius from supplied .wbt
-  axle_length_m: 0.22       # Approx. left/right wheel centre spacing from supplied .wbt
-  max_wheel_rad_s: 26.0      # ROSbot Webots RotationalMotor maxVelocity
-  use_encoders: true
-  use_imu: true
+# Pose plausibility (warns "pose doubtful", never drives): tags expected / seen against the map, LiDAR against the arena walls.
+plausibility:
+  tag_gate_m: 0.6              # a seen tag further than this (and 3 x the pose std + 12 % of the range) from where the pose predicts it = mismatch
+  lidar_walls: true            # compare LiDAR ranges with the arena walls from the pose (turn off if the real arena has no walls / the layout size is a placeholder)
+  wall_tol_m: 0.15
+  lidar_min_score: 0.45        # share of wall-consistent beams below which the pose is doubtful (after lidar_hold_s)
+  lidar_hold_s: 1.5
+  expect_range_m: 4.5          # a tag closer than this, near the camera axis and facing it should be seen ...
+  missing_s: 8.0               # ... within this many seconds, else it is reported (the pose filter must be confident, std < max_std_m)
+  max_std_m: 0.5
+  hold_s: 4.0
 
-control:
-  max_linear_fraction: 0.20
-  min_linear_fraction: 0.045
-  kp_bearing: 1.2
-  max_turn_fraction: 0.18
-  search_turn_fraction: 0.025
-  backoff_fraction: 0.075
-  odometry_full_scale_mps: 0.42
-  odometry_track_width_m: 0.22
-  reverse_search: false
-  control_hz: 20
-  stop_on_marker_loss: true
+# Tag map, start pose, task points and obstacles come from the arena layout (config/arena.yaml + data/layout.json,
+# edited in the dashboard Setup tab) and are converted to the internal frame by autonomy/world.py.
+world:
+  arena_file: config/arena.yaml
+  flip_h: false                # mirror the layout left<->right to match the real arena (live toggle in Setup)
+  flip_v: false                # mirror top<->bottom
+  use_start_pose: true         # initialise the pose filter from the layout start pose (+ its uncertainty)
 
-hardware:
-  mode: auto                     # auto | webots | real | sim
-  serial_baud: 115200
-  serial_handshake: "HELLO,1"
-  serial_timeout_s: 0.7
-  discovery_interval_s: 3.0
-  initial_discovery_wait_s: 6.0
-  motor_backend: esp32          # esp32 | smartelex10d | none
-  smartelex_port: COM23          # Set to the actual SmartElex USB COM port
-  smartelex_baud: 115200        # SmartElex manual supports 9600 or 115200
-  smartelex_invert_left: false
-  smartelex_invert_right: false
-  smartelex_deadband: 0.025
-  discover_mechanism_esp: true
-  motor_role: ESP32_ROVER
-  mechanism_role: ESP32_MECHANISM
-  # Set to [] to disable Wi-Fi discovery. TCP protocol uses the same newline messages.
-  wifi_devices: []
-  require_motor_controller_for_real_drive: true
+# ---------------------------------------------------------------- search / approach
+search:
+  mode: continuous             # continuous = one direction, no stopping (fast) | stepped = turn / look / turn (one direction)
+  sweep_rate_rad_s: 0.6        # continuous sweep speed (a 60 deg camera sees the tag for ~1.7 s per pass at 0.6)
+  aim_rate_rad_s: 0.8          # turn to the expected tag bearing
+  min_frames_in_view: 4        # the sweep never goes faster than FOV*0.7*fps/this (tag must be seen in enough frames)
+  look_s: 0.35                 # stand still this long after aiming / retracing, before sweeping
+  step_fov_fraction: 0.55      # stepped mode: turn this fraction of the field of view between looks
+  dwell_s: 0.3                 # stepped mode pause
+  turn_style: pivot            # pivot | arc  (test a pivot on real sand before banning it: review item 7)
+  turn_rate_rad_s: 0.5         # stepped-mode turn rate (and time-out estimate). CALIBRATE actual deg/s for open-loop (stage 1) turns
+  arc_speed_mps: 0.05
+  turn_pwm: null               # HARDWARE: raw PWM (0-255) used for search turns/sweeps. Raise this if the rover will not turn.
+                               # null = derive from the rate via the PWM mapping. Live slider in the dashboard.
+  max_sweep_deg: 360.0         # one full look-around
+  heading_tol_deg: 4.0
+  recover_step_m: 0.6          # after a failed look-around, move this far (toward the expected tag if known) and look again
+  max_recoveries: 12           # 0 = never give up
+  hint_max_age_s: 600.0        # a remembered tag sighting is used as a search hint while it is newer than this ...
+  hint_max_std_m: 1.5          # ... and the dead-reckoned position uncertainty is below this
+  hint_leg_m: 2.0              # with a hint: drive up to this far toward the expected standoff before looking again
+  turn_timeout_factor: 2.5
+  retrace: true                # when the tag is lost, first drive back along our own path to where it was last seen
+  # --- sand-safe search: never more than spin_cap_deg of turning on one spot (pivots dig skid-steer tracks in) ---
+  spin_cap_deg: 720.0          # HARD LIMIT: total pivoting at one spot (720 = two full turns). Over it: arcs only, then move
+  spot_reset_m: 0.8            # the rover must move this far (odometry) before the spin budget starts again; > 0.5 m so that
+                               # even with 30 % odometry error (no encoders) it really reached fresh sand
+  arc_min_radius_m: 0.5        # over the limit, turns are arcs at least this wide (a tight circle digs in like a pivot)
+  explore: true                # after a failed look-around: remembered tag -> its vantage point, else open space, then explore
+  vantage_from_layout: true    # also use LAYOUT tag positions for vantage points (false on the rover: only REAL, remembered ones)
+  spot_speed_mps: 0.15         # driving speed between search spots
+  recovery_order: [vantage, open_space, explore, step_move]   # what to try after a failed look-around, in this order (edit in the Behaviour tab)
+  pivot_stall_s: 2.5           # a pivot that makes no rotation (IMU) for this long counts the spot's turn budget as used and moves on; 0 = off
+  max_time_s: 0                # total time one search may take before NOT_FOUND (0 = no limit; max_recoveries still applies)
+  turn_stop_lag_s: 0.15        # a turn is stopped this much EARLY (x the measured yaw rate): ramp + motor + sand keep it turning after the stop
+                               # command. The 'Turn direction and size' self-test measures it. Closed-loop turns never exceed |goal| + 45 deg
+                               # and stop at once when the rotation has the wrong sign (turnguard.py).
+  turn_lead_deg: 0.0           # extra fixed stop-early angle (the self-test proposes it)
+approach:
+  k_v: 0.7
+  k_w: 1.4                    # steering P
+  kd_w: 0.0                    # steering D on the measured yaw rate (damping). The auto-tuner can set it
+  ki_w: 0.0                    # steering I (small; removes a steady bearing offset)
+  v_max_mps: 0.30
+  v_min_mps: 0.05
+  decel_mps2: 0.25             # braking profile used to plan the slow-down towards the standoff (trapezoid)
+  w_min_rad_s: 0.12            # smallest turn rate that moves a loaded skid-steer (CALIBRATE with pwm_min)
+  w_turn_max_rad_s: 0.6
+  turn_only_deg: 35.0          # bearing above this: turn without driving
+  turn_exit_frac: 0.6          # ... and keep turning until the bearing is below turn_only_deg * this (no pivot/drive chatter)
+  keep_in_view_frac: 0.7       # steer to keep the tag within this fraction of the half-FOV
+  hold_s: 0.8                  # keep steering on the propagated estimate through detection flicker
+  max_blind_s: 20.0            # dead-reckoned final approach after the tag leaves the field of view
+  max_blind_dist_m: 3.0        # only commit blind when the standoff was this close at last sight
+  lost_search_s: 1.5
 
-optional:
-  use_encoders: false       # Physical ESP32 encoders not installed yet
-  use_imu: false            # Optional; marker bearing works without IMU
-  use_flysky: true
-  use_mechanism_esp: true
-  use_obstacle_avoidance: false
-  timed_30cm_fallback: true
-  timed_30cm_seconds: 2.7   # Recomputed from wheel geometry/RPM in mission sequence
+# ---------------------------------------------------------------- sensors / estimation
+imu:
+  yaw_sign: 1.0                # +1 if yaw increases counter-clockwise (turn the rover by hand to verify)
+  mount_yaw_deg: 0.0
+  min_gyro_cal: 3              # BNO055-style calibration flags (0..3); mag is not required (IMU-only mode)
+  min_sys_cal: 0
+  max_age_s: 0.3
+  predict_max_s: 0.05          # IMU heading may be extrapolated from the gyro rate across a gap this long (else held). Tuned by 'latency'
+  offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
+  offset_max_range_m: 4.0
+  min_accel_cal: 0
+  yaw_scale: 1.0               # multiply the measured heading change (and gyro rate): the 'Turn direction and size' self-test fixes a heading that reads too little / too much
+  gyro_scale: 1.0              # multiply gyro readings (use 0.017453 if your firmware sends deg/s). The IMU self-test checks it
+  mount_matrix: null           # 3x3 sensor->robot rotation, written by the IMU mount calibration (self-test)
+  # Magnetometer is OFF (rulebook): BNO055 runs IMUPLUS (gyro+accel), so yaw drifts; the filter is told how stale the last tag fix is.
+  yaw_sigma_base: 0.02
+  yaw_drift_deg_per_min: 1.5   # CALIBRATE: measure the drift of your IMU while standing still
+  vel_tau_s: 2.5               # velocity pulled toward the command model with this time constant (no encoders)
+  vel_tau_enc_s: 0.6           # ... toward the encoder speed when encoders are healthy
+  slip_min_dv: 0.04            # speed step (m/s) needed before a slip check is made
+  slip_ratio_low: 0.6          # measured/expected speed gain below this = slipping ...
+  slip_persist_evals: 3        # ... for this many checks in a row (4 per second) before it counts
+  turn_ratio_low: 0.45         # gyro yaw rate / commanded yaw rate below this = turn stalled / dragging
+  vib_moving: 0.12             # RMS vibration (m/s^2) above this means the wheels are really turning on the ground. CALIBRATE
+  stall_s: 1.5
+  bump_acc: 7.0                # m/s^2 spike = impact
+  tilt_warn_deg: 12.0
+  tilt_stop_deg: 25.0
+  tilt_speed_scale: 0.7
+  slip_slowdown_per_s: 0.10    # speed_scale falls this much per second while slipping ...
+  slip_recover_per_s: 0.03     # ... and recovers this much per second
+  min_speed_scale: 0.6
+encoders:
+  counts_per_rev: null         # CALIBRATE; hardware has no encoders yet (USE_ENCODERS=false in firmware)
+  max_jump_rad: 1.0            # per step; larger is an impossible jump
+  stall_cmd_mps: 0.04
+  stall_time_s: 1.0
+  slip_window_s: 2.0
+  slip_yaw_tol_rad: 0.12
+ekf:                           # pose filter (the section keeps its old name)
+  kind: ukf                    # the filter that drives the rover: ukf (unscented, default) | ekf (extended). (pf = particle filter: DROPPED,
+                               # unsupported; tools/filter_eval.py found it never better and sometimes worse: PLAN_v6.md Status)
+  mode: single                 # single = only `kind` runs | shadow = `kind` drives, the filters in `bank` run on the same inputs for comparison |
+                               # fuse = covariance-intersection fusion of `bank` | chain = the first healthy filter of `chain` drives, a lost one hands over
+  bank: [ekf]                  # shadow / fuse members (ukf = `kind` in shadow mode; fuse uses exactly this list, or ukf ekf pf when empty)
+  chain: [ukf, ekf]            # chain order: the head drives; the next healthy one takes over when the head is LOST, the lost ones are re-seeded from it
+  chain_lost_rejects: 2        # LOST = its tag gate rejected this many close-range fixes in a row (the particle filter recovers from a wrong pose in two fixes) ...
+  chain_lost_std_m: 1.5        # ... or its position std is above this
+  noise_scale: {ukf: 1.0, ekf: 1.0, pf: 1.0}   # per-filter multiplier of the process noise (calibrated from the tag fixes: Vision tab > Pose filters)
+  pf_particles: 300            # (unsupported) particle filter: number of particles (cost grows linearly; 300 is well under 1 ms per tick here)
+  pf_resample_frac: 0.5        # resample (systematic + kernel roughening) when N_eff < this * N
+  pf_inject_frac: 0.25         # share of particles re-drawn around a REJECTED close-range tag fix (wrong start pose / kidnapped recovery)
+  calibration_window: 60       # tag fixes kept per filter for the consistency statistics
+  calibration_max_range_m: 3.5 # only fixes closer than this count as the reference (a far tag is noisy)
+  ukf_alpha: 1.0               # sigma-point spread (1.0 with kappa 0 is the robust choice for 3 states)
+  ukf_beta: 2.0
+  ukf_kappa: 0.0
+  q_ds_rel: 0.08               # distance noise per metre travelled (command model uses 3x)
+  q_ds_floor: 0.002
+  q_th_rel: 0.10               # heading noise per radian turned
+  q_th_floor: 0.0005
+  imu_yaw_sigma: 0.025
+  tag_sigma_pos0: 0.03         # tag position noise = sigma0 + k * range
+  tag_sigma_pos_k: 0.03
+  tag_sigma_yaw0: 0.03
+  tag_sigma_yaw_k: 0.015
+  gate_chi2: 16.3              # 3 dof, p=0.999
+  trusted_pos_std_m: 0.35
+  tag_max_range_m: 6.0
+  goto_arrive_m: 0.25
+  tag_max_view_angle_deg: 70.0
+  reinit_max_range_m: 3.0      # only tags closer than this can re-initialise the pose after repeated rejections (wrong start pose)
+  reinit_count: 3
+cmd_model:                     # command-model dead reckoning (not odometry). CALIBRATE gains on the real floor (auto-tuner 'cmd_model')
+  v_gain: 0.85
+  w_gain: 0.80
+  lag_s: 0.0                   # command -> motion delay (auto-tuner 'latency'); informational for now
 
-obstacles:
+# ---------------------------------------------------------------- depth camera (RealSense on hardware, RangeFinder/sim otherwise)
+depth:
+  enabled: false               # toggle in the dashboard (rebuilds the controller)
+  source: auto                 # hardware: realsense | none      (webots/sim use their own depth sensor)
+  x_m: 0.0                     # depth camera position on the robot (forward / left / height) and pitch (+ = down)
+  y_m: 0.011
+  z_m: 0.199
+  pitch_deg: 0.0
+  min_range_m: 0.3             # webots profile: 0.6 (Astra RangeFinder)
+  max_range_m: 6.0
+  stride: 4                    # use every 4th pixel
+  obstacle_min_h: 0.06         # raised obstacle band above the floor (m)
+  obstacle_max_h: 0.50
+  az_bin_deg: 2.0
+  crater_min_depth: 0.05       # floor lower than this below the expected floor = crater (needs good floor extrinsics!)
+  crater_max_range_m: 2.5
+  crater_cell_m: 0.10
+  crater_min_pts: 4
+  use_for_safety: true
+  use_for_map: true
+  required: auto               # auto = hold the rover when depth is stale and it is the ONLY range sensor (LiDAR feature off); true / false
+  stale_s: 1.0                 # depth older than this counts as stale (a RealSense restart after a USB drop takes ~2-3 s)
+  realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: "", stride: 2}   # depth stream size; colour runs at camera.width/height
+
+# ---------------------------------------------------------------- visual odometry (optional)
+vo:
   enabled: false
-  # Placeholder for phase 2; no obstacle detector is allowed to silently block marker navigation.
-  stop_on_uncertain_detection: true
+  use_for_odometry: false      # false = measure and log only (pattern test compares it); true = feed the pose filter
+  max_features: 250
+  min_inliers: 14
+  min_ratio: 0.45
+  inlier_m: 0.03
+  max_range_m: 2.6             # ground points farther than this are too coarse
+  min_depression_deg: 4.0      # ignore image rows closer to the horizon than this
+  min_texture: 3.0             # blurred grey-level std of the floor area below which VO refuses to run (featureless floor)
+  speed_tau_s: 0.5             # how strongly VO speed corrects the IMU velocity estimate
+  scale: 1.0                   # multiplies the VO translation. LAST RESORT: first make camera.hfov_rad / z_m / pitch_deg right (self-tests 'Camera focal length', 'VO scale')
+  downscale: 1                 # run VO on an image this many times smaller (2 for a 720p webcam)
+  visual_gyro: true            # yaw rate from the camera (tracked features) when there is no IMU: counts search turns at stage 1
+  visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale
+  visual_gyro_max_v: 0.05      # ... and used only while driving slower than this (pivots / search turns): forward motion looks like rotation
 
+# ---------------------------------------------------------------- SLAM (scan matching + pose graph + loop closure)
+slam:
+  enabled: true                # also needs stage >= 5 (LiDAR) and the pose filter
+  match_sigma_m: 0.12          # likelihood-field width
+  min_score: 0.45
+  min_points: 40
+  max_points: 140
+  max_match_range_m: 6.0       # hardware profile: 3.8 (Delta2C caps at 4.09 m)
+  range_w0_m: 3.0              # point weight = 1 / (1 + (range / w0)^2): far returns count less
+  max_window_m: 0.45
+  max_window_rad: 0.25
+  field_every_scans: 4
+  match_every_scans: 1
+  use_prior_map: true          # arena walls + layout rocks + tag poles are in the matching map from the start
+  landmarks: true              # rocks / poles seen in the scan correct the pose (range-bearing updates)
+  landmark_gate_m: 0.35
+  landmark_sigma_m: 0.06
+  kf_dist_m: 0.5
+  kf_angle_rad: 0.35
+  odo_sigma_xy: 0.03
+  odo_sigma_rel: 0.08
+  odo_sigma_th: 0.02
+  odo_sigma_th_rel: 0.10
+  loop_closure: true
+  loop_radius_m: 1.2
+  loop_min_gap: 8              # keyframes: do not match recent neighbours
+  loop_min_score: 0.58
+  optimise_every_kf: 15
+  range_weighted_hits: true    # far hits add less occupancy; the map sharpens as the rover gets closer
+  rebuild_after_loop: true
 
-# Physical drivetrain: independent from the ROSbot simulation geometry.
-physical_drive:
-  encoder_enabled: false
-  wheel_diameter_m: 0.160
-  max_wheel_rpm: 50.0
-  axle_track_m: 0.22           # Measure actual robot; used only when encoder odometry is added.
-  open_loop_speed_fraction: 0.35
-  open_loop_rpm_calibration: 0.75  # Tune under load; PWM-to-RPM is not perfectly linear.
-  excavation_advance_m: 0.30
-  max_command_fraction: 0.45
+# ---------------------------------------------------------------- YOLO (several models, each on its own thread)
+# Layer 1 (arena hazards): `model` below = your own rock / crater weights (rocks), and models.pothole (potholes -> craters).
+# Layer 2 (what is this object): models.objects = a general COCO detector; people and unknown things IN THE PATH become obstacles,
+# every detection gets a label on the camera view and in the narrative. A model whose weights / package are missing says so on the
+# dashboard (YOLO card, Connections > problems) and is skipped; the others keep running. Weights and licences: models/README.md.
+yolo:
+  enabled: false               # toggle in the dashboard (Sensors on / off). Needs: pip install ultralytics
+  backend: auto                # auto = ultralytics if any enabled model file exists, else none (webots profile uses 'sim': then ONLY the simulated detector runs)
+  rocks_enabled: true          # switch of the first model (`model`, `conf`, `class_map` just below)
+  model: models/rocks_craters.pt   # your trained rock / crater weights (not supplied)
+  class_map: {rock: rock, rocks: rock, boulder: rock, crater: crater, craters: crater}   # model class name -> kind (rock | crater | obstacle | label | unknown | ignore)
+  conf: 0.45
+  imgsz: 640                   # input size on a GPU (a multiple of 32)
+  imgsz_cpu: 416               # input size on the CPU (smaller = faster, finds fewer far / small things)
+  device: ""                   # "" = auto (CUDA if torch sees a GPU, else CPU) | "cpu" | "0" (first GPU)
+  torch_threads: 4             # CPU inference threads (shared by all models; leaves cores for the tag detector and the control loop)
+  half: true                   # FP16 on the GPU (ignored on the CPU)
+  engine: "off"                # off | tensorrt: export each model ONCE to a TensorRT engine (<weights>.<imgsz>.engine, minutes) and use it;
+                               # Jetson: 2-4x faster. Falls back to the .pt (and says why) when tensorrt is missing or the export fails
+  every_s: 0.35                # each model takes at most one image per this many seconds (its own rate limit)
+  min_range_m: 0.5
+  max_range_m: 5.0
+  nominal_r: {rock: 0.15, crater: 0.28, obstacle: 0.25}
+  cut_frac: 0.02               # box bottom within this share of the image height from the bottom (YOLO boxes stop 3-12 px short) = the floor contact is cut off: range from the box width, never farther than the nearest visible floor
+  merge_gate_m: 0.25
+  min_hits: 2                  # sightings before a landmark is trusted
+  min_depression_deg: 4.0      # ignore detections whose floor contact is closer than this to the horizon (range too uncertain)
+  path_margin_m: 0.25          # an UNKNOWN object is an obstacle when it is ahead (0 .. path_max_m) and within half the rover width + this
+  path_max_m: 2.5
+  dynamic_ttl_s: 6.0           # people / moving things are forgotten this long after the last sighting
+  use_layout_prior: true       # rocks/craters from the arena layout are known from the start (position variance applies)
+  avoid_craters: true
+  models:                      # more models: any name; each has its own enabled / model / conf / every_s / imgsz / imgsz_cpu / device / class_map
+    pothole:                   # layer 1b: https://github.com/PeterHdd/pothole-detection-yolo (Apache-2.0), weights on Hugging Face peterhdd/pothole-detection-yolov8
+      enabled: true
+      role: hazard
+      model: models/pothole_yolov8s.pt
+      class_map: {"*": crater}     # the only class is named "0" = pothole -> a crater
+      conf: 0.40
+      every_s: 0.30
+    objects:                   # layer 2: COCO YOLOv8n (80 classes: person, chair, suitcase, ...)
+      enabled: true
+      role: objects
+      model: models/yolov8n.pt
+      class_map: {person: obstacle}    # always an obstacle (and moving: forgotten after dynamic_ttl_s)
+      unknown: obstacle_in_path        # every other class: an obstacle only when it is in the path, otherwise just a label
+      label_all: true                  # (labels for classes that are ignored too)
+      dynamic: true
+      conf: 0.35
+      every_s: 0.30
+  sim: {drop: 0.08, px_noise: 3.0, false_pos: 0.0}
 
-mechanism:
+# ---------------------------------------------------------------- LiDAR / mapping
+lidar:
+  x_m: 0.02
+  y_m: 0.0
+  yaw_deg: 0.0                 # mounting rotation of the sensor 0-degree axis relative to the robot front (CCW +)
+  mirror: false                # true if the sensor's angles increase clockwise (flips left/right)
+  min_range_m: 0.20
+  max_range_m: 12.0
+  required: true               # when the LiDAR stage is on, a stale scan stops the rover
+  max_scan_age_s: 0.5
+  rear_coverage: true          # false if the sensor cannot see behind the rover
+  self_mask_m: 0.0             # ignore returns closer than this to the robot origin box (see robot.length/width)
+  grid_res_m: 0.05
+  grid_origin: [-0.5, -0.5]
+  grid_size_m: [10.0, 6.0]
+  grid_max_ray_m: 6.0
+  hit_logodds: 0.9
+  free_logodds: -0.35
+  occ_thresh: 0.6              # one solid hit marks a cell (free-space beams clear stale hits)
+  map_mode: potential          # potential = the planner / follower / dashboard use a POTENTIAL FIELD built from the occupancy evidence (autonomy/potential.py);
+                               # binary = the old occupied / inflated mask. The occupancy evidence itself (SLAM, memory) is the same in both.
+  field:                       # potential field: repulsive 0.5*eta*(1/c - 1/rho0)^2 for the clearance c beyond the lethal (inflation) radius, attractive 0.5*zeta*d^2
+    eta: 1.0                   # repulsive gain (only the SHAPE matters: the A* cost is normalised to cost_gain)
+    rho0_m: 0.6                # influence distance beyond the lethal radius (m)
+    rho_min_m: 0.05            # clearance floor (avoids the singularity)
+    zeta: 0.5                  # attractive gain (dashboard goal field)
+    d_star_m: 2.0              # quadratic -> conic attraction switch distance
+    cost_gain: 6.0             # A* step cost = 1 + cost_gain * U_rep / U_rep(rho_min): larger = paths keep more clearance
+    apf_gain: 0.0              # weight of the repulsive vector in the path follower's heading. 0 = off (default): in the cluttered-arena test it made the mission 1.5-2x slower
+                               # (100 s -> 150-200 s); the A* clearance cost already keeps routes off obstacles. Try 0.3-1 for tight, winding gaps.
+    apf_max_deg: 35.0          # the repulsion never turns the heading by more than this
+  avoid_stuck_s: 3.0           # no progress this long while avoiding: inflate obstacles a bit more and replan
+  avoid_extra_step_m: 0.08
+  avoid_extra_max_m: 0.40
+  stop_min_points: 2
+  avoid_trigger_s: 0.8
+  avoid_clear_s: 1.0
+  avoid_timeout_s: 12.0
+  avoid_backoff_after_s: 1.5   # blocked this long while avoiding -> reverse avoid_backoff_m, inflate a little, replan
+  avoid_backoff_m: 0.25
+  map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
+  map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
+safety:
+  cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
+  processing_delay_s: 0.05
+  margin_m: 0.12
+  decel_mps2: 0.4              # CALIBRATE: measure real stopping distance on sand first (review stage 5 rule)
+  stop_distance_table: null    # optional {speed_mps: stop_distance_m} measured on sand; overrides decel_mps2
+  accel_mps2: 0.6              # steep trapezoidal ramp up
+  decel_ramp_mps2: 1.2         # steep ramp down (faster than up)
+  alpha_rad_s2: 2.5
+  alpha_decel_rad_s2: 4.0
+  link_timeout_s: 0.5
+
+# ---------------------------------------------------------------- marker memory / exploration (search)
+marker_memory:                 # data/markers.json: where tags REALLY are, learned from sightings (search only, not the filter)
+  max_pose_std_m: 0.30         # learn only while the pose is this good
+  max_range_m: 4.0
+  max_view_angle_deg: 60.0
+  min_sightings: 3             # 'confirmed' after this many consistent sightings
+  min_sigma_m: 0.02
+  reset_after_conflicts: 4     # this many strongly disagreeing sightings in a row = the tag was moved: relearn
+explore:
+  view_range_m: 4.0            # the camera 'has seen' floor within this range inside its field of view
+  min_clearance_m: 0.35        # search spots keep this much room beyond the rover body
+  open_max_dist_m: 2.5         # open-space spot: at most this far
+  open_cap_m: 1.8              # more room than this does not count extra
+  spot_separation_m: 0.8       # do not look around again within this of an earlier spot
+  travel_cost_per_m: 0.25
+  explore_travel_cost_m2_per_m: 1.5
+  min_gain_m2: 0.5             # stop exploring when no spot shows at least this much new floor
+  focus_bonus_m2: 4.0          # explore spots that can see where the tag is expected count this much extra
+  vantage_dist_m: [1.6, 2.0, 2.4, 1.2, 2.8]
+
+# ---------------------------------------------------------------- runtime (speed)
+runtime:
+  control_hz: 20               # control loop rate (rover: 50; 20 / 50 / 100 / 200 live in the dashboard; the camera / detector / serial readers run on their own threads)
+  vision_worker: auto          # auto (thread on the rover, inline in the simulator) | thread | inline
+  status_hz: 10                # how often the dashboard status dict is rebuilt (the control loop itself runs at control_hz)
+  windows_timer: true          # Windows: 1 ms timer resolution + high priority for the control loop (guarded; never blocks start-up)
+  spin_last_ms: 2.0            # the last part of every wait is a busy-wait (exact period)
+
+# worker heartbeats (autonomy/watchdog.py): a critical worker (motor sender, sensor reader, IMU / LiDAR stream) silent this long holds the
+# rover at zero and faults the mission; the camera / vision worker only mark the tags as missing
+watchdog:
   enabled: true
-  arm_down_action: ARM_DOWN
-  arm_up_action: ARM_UP
-  dump_action: DUMP
-  action_timeout_s: 15.0
-  # Servo pin/angle values are provisional in firmware and MUST be checked against wiring.
-  arm_servo_pin: 25
-  dump_servo_pin: 26
+  critical_s: 1.0
+  vision_s: 1.5
 
+# ---------------------------------------------------------------- logging
+log:
+  max_events: 5000             # event log ring buffer (dashboard Log tab); everything is also written to logs/*.jsonl
+  write_debug: false           # also write DEBUG events to the file
+  series_len: 6000             # graph history samples (10 per second = 10 minutes)
 
+record:                        # record every control tick for replay (dashboard Tools tab > Record, main_real.py --record)
+  dir: recordings              # one folder per recording (meta.json + ticks.pkl); replay: main_replay.py / tools/replay.py
+  jpeg_quality: 80             # camera images are stored as JPEG (720p at 80: ~80-120 kB each)
+  image_every_n: 1             # keep every Nth NEW camera image (2 halves the size; the tag detector then sees half the frames on replay)
+  max_mb: 4000                 # stop recording above this size
+  queue: 400                   # ticks waiting for the writer thread; more are dropped (and counted), the control loop never waits
+
+# ---------------------------------------------------------------- persistent memory
+memory:
+  dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
+  use_saved_layout: true       # load data/layout.json over config/arena.yaml
+  load_map: true               # load the saved occupancy map + learned obstacles at start (same arena only)
+  autosave: true
+  autosave_s: 15.0
+  resume_pose: false           # start from the last saved pose instead of the layout start pose (restart mid-run)
+  resume_max_age_s: 600.0
+  map_load_scale: 1.0          # multiply a reloaded map's log-odds (0.5 = half as confident: old drift is overwritten quickly)
+
+# ---------------------------------------------------------------- dashboard
 dashboard:
   enabled: true
-  host: 127.0.0.1
+  host: 127.0.0.1              # this computer only. Use 0.0.0.0 to reach it from a phone on the same Wi-Fi (no password: trusted network only)
   port: 8765
+  jpeg_quality: 70
+  video_fps: 8
+  overlay_hz: 6                # the camera view (boxes, labels, overlay) is drawn + JPEG-encoded at most this often, shared by all browser tabs
+
+# ---------------------------------------------------------------- mechanism
+mechanism:
+  enabled_in_stage: 6
+  sim_arm_s: 1.5               # simulated durations (Webots has no servo devices)
+  sim_dump_s: 2.0
+
+# ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
+sim:
+  # arena / obstacles / craters come from the arena layout; tests override them
+  marker_noise_m: 0.02         # the TRUE tag positions differ this much from the map (setup variance)
+  marker_noise_deg: 1.0
+  floor_texture: false         # textured floor in the rendered camera image (needed for visual odometry)
+  imu_mount_deg: [0, 0, 0]     # simulated IMU mounting rotation (z, y, x degrees) to test the mount calibration
+  turn_sign: 1                 # -1 = the simulated rover turns the OPPOSITE way to the command (swapped sides): tests the turn guards
+  camera_true: {}              # the camera the simulator RENDERS when it differs from the config: {hfov_rad, z_m, pitch_deg, x_m, y_m, tag_size_m} (tests the calibrations)
+  camera_delay_s: 0.0          # frames reach the core this much late (stamped with their ARRIVAL time): tests the 'latency' tuner
+  gyro_units: rad              # 'deg' = the simulated firmware sends the gyro in deg/s (tests imu.gyro_scale)
+  imu_yaw_scale: 1.0           # simulated IMU heading / gyro that reads this much of the real rotation (0.5 = half): tests the turn check
+  vib_gain: 1.2
+  depth_hz: 8.0
+  pole_radius_m: 0.07          # marker poles are LiDAR-visible (the board itself is above the scan plane)
+  wheel_gain_sigma: 0.04       # per-run multiplicative wheel slip bias
+  turn_slip: 0.88              # skid-steer yaw loss on sand (encoders do not see it)
+  motor_lag_s: 0.2
+  camera_hz: 12.0
+  lidar_hz: 7.0
+  imu_noise_rad: 0.003
+  imu_drift_rad_s: 0.0004
+
+# ---------------------------------------------------------------- AI (ai-vlm branch): local vision-language model advisor (PLAN_AI.md, AI_RESULTS.md)
+# Advisory only: it never drives past the safety supervisor and never feeds the pose filter. Off by default.
+ai:
+  enabled: false
+  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | mock
+  url: "http://127.0.0.1:11434"
+  timeout_s: 20.0
+  max_side: 640                # the image is shrunk to this before it is sent
+  prompt: hybrid               # marker question: hybrid (detect + bbox_2d; best on the probe: 1.5 deg median) | percent | box ("locate")
+  every_s: {marker: 1.0, hazard: 0.0, narrate: 0.0}   # seconds between questions per task (0 = never); marker: only while searching
+  latency_scale: 1.0           # simulators (lockstep): the answer arrives after latency x this of SIM time (3 = rough Jetson estimate)
+  search_guide: true           # act on 'marker in view at bearing X' while searching (navigator state AI_AIM)
+  min_conf: 0.5
+  min_agree: 1                 # answers in a row that agree (within 15 deg) before acting
+  max_legs: 4                  # AI_AIM legs per target
+  leg_m: 1.0
+  leg_speed_mps: 0.15
+  max_age_s: 4.0               # older answers are ignored
+  known_tag_gate_deg: 12.0     # ignore a "marker" within this of a tag the decoder reads as another id (the model cannot read ids)
+  hint_gate_deg: 40.0          # when the map says where the target is (pose + layout), ignore "markers" further than this from that bearing
+  monodepth:                   # camera-only obstacle ranging: Depth Anything V2 Small, scaled to metres by the floor (autonomy/ai/monodepth.py)
+    enabled: false             # on: obstacle points for the safety corridor + the map grid (also WITHOUT a LiDAR: avoidance then works)
+    model: depth-anything/Depth-Anything-V2-Small-hf
+    every_s: 0.3               # one depth image per 0.3 s (54 ms on the laptop GPU)
+    latency_scale: 1.0         # simulators: the result is applied after its latency x this (Jetson estimate: 3)
+    floor_rows_frac: 0.30      # lowest image rows used to fit the floor (scale + shift of the relative depth)
+    min_height_m: 0.06         # higher than this above the floor = obstacle
+    max_range_m: 4.0           # safety corridor sees up to here
+    map_max_m: 2.5             # the map only takes points up to here (Webots probe: median error 0.14 m below 2 m, 0.3 m at 2-3, 0.8 m at 3-4)
+    use_for_safety: true
+    use_for_map: true
+
+# ---------------------------------------------------------------- this computer (hardware profile only): laptop / Jetson Orin Nano
+# autonomy/hostinfo.py detects it; `platforms.<name>` is applied after the profile and BEFORE your dashboard settings (they still win).
+platform:
+  auto: true                   # false = ignore `platforms`
+  force: ""                    # "" = detect | jetson | windows | linux   (try the Jetson settings on the laptop: force: jetson)
+platforms:
+  jetson:                      # Orin Nano 8 GB: 6 ARM cores, 1024-core Ampere GPU shared with the CPU memory (JETSON.md)
+    yolo: {imgsz: 416, imgsz_cpu: 320, engine: tensorrt, half: true, torch_threads: 2}
+    vision: {nthreads: 3}
+    camera: {backend: v4l2}
+    runtime: {windows_timer: false, control_hz: 50}
+  linux:
+    camera: {backend: v4l2}
+  windows: {}
+
+# ---------------------------------------------------------------- profiles
+profiles:
+  webots:
+    yolo: {backend: sim}
+    depth: {min_range_m: 0.6, y_m: 0.048, stride: 4}
+    stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
+    robot:                     # taken from the world file: wheel cylinder r=0.043, wheels at y=+-0.11, body 0.20 x 0.15
+      wheel_radius_m: 0.03
+      track_width_m: 0.14
+      length_m: 0.24
+      width_m: 0.20
+      v_max_mps: 0.35
+      w_max_rad_s: 1.2
+      max_wheel_rad_s: 26.0
+    webots:
+      control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
+      imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
+  hardware:
+    robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
+      wheel_radius_m: 0.80
+      track_width_m: 0.60      # CALIBRATE: effective skid-steer track on sand
+      length_m: 0.50           # CALIBRATE
+      width_m: 0.45            # CALIBRATE
+      v_max_mps: 0.15
+      w_max_rad_s: 0.5
+    camera: {width: 1280, height: 720, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35, fps: 30, fourcc: MJPG}
+    vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30}
+    vo: {downscale: 2}
+    runtime: {control_hz: 50}
+    search: {vantage_from_layout: false}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
+    memory: {map_load_scale: 0.5}              # a reloaded map starts half as confident, so new scans fix old drift quickly
+    hardware:
+      full_pwm_speed_mps: 0.30 # CALIBRATE: loaded rim speed at PWM 255
+      pwm_min: 70              # CALIBRATE: smallest PWM that moves the rover on this floor
+      pwm_max: 255
+      cmd_hz: 20               # firmware stops after 300 ms without DRIVE
+      trim_right: 1.0          # right-side PWM multiplier so 'straight' is straight (auto-tuner 'straight'); left is the reference
+      deadman_s: 0.25
+      # --- left/right fixes without touching firmware (all live-switchable in the dashboard) ---
+      swap_sides: false        # swap which physical side receives the "left" and "right" command
+      invert_left: false       # reverse the direction of the left side
+      invert_right: false      # reverse the direction of the right side
+      invert_turn: false       # reverse steering only (turn left command becomes turn right)
+      invert_forward: false    # reverse forward/backward only (forward becomes backward)
+      # --- wheel-level trapezoid (PWM per second) on top of the core's velocity ramps ---
+      ramp_up_pwm_s: 700
+      ramp_down_pwm_s: 1400
+      motor_port: auto         # auto = scan serial ports for HELLO,1 -> HELLO_ACK,1,ESP32_ROVER,1
+      mechanism_port: auto
+      # LiDAR ESP32 (Delta2C-PRO_D_V001 sketch): COM port at 921600, or tcp://HOST:8888 over Wi-Fi.
+      # NOTE: the sketch's own comment says USB 921600 baud; its point lines are ~36 bytes, so check bandwidth in the self-test.
+      lidar_port: auto         # auto = listen on every port for 'SCAN,' / 'P,' lines | COM7 | /dev/ttyUSB1 | tcp://192.168.4.1:8888
+      imu_port: null           # optional separate IMU ESP32 emitting IMU,... lines. null = IMU lines are taken from the LiDAR port if present
+      motor_baud: 115200
+      lidar_baud: 921600
+      imu_baud: 115200
+      mechanism_baud: 115200
+      camera_index: 0
+    slam: {max_match_range_m: 3.8}
+    lidar: {min_range_m: 0.15, max_range_m: 4.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,
+            occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
+    # max 4.09 m is capped in the Delta2C sketch; mirror=true assumes angles run clockwise - verify in the self-test
+    safety: {cmd_delay_s: 0.25}

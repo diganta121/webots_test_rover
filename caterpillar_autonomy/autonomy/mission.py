@@ -1,0 +1,461 @@
+"""Mission state machine.  Deliberately small (review item: do not build 120 states).
+
+tour  : visit each tag in `mission.tour`, stop at its standoff, pause, next.   (default below stage 6)
+cycle : per cycle  goto excavation tag -> excavate -> goto dump tag -> dump.   (default at stage 6)
+Excavate = ARM_DOWN, advance, ARM_UP, retreat (retrace).  Dump = DUMP.  Mechanism steps are skipped when the
+mechanism stage is off.
+"""
+import copy
+import math
+
+from . import navigator as nv
+from .types import DriveCommand
+
+STEP_KINDS = ("goto", "excavate", "dump", "pause", "goto_waypoint", "follow_route")
+STEP_FIELDS = {          # kind -> (field, type, lo, hi): the editable fields of a plan step (dashboard Behaviour tab)
+    "goto": [("target", "target", None, None), ("distance_m", float, 0.0, 6.0), ("lateral_m", float, -3.0, 3.0), ("pause_s", float, 0.0, 600.0),
+             ("timeout_s", float, 0.0, 3600.0)],
+    "excavate": [("target", "target", None, None), ("advance_m", float, 0.0, 1.5), ("retreat", bool, None, None), ("speed_mps", float, 0.02, 0.3),
+                 ("settle_s", float, 0.0, 600.0)],
+    "dump": [("target", "target", None, None), ("settle_s", float, 0.0, 600.0)],
+    "pause": [("pause_s", float, 0.0, 600.0)],
+    "goto_waypoint": [("target", "target", None, None), ("pause_s", float, 0.0, 600.0), ("timeout_s", float, 0.0, 3600.0)],     # target w:<name>
+    "follow_route": [("target", "target", None, None), ("pause_s", float, 0.0, 600.0), ("timeout_s", float, 0.0, 3600.0)],        # target r:<name>
+}
+MAX_PLAN_STEPS = 100
+
+
+def default_plan(cfg, mode=None, mech_on=None):
+    """The plan the mission builds when `mission.plan` is not set (same as the old implicit plan), as a list of step dicts."""
+    mc = cfg["mission"]
+    if mech_on is None:
+        mech_on = bool(cfg["features"]["mechanism"])
+    mode = mode or mc.get("mode", "auto")
+    if mode == "auto":
+        mode = "cycle" if mech_on else "tour"
+    if mode == "tour":
+        return [dict(kind="goto", target=i) for i in mc["tour"]]
+    r = mc["roles"]       # each role: a tag id, or "p:<task point>" (see config/arena.yaml tasks / Setup tab)
+    n = mc["cycles_total"] if mech_on else 1
+    out = []
+    for _ in range(n):
+        out += [dict(kind="goto", target=r["excavation"]), dict(kind="excavate", target=r["excavation"]),
+                dict(kind="goto", target=r["dump"]), dict(kind="dump", target=r["dump"])]
+    return out
+
+
+def plan_tuples(plan):
+    """Old tuple form [(kind, target)] of a plan (kept for tests / comparisons); pause steps have no old equivalent."""
+    return [(s["kind"], s.get("target")) for s in plan if s["kind"] != "pause"]
+
+
+def _tid(v):
+    if isinstance(v, str):
+        v = v.strip()
+        if v.startswith(("p:", "w:", "r:")):
+            return v
+        try:
+            return int(v)
+        except ValueError:
+            return v
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def validate_plan(cfg, plan):
+    """Check a list of step dicts. Returns a list of dict(index, field, msg); empty = the plan can run."""
+    errs = []
+    if not isinstance(plan, list) or not plan:
+        return [dict(index=-1, field="", msg="the plan is empty: add at least one step")]
+    if len(plan) > MAX_PLAN_STEPS:
+        errs.append(dict(index=-1, field="", msg=f"too many steps ({len(plan)} > {MAX_PLAN_STEPS})"))
+    for i, st in enumerate(plan):
+        if not isinstance(st, dict):
+            errs.append(dict(index=i, field="", msg="step is not an object"))
+            continue
+        k = st.get("kind")
+        if k not in STEP_KINDS:
+            errs.append(dict(index=i, field="kind", msg=f"unknown step kind {k!r} (use {', '.join(STEP_KINDS)})"))
+            continue
+        for name, typ, lo, hi in STEP_FIELDS[k]:
+            if name not in st or st[name] is None:
+                if name == "target" and k in ("goto", "goto_waypoint", "follow_route"):
+                    errs.append(dict(index=i, field="target", msg="a go-to step needs a target (tag id or p:<task point>)"))
+                continue
+            v = st[name]
+            if typ == "target" and k in ("goto_waypoint", "follow_route"):
+                t = _tid(v)
+                pre = "w:" if k == "goto_waypoint" else "r:"
+                table = cfg.get("waypoints", {}) if k == "goto_waypoint" else cfg.get("routes", {})
+                if not (isinstance(t, str) and t.startswith(pre)):
+                    errs.append(dict(index=i, field=name, msg=f"a {k} step needs a target like {pre}<name>"))
+                elif t[2:] not in table:
+                    errs.append(dict(index=i, field=name, msg=f"unknown {'waypoint' if pre == 'w:' else 'route'} {t[2:]!r} (known: {sorted(table)}); define it in the Setup tab"))
+                elif k == "follow_route" and not table[t[2:]]:
+                    errs.append(dict(index=i, field=name, msg=f"route {t[2:]!r} has no waypoints"))
+                elif k == "follow_route" and any(w not in cfg.get("waypoints", {}) for w in table[t[2:]]):
+                    errs.append(dict(index=i, field=name, msg=f"route {t[2:]!r} uses a waypoint that no longer exists"))
+                if not cfg["features"]["ekf"]:
+                    errs.append(dict(index=i, field=name, msg="waypoints need the pose filter (stage >= 4)"))
+            elif typ == "target":
+                t = _tid(v)
+                if isinstance(t, str):
+                    if not t.startswith("p:"):
+                        errs.append(dict(index=i, field=name, msg=f"target {v!r} is neither a tag id nor p:<task point>"))
+                    elif k == "goto" and t[2:] not in cfg.get("tasks", {}):
+                        errs.append(dict(index=i, field=name, msg=f"unknown task point {t} (define it in the Setup tab)"))
+                    elif k == "goto" and not cfg["features"]["ekf"]:
+                        errs.append(dict(index=i, field=name, msg="map-point targets need the pose filter (stage >= 4)"))
+                elif isinstance(t, int):
+                    if k == "goto" and t not in cfg["markers"]:
+                        errs.append(dict(index=i, field=name, msg=f"unknown tag {t} (tags in the map: {sorted(cfg['markers'])})"))
+                else:
+                    errs.append(dict(index=i, field=name, msg=f"bad target {v!r}"))
+            elif typ is bool:
+                if not isinstance(v, bool):
+                    errs.append(dict(index=i, field=name, msg=f"{name} must be true or false"))
+            else:
+                try:
+                    x = float(v)
+                except (TypeError, ValueError):
+                    errs.append(dict(index=i, field=name, msg=f"{name} must be a number"))
+                    continue
+                if not (x == x) or x < lo or x > hi:
+                    errs.append(dict(index=i, field=name, msg=f"{name} = {x:g} is outside {lo:g} .. {hi:g}"))
+    return errs
+
+
+def normalize_plan(plan):
+    """Deep copy with targets turned into int / 'p:name'."""
+    out = []
+    for st in plan:
+        d = copy.deepcopy(dict(st))
+        if d.get("target") is not None:
+            d["target"] = _tid(d["target"])
+        out.append(d)
+    return out
+
+STOPPED, GOTO, PAUSE, ARM_DOWN, ADVANCE, ARM_UP, RETREAT, SETTLE, DUMP, DONE, FAULT, MANUAL, RECOVER_ARM = (
+    "STOPPED", "GOTO", "PAUSE", "EXC_ARM_DOWN", "EXC_ADVANCE", "EXC_ARM_UP", "EXC_RETREAT", "SETTLE", "DUMP",
+    "DONE", "FAULT", "MANUAL", "RECOVER_ARM")
+
+
+class Mission:
+    def __init__(self, cfg, nav):
+        self.cfg, self.nav = cfg, nav
+        self.log = lambda *a, **k: None
+        self.plan_error = ""
+        mc = cfg["mission"]
+        self.mech_on = bool(cfg["features"]["mechanism"])
+        mode = mc.get("mode", "auto")
+        self.mode = ("cycle" if self.mech_on else "tour") if mode == "auto" else mode
+        self.plan = self._build_plan()
+        self.idx = 0
+        self.state = STOPPED
+        self.reason = ""
+        self.running = False
+        self.t_state = 0.0
+        self.seq = 0
+        self._mech_pending = None
+        self._dist = 0.0
+        self._was_manual = False
+        self.cycle = 0
+        self.route = None            # follow_route in progress: dict(name, wps, i)
+        self.plan_once = None        # 'Drive route now': a one-step plan used by the next start() only
+        self.step_t0 = 0.0
+        self.tl = None               # transition timeline (timeline.Timeline), set by the core
+        self.log = lambda *a, **k: None
+
+    # -------------------------------------------------------------- plan
+    def _build_plan(self):
+        """mission.plan (the edited plan) when set and valid, else the generated one (tour / cycle). A list of step dicts."""
+        custom = self.cfg["mission"].get("plan")
+        if custom:
+            errs = validate_plan(self.cfg, custom)
+            if not errs:
+                return normalize_plan(custom)
+            self.plan_error = "; ".join((f"step {e['index'] + 1}: " if e["index"] >= 0 else "") + e["msg"] for e in errs)
+            self.log(f"mission.plan ignored (invalid): {self.plan_error}; using the generated plan", "WARN", "mission")
+        return default_plan(self.cfg, self.mode, self.mech_on)
+
+    def reload_plan(self):
+        """Take a changed mission.plan / tour / roles; refused while the mission runs."""
+        if self.running:
+            return False
+        self.plan_error = ""
+        self.plan = self._build_plan()
+        self.idx = 0
+        return True
+
+    def role_of(self, tid):
+        for role, v in self.cfg["mission"]["roles"].items():
+            if _tid(v) == tid:
+                return {"excavation": "excavation zone", "dump": "dump zone", "start": "start zone"}.get(role, role)
+        return None
+
+    def target_text(self, tid):
+        if isinstance(tid, str):
+            return {"w": "waypoint ", "r": "route "}.get(tid[:1], "point ") + tid[2:]
+        r = self.role_of(tid)
+        return f"tag {tid}" + (f" ({r})" if r else "")
+
+    def step_text(self, i=None):
+        i = self.idx if i is None else i
+        if not (0 <= i < len(self.plan)):
+            return ""
+        st = self.plan[i]
+        k = st["kind"]
+        if k == "goto":
+            return f"go to {self.target_text(st['target'])}"
+        if k == "pause":
+            return f"pause {st.get('pause_s', 0):g} s"
+        if k == "goto_waypoint":
+            return f"go to waypoint {str(st['target'])[2:]}"
+        if k == "follow_route":
+            return f"follow route {str(st['target'])[2:]}"
+        return f"{k} at {self.target_text(st['target'])}" if st.get("target") is not None else k
+
+    def opt(self, name, default):
+        """A per-step override (mission.plan) or the global setting."""
+        if 0 <= self.idx < len(self.plan):
+            v = self.plan[self.idx].get(name)
+            if v is not None:
+                return v
+        return default
+
+    # -------------------------------------------------------------- user control
+    def start(self, t):
+        if self.state in (STOPPED, DONE, FAULT):
+            self.idx, self.cycle, self.reason = 0, 0, ""
+            self.route = None
+            self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
+            self.running = True
+            self._enter_step(t, "Start")
+
+    def stop(self):
+        self.running = False
+        self.reason = "stopped by operator"
+        self._to(STOPPED, "stopped by the operator")
+
+    def retry(self, t):
+        if self.state in (FAULT,) or self.nav.mode in (nv.NOT_FOUND, nv.NO_PATH):
+            self.reason = ""
+            self.running = True
+            self.nav.retry()
+            self.step_t0 = t                     # a fresh time budget, or a step time-out faults again at once
+            self._set(GOTO, t, f"Retry: searching / approaching again ({self.step_text()})")
+
+    def fault(self, why, t):
+        self.reason, self.running = why, False
+        self._to(FAULT, why)
+
+    # -------------------------------------------------------------- internals
+    def _to(self, state, why="", force=False):
+        """Change the mission state and record it in the timeline (force: also when the state stays the same, a new step began)."""
+        old, self.state = self.state, state
+        if self.tl is not None and (force or old != state):
+            self.tl.add("mission", old, state, why or "(change not annotated in mission.py)", step=self.idx)
+
+    def _set(self, state, t, why=""):
+        self.t_state, self._dist = t, 0.0
+        self._to(state, why, force=True)
+
+    def _enter_step(self, t, why=""):
+        why = (why + ": ") if why else ""
+        if self.idx >= len(self.plan):
+            if self.mode == "tour" and self.cfg["mission"]["tour_loop"]:
+                self.idx = 0
+            else:
+                self.running = False
+                self._to(DONE, why + "every step of the plan is done", force=True)
+                return
+        step = self.plan[self.idx]
+        kind, tid = step["kind"], step.get("target")
+        why += f"step {self.idx + 1}/{len(self.plan)}: {self.step_text()}"
+        if kind == "goto":
+            if isinstance(tid, str) and tid.startswith("p:"):
+                task = self.cfg["tasks"].get(tid[2:])
+                if task is None:
+                    return self.fault(f"unknown task point {tid} (define it in the Setup tab)", t)
+                if not self.cfg["features"]["ekf"]:
+                    return self.fault("map-point targets need stage >= 4 (pose filter)", t)
+                self.nav.begin(tid, {"distance_m": 0.0}, point=(task["x"], task["y"], task["yaw"]))
+            else:
+                off = dict(self.cfg["mission"]["offsets"].get(int(tid), {"distance_m": 1.0, "lateral_m": 0.0}))
+                if step.get("distance_m") is not None:
+                    off["distance_m"] = float(step["distance_m"])
+                if step.get("lateral_m") is not None:
+                    off["lateral_m"] = float(step["lateral_m"])
+                self.nav.begin(int(tid), off)
+            self.log(f"mission step {self.idx + 1}/{len(self.plan)}: go to {tid}", "INFO", "mission")
+            self.step_t0 = t
+            self._set(GOTO, t, why)
+        elif kind == "excavate":
+            self._set(ARM_DOWN, t, why)
+        elif kind == "dump":
+            self._set(DUMP, t, why)
+        elif kind == "pause":
+            self._set(PAUSE, t, why)
+        elif kind == "goto_waypoint":
+            self.route = None
+            self._begin_wp(str(tid)[2:], t, f"mission step {self.idx + 1}/{len(self.plan)}: go to waypoint {str(tid)[2:]}")
+        elif kind == "follow_route":
+            names = list(self.cfg.get("routes", {}).get(str(tid)[2:], []))
+            if not names or not self.cfg["features"]["ekf"]:
+                return self.fault(f"route {str(tid)[2:]!r}: unknown, empty, or no pose filter (stage >= 4)", t)
+            self.route = dict(name=str(tid)[2:], wps=names, i=0)
+            self._begin_wp(names[0], t, f"mission step {self.idx + 1}/{len(self.plan)}: route {self.route['name']}: waypoint 1/{len(names)} ({names[0]})")
+
+    def _begin_wp(self, name, t, msg):
+        wp = self.cfg.get("waypoints", {}).get(name)
+        if wp is None:
+            return self.fault(f"unknown waypoint {name!r} (define it in the Setup tab)", t)
+        if not self.cfg["features"]["ekf"]:
+            return self.fault("waypoints need stage >= 4 (pose filter)", t)
+        last = not self.route or self.route["i"] >= len(self.route["wps"]) - 1
+        self.nav.begin(f"w:{name}", {"distance_m": 0.0}, point=(wp["x"], wp["y"], wp["yaw"]), point_tol=wp["tol_m"],
+                       pass_through=bool(wp["pass_through"]) and not last)
+        self.log(msg, "INFO", "mission")
+        self.step_t0 = t if not self.route or self.route["i"] == 0 else self.step_t0
+        self._set(GOTO, t, msg.replace("mission step", "step"))
+
+    def _after_arrival(self, t):
+        """A waypoint was reached. Route: pass-through waypoints blend straight into the next one; a normal waypoint stops
+        (step pause_s, else 0.5 s) and then goes on; after the last one the plan continues as for any other go-to."""
+        rt = self.route
+        if rt and rt["i"] < len(rt["wps"]) - 1:
+            wp = self.cfg["waypoints"].get(rt["wps"][rt["i"]], {})
+            if wp.get("pass_through"):
+                return self._next_wp(t)
+            self._set(PAUSE if self.mode == "tour" else SETTLE, t, "waypoint reached: short hold, then the next one")
+            return
+        # last waypoint: keep self.route until the hold is over (_hold_done clears it), so the hold is the route's 0.5 s
+        self._set(PAUSE if self.mode == "tour" else SETTLE, t, "last waypoint reached: hold")
+
+    def _next_wp(self, t):
+        rt = self.route
+        rt["i"] += 1
+        n = rt["wps"][rt["i"]]
+        self._begin_wp(n, t, f"route {rt['name']}: waypoint {rt['i'] + 1}/{len(rt['wps'])} ({n})")
+
+    def _next(self, t, why=""):
+        self.idx += 1
+        self._enter_step(t, why)
+
+    def _hold_done(self, t, why=""):
+        if self.route and self.route["i"] < len(self.route["wps"]) - 1:
+            self._next_wp(t)
+        else:
+            self.route = None
+            self._next(t, why)
+
+    def _ex(self):
+        """Excavation settings: mission.excavate with this step's overrides (advance_m, retreat, speed_mps)."""
+        ex = dict(self.cfg["mission"]["excavate"])
+        if 0 <= self.idx < len(self.plan):
+            for k in ("advance_m", "retreat", "speed_mps"):
+                if self.plan[self.idx].get(k) is not None:
+                    ex[k] = self.plan[self.idx][k]
+        return ex
+
+    def _mech(self, action, mech, t, timeout):
+        """Issue `action` once and wait for DONE. Returns (cmd_fields, finished)."""
+        if self._mech_pending is None:
+            if not self.mech_on:
+                return {}, True
+            self.seq += 1
+            self._mech_pending = (self.seq, t)
+            return {"mech_action": action, "mech_seq": self.seq}, False
+        seq, t0 = self._mech_pending
+        if mech.seq == seq and mech.result == "DONE":
+            self._mech_pending = None
+            return {}, True
+        if mech.seq == seq and mech.result and mech.result != "DONE":
+            self.fault(f"mechanism {action}: {mech.result}", t)
+            self._mech_pending = None
+            return {}, False
+        if t - t0 > timeout:
+            self.fault(f"mechanism {action}: timeout", t)
+            self._mech_pending = None
+        return {}, False
+
+    # -------------------------------------------------------------- step
+    def step(self, c, mech, manual, t):
+        """c = navigator context. Returns a DriveCommand (before safety filtering)."""
+        out = DriveCommand()
+        mc = self.cfg["mission"]
+        if manual:
+            if self.running:
+                self._to(MANUAL, "RC switch on manual (CH5 > 1500): autonomy is off, the motors are zero")
+                self._was_manual = True
+            return out
+        if self._was_manual and self.running:
+            self._was_manual = False
+            self._mech_pending = None
+            if self.mech_on:
+                self._set(RECOVER_ARM, t, "back from manual: raising the arm first")
+            else:
+                self._enter_step(t, "back from manual")
+        if not self.running:
+            return out
+        st = self.state
+
+        if st == GOTO:
+            v, w = self.nav.step(c)
+            out.v, out.w, out.pwm_override, out.reason = v, w, self.nav.pwm_override, self.nav.mode
+            if self.nav.mode == nv.ARRIVED:
+                if isinstance(self.nav.target, str) and self.nav.target.startswith("w:"):
+                    self._after_arrival(t)
+                else:
+                    self._set(PAUSE if self.mode == "tour" else SETTLE, t, f"arrived at the stand-off of {self.nav.target} ({self.nav.arrived_by}): hold")
+            elif self.opt("timeout_s", 0.0) and t - self.step_t0 > float(self.opt("timeout_s", 0.0)):
+                self.fault(f"step {self.idx + 1} ({self.step_text()}) took longer than its {self.opt('timeout_s', 0.0):g} s time-out", t)
+            elif self.nav.mode in (nv.NOT_FOUND, nv.NO_PATH, nv.TURN_FAULT):
+                self.reason = ("target not found" if self.nav.mode == nv.NOT_FOUND else "no path around obstacle" if self.nav.mode == nv.NO_PATH
+                               else self.nav.fault_reason)
+                self.running = False
+                self._to(FAULT, self.reason)
+        elif st == PAUSE:
+            step = self.plan[self.idx] if 0 <= self.idx < len(self.plan) else {}
+            hold = step.get("pause_s") if step.get("pause_s") is not None else (0.5 if self.route else mc["tour_pause_s"])
+            if t - self.t_state >= hold:
+                self._hold_done(t, "pause over")
+        elif st == SETTLE:
+            step = self.plan[self.idx] if 0 <= self.idx < len(self.plan) else {}
+            hold = next((step[k] for k in ("pause_s", "settle_s") if step.get(k) is not None), 0.5 if self.route else mc["excavate"]["settle_s"])
+            if t - self.t_state >= hold:
+                self._hold_done(t, "settle time over")
+        elif st == RECOVER_ARM:
+            f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
+            out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
+            if done:
+                self._enter_step(t, "arm is up")
+        elif st == ARM_DOWN:
+            f, done = self._mech("ARM_DOWN", mech, t, mc["excavate"]["action_timeout_s"])
+            out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
+            if done:
+                self._set(ADVANCE, t, "arm is down: driving into the sand")
+        elif st == ADVANCE:
+            self._dist += c.ds
+            ex = self._ex()
+            if self._dist >= ex["advance_m"] or t - self.t_state > 3.0 * ex["advance_m"] / max(ex["speed_mps"], 0.02) + 2.0:
+                self._set(ARM_UP, t, f"advanced {self._dist:.2f} m (or the advance time ran out): lifting the arm")
+            else:
+                out.v, out.reason = ex["speed_mps"], "excavate advance"
+        elif st == ARM_UP:
+            f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
+            out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
+            if done:
+                self._set(RETREAT if self._ex()["retreat"] else SETTLE, t, "arm is up" + (": backing out" if self._ex()["retreat"] else ""))
+        elif st == RETREAT:
+            self._dist += -c.ds
+            ex = self._ex()
+            if self._dist >= ex["advance_m"] or t - self.t_state > 3.0 * ex["advance_m"] / max(ex["speed_mps"], 0.02) + 2.0:
+                self._set(SETTLE, t, "backed out")
+            else:
+                out.v, out.retrace, out.reason = -ex["speed_mps"], ex["allow_retrace_reverse"], "excavate retreat"
+        elif st == DUMP:
+            f, done = self._mech("DUMP", mech, t, mc["dump"]["action_timeout_s"])
+            out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
+            if done:
+                self._set(SETTLE, t, "dumped")
+        return out
