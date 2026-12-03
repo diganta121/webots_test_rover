@@ -1,0 +1,46 @@
+# TODO
+
+Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
+
+## In Progress
+- [ ] Merge of the friend's branches into `main` via PR `merge-all-branches` → `main` (2026-12-03). Pushed; PR opened: https://github.com/diganta121/webots_test_rover/pull/1 (awaiting review/merge). See `docs/BRANCHES.md`.
+
+## Done
+- [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
+- [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.
+- [x] Merge `ai-vlm` (which already contains `cac-autonomy-v3` and `cac-autonomy-v4`) — 1b8462a. One conflict (`.gitignore`), resolved.
+- [x] Record `cac-aoto-v2` as merged (`-s ours`) and archive its two docs in `docs/archive/` — ddb8f45.
+- [x] Write `docs/BRANCHES.md` (branch map and merge record) and `docs/README.md` (documentation index); rewrite `.CLAUDE/CLAUDE.md`, `README.md`, this file and the log for the merged stack.
+
+## Not Started
+
+### 🔴 Must do before relying on `main`
+- [ ] **Get `rules-2026` and `calib-lab` into the repo.** They exist only on the friend's laptop (per `caterpillar_autonomy/CONTEXT.md` §1). Ask the friend to push them (`git push origin calib-lab rules-2026`) or send a bundle, then merge on top of this branch. Expect conflicts in `autonomy/core.py`, `config/robot.yaml`, `CLAUDE.md`. The friend recommends running the rover from `calib-lab`.
+- [ ] **Stop tracking personal state:** `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are committed, but CONTEXT.md says never commit/reset them. Gitignore + untrack, add `user_overrides.example.yaml`. (Needs the friend's agreement — it changes what they see after pulling.)
+- [ ] Triage the test run of the merged branch (319 tests, 3 failures, 2 errors; details in `.CLAUDE/CLAUDE.md` → Known Technical Debt): add `matplotlib` to requirements (or guard `tools/plot_run.py`); investigate `test_vo_scale_flags_a_wrong_camera_height` and `test_stage1_reaches_standoff_from_several_starts` (not on the friend's known list); retry on Python 3.10 (the supported floor).
+
+### 🟡 First rover run of the merged code (friend's "next steps", `CONTEXT.md` §6)
+- [ ] `python main_real.py` → Connections tab: motor (COM9 last seen), sensor (COM3), camera RealSense; problems list must be empty.
+- [ ] Depth switch on; self-test "Depth floor calibration" on a flat floor (depth mount must equal the camera mount).
+- [ ] Self-tests "Turn direction and size" and "Camera focal length" (measure the printed tag first; `vision.tag_size_m` 0.2683 is probably a FOV compensation).
+- [ ] Measure `camera.pitch_deg` (never measured; -10° is the profile value).
+- [ ] 2026 arena: `arena_edge.walls: acrylic` — exists only on `calib-lab`.
+- [ ] Record runs with `--record` for tuning.
+
+### 🟡 Incomplete / unverified (from the friend's open items)
+- [ ] Compile and test both new ESP32 sketches (`lidar_imu_esp32`, `mechanism_esp32`); set real servo angles and `LIMITS_CONFIRMED`.
+- [ ] Encoders: add the `ENC,ts,fl,fr,rl,rr` feed to the motor firmware (`USE_ENCODERS=false` today) and set `encoders.counts_per_rev`.
+- [ ] Set real tag positions in `config/arena.yaml` (placeholders).
+- [ ] Back-off livelock next to a wall (`tools/fuzz_core.py --gen 2 --replay 28`, `calib-lab` only); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
+- [ ] Jetson path (TensorRT, V4L2/GStreamer) untested on a Jetson.
+- [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
+
+### 🟢 Housekeeping
+- [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
+- [ ] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests; references to `CALIB_LAB.md` / `FINDINGS_FUZZ.md` / `RL_NOTES.md` that live only on `calib-lab`).
+- [ ] Pin or constrain `requirements.txt` (all unpinned).
+- [ ] Decide the fate of `rover-waypoints-code/` and `esp-ARM-dump-automation/` (superseded/experimental, undocumented, hardcoded config).
+- [ ] `webots-sim1..4` and `components/` are duplicates — **do not modify (owner)**; decide later whether to archive.
+- [ ] Root `VERSION` (0.1) and `LICENSE` come from the Claude template; set real values for the rover.
+- [ ] Log file location: `CLAUDE-COMMON.md` says root `Claude_log.md`; this repo uses `.CLAUDE/CLAUDE-LOG.md` (recorded as a project override).
+- [ ] Consider migrating to `uv` (planned per `PROJ_STARTER.md`).

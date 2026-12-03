@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+caterpillar_autonomy/.venv/
+
+# Secrets — never committed (see CLAUDE-COMMON.md → Secrets & Credentials)
+.env
+!.env.example
+
+# Data — repo-root data/ is never committed; small derived records (manifests, metrics) may be.
+# Anchored on purpose: caterpillar_autonomy/data/ holds tracked app state (see docs).
+/data/
+
+# Runtime logs
+caterpillar_autonomy/logs/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

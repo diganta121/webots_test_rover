@@ -1,0 +1,174 @@
+"""3-state pose filter [x, y, yaw] (review item 1).  Prediction comes from encoders when healthy, otherwise
+from the command model (a weak fallback).  Corrections: IMU yaw (offset-zeroed on tag sightings) and
+known-pose tag sightings with range-dependent noise and a Mahalanobis gate."""
+import math
+
+import numpy as np
+
+from .mathutil import wrap
+
+
+class PoseEKF:
+    kind = "ekf"
+
+    def __init__(self, cfg):
+        self.c = cfg["ekf"]
+        self.x = np.zeros(3)
+        self.P = np.diag([1e3, 1e3, 1e3])
+        self.initialised = False
+        self.rejected = 0
+        self.accepted = 0
+        self.last_tag_t = -1e9
+        self._reject_run = []                 # consecutive rejected fixes (kidnapped / wrong start pose detector)
+        self.reinits = 0
+
+    def init_pose(self, x, y, yaw, sigma_m, sigma_yaw, t=0.0):
+        """Start from an approximate known pose (layout start pose) with its uncertainty."""
+        self.x = np.array([x, y, wrap(yaw)], float)
+        self.P = np.diag([sigma_m ** 2, sigma_m ** 2, sigma_yaw ** 2])
+        self.initialised = True
+        self.last_tag_t = t
+
+    # ------------------------------------------------------------ prediction
+    def predict(self, ds, dth, noise_scale=1.0, dt=None):
+        """dt (s) scales the per-step noise FLOOR (q_*_floor are per 0.05 s step) so the filter behaves the same at any control rate."""
+        c = self.c
+        k = math.sqrt(dt / 0.05) if dt else 1.0
+        th = self.x[2] + dth / 2.0
+        self.x[0] += ds * math.cos(th)
+        self.x[1] += ds * math.sin(th)
+        self.x[2] = wrap(self.x[2] + dth)
+        F = np.eye(3)
+        F[0, 2] = -ds * math.sin(th)
+        F[1, 2] = ds * math.cos(th)
+        sd = (c["q_ds_rel"] * abs(ds) + c["q_ds_floor"] * k) * noise_scale
+        st = (c["q_th_rel"] * abs(dth) + c["q_th_floor"] * k) * noise_scale
+        # noise in the (forward, lateral) body axes mapped to world
+        cs, sn = math.cos(self.x[2]), math.sin(self.x[2])
+        G = np.array([[cs, -sn, 0], [sn, cs, 0], [0, 0, 1]])
+        Qb = np.diag([sd * sd, (0.5 * sd) ** 2, st * st])
+        self.P = F @ self.P @ F.T + G @ Qb @ G.T
+
+    # ------------------------------------------------------------ updates
+    def _update(self, z, R, H, angle_rows):
+        y = z - H @ self.x
+        for i in angle_rows:
+            y[i] = wrap(y[i])
+        S = H @ self.P @ H.T + R
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ y
+        self.x[2] = wrap(self.x[2])
+        I = np.eye(3)
+        self.P = (I - K @ H) @ self.P @ (I - K @ H).T + K @ R @ K.T
+
+    def update_yaw(self, yaw, sigma=None):
+        if not self.initialised:
+            return
+        s = sigma or self.c["imu_yaw_sigma"]
+        self._update(np.array([yaw]), np.array([[s * s]]), np.array([[0, 0, 1.0]]), [0])
+
+    def tag_sigmas(self, rng):
+        c = self.c
+        return c["tag_sigma_pos0"] + c["tag_sigma_pos_k"] * rng, c["tag_sigma_yaw0"] + c["tag_sigma_yaw_k"] * rng
+
+    def update_tag(self, fix, rng, t=0.0, extra=0.0):
+        """fix = (x, y, yaw) of the robot implied by one known-pose tag. Returns True if used.
+        extra = the tag's own map-position uncertainty (setup variance, layout sigma_m)."""
+        sp, sy = self.tag_sigmas(rng)
+        sp = math.hypot(sp, extra)
+        sy = math.hypot(sy, extra * 0.3)
+        R = np.diag([sp * sp, sp * sp, sy * sy])
+        z = np.array(fix, float)
+        if not self.initialised:
+            self.x, self.P, self.initialised = z.copy(), R, True
+            self.last_tag_t = t
+            self.accepted += 1
+            return True
+        y = z - self.x
+        y[2] = wrap(y[2])
+        S = self.P + R
+        m2 = float(y @ np.linalg.solve(S, y))
+        if m2 > self.c["gate_chi2"]:
+            self.rejected += 1
+            # several mutually consistent CLOSE-RANGE rejected fixes in a row: our prior is wrong (bad start pose / kidnapped)
+            # -> re-initialise. Far tags are not trusted for this (their orientation estimate is poor).
+            if rng > self.c.get("reinit_max_range_m", 3.0):
+                return False
+            self._reject_run = (self._reject_run + [(z, t)])[-4:]
+            if len(self._reject_run) >= self.c.get("reinit_count", 3):
+                zs = np.array([r[0] for r in self._reject_run])
+                if np.ptp(zs[:, 0]) < 0.35 and np.ptp(zs[:, 1]) < 0.35 and np.ptp(np.unwrap(zs[:, 2])) < 0.25 \
+                        and self._reject_run[-1][1] - self._reject_run[0][1] < 6.0:
+                    self.x, self.P = zs.mean(axis=0), R * 2.0
+                    self.x[2] = wrap(float(np.mean(np.unwrap(zs[:, 2]))))
+                    self._reject_run = []
+                    self.reinits += 1
+                    self.last_tag_t = t
+                    return True
+            return False
+        self._reject_run = []
+        self._update(z, R, np.eye(3), [2])
+        self.accepted += 1
+        self.last_tag_t = t
+        return True
+
+    def update_pose(self, z, sig, gate=True):
+        """Absolute pose measurement (scan matching) with per-axis sigmas. Returns True if used."""
+        z = np.asarray(z, float)
+        R = np.diag(np.asarray(sig, float) ** 2)
+        y = z - self.x
+        y[2] = wrap(y[2])
+        if gate:
+            m2 = float(y @ np.linalg.solve(self.P + R, y))
+            if m2 > self.c["gate_chi2"]:
+                return False
+        self._update(z, R, np.eye(3), [2])
+        return True
+
+    def update_landmark(self, lm, meas, sigma, gate=9.21):
+        """Known landmark at world `lm` seen at `meas` (robot frame x forward, y left). Position update of the pose."""
+        c, s = math.cos(self.x[2]), math.sin(self.x[2])
+        dx, dy = lm[0] - self.x[0], lm[1] - self.x[1]
+        h = np.array([c * dx + s * dy, -s * dx + c * dy])
+        H = np.array([[-c, -s, -s * dx + c * dy], [s, -c, -c * dx - s * dy]])
+        R = np.eye(2) * sigma ** 2
+        y = np.asarray(meas, float) - h
+        S = H @ self.P @ H.T + R
+        if float(y @ np.linalg.solve(S, y)) > gate:
+            return False
+        K = self.P @ H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ y
+        self.x[2] = wrap(self.x[2])
+        I = np.eye(3)
+        self.P = (I - K @ H) @ self.P @ (I - K @ H).T + K @ R @ K.T
+        return True
+
+    def apply_correction(self, T, extra_sigma=0.03):
+        """Loop closure: x <- T o x (world-frame correction)."""
+        c, s = math.cos(T[2]), math.sin(T[2])
+        self.x = np.array([T[0] + c * self.x[0] - s * self.x[1], T[1] + s * self.x[0] + c * self.x[1], wrap(self.x[2] + T[2])])
+        self.P += np.diag([extra_sigma ** 2, extra_sigma ** 2, (extra_sigma * 0.5) ** 2])
+
+    # ------------------------------------------------------------ outputs
+    @property
+    def pos_std(self):
+        return math.sqrt(max(self.P[0, 0], 0) + max(self.P[1, 1], 0)) if self.initialised else float("inf")
+
+    @property
+    def trusted(self):
+        return self.initialised and self.pos_std < self.c["trusted_pos_std_m"]
+
+    def inflate(self, pos=0.5, yaw=0.3):
+        """Call after a manual takeover: the rover was moved by hand."""
+        self.P += np.diag([pos * pos, pos * pos, yaw * yaw])
+
+
+def tag_fix(obs, marker):
+    """Robot world pose (x, y, yaw) implied by seeing a tag whose world pose is known.
+    marker = {x, y, normal_yaw}.  obs.normal_heading is the tag normal's heading in the robot frame."""
+    yaw = wrap(marker["normal_yaw"] - obs.normal_heading)
+    c, s = math.cos(yaw), math.sin(yaw)
+    px, py = obs.p_robot
+    x = marker["x"] - (c * px - s * py)
+    y = marker["y"] - (s * px + c * py)
+    return x, y, yaw

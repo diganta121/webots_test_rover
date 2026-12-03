@@ -1,140 +1,155 @@
 /*
-  ESP32 #2: 1-DOF bulldozer arm servo + dump servo.
-  Laptop owns mission sequencing. Motor ESP32 owns chassis drive.
-  Commands: HELLO,1 / ACTION,seq,ARM_DOWN / ARM_UP / DUMP / CANCEL,seq
-  Replies: HELLO_ACK,1,ESP32_MECHANISM,1 / ACK / DONE / NACK
+  Mechanism ESP32: one arm servo + one dump servo.   USB serial 115200, line protocol (same style as the motor board).
 
-  IMPORTANT: GPIO 25/26 and the angles below are provisional. Confirm your
-  actual board pinout, servo supply, mechanical endpoints and safe angles
-  before enabling servo power. Use a separate suitable 5-6 V servo supply
-  with common ground; do not power high-torque servos from the ESP32 5 V pin.
+    Host -> board                         Board -> host
+    HELLO,1                               HELLO_ACK,1,ESP32_MECHANISM,1
+    PING,seq                              PONG,seq
+    ACTION,seq,ARM_DOWN|ARM_UP|DUMP       ACK,ACTION,seq   then later   DONE,seq,NAME   or   NACK,seq,CODE
+    ABORT,seq                             ACK,ABORT,seq    (the running action is cancelled, servos hold position)
+    (telemetry every 200 ms)              MECH,state,armDeg,dumpDeg
+
+  Safety / design:
+   * Servos are NOT attached and never move until LIMITS_CONFIRMED is true. Until then every ACTION gets NACK,seq,LIMITS_NOT_CONFIRMED.
+   * Moves are slewed (SLEW_DEG_PER_S) so the arm accelerates and stops smoothly (no servo slamming).
+   * The same seq is never executed twice: a repeated ACTION with the last seq just re-sends the stored result.
+   * A new ACTION while one is running gets NACK,seq,BUSY.
+   * Host silence for HOST_TIMEOUT_MS while busy does NOT abort a move (the move is short and bounded) but the board stays idle afterwards.
+
+  BEFORE ENABLING: wire the servos to a separate 5-6 V supply (common ground!), measure the safe angles with the arm
+  free, then set the constants below and flip LIMITS_CONFIRMED.
+  Needs the ESP32Servo library (Arduino Library Manager).
 */
-#include <Arduino.h>
 #include <ESP32Servo.h>
 
-static const bool MECHANISM_ENABLED = false;  // Set true only after pin/angle calibration.
-static const uint8_t ARM_SERVO_PIN = 25;   // CONFIRM before wiring
-static const uint8_t DUMP_SERVO_PIN = 26;  // CONFIRM before wiring
-static const int ARM_UP_DEG = 35;          // CALIBRATE
-static const int ARM_DOWN_DEG = 115;       // CALIBRATE
-static const int DUMP_STOW_DEG = 20;       // CALIBRATE
-static const int DUMP_OPEN_DEG = 120;      // CALIBRATE
-static const uint32_t SERVO_SETTLE_MS = 1200;
-static const uint32_t ACTION_TIMEOUT_MS = 15000;
+// ----------------------------- CALIBRATE THESE -----------------------------
+static const int ARM_PIN  = 25;      // provisional, confirm your wiring
+static const int DUMP_PIN = 26;      // provisional
+static const int ARM_UP_DEG    = 20;     // arm raised (carry position)
+static const int ARM_DOWN_DEG  = 110;    // arm lowered into the sand
+static const int DUMP_REST_DEG = 10;     // dump servo at rest (closed)
+static const int DUMP_OPEN_DEG = 95;     // dump servo open
+static const int MIN_DEG = 0, MAX_DEG = 180;           // hard clamp for both servos
+static const float SLEW_DEG_PER_S = 90.0f;             // arm speed
+static const uint32_t DUMP_HOLD_MS = 1500;             // time the bucket stays open
+static const bool LIMITS_CONFIRMED = false;            // <<< set true only after the angles above are verified
+// ---------------------------------------------------------------------------
 
-Servo armServo, dumpServo;
-bool servosAttached = false;
-bool busy = false;
-uint32_t activeSeq = 0, started = 0;
-String activeAction, input;
-int phase = 0;
+Servo arm, dump;
+static const uint32_t BAUD = 115200;
+
+enum State { IDLE, MOVING, HOLDING, RETURNING, ERRORED };
+State state = IDLE;
+String action = "";
+long curSeq = 0, lastSeq = -1;
+String lastResult = "";
+float armDeg = ARM_UP_DEG, dumpDeg = DUMP_REST_DEG;
+float armTarget = ARM_UP_DEG, dumpTarget = DUMP_REST_DEG;
+uint32_t holdUntil = 0, lastTick = 0, lastTelem = 0;
+bool attached = false;
+String input = "";
+
+static float clampDeg(float d) { return d < MIN_DEG ? MIN_DEG : (d > MAX_DEG ? MAX_DEG : d); }
 
 void attachServos() {
-  if (servosAttached) return;
-  armServo.setPeriodHertz(50);
-  dumpServo.setPeriodHertz(50);
-  armServo.attach(ARM_SERVO_PIN, 500, 2500);
-  dumpServo.attach(DUMP_SERVO_PIN, 500, 2500);
-  armServo.write(ARM_UP_DEG);
-  dumpServo.write(DUMP_STOW_DEG);
-  servosAttached = true;
+  if (attached) return;
+  arm.attach(ARM_PIN);
+  dump.attach(DUMP_PIN);
+  arm.write((int)armDeg);
+  dump.write((int)dumpDeg);
+  attached = true;
 }
 
-void finishAction() {
-  Serial.printf("DONE,%lu,%s\n", (unsigned long)activeSeq, activeAction.c_str());
-  busy = false;
-  activeAction = "";
-  phase = 0;
+void finish(const char* result) {
+  if (String(result) == "DONE") Serial.printf("DONE,%ld,%s\n", curSeq, action.c_str());
+  else Serial.printf("NACK,%ld,%s\n", curSeq, result);
+  lastResult = result;
+  lastSeq = curSeq;
+  state = IDLE;
 }
 
-void stopAction() {
-  // Servos hold their current commanded positions; do not detach under load.
-  busy = false;
-  activeAction = "";
-  phase = 0;
+bool slew(float& cur, float target, float dt) {
+  float step = SLEW_DEG_PER_S * dt;
+  if (fabsf(target - cur) <= step) { cur = target; return true; }
+  cur += (target > cur) ? step : -step;
+  return false;
 }
 
-bool startAction(const String &action) {
-  if (!MECHANISM_ENABLED) return false;
+void startAction(long seq, const String& name) {
+  if (seq == lastSeq) {                                   // never replay: repeat the stored answer
+    Serial.printf("ACK,ACTION,%ld\n", seq);
+    if (lastResult == "DONE") Serial.printf("DONE,%ld,%s\n", seq, action.c_str());
+    else Serial.printf("NACK,%ld,%s\n", seq, lastResult.c_str());
+    return;
+  }
+  if (state == MOVING || state == HOLDING || state == RETURNING) { Serial.printf("NACK,%ld,BUSY\n", seq); return; }
+  if (!LIMITS_CONFIRMED) { Serial.printf("NACK,%ld,LIMITS_NOT_CONFIRMED\n", seq); lastSeq = seq; lastResult = "LIMITS_NOT_CONFIRMED"; return; }
+  if (name != "ARM_DOWN" && name != "ARM_UP" && name != "DUMP") { Serial.printf("NACK,%ld,UNKNOWN_ACTION\n", seq); return; }
   attachServos();
-  if (action == "ARM_DOWN") {
-    armServo.write(ARM_DOWN_DEG);
-    phase = 0;
-  } else if (action == "ARM_UP") {
-    armServo.write(ARM_UP_DEG);
-    phase = 0;
-  } else if (action == "DUMP") {
-    dumpServo.write(DUMP_OPEN_DEG);
-    phase = 1;  // Open, then return to stow after settle time.
-  } else {
-    return false;
-  }
-  return true;
+  curSeq = seq;
+  action = name;
+  Serial.printf("ACK,ACTION,%ld\n", seq);
+  if (name == "ARM_DOWN") armTarget = ARM_DOWN_DEG;
+  else if (name == "ARM_UP") armTarget = ARM_UP_DEG;
+  else dumpTarget = DUMP_OPEN_DEG;
+  state = MOVING;
 }
 
-void handleLine(String s) {
+void parseLine(String s) {
   s.trim();
-  if (s == "HELLO,1") {
-    Serial.println("HELLO_ACK,1,ESP32_MECHANISM,1");
+  if (s == "HELLO,1") { Serial.println("HELLO_ACK,1,ESP32_MECHANISM,1"); return; }
+  if (s.startsWith("PING,")) { Serial.println("PONG," + s.substring(5)); return; }
+  if (s.startsWith("ABORT,")) {
+    armTarget = armDeg; dumpTarget = dumpDeg;
+    if (state != IDLE) { Serial.printf("ACK,ABORT,%s\n", s.substring(6).c_str()); finish("ABORTED"); }
+    else Serial.printf("ACK,ABORT,%s\n", s.substring(6).c_str());
     return;
   }
-  if (s.startsWith("CANCEL,")) {
-    if (busy) {
-      uint32_t seq = (uint32_t)s.substring(7).toInt();
-      if (seq == activeSeq) {
-        stopAction();
-        Serial.printf("NACK,%lu,CANCELLED\n", (unsigned long)seq);
-      }
-    }
+  if (s.startsWith("ACTION,")) {
+    int a = s.indexOf(','), b = s.indexOf(',', a + 1);
+    if (b < 0) { Serial.println("ERR,ACTION_FORMAT"); return; }
+    startAction(s.substring(a + 1, b).toInt(), s.substring(b + 1));
     return;
   }
-  if (!s.startsWith("ACTION,")) return;
-  int a=s.indexOf(','), b=s.indexOf(',',a+1);
-  if (a<0 || b<0) return;
-  uint32_t seq=(uint32_t)s.substring(a+1,b).toInt();
-  String action=s.substring(b+1);
-  if (busy) {
-    Serial.printf("NACK,%lu,BUSY\n",(unsigned long)seq);
-    return;
-  }
-  if (!startAction(action)) {
-    Serial.printf("NACK,%lu,UNKNOWN_OR_DISABLED_ACTION\n",(unsigned long)seq);
-    return;
-  }
-  activeSeq=seq;
-  activeAction=action;
-  started=millis();
-  busy=true;
-  Serial.printf("ACK,%lu,%s\n",(unsigned long)seq,action.c_str());
+  Serial.println("ERR,UNKNOWN_COMMAND");
 }
 
 void setup() {
-  Serial.begin(115200);
-  input.reserve(120);
-  // Attach only when first action arrives. No motion is initiated at boot.
+  Serial.begin(BAUD);
+  input.reserve(96);
+  lastTick = millis();
 }
 
 void loop() {
   while (Serial.available()) {
-    char c=(char)Serial.read();
-    if (c=='\n') { handleLine(input); input=""; }
-    else if (c!='\r' && input.length()<120) input+=c;
-    else if (input.length()>=120) input="";
+    char c = Serial.read();
+    if (c == '\n') { parseLine(input); input = ""; }
+    else if (c != '\r' && input.length() < 90) input += c;
+    else if (input.length() >= 90) input = "";
   }
-  if (!busy) return;
-  uint32_t elapsed=millis()-started;
-  if (elapsed>ACTION_TIMEOUT_MS) {
-    stopAction();
-    Serial.printf("NACK,%lu,ACTION_TIMEOUT\n",(unsigned long)activeSeq);
-    return;
-  }
-  if (elapsed>=SERVO_SETTLE_MS) {
-    if (activeAction=="DUMP" && phase==1) {
-      dumpServo.write(DUMP_STOW_DEG);
-      phase=2;
-      started=millis();
-    } else {
-      finishAction();
+  uint32_t now = millis();
+  float dt = (now - lastTick) / 1000.0f;
+  lastTick = now;
+  if (attached) {
+    if (state == MOVING) {
+      bool a = slew(armDeg, armTarget, dt), d = slew(dumpDeg, dumpTarget, dt);
+      arm.write((int)clampDeg(armDeg));
+      dump.write((int)clampDeg(dumpDeg));
+      if (a && d) {
+        if (action == "DUMP") { state = HOLDING; holdUntil = now + DUMP_HOLD_MS; }
+        else finish("DONE");
+      }
+    } else if (state == HOLDING) {
+      if (now >= holdUntil) { dumpTarget = DUMP_REST_DEG; state = RETURNING; }
+    } else if (state == RETURNING) {
+      bool d = slew(dumpDeg, dumpTarget, dt);
+      dump.write((int)clampDeg(dumpDeg));
+      if (d) finish("DONE");
     }
   }
+  if (now - lastTelem >= 200) {
+    lastTelem = now;
+    const char* st = state == IDLE ? "IDLE" : state == MOVING ? "MOVING" : state == HOLDING ? "HOLDING" : state == RETURNING ? "RETURNING" : "ERROR";
+    Serial.printf("MECH,%s,%d,%d\n", st, (int)armDeg, (int)dumpDeg);
+  }
+  delay(5);
 }

@@ -1,8 +1,13 @@
-numpy>=1.24
-opencv-contrib-python>=4.8
-pupil-apriltags>=1.0.4.post10
-PyYAML>=6.0
-pyserial>=3.5
-Flask>=3.0
-reportlab>=4.0
-Pillow>=10.0
+numpy
+opencv-python
+pyyaml
+pyserial
+# optional, faster/more accurate tag decoding (falls back to OpenCV's AprilTag support if missing):
+# pupil-apriltags
+# optional, YOLO detection: pothole -> crater and COCO objects (weights are in models/, see models/README.md), plus your own rock / crater model
+# (models/rocks_craters.pt, USAGE.md section 9). Pulls torch (the CPU build; about 200 MB). Without it the models are reported as unavailable and skipped.
+# ultralytics
+# optional, NVIDIA GPU for YOLO (about 2.5 GB, replaces the CPU torch):  pip uninstall -y torch torchvision
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+# optional, Intel RealSense colour + depth:
+# pyrealsense2

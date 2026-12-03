@@ -1,0 +1,82 @@
+"""Background workers: heavy per-frame work runs off the control loop.
+
+  VisionWorker   orient + AprilTag detection + ground VO + visual gyro for the newest camera frame.
+                 mode 'thread'  (rover): a daemon thread; the camera keeps delivering at full rate, the detector takes the
+                                newest frame when it is free (older ones are dropped, never queued), results carry the
+                                CAPTURE time so the core can move them into the robot frame of "now".
+                 mode 'inline'  (simulator / Webots / tests): runs inside submit(); deterministic, same code path.
+The AprilTag C library (ctypes) and OpenCV release the GIL while they work, so a thread really runs in parallel
+with the control loop; nothing big has to be copied between processes.
+"""
+import threading
+import time
+import traceback
+
+from .channels import Mailbox
+
+
+class VisionWorker:
+    def __init__(self, fn, mode="inline", name="vision"):
+        self.fn, self.mode = fn, mode
+        self.results = []
+        self.lock = threading.Lock()
+        self.busy_ms = 0.0
+        self.hz = 0.0                 # finished jobs per second (smoothed)
+        self._t_done = None
+        self.alive_t = time.monotonic()    # last time the thread went round its loop (heartbeat; idle waits wake it every 0.2 s)
+        self.n = 0
+        self.dropped = 0
+        self.error = ""
+        self._run = False
+        self._box = None
+        if mode == "thread":
+            self._box = Mailbox()
+            self._run = True
+            self._th = threading.Thread(target=self._loop, daemon=True, name=name)
+            self._th.start()
+
+    def submit(self, job):
+        if self.mode == "thread":
+            self._box.put(job)
+            self.dropped = self._box.dropped
+        else:
+            self._do(job)
+
+    def _do(self, job):
+        t0 = time.perf_counter()
+        try:
+            r = self.fn(job)
+        except Exception as e:                       # report to the core; the core decides (it logs and keeps going)
+            self.error = f"{e!r}"
+            r = dict(error=self.error, trace=traceback.format_exc()[-600:], job=job)
+        ms = (time.perf_counter() - t0) * 1000.0
+        now = time.monotonic()
+        if self._t_done is not None and now - self._t_done > 1e-3:
+            self.hz += 0.2 * (1.0 / (now - self._t_done) - self.hz)
+        self._t_done = now
+        self.busy_ms += 0.2 * (ms - self.busy_ms) if self.n else ms
+        self.n += 1
+        r["ms"] = ms
+        with self.lock:
+            self.results.append(r)
+            if len(self.results) > 8:
+                del self.results[:-8]
+
+    def _loop(self):
+        while self._run:
+            self.alive_t = time.monotonic()
+            job = self._box.get(0.2)
+            if job is not None and self._run:
+                self._do(job)
+
+    def heartbeat_age(self):
+        """Seconds since the worker thread last went round its loop (None for the inline mode: nothing to watch)."""
+        return (time.monotonic() - self.alive_t) if self.mode == "thread" else None
+
+    def poll(self):
+        with self.lock:
+            out, self.results = self.results, []
+        return out
+
+    def close(self):
+        self._run = False

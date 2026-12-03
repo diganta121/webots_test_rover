@@ -1,28 +1,73 @@
-"""Chessboard camera calibration. Print/use a 9x6 inner-corner board."""
-import cv2, numpy as np, yaml, argparse
-from pathlib import Path
-p=argparse.ArgumentParser(); p.add_argument('--camera',type=int,default=0); p.add_argument('--cols',type=int,default=9); p.add_argument('--rows',type=int,default=6); p.add_argument('--square-m',type=float,default=0.025); p.add_argument('--output',default='config/camera_calibration.yaml'); a=p.parse_args()
-cap=cv2.VideoCapture(a.camera)
-objp=np.zeros((a.rows*a.cols,3),np.float32); objp[:,:2]=np.mgrid[0:a.cols,0:a.rows].T.reshape(-1,2)*a.square_m
-objpoints=[]; imgpoints=[]; image_size=None
-print('Show the full chessboard. Press SPACE to capture a valid view; ESC to finish (need 12+ views).')
-while True:
-    ok,frame=cap.read()
-    if not ok: break
-    gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY); image_size=(gray.shape[1],gray.shape[0])
-    found,corners=cv2.findChessboardCorners(gray,(a.cols,a.rows),None)
-    view=frame.copy()
-    if found:
-        corners=cv2.cornerSubPix(gray,corners,(11,11),(-1,-1),(cv2.TERM_CRITERIA_EPS+cv2.TERM_CRITERIA_MAX_ITER,30,.001))
-        cv2.drawChessboardCorners(view,(a.cols,a.rows),corners,found)
-    cv2.putText(view,f'Views: {len(objpoints)}  SPACE capture / ESC finish',(10,25),cv2.FONT_HERSHEY_SIMPLEX,.6,(0,255,0),2)
-    cv2.imshow('Camera calibration',view); key=cv2.waitKey(1)&0xff
-    if key==27: break
-    if key==32 and found: objpoints.append(objp.copy()); imgpoints.append(corners)
-cap.release(); cv2.destroyAllWindows()
-if len(objpoints)<8: raise SystemExit('Need at least 8 valid views; 12-20 recommended.')
-rms,K,D,_,_=cv2.calibrateCamera(objpoints,imgpoints,image_size,None,None)
-out={'image_width':image_size[0],'image_height':image_size[1],'camera_matrix':K.tolist(),'dist_coeffs':D.ravel().tolist(),'rms_reprojection_error_px':float(rms)}
-Path(a.output).parent.mkdir(parents=True,exist_ok=True)
-with open(a.output,'w') as f: yaml.safe_dump(out,f,sort_keys=False)
-print('Saved',a.output,'RMS px=',rms,'K=',K)
+#!/usr/bin/env python3
+"""Camera intrinsics from a printed chessboard -> config/camera_calibration.yaml
+  python tools/calibrate_camera.py --camera 0 --cols 9 --rows 6 --square-m 0.025
+SPACE captures a view when the board is found (15+ varied views), ENTER finishes, ESC aborts.
+Then set  camera.calibration_file: config/camera_calibration.yaml  in config/robot.yaml.
+`calibrate(images, ...)` can also be used on saved image files.
+"""
+import argparse
+import os
+import sys
+
+import cv2
+import numpy as np
+import yaml
+
+
+def calibrate(gray_images, cols, rows, square_m):
+    objp = np.zeros((cols * rows, 3), np.float32)
+    objp[:, :2] = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2) * square_m
+    obj, img = [], []
+    size = None
+    for g in gray_images:
+        size = g.shape[::-1]
+        ok, c = cv2.findChessboardCorners(g, (cols, rows), None)
+        if ok:
+            c = cv2.cornerSubPix(g, c, (11, 11), (-1, -1), (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001))
+            obj.append(objp)
+            img.append(c)
+    if len(obj) < 6:
+        raise RuntimeError(f"only {len(obj)} usable views (need 12+ varied ones)")
+    rms, K, dist, _, _ = cv2.calibrateCamera(obj, img, size, None, None)
+    return dict(width=int(size[0]), height=int(size[1]), fx=float(K[0, 0]), fy=float(K[1, 1]), cx=float(K[0, 2]), cy=float(K[1, 2]),
+                dist=[float(x) for x in dist.ravel()[:5]], rms_px=float(rms), views=len(obj), square_m=square_m)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--cols", type=int, default=9, help="inner corners across")
+    ap.add_argument("--rows", type=int, default=6, help="inner corners down")
+    ap.add_argument("--square-m", type=float, required=True, help="MEASURE the printed square edge")
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "camera_calibration.yaml"))
+    ap.add_argument("--width", type=int, default=640), ap.add_argument("--height", type=int, default=480)
+    a = ap.parse_args()
+    cap = cv2.VideoCapture(a.camera)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, a.width), cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
+    shots = []
+    while True:
+        ok, f = cap.read()
+        if not ok:
+            break
+        g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
+        found, c = cv2.findChessboardCorners(g, (a.cols, a.rows), None)
+        vis = f.copy()
+        if found:
+            cv2.drawChessboardCorners(vis, (a.cols, a.rows), c, found)
+        cv2.putText(vis, f"views {len(shots)}  SPACE=capture ENTER=done ESC=abort", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0) if found else (0, 0, 255), 2)
+        cv2.imshow("calibrate", vis)
+        k = cv2.waitKey(30) & 0xFF
+        if k == 27:
+            return
+        if k == 32 and found:
+            shots.append(g)
+        if k == 13 and len(shots) >= 12:
+            break
+    res = calibrate(shots, a.cols, a.rows, a.square_m)
+    with open(a.out, "w") as fh:
+        yaml.safe_dump(res, fh)
+    print(f"saved {a.out}: rms {res['rms_px']:.2f} px over {res['views']} views (good is < 0.6)")
+
+
+if __name__ == "__main__":
+    main()
