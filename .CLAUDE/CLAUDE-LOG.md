@@ -1,5 +1,11 @@
 # Claude Log
 
+## 2026-12-03 (3) — Verify branch coverage and open the PR
+- Verified every remote branch (`main`, `ai-vlm`, `cac-autonomy-v3`, `cac-autonomy-v4`, `cac-aoto-v2`) has 0 commits missing from `merge-all-branches`; local `main` (81137d2) is also contained.
+- Logged in with `gh auth login` (account KL-Mithunvel, WRITE on `diganta121/webots_test_rover`); there were no PRs before this.
+- Opened PR #1 `merge-all-branches` -> `main`: https://github.com/diganta121/webots_test_rover/pull/1 (not draft, not merged; merging is left to the owner/friend).
+- Still open: `rules-2026` and `calib-lab` are not in the repo; personal state (`user_overrides.yaml`, `data/*`) still tracked.
+
 ## 2026-12-03 (2) — Merge the friend's branches into one PR branch and document the project
 - **Context:** `origin` is the friend's repo (`diganta121/webots_test_rover`); the project had 5 branches and no map. Owner asked to merge everything into `main` via PR and write full documentation.
 - **Survey (read-only):** branches form a chain `main` → `cac-autonomy-v3` → `cac-autonomy-v4` → `ai-vlm` (each an ancestor of the next); `cac-aoto-v2` is a separate one-commit branch that v3+ rewrote (trial merge: ~17 conflicts, mostly modify/delete). `gh` is not installed, so PRs cannot be opened from the CLI.

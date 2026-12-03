@@ -3,7 +3,7 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
-- [ ] Merge of the friend's branches into `main` via PR `merge-all-branches` → `main` (2026-12-03). Local merge done; push + PR pending. See `docs/BRANCHES.md`.
+- [ ] Merge of the friend's branches into `main` via PR `merge-all-branches` → `main` (2026-12-03). Pushed; PR opened: https://github.com/diganta121/webots_test_rover/pull/1 (awaiting review/merge). See `docs/BRANCHES.md`.
 
 ## Done
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
