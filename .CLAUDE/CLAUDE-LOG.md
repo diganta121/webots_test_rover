@@ -1,5 +1,13 @@
 # Claude Log
 
+## 2026-12-04 (1) — CAC 2027 rules and build analysis
+- **Request:** read the whole repo and the event rules PDF, write a short honest analysis of what is built and how it fits the rules, extract the PDF images, commit it separately.
+- **Method:** `pdftoppm` is not installed, so the Read tool could not render the PDF. Extracted text and embedded images with PyMuPDF (`fitz`, already installed) into a temp folder outside the repo (`%TEMP%\cac_pdf_extract`); 12 pages, 3 embedded images (cover art, a small logo, the arena diagram). Only the arena diagram is kept.
+- **Added:** `docs/CAC2027_BUILD_ANALYSIS.md` (rules summary, build inventory, 12-row gap table, priorities, open questions), `docs/assets/cac2027_arena.png`, and the rules PDF itself (`docs/CAC 2027 PS Updated.pdf`, already staged by the owner). Indexed in `docs/README.md` and `CLAUDE_INDEX.md`.
+- **Main findings:** the config uses 40 cm tags at 0.45 m with two of three outside the start zone (rules: 25 cm, 60 cm, start zone only); `lidar_walls: true` uses walls as a sensor (forbidden); the start pose is fixed but the rules give a random start; craters are invisible to a 2D LiDAR and cost 30 points each; carrying sand is unproven (placeholder servo angles, uncompiled firmware).
+- **Gate note:** no motor commands were sent and no stack code was changed.
+- The analysis links to `ROS_GUI_PLAN.md`, added in the next commit of this session.
+
 ## 2026-12-03 (4) — Review and merge PR #1
 - Reviewed PR #1 (415 files, +41.5k/-3.4k): no secrets (matches were rule text in docs), all Python compiles, large files are the friend's existing weights/images/data. Full test suite not re-run (earlier: 319 tests, 3 failures, 2 errors).
 - Owner had agreed the merge with the friend. Merged with a merge commit (history kept): `e64b2c8`, 2026-12-03 16:28 UTC. Branch `merge-all-branches` left on the remote.

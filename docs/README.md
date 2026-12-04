@@ -10,6 +10,7 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`BRANCHES.md`](BRANCHES.md) | How the repo got into this state: which branches existed, what was merged, **what is still missing** (two unpushed branches). |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01): what was done, test status, open items, next steps on the rover. Some parts are about branches not in this repo — see `BRANCHES.md`. |
+| [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) | **The 2027 event rules in short, what this repo builds, and the gap table between the two.** Source PDF: [`CAC 2027 PS Updated.pdf`](CAC%202027%20PS%20Updated.pdf); arena drawing in `assets/`. |
 | [`../TODO.md`](../TODO.md) | Open work. |
 
 ## The stack: `caterpillar_autonomy/` (friend's docs)

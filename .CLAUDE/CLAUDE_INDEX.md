@@ -23,6 +23,7 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | [caterpillar_autonomy/CLAUDE.md](../caterpillar_autonomy/CLAUDE.md) | Stack developer handover: architecture, 18 invariants, where to change things, tests | **Before touching any stack code** |
 | [caterpillar_autonomy/CONTEXT.md](../caterpillar_autonomy/CONTEXT.md) | Friend's status dump: what was done, test status, open items, next rover steps | Picking up the work |
 | [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md), [USAGE.md](../caterpillar_autonomy/USAGE.md), [CALIBRATION.md](../caterpillar_autonomy/CALIBRATION.md), [FLOW.md](../caterpillar_autonomy/FLOW.md) | What it is, how to use every part, calibration order and accuracy, program flow | Running or calibrating the rover |
+| [docs/CAC2027_BUILD_ANALYSIS.md](../docs/CAC2027_BUILD_ANALYSIS.md) | 2027 event rules summary, build inventory and gap table (source PDF alongside) | Before deciding what to build or change for the event |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |
 
