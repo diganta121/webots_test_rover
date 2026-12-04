@@ -1,5 +1,13 @@
 # Claude Log
 
+## 2026-12-04 (4) — Ubuntu dual boot decided; commit and push
+- **Owner decision:** will dual boot Ubuntu on the laptop. Answers open question 1: the GUI runs natively on Linux with ROS 2. Ubuntu version not chosen; suggested 22.04 + Humble (matches `acrux_gui.py`, Python 3.10 floor, probably the Jetson; unverified). Recorded in `docs/ROS_GUI_PLAN.md` question 1 and `TODO.md` (new item: run the stack's tests on Ubuntu to find Windows-only assumptions).
+- Committed with the route A decision and pushed `klm-work` to `origin/klm-work` (the friend's repo; `main` untouched, no PR opened).
+
+## 2026-12-04 (3) — Route A chosen
+- **Owner decision:** route A (update/wrap `caterpillar_autonomy/`), "I don't see any advantages in B". Asked for counter-arguments; gave B's real ones (ecosystem, no inherited code, learning) and why they do not win for the event. B kept only as a possible later learning track.
+- **Docs:** `docs/ROS_GUI_PLAN.md` (status, section 3 now "Decision", Phase 0 now starts with merging `rules-2026` and `calib-lab`, open question 2 answered) and `TODO.md`. No code changed.
+
 ## 2026-12-04 (2) — ROS_LAB reference submodule and the ROS 2 GUI plan
 - **Owner direction:** wants a ROS wrapper based GUI that runs on the laptop in hand and talks to a Jetson on the bot (today the GUI is the stack's own web dashboard on the same machine as the core). Two routes: (A) update `caterpillar_autonomy/`, (B) write a new stack from scratch. Their earlier ROS 2 work, `KL-Mithunvel/ROS_LAB`, is to be the reference. **Route not chosen yet.**
 - **Gate 5 (where it runs) outcome:** target is a Jetson on the bot plus an operator laptop over the competition Wi-Fi; Jetson/JetPack version and the GUI laptop's OS are unknown (recorded as open questions in `docs/ROS_GUI_PLAN.md`).

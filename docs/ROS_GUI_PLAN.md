@@ -1,6 +1,6 @@
 # Plan: ROS 2 wrapper GUI (laptop in hand, Jetson on the bot)
 
-Written 2026-12-04. Status: **plan only, nothing built.** One decision is still open (section 3). Read [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) first; the rules that shape this plan are summarised there.
+Written 2026-12-04. Status: **plan only, nothing built.** **Route A chosen by the owner on 2026-12-04** (section 3). Other questions are still open (section 6). Read [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) first; the rules that shape this plan are summarised there.
 
 ## 1. What the owner asked for
 
@@ -30,7 +30,11 @@ What in it matters for this work (all paths under `reference/ROS_LAB/`):
 
 Caveats from ROS_LAB itself: `mission_node.py` and the safety launch were written but **never run on a robot**; `acrux_gui.py` needs ROS 2 **Humble** sourced and re-launches itself on the system Python, so it is a Linux-style setup (the owner's dev laptop here is Windows 11, see open question 1).
 
-## 3. Decision still open: route A or route B
+## 3. Decision: route A (made 2026-12-04)
+
+**Decided: route A.** The owner saw no advantage in B. Checked honestly: B's real advantages are the ROS ecosystem (Nav2, `ros2_control`, rosbag), having no inherited code, and learning value. For the event none of these outweighs losing the existing core, 320 tests and the safety supervisor, and the stack already has its own record/replay. B stays available as a later learning track that reuses the same GUI and message set. **Known risk of A:** the inherited code is mostly simulator-verified and the friend's `rules-2026` and `calib-lab` branches are missing, so the first step of A is getting those branches in (Phase 0), not writing ROS code.
+
+The comparison that was used (kept for the record):
 
 | | **A. Update `caterpillar_autonomy/`** | **B. New ROS 2 stack from scratch** |
 |---|---|---|
@@ -40,7 +44,7 @@ Caveats from ROS_LAB itself: `mission_node.py` and the safety launch were writte
 | Learning value | Moderate. | High, and it is the stated long-term aim of ROS_LAB. |
 | Fits the "wrapper" wording | Yes, literally: ROS wraps the existing core. | The wrapper idea disappears; ROS **is** the stack. |
 
-**Proposal (not a decision):** do **A** for the event, because it gets the GUI-on-laptop split working soonest and reuses the safety design. Keep **B** as a separate, later track that reuses the same laptop GUI and message definitions, so the work is not thrown away. The owner decides; this section is updated when they do.
+**Outcome:** A for the event, because it gets the GUI-on-laptop split working soonest and reuses the safety design. B is a separate, later track that would reuse the same laptop GUI and message definitions.
 
 ## 4. Target architecture (route A, proposed)
 
@@ -76,7 +80,7 @@ Each phase lists goal, steps, files and success criteria. Dev machine first, har
 
 ### Phase 0: decisions and gates (no code)
 - **Goal:** settle the open choices and record them.
-- **Steps:** owner picks route A or B (section 3); confirm the Jetson model and OS (a Jetson Orin Nano with JetPack 6 is Ubuntu 22.04, which pairs with ROS 2 Humble; **verify**); decide where the GUI runs (open question 1); record the "where does it run" gate outcome in `.CLAUDE/CLAUDE-LOG.md`.
+- **Steps:** route A is chosen (section 3); get `rules-2026` and `calib-lab` from the friend and merge them first; confirm the Jetson model and OS (a Jetson Orin Nano with JetPack 6 is Ubuntu 22.04, which pairs with ROS 2 Humble; **verify**); decide where the GUI runs (open question 1); record the "where does it run" gate outcome in `.CLAUDE/CLAUDE-LOG.md`.
 - **Files:** this document, `.CLAUDE/CLAUDE-LOG.md`, `TODO.md`.
 - **Success:** the open questions below are answered in writing.
 
@@ -104,8 +108,8 @@ Each phase lists goal, steps, files and success criteria. Dev machine first, har
 
 ## 6. Open questions for the owner
 
-1. **Where does the GUI run?** The dev laptop is Windows 11. ROS_LAB's GUI needs ROS 2 Humble on Linux. Options: Ubuntu laptop or dual boot; WSL2 with ROS 2; or a GUI that talks to ROS 2 through a bridge (for example `rosbridge`) from Windows or a browser. This changes Phase 2.
-2. **Route A or B?** (section 3).
+1. ~~Where does the GUI run?~~ **Answered 2026-12-04: the owner will dual boot Ubuntu on the laptop**, so the GUI runs natively on Linux with ROS 2 (no WSL2 or bridge needed). Windows 11 stays for the existing dev setup. **Still to pick: the Ubuntu version.** ROS_LAB's `acrux_gui.py` targets ROS 2 Humble, which is Ubuntu 22.04; ROS_LAB's BeetleBot notes use Jazzy, which is Ubuntu 24.04. Suggested: Ubuntu 22.04 + Humble, to match the GUI reference and the Python 3.10 floor of this stack (22.04 ships Python 3.10) and probably the Jetson (question 3; verify). Dual boot means the stack's Windows-only parts (serial `COMx` names, Windows timer boost) must not be assumed; they are guarded by OS checks per the stack's rules, but this needs a test run on Ubuntu.
+2. ~~Route A or B?~~ Answered: A (section 3).
 3. **Which Jetson and which JetPack?** Needed to choose the ROS 2 distro; ROS_LAB targets Humble on Ubuntu 22.04.
 4. **Does the laptop also ride on the bot in any mode** (rules allow an onboard laptop on its own battery)? The plan assumes not.
 5. **Is the missing friend work (`rules-2026`, `calib-lab`) arriving before this starts?** Phase 1 should be built on top of it.

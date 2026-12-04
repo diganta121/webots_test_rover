@@ -3,7 +3,8 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
-- [ ] **Decide route for the ROS 2 GUI work:** (A) wrap and update `caterpillar_autonomy/`, or (B) new ROS 2 stack from scratch. Proposal in `docs/ROS_GUI_PLAN.md` section 3 is A for the event, B later. Also answer the open questions there (GUI laptop OS, Jetson/JetPack, onboard laptop or not).
+- [ ] **ROS 2 wrapper GUI, route A (chosen 2026-12-04):** wrap and update `caterpillar_autonomy/`; plan and phases in `docs/ROS_GUI_PLAN.md`. Phase 0 first: get `rules-2026` + `calib-lab` merged, and answer the open questions there. GUI laptop OS: **dual boot Ubuntu (decided 2026-12-04)**, version still to pick (22.04 + Humble suggested); Jetson/JetPack and onboard-laptop questions still open.
+- [ ] Dual boot Ubuntu on the dev laptop (owner), install ROS 2 per `reference/ROS_LAB/setup/INSTALL.md`, then run the stack's tests on Ubuntu (`python -m unittest discover -s tests`) to find any Windows-only assumptions. Route B (from scratch) is a possible later learning track only.
 
 ## Done
 - [x] CAC 2027 rules + build gap analysis (`docs/CAC2027_BUILD_ANALYSIS.md`, rules PDF, arena image) — a412098, 2026-12-04.
