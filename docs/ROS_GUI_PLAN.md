@@ -1,6 +1,6 @@
 # Plan: ROS 2 wrapper GUI (laptop in hand, Jetson on the bot)
 
-Written 2026-12-04. Status: **plan only, nothing built.** **Route A chosen by the owner on 2026-12-04** (section 3). Other questions are still open (section 6). Read [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) first; the rules that shape this plan are summarised there.
+Written 2026-12-04. Status: **plan only, nothing built.** **Route A and Ubuntu 22.04 + ROS 2 Humble chosen by the owner on 2026-12-04** (sections 3 and 6). Other questions are still open (section 6). Read [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) first; the rules that shape this plan are summarised there.
 
 ## 1. What the owner asked for
 
@@ -108,7 +108,7 @@ Each phase lists goal, steps, files and success criteria. Dev machine first, har
 
 ## 6. Open questions for the owner
 
-1. ~~Where does the GUI run?~~ **Answered 2026-12-04: the owner will dual boot Ubuntu on the laptop**, so the GUI runs natively on Linux with ROS 2 (no WSL2 or bridge needed). Windows 11 stays for the existing dev setup. **Still to pick: the Ubuntu version.** ROS_LAB's `acrux_gui.py` targets ROS 2 Humble, which is Ubuntu 22.04; ROS_LAB's BeetleBot notes use Jazzy, which is Ubuntu 24.04. Suggested: Ubuntu 22.04 + Humble, to match the GUI reference and the Python 3.10 floor of this stack (22.04 ships Python 3.10) and probably the Jetson (question 3; verify). Dual boot means the stack's Windows-only parts (serial `COMx` names, Windows timer boost) must not be assumed; they are guarded by OS checks per the stack's rules, but this needs a test run on Ubuntu.
+1. ~~Where does the GUI run?~~ **Answered 2026-12-04: the owner will dual boot Ubuntu on the laptop**, so the GUI runs natively on Linux with ROS 2 (no WSL2 or bridge needed). Windows 11 stays for the existing dev setup. **Decided 2026-12-04: Ubuntu 22.04 + ROS 2 Humble** for now. Reasons: `acrux_gui.py` in the reference targets Humble, 22.04 ships Python 3.10 (the stack's hard floor), and it probably matches the Jetson (JetPack 6 is Ubuntu 22.04; verify, question 3). ROS_LAB's BeetleBot notes use Jazzy (Ubuntu 24.04); that is not used here. Revisit only if the Jetson turns out to need a different distro. Dual boot means the stack's Windows-only parts (serial `COMx` names, Windows timer boost) must not be assumed; they are guarded by OS checks per the stack's rules, but this needs a test run on Ubuntu.
 2. ~~Route A or B?~~ Answered: A (section 3).
 3. **Which Jetson and which JetPack?** Needed to choose the ROS 2 distro; ROS_LAB targets Humble on Ubuntu 22.04.
 4. **Does the laptop also ride on the bot in any mode** (rules allow an onboard laptop on its own battery)? The plan assumes not.

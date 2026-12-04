@@ -1,5 +1,8 @@
 # Claude Log
 
+## 2026-12-04 (5) — Ubuntu 22.04 + Humble chosen
+- **Owner decision:** use Ubuntu 22.04 with ROS 2 Humble for now. Closes the version question left open in entry (4). Updated `docs/ROS_GUI_PLAN.md` (status line, open question 1) and `TODO.md`. Jetson/JetPack match still unverified; revisit only if the Jetson needs another distro. Docs only; no code changed.
+
 ## 2026-12-04 (4) — Ubuntu dual boot decided; commit and push
 - **Owner decision:** will dual boot Ubuntu on the laptop. Answers open question 1: the GUI runs natively on Linux with ROS 2. Ubuntu version not chosen; suggested 22.04 + Humble (matches `acrux_gui.py`, Python 3.10 floor, probably the Jetson; unverified). Recorded in `docs/ROS_GUI_PLAN.md` question 1 and `TODO.md` (new item: run the stack's tests on Ubuntu to find Windows-only assumptions).
 - Committed with the route A decision and pushed `klm-work` to `origin/klm-work` (the friend's repo; `main` untouched, no PR opened).

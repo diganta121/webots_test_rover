@@ -3,8 +3,8 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
-- [ ] **ROS 2 wrapper GUI, route A (chosen 2026-12-04):** wrap and update `caterpillar_autonomy/`; plan and phases in `docs/ROS_GUI_PLAN.md`. Phase 0 first: get `rules-2026` + `calib-lab` merged, and answer the open questions there. GUI laptop OS: **dual boot Ubuntu (decided 2026-12-04)**, version still to pick (22.04 + Humble suggested); Jetson/JetPack and onboard-laptop questions still open.
-- [ ] Dual boot Ubuntu on the dev laptop (owner), install ROS 2 per `reference/ROS_LAB/setup/INSTALL.md`, then run the stack's tests on Ubuntu (`python -m unittest discover -s tests`) to find any Windows-only assumptions. Route B (from scratch) is a possible later learning track only.
+- [ ] **ROS 2 wrapper GUI, route A (chosen 2026-12-04):** wrap and update `caterpillar_autonomy/`; plan and phases in `docs/ROS_GUI_PLAN.md`. Phase 0 first: get `rules-2026` + `calib-lab` merged, and answer the open questions there. GUI laptop OS: **dual boot Ubuntu (decided 2026-12-04)**, **Ubuntu 22.04 + ROS 2 Humble (decided 2026-12-04)**; Jetson/JetPack and onboard-laptop questions still open.
+- [ ] Dual boot Ubuntu 22.04 on the dev laptop (owner), install ROS 2 Humble per `reference/ROS_LAB/setup/INSTALL.md`, then run the stack's tests on Ubuntu (`python -m unittest discover -s tests`) to find any Windows-only assumptions. Route B (from scratch) is a possible later learning track only.
 
 ## Done
 - [x] CAC 2027 rules + build gap analysis (`docs/CAC2027_BUILD_ANALYSIS.md`, rules PDF, arena image) — a412098, 2026-12-04.
