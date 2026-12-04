@@ -1,5 +1,14 @@
 # Claude Log
 
+## 2026-12-04 (2) — ROS_LAB reference submodule and the ROS 2 GUI plan
+- **Owner direction:** wants a ROS wrapper based GUI that runs on the laptop in hand and talks to a Jetson on the bot (today the GUI is the stack's own web dashboard on the same machine as the core). Two routes: (A) update `caterpillar_autonomy/`, (B) write a new stack from scratch. Their earlier ROS 2 work, `KL-Mithunvel/ROS_LAB`, is to be the reference. **Route not chosen yet.**
+- **Gate 5 (where it runs) outcome:** target is a Jetson on the bot plus an operator laptop over the competition Wi-Fi; Jetson/JetPack version and the GUI laptop's OS are unknown (recorded as open questions in `docs/ROS_GUI_PLAN.md`).
+- **Added:** git submodule `reference/ROS_LAB` -> `https://github.com/KL-Mithunvel/ROS_LAB.git`, pinned at `758d030`, added **without** `--recursive` (it has its own five robot submodules, not needed). Read-only reference.
+- **Added:** `docs/ROS_GUI_PLAN.md` (what was asked, what in ROS_LAB is reusable, A vs B table, proposed architecture, five phases with goals/steps/files/success criteria, open questions). Indexed in `docs/README.md`, `CLAUDE_INDEX.md`; `.CLAUDE/CLAUDE.md` repo map and `TODO.md` updated.
+- **Finding in the reference:** ROS_LAB already has a laptop-side Tkinter + `rclpy` control panel for a remote robot (`waypoint_mission/tools/acrux_gui.py`, latching E-STOP, camera/LiDAR/map, mission commands) and a ROS-free state machine wrapped by a thin node (`mission.py` / `mission_node.py`), the same pattern proposed for wrapping the Caterpillar core. Both are marked in ROS_LAB as never run on the robot. Needs Humble on Linux, while this dev laptop is Windows 11.
+- **Proposal, not decision:** route A for the event, route B as a later track sharing the GUI.
+- No stack code changed; no motor commands sent.
+
 ## 2026-12-04 (1) — CAC 2027 rules and build analysis
 - **Request:** read the whole repo and the event rules PDF, write a short honest analysis of what is built and how it fits the rules, extract the PDF images, commit it separately.
 - **Method:** `pdftoppm` is not installed, so the Read tool could not render the PDF. Extracted text and embedded images with PyMuPDF (`fitz`, already installed) into a temp folder outside the repo (`%TEMP%\cac_pdf_extract`); 12 pages, 3 embedded images (cover art, a small logo, the arena diagram). Only the arena diagram is kept.

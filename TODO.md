@@ -3,8 +3,11 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
+- [ ] **Decide route for the ROS 2 GUI work:** (A) wrap and update `caterpillar_autonomy/`, or (B) new ROS 2 stack from scratch. Proposal in `docs/ROS_GUI_PLAN.md` section 3 is A for the event, B later. Also answer the open questions there (GUI laptop OS, Jetson/JetPack, onboard laptop or not).
 
 ## Done
+- [x] CAC 2027 rules + build gap analysis (`docs/CAC2027_BUILD_ANALYSIS.md`, rules PDF, arena image) — a412098, 2026-12-04.
+- [x] Add `KL-Mithunvel/ROS_LAB` as a reference git submodule (`reference/ROS_LAB`) and write `docs/ROS_GUI_PLAN.md` — 2026-12-04 (commit in the next log entry).
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.

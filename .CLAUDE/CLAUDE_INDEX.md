@@ -24,6 +24,7 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | [caterpillar_autonomy/CONTEXT.md](../caterpillar_autonomy/CONTEXT.md) | Friend's status dump: what was done, test status, open items, next rover steps | Picking up the work |
 | [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md), [USAGE.md](../caterpillar_autonomy/USAGE.md), [CALIBRATION.md](../caterpillar_autonomy/CALIBRATION.md), [FLOW.md](../caterpillar_autonomy/FLOW.md) | What it is, how to use every part, calibration order and accuracy, program flow | Running or calibrating the rover |
 | [docs/CAC2027_BUILD_ANALYSIS.md](../docs/CAC2027_BUILD_ANALYSIS.md) | 2027 event rules summary, build inventory and gap table (source PDF alongside) | Before deciding what to build or change for the event |
+| [docs/ROS_GUI_PLAN.md](../docs/ROS_GUI_PLAN.md) | ROS 2 wrapper GUI plan (laptop in hand, Jetson on the bot), route A vs B, phases, open questions | Before any ROS or GUI work |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |
 

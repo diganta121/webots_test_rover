@@ -27,7 +27,8 @@
 | `esp-ARM-dump-automation/` | Standalone PCA9685 + time-of-flight scoop/dump sketch. | Experimental |
 | `webots-sim1` … `webots-sim4` | Near-identical snapshots of the first Webots controller + worlds + protos, each with a copy of `components/`. | **Duplicates — do not edit** |
 | `components/`, `simulations/` | PythonRobotics-style library and demos; not imported by the stack. | Reference |
-| `docs/` | `README.md` (index of every doc), `BRANCHES.md` (merge record), `archive/` (v2 docs). | New |
+| `docs/` | `README.md` (index of every doc), `BRANCHES.md` (merge record), `CAC2027_BUILD_ANALYSIS.md` (2027 rules vs this build), `ROS_GUI_PLAN.md` (ROS 2 GUI plan), `archive/` (v2 docs). | New |
+| `reference/ROS_LAB/` | **Git submodule** of `KL-Mithunvel/ROS_LAB` (the owner's ROS 2 work; reference for the ROS GUI). Read-only; init with `git submodule update --init reference/ROS_LAB`, **not** `--recursive`. | Reference |
 | `.CLAUDE/` | AI rules, index, log, skills. | — |
 | `tools/compute_survey.py` | Compute survey from the template. | Template tooling |
 
