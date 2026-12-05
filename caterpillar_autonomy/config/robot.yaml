@@ -430,6 +430,11 @@ lidar:
   avoid_backoff_m: 0.25
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
+pattern:                       # dashboard Tools > pattern test (autonomy/pattern.py): closed loop on measured yaw / distance
+  hold_abort_s: 10.0           # the safety supervisor held the motors this long in one stretch -> abort (the segment clock pauses meanwhile)
+  early_deg: 3.0               # a turn ends this many degrees early (the rover coasts on)
+  settle_s: 0.6                # after a segment's target: stop and measure the coast too; the residual is made up by the next leg / turn
+  timeout_factor: 3.0          # a segment fails after this many times its nominal duration (not counting held time)
 safety:
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05

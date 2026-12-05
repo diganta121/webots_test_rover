@@ -41,6 +41,83 @@ class PatternTests(IsolatedTest):
         finally:
             sa.stop()
 
+    def test_square_closes_and_reports_requested_vs_measured(self):
+        sa = SimApp(stage=3, speed=40).start()
+        try:
+            sa.wait_sim(1.0)
+            self.assertTrue(sa.app.pattern.start("square", size=0.8, speed=0.15, turn=0.6))
+            sa.wait_thread(lambda: sa.app.pattern.thread, 120)
+            r = sa.app.pattern.state["result"]
+            self.assertTrue(r["complete"], sa.app.pattern.state["msg"])
+            self.assertEqual(len(r["segments"]), 8)
+            self.assertEqual([x["kind"] for x in r["segments"]], ["drive", "turn"] * 4)
+            for seg in r["segments"]:
+                self.assertTrue(seg["ok"])
+                self.assertIn("measured", seg)
+            for seg in r["segments"][1::2]:
+                self.assertGreater(seg["measured"], 80.0)                  # every pivot really happened
+            self.assertLess(r["sources"]["truth"]["closure_m"], 0.15)
+            self.assertLess(abs(r["sources"]["truth"]["yaw_end_deg"]), 10.0)
+        finally:
+            sa.stop()
+
+    def test_safety_hold_mid_turn_pauses_then_resumes_never_skips(self):
+        sa = SimApp(stage=3, speed=20).start()
+        try:
+            sa.wait_sim(1.0)
+            self.assertTrue(sa.app.pattern.start("square", size=0.5, speed=0.15, turn=0.6))
+            pat = sa.app.pattern
+            sa.wait_sim(60, until=lambda: pat.state["progress"] >= 0.12 or not pat.thread.is_alive())    # first leg done, now turning
+            sa.io.manual = True                                          # RC takes over: the supervisor zeroes the motors
+            sa.wait_sim(2.0)
+            self.assertIn("held by safety", pat.state["msg"])
+            sa.io.manual = False
+            sa.wait_thread(lambda: pat.thread, 120)
+            r = pat.state["result"]
+            self.assertTrue(r["complete"], pat.state["msg"])
+            self.assertGreater(r["held_s"], 1.0)
+            for seg in r["segments"][1::2]:
+                self.assertGreater(seg["measured"], 80.0)
+        finally:
+            sa.stop()
+
+    def test_long_hold_aborts_with_the_reason(self):
+        sa = SimApp(stage=3, speed=20, overrides={"pattern": {"hold_abort_s": 2.0}}).start()
+        try:
+            sa.wait_sim(1.0)
+            self.assertTrue(sa.app.pattern.start("square", size=0.5, speed=0.15, turn=0.6))
+            pat = sa.app.pattern
+            sa.wait_sim(60, until=lambda: pat.state["progress"] >= 0.12)
+            sa.io.manual = True
+            sa.wait_thread(lambda: pat.thread, 60)
+            r = pat.state["result"]
+            self.assertFalse(r["complete"])
+            self.assertIn("manual", r["failures"][0]["reason"])
+            self.assertIn("FAILED", pat.state["msg"])
+        finally:
+            sa.stop()
+
+    def test_preflight_refuses_under_manual_estop_and_mission(self):
+        sa = SimApp(stage=3, speed=40).start()
+        try:
+            sa.wait_sim(1.0)
+            sa.io.manual = True
+            sa.wait_sim(0.5)
+            self.assertFalse(sa.app.pattern.start("square"))
+            self.assertIn("manual", sa.app.pattern.state["msg"])
+            sa.io.manual = False
+            sa.wait_sim(0.5)
+            sa.app.core.emergency(True)
+            self.assertFalse(sa.app.pattern.start("square"))
+            self.assertIn("e-stop", sa.app.pattern.state["msg"])
+            sa.app.core.emergency(False)
+            sa.app.core.mission.running = True
+            self.assertFalse(sa.app.pattern.start("square"))
+            self.assertIn("mission", sa.app.pattern.state["msg"])
+            sa.app.core.mission.running = False
+        finally:
+            sa.stop()
+
     def test_segments(self):
         from autonomy.pattern import segments
         seg = segments("out_and_back", 1.0, 0.1, 0.5)
