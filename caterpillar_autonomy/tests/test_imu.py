@@ -189,3 +189,35 @@ def _no_imu(fn):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PivotDriftTests(unittest.TestCase):
+    """Rover logs 2026-12-02 (encoders off, odometry 'imu'): during a pivot (v = 0, w = 0.5) the IMU speed estimate read 0.8-1.5 m/s,
+    the pose slid ~2 m in a circle, the bearing to the goal barely changed and the turn guard faulted 'turn went too far' (14 times
+    that day). An IMU off the turning centre sees a steady centripetal acceleration (w^2 r) that was integrated as forward speed."""
+
+    def _pivot(self, secs=8.0, bias=0.3, w=0.6):
+        cfg = sim_cfg()
+        cfg["sim"]["vib_gain"] = 0.0
+        sim = KinSim(cfg, start=dict(x=4, y=2.5, yaw=0))
+        m = ImuMotion(cfg, ImuMount())
+        dt, dist = 0.02, 0.0
+        for _ in range(int(secs / dt)):
+            sim.step(dt, DriveCommand(w=w))
+            s = sim.imu_sample()
+            if s.lin is not None:
+                s.lin = (s.lin[0] + bias, s.lin[1], s.lin[2])
+            if s.acc is not None:
+                s.acc = (s.acc[0] + bias, s.acc[1], s.acc[2])
+            m.update(sim.t, dt, s, 0.0, w, 0.0)
+            dist += m.ds
+        return m, dist
+
+    def test_pivot_with_an_off_centre_imu_does_not_invent_forward_speed(self):
+        m, dist = self._pivot()
+        self.assertLess(abs(m.v), 0.05, m.v)
+        self.assertLess(abs(dist), 0.10, dist)
+
+    def test_speed_is_clamped_to_a_rover_speed(self):
+        cfg = sim_cfg()
+        self.assertLessEqual(float(cfg["imu"].get("v_clamp_mps", 1.0)), 1.0)

@@ -185,6 +185,8 @@ imu:
   yaw_drift_deg_per_min: 1.5   # CALIBRATE: measure the drift of your IMU while standing still
   vel_tau_s: 2.5               # velocity pulled toward the command model with this time constant (no encoders)
   vel_tau_enc_s: 0.6           # ... toward the encoder speed when encoders are healthy
+  pivot_vel_tau_s: 0.2         # during a pivot command (v = 0) the IMU speed is pulled to 0 this fast (an off-centre IMU feels w^2 r as a phantom speed)
+  v_clamp_mps: 1.0             # the IMU speed estimate is never larger than this (the rover is far slower)
   slip_min_dv: 0.04            # speed step (m/s) needed before a slip check is made
   slip_ratio_low: 0.6          # measured/expected speed gain below this = slipping ...
   slip_persist_evals: 3        # ... for this many checks in a row (4 per second) before it counts

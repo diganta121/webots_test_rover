@@ -131,13 +131,21 @@ class ImuMotion:
             self._bump_t = t
         self.bump = (t - self._bump_t) < 0.5
         # ---- velocity: integrate, then pull toward the reference
-        self.v += self.a_f * dt
+        pivot_cmd = abs(v_cmd) < 0.01 and abs(w_cmd) > 0.02
+        if not pivot_cmd:                                # a pivot has no forward travel: its accelerometer reading is w^2 r, not speed
+            self.v += self.a_f * dt
         tau = c["vel_tau_enc_s"] if ref_is_encoder else c["vel_tau_s"]
         self.v += (dt / tau) * (v_ref - self.v)
         for vm, tm in self._ext:
             self.v += (dt / max(tm, dt)) * (vm - self.v)
         self._ext = []
-        self.v = clamp(self.v, -1.5, 1.5)
+        if pivot_cmd:
+            # Pivot command: a skid-steer pivot has no forward speed. An IMU off the turning centre feels a steady centripetal
+            # acceleration (w^2 r) that integrates into a phantom speed; on the rover (2026-12-02, encoders off) it read 0.8-1.5 m/s,
+            # the pose slid ~2 m during one pivot, the bearing to the goal never closed and the turn guard faulted 14 times.
+            self.v += (dt / max(float(c.get("pivot_vel_tau_s", 0.2)), dt)) * (0.0 - self.v)
+        vmax = float(c.get("v_clamp_mps", 1.0))
+        self.v = clamp(self.v, -vmax, vmax)
         self.ds = self.v * dt
         self.dist += abs(self.ds)
         # ---- consistency windows
