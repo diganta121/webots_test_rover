@@ -527,6 +527,90 @@ mechanism:
   sim_arm_s: 1.5               # simulated durations (Webots has no servo devices)
   sim_dump_s: 2.0
 
+# ---------------------------------------------------------------- 4-DOF excavation arm (autonomy/arm/, ARM.md; PLAN_v8 items 13-14)
+# Off by default: the legacy mechanism (ARM_DOWN / ARM_UP / DUMP actions, one servo) stays as it is. Every number below is a
+# CALIBRATE placeholder until the arm is measured; edit them in the dashboard Arm tab (live FK + IK preview) or here.
+# Frame: robot frame, x forward, y left, z up, metres, origin on the ground under the robot centre (sand surface z = 0).
+# Joint angle = sign * (servo_deg - zero_deg); +y rotation tilts a forward link DOWN. `link` = [dx, dy, dz] after the rotation.
+arm:
+  enabled: false
+  mount: {x_m: 0.55, y_m: 0.0, z_m: 0.45, yaw_deg: 0.0}       # CALIBRATE: arm base on the robot
+  joint_order: [yaw, shoulder, elbow, wrist]                  # base to tool (a chain of z/y axis joints)
+  joints:
+    yaw:      {axis: z, link: [0.05, 0.0, 0.10], sign: 1.0, zero_deg: 90.0, limit_lo_deg: 30.0, limit_hi_deg: 150.0, channel: 0, home_deg: 90.0,
+               servo_min_deg: 0.0, servo_max_deg: 180.0, us_min: 500.0, us_max: 2500.0}
+    shoulder: {axis: y, link: [0.40, 0.0, 0.0], sign: 1.0, zero_deg: 90.0, limit_lo_deg: 10.0, limit_hi_deg: 160.0, channel: 1, home_deg: 40.0,
+               servo_min_deg: 0.0, servo_max_deg: 180.0, us_min: 500.0, us_max: 2500.0}
+    elbow:    {axis: y, link: [0.35, 0.0, 0.0], sign: 1.0, zero_deg: 30.0, limit_lo_deg: 20.0, limit_hi_deg: 180.0, channel: 2, home_deg: 170.0,
+               servo_min_deg: 0.0, servo_max_deg: 180.0, us_min: 500.0, us_max: 2500.0}
+    wrist:    {axis: y, link: [0.15, 0.0, 0.0], sign: 1.0, zero_deg: 100.0, limit_lo_deg: 0.0, limit_hi_deg: 180.0, channel: 3, home_deg: 160.0,
+               servo_min_deg: 0.0, servo_max_deg: 180.0, us_min: 500.0, us_max: 2500.0}
+  aux_servos:                                                 # the 5th servo (spare / bucket flap): held at home, jogged only by hand
+    spare: {channel: 4, home_deg: 90.0, limit_lo_deg: 0.0, limit_hi_deg: 180.0}
+  ik: {pos_tol_m: 0.0005, max_iter: 200, damping: 0.05, prefer_pitch_deg: 45.0, max_joint_step_deg: 20.0}
+  speed: {joint_dps: 40.0, line_step_m: 0.01}                 # slew the board applies (deg/s) and the Cartesian path resolution
+  dig:                                                        # the scoop (excavate.py); all lengths metres in the robot frame
+    reach_x_m: 1.00                                           # where the bucket enters the sand (x ahead of the robot centre)
+    reach_y_m: 0.0
+    approach_height_m: 0.12                                   # bucket tip height above the sand before it goes in
+    depth_m: 0.06                                             # penetration below the surface
+    drag_m: 0.22                                              # drag towards the robot at depth
+    penetrate_pitch_deg: 55.0                                 # tool angle below horizontal while digging
+    curl_deg: 50.0                                            # extra wrist curl closing the bucket
+    lift_height_m: 0.25
+    approach_speed_mps: 0.10
+    penetrate_speed_mps: 0.03
+    drag_speed_mps: 0.04
+    lift_speed_mps: 0.06
+    joint_speed_dps: 35.0                                     # joint-space moves (stow <-> approach, curl)
+    settle_s: 0.3
+    tracking_tol_deg: 6.0                                     # the arm lags the command more than this: wait for it
+    stall_timeout_s: 2.0                                      # ...for this long = a stalled joint (same handling as an overload)
+  dump:
+    x_m: 1.10                                                 # CALIBRATE: where the bucket opens (over the collection bin), robot frame
+    y_m: 0.0
+    z_m: 0.55
+    carry_pitch_deg: 100.0                                    # bucket tilted back while carrying
+    dump_pitch_deg: -20.0                                     # bucket tipped open
+    hold_s: 1.5
+    speed_mps: 0.10
+  overload:                                                   # competition mode: stop, back off, retry shallower and slower, bounded
+    backoff_m: 0.04                                           # back along the path this far (path units) before retrying
+    depth_factor: 0.6                                         # each retry digs this much shallower...
+    speed_factor: 0.7                                         # ...and this much slower
+    max_retries: 3                                            # per scoop; then the scoop is skipped (logged) and the mission goes on
+    settle_s: 0.4                                             # wait for the current to drop before backing off
+    reach_step_m: 0.03                                        # unreachable dig point: pull the reach in by this much per try
+  current:
+    sensors:                                                  # board order CUR,ts_ms,left_mA,right_mA,total_mA,mV ; value = (raw - offset) * scale
+      left:  {offset_mA: 0.0, scale: 1.0}
+      right: {offset_mA: 0.0, scale: 1.0}
+      total: {offset_mA: 0.0, scale: 1.0}
+    volts: {offset_mV: 0.0, scale: 1.0}
+    filter_tau_s: 0.08                                        # arm current = total - left - right, low-pass filtered
+    warn_mA: 2200.0
+    overload_mA: 3200.0                                       # above this for overload_s = overload
+    overload_s: 0.25
+    rise_mA_s: 12000.0                                        # a faster rise than this (above rise_min_mA) = a hit (rock)
+    rise_min_mA: 1500.0
+    brownout_mV: 4600.0                                       # supply under this for brownout_s = brown-out (0 = off)
+    brownout_s: 0.2
+    drive_stall_mA: 9000.0                                    # left or right driver above this: a hint is reported, nothing else happens
+    inrush_s: 0.3                                             # ignore the detector this long after a move starts (servo inrush)
+    stale_s: 0.5                                              # no CUR line for this long while the arm moves = sensor lost (hold, report)
+    firmware_hard_mA: 4500.0                                  # firmware last line (mechanism_esp32_v2.ino): total above this for 200 ms -> hold + OVL
+  sim:                                                        # simulated soil (autonomy/arm/sim.py): resistance grows with depth and speed
+    idle_mA: 120.0
+    move_mA_per_dps: 4.0
+    soil_mA_per_m: 14000.0
+    soil_speed_mA_per_m_s: 20000.0
+    drive_idle_mA: 250.0
+    drive_mA_per_mps: 3000.0
+    rock_stall_mA: 5500.0
+    rocks: []                                                 # [{x: 1.0, y: 0.0, z: -0.04, r: 0.05}]  tip inside r of a rock = blocked + current spike
+    noise_mA: 20.0
+    supply_mV: 6000.0
+
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
 # ---------------------------------------------------------------- arena edge (autonomy/arena_edge.py)
 # Competition 2026: clear ACRYLIC walls on a RAISED platform, spectators outside. A LiDAR mostly sees THROUGH clear acrylic (and sees

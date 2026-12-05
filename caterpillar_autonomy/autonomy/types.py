@@ -55,11 +55,23 @@ class DepthFrame:
 
 
 @dataclass
+class ArmFeedback:
+    """What the v2 mechanism board (or the simulated arm) reported since the last frame (autonomy/arm/)."""
+    servo_deg: Optional[list] = None  # actual servo angles (deg), None = not known yet
+    cur: list = field(default_factory=list)      # CurSample (autonomy/arm/protocol.py), oldest first, t = host time
+    state: str = ""
+    limits_ok: bool = False           # the board accepts joint commands (LIMITS_CONFIRMED)
+    nack: str = ""                    # last JOINTS refusal (LIMITS_NOT_CONFIRMED ...), "" = none
+    ovl: str = ""                     # the board's own last-line stop reason ("" = none)
+
+
+@dataclass
 class MechStatus:
     state: str = "unavailable"        # unavailable | idle | busy | error
     seq: int = 0
     action: str = ""
     result: str = ""                  # DONE | NACK code | ""
+    arm: Optional[ArmFeedback] = None  # v2 board: joint angles + current samples (None = legacy board / arm off)
 
 
 @dataclass
@@ -92,6 +104,8 @@ class DriveCommand:
     w: float = 0.0                    # rad/s, counter-clockwise positive
     mech_action: Optional[str] = None
     mech_seq: int = 0
+    arm_servo: Optional[list] = None    # v2 board: target servo angles (deg, one per servo) from the excavation machine; None = no command
+    arm_speed_dps: float = 0.0          # slew limit that goes with arm_servo
     reason: str = ""
     pwm_override: Optional[int] = None   # raw PWM magnitude for pivot turns (hardware search turn knob)
     retrace: bool = False            # reversing over ground we just drove (allowed without rear LiDAR evidence)
