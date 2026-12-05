@@ -576,7 +576,7 @@ sim:
 # Advisory only: it never drives past the safety supervisor and never feeds the pose filter. Off by default.
 ai:
   enabled: false
-  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | mock
+  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | remote (VLM hint server on the LAN, ai.server) | mock
   url: "http://127.0.0.1:11434"
   timeout_s: 20.0
   max_side: 640                # the image is shrunk to this before it is sent
@@ -592,6 +592,20 @@ ai:
   max_age_s: 4.0               # older answers are ignored
   known_tag_gate_deg: 12.0     # ignore a "marker" within this of a tag the decoder reads as another id (the model cannot read ids)
   hint_gate_deg: 40.0          # when the map says where the target is (pose + layout), ignore "markers" further than this from that bearing
+  server:                      # VLM hint server (tools/vlm_server.py, AI_LAN.md): runs the model on the laptop, the rover / Jetson asks over the LAN
+    host: "127.0.0.1"          # SERVER side bind address. 127.0.0.1 = this computer only; "0.0.0.0" = LAN (no authentication: trusted network only)
+    port: 8770
+    backend: "ollama:qwen2.5vl:3b"   # SERVER side: the model it runs (ollama:<model> | florence:base | mock)
+    url: "http://127.0.0.1:8770"     # CLIENT side (ai.backend: remote): where the server is, e.g. "http://192.168.4.20:8770"
+    timeout_s: 20.0            # client: give up on one question after this
+    backoff_s: 2.0             # client: after a failure, do not touch the network for this long (doubles up to backoff_max_s), then probe /health
+    backoff_max_s: 30.0
+    jpeg_quality: 80           # client: JPEG quality of the frame sent
+    hfov_deg: null             # client: tell the server the camera field of view (null = server default 60)
+    warmup: true               # server: load the model at start with one tiny question
+    max_body_mb: 4.0           # server: refuse bigger requests
+    queue_timeout_s: 10.0      # server: a request waiting longer than this for the model gets 503
+    context_in_prompt: false   # server: append the rover's context (pose, target) to the prompt (off: it is only logged / echoed)
   monodepth:                   # camera-only obstacle ranging: Depth Anything V2 Small, scaled to metres by the floor (autonomy/ai/monodepth.py)
     enabled: false             # on: obstacle points for the safety corridor + the map grid (also WITHOUT a LiDAR: avoidance then works)
     model: depth-anything/Depth-Anything-V2-Small-hf

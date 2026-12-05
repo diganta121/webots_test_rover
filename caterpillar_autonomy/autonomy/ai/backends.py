@@ -3,6 +3,7 @@ Answer.error), so a missing or crashed model can never stop the rover (same rule
 
     make_backend("ollama:qwen2.5vl:3b", cfg)   local Ollama server (http://127.0.0.1:11434), images as base64 JPEG
     make_backend("florence:base", cfg)         Florence-2 through transformers (open-vocabulary boxes, fast)
+    make_backend("remote:http://laptop:8770")  a VLM hint server on the LAN (tools/vlm_server.py), for the rover / Jetson
     make_backend("mock", cfg)                  tests: answers from a callable (truth-driven) or canned text
 
 Ollama runs on Windows (portable zip) and on the Jetson (official arm64 build); see PLAN_AI.md / AI_RESULTS.md.
@@ -184,6 +185,116 @@ class FlorenceBackend:
             return Answer("", None, (time.perf_counter() - t0) * 1000.0, f"{type(e).__name__}: {str(e)[:160]}", self.name)
 
 
+class RemoteBackend:
+    """Client of tools/vlm_server.py (the model runs on another computer). Used on the rover / Jetson.
+
+    * ask() is called from the advisor's worker thread (never the control loop) and always returns within `timeout_s`.
+    * Server down / timeout / HTTP error: the failure is counted, `online` goes False with the reason in `off_reason`, and for the next
+      `backoff_s` (doubling up to `backoff_max_s`) ask() answers at once with an error, without touching the network.
+      After the back-off one cheap GET /health decides whether to go on (auto-retry); a good answer clears everything.
+    * cfg (ai.server): url, timeout_s, backoff_s, backoff_max_s, max_side, jpeg_quality, hfov_deg.
+    """
+    wants_context = True
+
+    def __init__(self, url, cfg=None, clock=time.monotonic):
+        c = cfg or {}
+        sc = dict(c.get("server") or {})
+        self.url = str(url or sc.get("url") or "http://127.0.0.1:8770").rstrip("/")
+        self.timeout = float(sc.get("timeout_s", c.get("timeout_s", 20.0)))
+        self.backoff0 = float(sc.get("backoff_s", 2.0))
+        self.backoff_max = float(sc.get("backoff_max_s", 30.0))
+        self.max_side = int(c.get("max_side", 640))
+        self.quality = int(sc.get("jpeg_quality", 80))
+        self.hfov_deg = sc.get("hfov_deg")
+        self.model = "remote"
+        self.clock = clock
+        self.online, self.off_reason = True, ""
+        self.down_until, self._backoff = 0.0, self.backoff0
+        self.fail_streak = 0
+        self.last_health = {}
+        self._coords = "auto"
+        self.context = None                              # set by the advisor per question (pose, target, ...); sent along, may be None
+
+    def describe(self):
+        return f"remote {self.url}" + ("" if self.online else f" (OFF: {self.off_reason})")
+
+    def coords(self):                                    # how the server's model writes boxes (told by the server with every answer)
+        return self._coords
+
+    def sent_size(self, img):                            # the server parses boxes against the image it received
+        h, w = img.shape[:2]
+        k = min(1.0, float(self.max_side) / max(h, w))
+        return int(w * k), int(h * k)
+
+    def available(self):
+        try:
+            h = json.loads(urllib.request.urlopen(self.url + "/health", timeout=min(3.0, self.timeout)).read())
+            self.last_health = h
+            return bool(h.get("available", h.get("ok"))), str(h.get("error") or "")
+        except Exception as e:
+            return False, f"no VLM server at {self.url} ({type(e).__name__})"
+
+    def _fail(self, why):
+        self.fail_streak += 1
+        self.online, self.off_reason = False, why
+        self.down_until = self.clock() + self._backoff
+        self._backoff = min(self._backoff * 2.0, self.backoff_max)
+
+    def _ok(self):
+        self.online, self.off_reason, self.fail_streak = True, "", 0
+        self._backoff = self.backoff0
+
+    def ask(self, img, prompt, want_json=False, system=None, task=None):
+        t0 = time.perf_counter()
+        now = self.clock()
+        if now < self.down_until:                        # backing off: no network, no waiting
+            return Answer("", None, 0.0, f"VLM server off: {self.off_reason} (retry in {self.down_until - now:.0f} s)", "remote")
+        if not self.online:                              # back-off over: is it back? (cheap check before sending a frame)
+            ok, why = self.available()
+            if not ok:
+                self._fail(why)
+                return Answer("", None, (time.perf_counter() - t0) * 1000.0, f"VLM server off: {why}", "remote")
+        req = dict(image_b64=_jpeg_b64(img, self.max_side, self.quality), prompt=prompt, want_json=bool(want_json),
+                   task=task or _task_of(prompt))
+        if self.context:
+            req["context"] = self.context
+        if self.hfov_deg:
+            req["hfov_deg"] = float(self.hfov_deg)
+        try:
+            r = urllib.request.Request(self.url + "/hint", data=json.dumps(req).encode(), headers={"Content-Type": "application/json"})
+            d = json.loads(urllib.request.urlopen(r, timeout=self.timeout).read())
+        except urllib.error.HTTPError as e:
+            try:
+                d = json.loads(e.read())
+            except Exception:
+                d = {}
+            msg = f"server HTTP {e.code} {str(d.get('error', ''))[:120]}"
+            if e.code in (429, 503):                     # busy, not broken: no back-off, just this answer lost
+                return Answer("", None, (time.perf_counter() - t0) * 1000.0, msg, "remote")
+            self._fail(msg)
+            return Answer("", None, (time.perf_counter() - t0) * 1000.0, msg, "remote")
+        except Exception as e:
+            why = f"{type(e).__name__}: {str(e)[:120]}"
+            self._fail(why)
+            return Answer("", None, (time.perf_counter() - t0) * 1000.0, why, "remote")
+        self._ok()
+        ms = (time.perf_counter() - t0) * 1000.0            # whole round trip: what the rover really waited
+        if not d.get("ok", False):
+            return Answer(str(d.get("text") or ""), None, ms, str(d.get("error") or "server error"), str(d.get("model") or "remote"))
+        self._coords = str(d.get("coords") or self._coords)
+        return Answer(str(d.get("text") or ""), d.get("data"), ms, "", str(d.get("model") or "remote"))
+
+
+def _task_of(prompt):
+    """The task of an advisor prompt (the server answers with a parsed hint for it); unknown prompts are 'narrate' (free text)."""
+    from . import prompts as P
+    if prompt in (P.MARKER_PROMPT, P.MARKER_BOX_PROMPT, P.MARKER_HYBRID_PROMPT):
+        return "marker"
+    if prompt == P.HAZARD_PROMPT:
+        return "hazard"
+    return "narrate"
+
+
 class MockBackend:
     """Tests / simulator: `fn(img, prompt) -> (text or dict)`, or a fixed text. `latency_ms` is reported, not slept."""
 
@@ -209,12 +320,14 @@ class MockBackend:
 
 
 def make_backend(spec, cfg=None):
-    """'ollama:<model>' | 'florence[:base|large]' | 'mock'."""
+    """'ollama:<model>' | 'florence[:base|large]' | 'remote[:<url>]' | 'mock'."""
     kind, _, rest = str(spec).partition(":")
     if kind == "ollama":
         return OllamaBackend(rest or "qwen2.5vl:3b", cfg)
     if kind == "florence":
         return FlorenceBackend(rest or "base", cfg)
+    if kind == "remote":
+        return RemoteBackend(rest or ((cfg or {}).get("server") or {}).get("url"), cfg)
     if kind == "mock":
         return MockBackend()
-    raise ValueError(f"unknown VLM backend {spec!r} (ollama:<model> | florence[:base] | mock)")
+    raise ValueError(f"unknown VLM backend {spec!r} (ollama:<model> | florence[:base] | remote:<url> | mock)")

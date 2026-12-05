@@ -133,7 +133,8 @@ class AutonomyCore:
         self.ai, self.ai_marker, self._ai_t = None, None, 0.0
         if self.f["camera"] and (cfg.get("ai") or {}).get("enabled"):
             from .ai.advisor import VlmAdvisor
-            self.ai = VlmAdvisor(cfg["ai"], self.cam.hfov, self._event, backend=cfg.get("_ai_backend"), lockstep=(vmode == "inline"))
+            self.ai = VlmAdvisor(cfg["ai"], self.cam.hfov, self._event, backend=cfg.get("_ai_backend"), lockstep=(vmode == "inline"),
+                                  context_fn=self._ai_remote_ctx)
         self.md = None
         if self._md_on:
             from .ai.monodepth import MonoDepthRunner
@@ -686,7 +687,11 @@ class AutonomyCore:
                 self.grid.integrate(Pose2D(*self.ekf.x), near, free=True)        # only the reliable range: < 2 m err ~0.14 m, 3-4 m ~0.8 m
 
     def _ai_poll(self, t):
+        max_age = float(self.cfg["ai"].get("max_age_s", 4.0))
         for a in self.ai.poll(t):
+            if not a.error and t - a.t > max_age:           # a slow link: the hint is about a scene the rover has left (also checked at use)
+                self.ai.stale += 1
+                continue
             if a.error:
                 self._event_once("ai_err", f"vision-language model: {a.error}", "WARN", "ai", 20.0)
                 continue
@@ -713,6 +718,11 @@ class AutonomyCore:
         p = (rng * math.cos(m["bearing_cap"]), rng * math.sin(m["bearing_cap"]))
         q = to_now(p, d)
         return math.atan2(q[1], q[0])
+
+    def _ai_remote_ctx(self):
+        """Small facts sent with a question to a remote VLM server (it may show them to the model; advisory). Called on the advisor thread."""
+        x = self.ekf.x if self.ekf.initialised else None
+        return dict(pose=None if x is None else [round(float(v), 2) for v in x[:3]], target=self.nav.target)
 
     def _ai_ctx(self, t):
         m = self.ai_marker

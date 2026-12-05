@@ -35,11 +35,12 @@ class Advice:
 
 
 class VlmAdvisor:
-    def __init__(self, cfg, hfov, log=None, backend=None, lockstep=False):
+    def __init__(self, cfg, hfov, log=None, backend=None, lockstep=False, context_fn=None):
         self.c = cfg
         self.hfov = float(hfov)
         self.log = log or (lambda *a, **k: None)
         self.lockstep = bool(lockstep)
+        self.context_fn = context_fn               # () -> small dict (pose, target ...) sent to a remote server with the question
         try:
             self.be = backend or make_backend(cfg.get("backend", "ollama:qwen2.5vl:3b"), cfg)
             self.err = ""
@@ -51,7 +52,7 @@ class VlmAdvisor:
         self.out = deque(maxlen=50)
         self.lock = threading.Lock()
         self.ev = threading.Event()
-        self.calls = self.fails = self.parse_fail = 0
+        self.calls = self.fails = self.parse_fail = self.stale = 0
         self.ms = deque(maxlen=50)
         self.last = {}
         self.busy = False
@@ -107,6 +108,11 @@ class VlmAdvisor:
         prompt = PROMPTS[task]
         if task == "marker":
             prompt = dict(box=MARKER_BOX_PROMPT, hybrid=MARKER_HYBRID_PROMPT).get(self.c.get("prompt", "percent"), prompt)
+        if getattr(self.be, "wants_context", False) and self.context_fn is not None:
+            try:
+                self.be.context = self.context_fn()
+            except Exception:
+                self.be.context = None
         ans = self.be.ask(img, prompt, want_json=(task != "narrate"))
         wall = (time.perf_counter() - w0) * 1000.0
         a = Advice(task, t)
@@ -145,7 +151,8 @@ class VlmAdvisor:
         last = {k: dict(seen=v.seen, bearing_deg=None if v.bearing is None else round(math.degrees(v.bearing), 1), conf=round(v.conf, 2),
                         free=v.free, obstacle=v.obstacle, text=v.text or v.raw[:120], ms=round(v.ms), error=v.error[:80])
                 for k, v in self.last.items()}
-        return dict(backend=self.be.describe(), error=self.err, calls=self.calls, fails=self.fails, parse_fail=self.parse_fail,
+        online = getattr(self.be, "online", True)          # a remote backend: False while its server is unreachable (it retries by itself)
+        return dict(backend=self.be.describe(), error=self.err, online=online, off_reason="" if online else getattr(self.be, "off_reason", ""), calls=self.calls, fails=self.fails, parse_fail=self.parse_fail, stale=self.stale,
                     ms_p50=round(ms[len(ms) // 2]) if ms else None, ms_p90=round(ms[int(len(ms) * 0.9)]) if ms else None,
                     busy=self.busy, lockstep=self.lockstep, last=last)
 
