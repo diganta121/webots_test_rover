@@ -54,6 +54,11 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] Terrain planner output -> navigator (planner exists, not yet steering).
 - [ ] Physical rover (from 2026-12-07): self-tests in order, `imu.vel_tau_s` back to 2.5 now that pivots are fixed, record runs.
 
+### 🔴 Full suite 2026-12-06 (511 tests, 1053 s): 6 failures, 2 errors
+- [x] `test_review_fixes.ImuHeartbeatTests` ×2 (test fake missing `_imu_src`) and `test_hostinfo` (3.12-only f-string in `tools/make_terrain_world.py`) — fixed.
+- [ ] `test_arena.test_full_cycle_with_mechanism_in_cluttered_arena`: FAULT "no path around obstacle" at 69 s (seed 4). Already failing before this session (checked on 89e69c9^); target for the competition-mode recovery (LEAD2), recheck after merge.
+- [ ] Known flaky (friend's list): `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_imu_mount_calibration_on_a_rotated_imu`, `test_depth_and_yolo_find_unknown_craters`.
+
 ### 🟢 Housekeeping
 - [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
 - [ ] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests; references to `CALIB_LAB.md` / `FINDINGS_FUZZ.md` / `RL_NOTES.md` that live only on `calib-lab`).

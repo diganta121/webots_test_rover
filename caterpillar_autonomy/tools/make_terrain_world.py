@@ -183,7 +183,7 @@ def main():
             raise SystemExit("refusing to overwrite an owner world")
         open(out, "w", encoding="utf-8").write(text)
         print(f"wrote {out}: {len(text) // 1024} KB, preset {T.cfg['preset']} seed {T.cfg['seed']}, h {T.raster and T.hmin:.3f}..{T.hmax:.3f} m, "
-              f"{len(cfg["sim"]["obstacles"]) + len(T.rocks)} rocks")
+              f"{len(cfg['sim']['obstacles']) + len(T.rocks)} rocks")
 
 
 if __name__ == "__main__":

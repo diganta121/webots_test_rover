@@ -121,6 +121,7 @@ class ImuHeartbeatTests(unittest.TestCase):
         io.cam = None
         io.stream = SimpleNamespace(last_rx=0, scan_times=[], caps=caps, imu_present=imu_age < 1.0)
         io._imu_last = (object(), now - imu_age)
+        io._imu_src = None                  # set in __init__ (RealSense / BNO055 source); this fake skips __init__
         return io
 
     def test_a_stalled_imu_is_still_reported_and_trips_the_watchdog(self):
