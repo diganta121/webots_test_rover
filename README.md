@@ -4,7 +4,7 @@ Autonomy stack for a Caterpillar / Lunabotics-style rover (skid steer, 1-DOF arm
 
 Code by the friend who built it (GitHub `diganta121`); taken over by kl mithunvel. Version 0.1 · see `LICENSE`.
 
-> **Status:** this repo holds everything up to the friend's `ai-vlm` branch (v3 → v6 + local VLM + RealSense). Two further branches, `rules-2026` and `calib-lab`, are **not here yet** — see [`docs/BRANCHES.md`](docs/BRANCHES.md).
+> **Status (2026-12-06):** branch `v7-realsense-3d` holds everything: `ai-vlm`, `rules-2026`, `calib-lab`, the V7 RealSense / 3D terrain / VIO work and the v8 fixes. Those fixes are the stuck forward/back cycle at a blocked stand-off, depth-only collisions, and the IMU pivot drift behind "turn went too far". Work in progress: `caterpillar_autonomy/PLAN_v8.md` (encoders + perfboard v2, 4-DOF arm, GUI split, calibration suite, garage map / STVL / mesh, competition-mode self-recovery). Task list: [`TODO.md`](TODO.md).
 
 ## Where things are
 

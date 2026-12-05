@@ -2,9 +2,20 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet in worktrees `C:/Users/dutta/projects/v7wt/v8*`)
+- [ ] 🟡 HW (v8/hw): motor ESP32 v2 sketch for the perfboard (2x MDD10A, 4 PCNT encoders, iBUS GPIO19) + `ENC` feed + encoder odometry/health + "Encoders" self-test; RPLidar adapter; BNO085 on Jetson I2C; `HARDWARE_V2.md`.
+- [ ] 🟡 ARM (v8/arm): 4-DOF arm FK/IK from config, excavation sequence, current sensing (left / right / total + voltage) with overload correction, mechanism ESP32 v2 sketch (5 servos), "Arm" config tab, sim arm + soil.
+- [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.
+- [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
+- [ ] 🟡 MAP (v8/map): learned map for the garage (LiDAR + depth, saved / reloaded), STVL voxel layer, 3D mesh export + WebGL viewer.
+- [ ] 🟡 LEAD2 (v8/lead): pattern test closed-loop (square went straight); `autonomy.mode: competition | debug` with an automatic recovery ladder per fault.
 
 ## Done
+- [x] Stuck forward/back at a blocked stand-off (tag visible + obstacle) — 89e69c9: `Navigator._blocked_cycle`, ARRIVED short / NO_PATH after 3 cycles.
+- [x] Depth-only collisions (rock inside the camera's minimum range) — 89e69c9: `autonomy/near_memory.py`.
+- [x] "Turn went too far" faults on the rover (2026-12-02) — 27ff291: IMU speed estimate no longer integrates the pivot's centripetal acceleration.
+- [x] Pattern "square went straight" — root cause found (safety held pivots; clock-driven pattern skipped them) — fix in LEAD2.
+- [x] `rules-2026` and `calib-lab` are in the repo (pushed by the friend), contained in `v7-realsense-3d`.
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.
@@ -15,7 +26,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ## Not Started
 
 ### 🔴 Must do before relying on `main`
-- [ ] **Get `rules-2026` and `calib-lab` into the repo.** They exist only on the friend's laptop (per `caterpillar_autonomy/CONTEXT.md` §1). Ask the friend to push them (`git push origin calib-lab rules-2026`) or send a bundle, then merge on top of this branch. Expect conflicts in `autonomy/core.py`, `config/robot.yaml`, `CLAUDE.md`. The friend recommends running the rover from `calib-lab`.
+- [ ] Merge `v7-realsense-3d` (+ the v8 workstreams) into `main` via a PR after the full suite.
 - [ ] **Stop tracking personal state:** `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are committed, but CONTEXT.md says never commit/reset them. Gitignore + untrack, add `user_overrides.example.yaml`. (Needs the friend's agreement — it changes what they see after pulling.)
 - [ ] Triage the test run of the merged branch (319 tests, 3 failures, 2 errors; details in `.CLAUDE/CLAUDE.md` → Known Technical Debt): add `matplotlib` to requirements (or guard `tools/plot_run.py`); investigate `test_vo_scale_flags_a_wrong_camera_height` and `test_stage1_reaches_standoff_from_several_starts` (not on the friend's known list); retry on Python 3.10 (the supported floor).
 
@@ -29,11 +40,19 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ### 🟡 Incomplete / unverified (from the friend's open items)
 - [ ] Compile and test both new ESP32 sketches (`lidar_imu_esp32`, `mechanism_esp32`); set real servo angles and `LIMITS_CONFIRMED`.
-- [ ] Encoders: add the `ENC,ts,fl,fr,rl,rr` feed to the motor firmware (`USE_ENCODERS=false` today) and set `encoders.counts_per_rev`.
+- [ ] Encoders: set `encoders.counts_per_rev` on the rover (firmware feed in HW workstream).
 - [ ] Set real tag positions in `config/arena.yaml` (placeholders).
 - [ ] Back-off livelock next to a wall (`tools/fuzz_core.py --gen 2 --replay 28`, `calib-lab` only); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
 - [ ] Jetson path (TensorRT, V4L2/GStreamer) untested on a Jetson.
 - [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
+
+### 🟢 Owner's 2026-12-06 list, not started yet
+- [ ] ROS 2 on WSL2 + bridge from the telemetry stream (/scan, /odom, /tf, depth, imu, /map). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
+- [ ] RealSense D435i IMU (no magnetometer) + BNO055 / BNO085 gyro fusion and bias estimation; compare against the BNO055 first.
+- [ ] VLM service on the LAN (laptop now, Jetson streams later); Ollama `qwen2.5vl:3b`; measure latency on sim frames.
+- [ ] RGB-D VIO (wired in core, off by default): measure in sim before enabling.
+- [ ] Terrain planner output -> navigator (planner exists, not yet steering).
+- [ ] Physical rover (from 2026-12-07): self-tests in order, `imu.vel_tau_s` back to 2.5 now that pivots are fixed, record runs.
 
 ### 🟢 Housekeeping
 - [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).

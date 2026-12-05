@@ -32,3 +32,12 @@
 
 ## Earlier history (template repo, `KL-Mithunvel/claude`)
 - 2026-09-28 — Moved the machine-vision material to a separate branch there and added generic rules (Documentation Discipline, Secrets, Preflight Gates, Standard Project Layout, `.gitignore`, `tools/compute_survey.py`). Merged PR #3 (the "ok KLM" opener). Recorded that `main` and `machine-vision` are never merged there. That branch policy applies to that repo only.
+
+## 2026-12-06 — v8 session: stuck-cycle fix, IMU pivot drift, workstreams (owner: 12 h autonomous, no rover)
+- Fixed the forward/back cycle with an obstacle in front of a visible tag (89e69c9): the stand-off lay in a rock's margin; VISUAL <-> AVOID looped. `Navigator._blocked_cycle` ends it (ARRIVED short within 0.6 m, else NO_PATH). Sweep: 80 s+ loop -> 21 s.
+- Depth-only rover drove into rocks below the camera's minimum range: `autonomy/near_memory.py` (89e69c9). 0 collisions in 16 sim cases.
+- Rover "turn went too far" (2026-12-02 logs, 14 faults): IMU speed integrated the pivot's centripetal acceleration (0.8-1.5 m/s). Fixed in `ImuMotion` (27ff291), test reproduces 0.73 m/s before / < 0.05 after.
+- Pattern "square went straight": rover log shows safety zeroed every pivot (LiDAR stream silent, manual); the clock-driven pattern skipped them. Fix delegated (LEAD2).
+- Gates: no hardware touched (owner: rover from tomorrow). Environment: RTX 4050 6 GB, torch CUDA OK; WSL2 blocked (needs Virtual Machine Platform + BIOS virtualization).
+- Decisions: PLAN_v8 D1-D3 (blocked stand-off behaviour, competition vs debug recovery incl. auto-resume after link loss / tilt, ENC message owner-approved). Owner: code-writing agents on Sonnet; README updated every loop.
+- Merged main (KLM docs) into `v7-realsense-3d`. Six Sonnet workstreams running in `C:/Users/dutta/projects/v7wt/v8*` (HW, ARM, GUI, CAL, MAP, LEAD2).
