@@ -206,6 +206,12 @@ class Mission:
         self.step_t0 = 0.0
         self.tl = None               # transition timeline (timeline.Timeline), set by the core
         self.log = lambda *a, **k: None
+        self.arm = None              # 4-DOF arm excavation machine (autonomy/arm/excavate.py), only with arm.enabled and the mechanism stage
+        self._arm_task = None        # name of the arm task in progress (dig | dump | stow)
+        self._arm_t0 = 0.0
+        if self.mech_on and (cfg.get("arm") or {}).get("enabled"):
+            from .arm.excavate import Excavator
+            self.arm = Excavator(cfg)
 
     # -------------------------------------------------------------- plan
     def _build_plan(self):
@@ -269,6 +275,7 @@ class Mission:
         if self.state in (STOPPED, DONE, FAULT):
             self.idx, self.cycle, self.reason = 0, 0, ""
             self.route = None
+            self._arm_task = None
             self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
             self.running = True
             self._enter_step(t, "Start")
@@ -424,6 +431,39 @@ class Mission:
             self._mech_pending = None
         return {}, False
 
+    def _arm_run(self, task, mech, t, out):
+        """Run one arm task (dig | dump | stow) on the excavation machine. Returns True when the mission may go on.
+        Competition mode never faults the mission over the arm: a failed scoop is logged and the mission continues (the machine already
+        retried shallower / slower); debug mode faults with the reason."""
+        ex = self.arm
+        if self._arm_task != task:
+            ex.start(task, t)
+            self._arm_task, self._arm_t0 = task, t
+        fb = mech.arm if mech is not None else None
+        o = ex.step(t, fb)
+        for e in ex.drain_log():
+            self.log(f"arm {e['task']}: {e['msg']}", "WARN" if e["kind"] in ("overload", "skip", "failed", "unreachable", "blind") else "INFO", "arm")
+        out.arm_servo, out.arm_speed_dps = o.servo_deg, o.speed_dps
+        why = ""
+        if fb is not None and fb.nack and not o.done:
+            why = f"the mechanism board refuses joint commands ({fb.nack})"
+        elif t - self._arm_t0 > float(self.cfg["arm"].get("task_timeout_s", 180.0)) and not o.done:
+            why = f"arm {task} took longer than {self.cfg['arm'].get('task_timeout_s', 180.0):g} s"
+        if why:
+            ex.state = "DONE"
+            ex.result = dict(ok=False, why=why, retries=ex.retries, overloads=ex.n_overloads, depth_scale=ex.depth_scale)
+            o.done, o.ok, o.fault = True, False, why
+        if not o.done:
+            return False
+        self._arm_task = None
+        if o.ok:
+            return True
+        if ex.competition:
+            self.log(f"arm {task} failed ({o.info.get('why') or o.fault or why}): continuing the mission", "WARN", "arm")
+            return True
+        self.fault(f"arm {task}: {o.fault or o.info.get('why')}", t)
+        return False
+
     # -------------------------------------------------------------- step
     def step(self, c, mech, manual, t):
         """c = navigator context. Returns a DriveCommand (before safety filtering)."""
@@ -437,6 +477,7 @@ class Mission:
         if self._was_manual and self.running:
             self._was_manual = False
             self._mech_pending = None
+            self._arm_task = None
             if self.mech_on:
                 self._set(RECOVER_ARM, t, "back from manual: raising the arm first")
             else:
@@ -470,6 +511,15 @@ class Mission:
             hold = next((step[k] for k in ("pause_s", "settle_s") if step.get(k) is not None), 0.5 if self.route else mc["excavate"]["settle_s"])
             if t - self.t_state >= hold:
                 self._hold_done(t, "settle time over")
+        elif st == RECOVER_ARM and self.arm is not None:
+            if self._arm_run("stow", mech, t, out):
+                self._enter_step(t, "arm is stowed")
+        elif st == ARM_DOWN and self.arm is not None:
+            if self._arm_run("dig", mech, t, out):
+                self._set(SETTLE, t, "scoop finished (arm stowed): hold")
+        elif st == DUMP and self.arm is not None:
+            if self._arm_run("dump", mech, t, out):
+                self._set(SETTLE, t, "dumped")
         elif st == RECOVER_ARM:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)

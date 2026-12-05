@@ -548,6 +548,7 @@ arm:
   aux_servos:                                                 # the 5th servo (spare / bucket flap): held at home, jogged only by hand
     spare: {channel: 4, home_deg: 90.0, limit_lo_deg: 0.0, limit_hi_deg: 180.0}
   ik: {pos_tol_m: 0.0005, max_iter: 200, damping: 0.05, prefer_pitch_deg: 45.0, max_joint_step_deg: 20.0}
+  task_timeout_s: 180.0                                       # one dig / dump / stow taking longer than this is given up (competition: the mission goes on)
   speed: {joint_dps: 40.0, line_step_m: 0.01}                 # slew the board applies (deg/s) and the Cartesian path resolution
   dig:                                                        # the scoop (excavate.py); all lengths metres in the robot frame
     reach_x_m: 1.00                                           # where the bucket enters the sand (x ahead of the robot centre)
