@@ -38,6 +38,10 @@ def main():
     ap.add_argument("--record", action="store_true", help="record every control tick to recordings/ (replay: main_replay.py, tools/replay.py)")
     ap.add_argument("--host", default=None, help="dashboard bind address, e.g. 0.0.0.0 for phone access")
     ap.add_argument("--hz", type=float, default=None, help="control loop rate (default: runtime.control_hz, 50 on the rover)")
+    ap.add_argument("--telemetry", action="store_true", help="stream the data to ground stations (telemetry.* in robot.yaml, TELEMETRY.md)")
+    ap.add_argument("--telemetry-host", default=None, help="telemetry bind address (default 127.0.0.1; 0.0.0.0 = the LAN, trusted network only)")
+    ap.add_argument("--telemetry-port", type=int, default=None)
+    ap.add_argument("--no-dashboard", action="store_true", help="no local web dashboard (use with --telemetry and ground_station.py)")
     a = ap.parse_args()
     ov = {"hardware": {}, "dashboard": {}}
     if a.motor_port:
@@ -52,6 +56,14 @@ def main():
         ov["hardware"]["camera_index"] = a.camera
     if a.host:
         ov["dashboard"]["host"] = a.host
+    if a.telemetry or a.telemetry_host or a.telemetry_port:
+        ov.setdefault("telemetry", {})["enabled"] = True
+    if a.telemetry_host:
+        ov["telemetry"]["host"] = a.telemetry_host
+    if a.telemetry_port:
+        ov["telemetry"]["port"] = a.telemetry_port
+    if a.no_dashboard:
+        ov.setdefault("dashboard", {})["enabled"] = False
     if a.camera_source:
         ov["camera"] = {"source": a.camera_source}
     for flag, key in ((a.depth, "depth"), (a.yolo, "yolo"), (a.vo, "vo")):
@@ -64,6 +76,7 @@ def main():
         print("[warn]", p, flush=True)
     app = App(cfg, io, profile=cfg["profile"], overrides=ov)
     app.start_dashboard()
+    app.start_telemetry()
     signal.signal(signal.SIGINT, lambda *_: app.shutdown() or os._exit(0))
     if a.record:
         app.record(True)

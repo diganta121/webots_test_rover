@@ -351,6 +351,7 @@ class App:
         self.logger = self._new_logger()
         self.core = AutonomyCore(cfg, logger=self.logger)
         self.dashboard = None
+        self.telemetry = None                         # autonomy/telemetry.py TelemetryServer (telemetry.enabled / --telemetry)
         self.raw_pwm = None
         self.health = {}
         self._health_t = 0.0
@@ -598,6 +599,22 @@ class App:
         self.logger.close()
         if self.dashboard:
             self.dashboard.stop()
+        if self.telemetry:
+            self.telemetry.stop()
+
+    def start_telemetry(self):
+        """Listen for ground stations (config telemetry.*). Off by default; costs nothing while no ground station is connected."""
+        if not self.cfg["telemetry"]["enabled"] or self.telemetry is not None:
+            return
+        from .telemetry import TelemetryServer
+        try:
+            self.telemetry = TelemetryServer(self).start()
+        except OSError as e:
+            self.telemetry = None
+            self.core._event(f"telemetry: cannot listen on {self.cfg['telemetry']['host']}:{self.cfg['telemetry']['port']}: {e}", "WARN", "telemetry")
+            return
+        tc = self.cfg["telemetry"]
+        print(f"[telemetry] ground stations connect to {tc['host']}:{self.telemetry.port}", flush=True)
 
     def start_dashboard(self):
         from .dashboard import Dashboard
@@ -1257,23 +1274,26 @@ class App:
               for p, lab, prof in TOGGLES if prof in ("both", self.profile)]
         return out, tg
 
-    def snapshot(self):
-        st = dict(self.core.status)
+    def app_snapshot(self):
+        """The App-level part of the dashboard state (settings, self-test, tuner, connections, ...): everything /api/state adds to
+        core.status. The telemetry stream sends it on its own slow channel, only the parts that changed."""
         p, tg = self.params()
         hc = self.cfg.get("hardware", {})
-        st.update(health=self.health, params=p, toggles=tg, selftest=self.selftest.snapshot(), loop_hz=round(self.loop_hz, 1),
-                  tour=self.cfg["mission"]["tour"], roles=self.cfg["mission"]["roles"], stage_names=STAGE_NAMES, feature_names=FEATURES,
-                  notes=self.notes[-5:], mission_cfg_mode=self.cfg["mission"]["mode"], profile=self.profile,
-                  pattern=self.pattern.snapshot(), tuner=self.tuner.snapshot(), connect=self.connect_state,
-                  memory=self.core.memory.info(), flips=dict(h=self.cfg["world"]["flip_h"], v=self.cfg["world"]["flip_v"]),
-                  arena=dict(file=self.cfg["world"].get("arena_file", "config/arena.yaml"), files=self.arena_files(),
-                             data_dir=str(self.cfg["memory"]["dir"])),
-                  hw_cfg={k: hc.get(k) for k in ("motor_port", "lidar_port", "mechanism_port", "camera_index", "motor_baud", "lidar_baud")},
-                  camera_source=self.cfg["camera"].get("source"), tasks=sorted(self.cfg["tasks"].keys()), yolo_model=self.cfg["yolo"]["model"],
-                  yolo_conf=self.cfg["yolo"]["conf"], control_hz=self.control_hz, hz_choices=CONTROL_HZ_CHOICES, cmd_hz=get_path(self.cfg, "hardware.cmd_hz"),
-                  cmd_hz_choices=CMD_HZ_CHOICES, camera_size=[self.core.cam.width, self.core.cam.height], camera_note=self.core.cam.note,
-                  camera_hfov_deg=round(math.degrees(self.core.cam.hfov), 2), overlay=self.cam_overlay)
-        # while a calibration step / experiment is announcing or doing a motion, the narrative says exactly that
+        return dict(health=self.health, params=p, toggles=tg, selftest=self.selftest.snapshot(), loop_hz=round(self.loop_hz, 1),
+                    tour=self.cfg["mission"]["tour"], roles=self.cfg["mission"]["roles"], stage_names=STAGE_NAMES, feature_names=FEATURES,
+                    notes=self.notes[-5:], mission_cfg_mode=self.cfg["mission"]["mode"], profile=self.profile,
+                    pattern=self.pattern.snapshot(), tuner=self.tuner.snapshot(), connect=self.connect_state,
+                    memory=self.core.memory.info(), flips=dict(h=self.cfg["world"]["flip_h"], v=self.cfg["world"]["flip_v"]),
+                    arena=dict(file=self.cfg["world"].get("arena_file", "config/arena.yaml"), files=self.arena_files(),
+                               data_dir=str(self.cfg["memory"]["dir"])),
+                    hw_cfg={k: hc.get(k) for k in ("motor_port", "lidar_port", "mechanism_port", "camera_index", "motor_baud", "lidar_baud")},
+                    camera_source=self.cfg["camera"].get("source"), tasks=sorted(self.cfg["tasks"].keys()), yolo_model=self.cfg["yolo"]["model"],
+                    yolo_conf=self.cfg["yolo"]["conf"], control_hz=self.control_hz, hz_choices=CONTROL_HZ_CHOICES, cmd_hz=get_path(self.cfg, "hardware.cmd_hz"),
+                    cmd_hz_choices=CMD_HZ_CHOICES, camera_size=[self.core.cam.width, self.core.cam.height], camera_note=self.core.cam.note,
+                    camera_hfov_deg=round(math.degrees(self.core.cam.hfov), 2), overlay=self.cam_overlay)
+
+    def calib_narrative(self, st):
+        """While a calibration step / experiment is announcing or doing a motion, the narrative says exactly that (changes `st` in place)."""
         try:
             stt, tn = self.selftest, self.tuner
             if stt.prompt:
@@ -1289,3 +1309,8 @@ class App:
         except Exception:
             pass
         return st
+
+    def snapshot(self):
+        st = dict(self.core.status)
+        st.update(self.app_snapshot())
+        return self.calib_narrative(st)

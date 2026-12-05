@@ -32,6 +32,10 @@ def main():
     ap.add_argument("--imu-mount", type=float, nargs=3, metavar=("Z", "Y", "X"), help="simulated IMU mount rotation (deg)")
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--record", action="store_true", help="record every tick to recordings/ (replay: main_replay.py, tools/replay.py)")
+    ap.add_argument("--telemetry", action="store_true", help="stream the data to ground stations (telemetry.* in robot.yaml, TELEMETRY.md)")
+    ap.add_argument("--telemetry-host", default=None, help="telemetry bind address (default 127.0.0.1; 0.0.0.0 = the LAN, trusted network only)")
+    ap.add_argument("--telemetry-port", type=int, default=None)
+    ap.add_argument("--no-dashboard", action="store_true", help="no local web dashboard (use with --telemetry and ground_station.py)")
     a = ap.parse_args()
     ov = {}
     if a.clean:
@@ -46,10 +50,19 @@ def main():
         ov.setdefault("sim", {})["imu_mount_deg"] = list(a.imu_mount)
     if a.port:
         ov["dashboard"] = {"port": a.port}
+    if a.telemetry or a.telemetry_host or a.telemetry_port:
+        ov.setdefault("telemetry", {})["enabled"] = True
+    if a.telemetry_host:
+        ov["telemetry"]["host"] = a.telemetry_host
+    if a.telemetry_port:
+        ov["telemetry"]["port"] = a.telemetry_port
+    if a.no_dashboard:
+        ov.setdefault("dashboard", {})["enabled"] = False
     cfg = load_config(profile="webots", stage=a.stage, overrides=ov)
     io = SimIO(cfg, seed=a.seed)
     app = App(cfg, io, profile="webots", overrides=ov)
     app.start_dashboard()
+    app.start_telemetry()
     if a.record:
         app.record(True)
     if not a.no_autostart:
