@@ -153,6 +153,8 @@ approach:
   ki_w: 0.0                    # steering I (small; removes a steady bearing offset)
   v_max_mps: 0.30
   v_min_mps: 0.05
+  blocked_cycles: 3            # blocked at the same spot (0.4 m) this many times with no progress toward the goal: stop the forward / back cycle (0 = off)
+  blocked_arrive_m: 0.6         # ... a tag approach this close to its stand-off then counts as ARRIVED ('blocked'); further away = NO_PATH
   decel_mps2: 0.25             # braking profile used to plan the slow-down towards the standoff (trapezoid)
   w_min_rad_s: 0.12            # smallest turn rate that moves a loaded skid-steer (CALIBRATE with pwm_min)
   w_turn_max_rad_s: 0.6
@@ -270,6 +272,10 @@ depth:
   edge_min_pts: 3
   use_for_safety: true
   use_for_map: true
+  memory_s: 20.0               # obstacles that leave the depth view (closer than min_range_m, to the side) stay as stop points this long (0 = off)
+  memory_radius_m: 2.5         # ... and while they are within this distance of the rover
+  blind_stop: true             # lower image suddenly almost all invalid (something closer than min_range_m): stop points right in front
+  blind_valid_frac: 0.15       # ... "almost all invalid" = valid fraction of the lower centre band below this (normal floor: > 3x this)
   required: auto               # auto = hold the rover when depth is stale and it is the ONLY range sensor (LiDAR feature off); true / false
   stale_s: 1.0                 # depth older than this counts as stale (a RealSense restart after a USB drop takes ~2-3 s)
   realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: "", stride: 2}   # depth stream size; colour runs at camera.width/height

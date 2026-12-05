@@ -1,7 +1,7 @@
 """Event log (ring buffer + JSONL file) and the periodic sample log.
 
 Every module logs through  core.log(msg, level, cat, **data).  Levels DEBUG < INFO < WARN < ERROR.
-Categories used: core mission nav search vision imu enc ekf slam depth yolo safety memory hw selftest tune pattern config narrate
+Categories used: core mission nav search vision imu enc ekf slam depth yolo safety memory hw selftest tune pattern config narrate terrain
 """
 import collections
 import json

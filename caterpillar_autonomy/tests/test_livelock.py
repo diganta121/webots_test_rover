@@ -63,3 +63,46 @@ class LivelockTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _tag_run(rock, start_x, secs=80, extra=None):
+    """Tag 2 (8.9, 2.5, facing -x) in view from the start; a rock on / next to its stand-off point."""
+    ov = {"mission": {"tour": [2], "mode": "tour"}, "sim": {"obstacles": [rock], "craters": []}}
+    ov.update(extra or {})
+    flips = []
+
+    def hook(i, t, cfg, io, core, cmd):
+        if abs(cmd.v) > 0.02:
+            flips.append(1 if cmd.v > 0 else -1)
+    r = run_mission(6, seed=1, secs=secs, start=dict(x=start_x, y=2.5, yaw=0.0), overrides=ov, hook=hook)
+    r["flips"] = sum(1 for a, b in zip(flips, flips[1:]) if a != b)
+    return r
+
+
+class BlockedStandoffTests(unittest.TestCase):
+    """Owner report 2026-12-06: with an obstacle in the way AND the tag visible the rover went forward and back in place for ever.
+    Cause: the stand-off point lies in the rock's safety margin; VISUAL drives in, the corridor stops it, AVOID plans / backs off,
+    'the straight way is free' hands back to VISUAL, and each successful A* plan restarted the no-path clock."""
+
+    def test_tag_visible_rock_on_the_standoff_does_not_rock_back_and_forth(self):
+        r = _tag_run(dict(x=8.0, y=2.5, r=0.2, h=0.3), 6.0)
+        self.assertFalse(r["collided"])
+        self.assertIn(r["state"], ("DONE", "FAULT"), f"still cycling after {r['t']:.0f} s: {r['reason']}")
+        self.assertLessEqual(r["flips"], 6, r["flips"])
+        self.assertLess(r["t"], 45.0)
+        if r["state"] == "DONE":                   # stopped short of the blocked stand-off, said so
+            self.assertEqual(r["core"].nav.arrived_by, "blocked")
+
+    def test_blocked_far_from_the_standoff_faults_no_path(self):
+        # the stand-off is blocked but the rover is held further away than approach.blocked_arrive_m: no fake arrival
+        r = _tag_run(dict(x=8.0, y=2.5, r=0.2, h=0.3), 6.0, extra={"approach": {"blocked_arrive_m": 0.1}})
+        self.assertFalse(r["collided"])
+        self.assertEqual(r["state"], "FAULT", r["reason"])
+        self.assertIn("no path", r["reason"])
+        self.assertLessEqual(r["flips"], 6, r["flips"])
+
+    def test_rock_before_a_free_standoff_is_still_driven_around(self):
+        r = _tag_run(dict(x=6.8, y=2.5, r=0.3, h=0.3), 5.0, secs=60)
+        self.assertEqual(r["state"], "DONE", r["reason"])
+        self.assertNotEqual(r["core"].nav.arrived_by, "blocked")
+        self.assertFalse(r["collided"])

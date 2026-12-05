@@ -216,6 +216,7 @@ class Navigator:
         self.nopath_t0 = None         # time of the first failed A* plan with no success since (NO_PATH after lidar.avoid_timeout_s)
         self.free_t = 0.0             # seconds the way ahead has been free (resets nopath_t0)
         self.nopath_best = 1e9        # distance to the goal when the no-path clock started (0.3 m closer resets it)
+        self.block_spots = []         # (x, y, distance to the goal) at each hand-over from the approach to AVOID (_blocked_cycle)
         self.block_t = 0.0
         self.backoff = 0.0
         self.backoff_t0 = 0.0
@@ -540,11 +541,15 @@ class Navigator:
             if self.mode != AVOID and self.blocked_t > lc["avoid_trigger_s"] and c.t - self._plan_t >= 0.2:     # A* at most 5 Hz
                 self._plan_t = c.t
                 if self._plan_avoid(c):
+                    if self._blocked_cycle(c, S_w):
+                        return 0.0, 0.0
                     self.avoid_t = 0.0
                     self._go(AVOID, f"path to the stand-off blocked for {self.blocked_t:.1f} s (lidar.avoid_trigger_s {lc['avoid_trigger_s']:g}): planned a way around")
                 elif c.blocked and self.mode != NO_PATH and self.blocked_t > lc.get("avoid_backoff_after_s", 1.5):
                     # nose inside an obstacle's safety margin: A* cannot start from here. Back off first, then plan again
                     # (before v4 the rover could stand here forever)
+                    if self._blocked_cycle(c, S_w):
+                        return 0.0, 0.0
                     self.avoid_t = 0.0
                     self._go(AVOID, f"blocked {self.blocked_t:.1f} s and no path from here: backing off first, then planning again")
                     self.backoff, self.backoff_t0, self.block_t = lc.get("avoid_backoff_m", 0.25), 0.0, 0.0
@@ -621,6 +626,43 @@ class Navigator:
             return False
         self.nopath_t0 = None
         self.follower.set_path(path)
+        return True
+
+    def _blocked_cycle(self, c, S_w):
+        """Owner report 2026-12-06 (obstacle in the way + tag visible -> forward / back in place for ever): the stand-off point lay in a
+        rock's safety margin. VISUAL drove in, the corridor stopped it, AVOID planned (a successful plan restarted the no-path clock)
+        or backed off, 'the straight way is free' handed back to VISUAL, and so on. Every hand-over to AVOID is recorded; the
+        approach.blocked_cycles-th one at the same spot (all within 0.4 m) with no progress toward the goal (< 0.15 m) ends it:
+        a tag approach this close to the stand-off (approach.blocked_arrive_m) stops here as ARRIVED (arrived_by 'blocked': the tag
+        is in reach, which is what the stand-off is for); anything else is NO_PATH (the mission faults, Retry continues).
+        True = handled (the caller returns zero)."""
+        a = self.a
+        n = int(a.get("blocked_cycles", 3) or 0)
+        if n <= 0:
+            return False
+        dg = math.hypot(S_w[0] - c.pose.x, S_w[1] - c.pose.y)
+        self.block_spots.append((c.pose.x, c.pose.y, dg))
+        last = self.block_spots[-n:]
+        if len(last) < n:
+            return False
+        x0, y0, d0 = last[0]
+        same = all(math.hypot(x - x0, y - y0) < 0.4 for x, y, _ in last)
+        if not same or d0 - min(d for _, _, d in last) > 0.15:
+            return False
+        self.follower.set_path([])
+        self.backoff = 0.0
+        if c.grid is not None:
+            c.grid.set_extra(0.0)
+        near = float(a.get("blocked_arrive_m", 0.6) or 0.0)
+        if self.kind != "point" and dg <= near:
+            self.arrived_by = "blocked"
+            self._go(ARRIVED, f"stand-off point blocked by an obstacle ({n} tries from the same spot, no progress): stopping here, "
+                              f"{dg:.2f} m short (inside approach.blocked_arrive_m {near:g} m)")
+            self.log(f"stand-off of {self.target} is blocked by an obstacle: stopped {dg:.2f} m short of it", "WARN", "nav")
+            return True
+        self._go(NO_PATH, f"blocked {n} times at the same spot with no progress toward the goal ({dg:.2f} m away, approach.blocked_cycles "
+                          f"{n}): the goal is blocked (inside an obstacle's safety margin)")
+        self.log(f"blocked {n} times at the same spot, {dg:.2f} m from the goal: giving up (NO_PATH)", "WARN", "nav")
         return True
 
     def _nopath_expired(self, c):

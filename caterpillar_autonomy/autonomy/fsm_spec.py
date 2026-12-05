@@ -37,6 +37,8 @@ NAV_PARAMS = {
     "lidar.avoid_timeout_s": ("No path this long = NO_PATH", 2, 60, 1, "s"),
     "lidar.avoid_backoff_after_s": ("Blocked this long while avoiding: back off", 0.5, 10, 0.1, "s"),
     "lidar.avoid_backoff_m": ("Back-off distance", 0.05, 1.0, 0.05, "m"),
+    "approach.blocked_cycles": ("Blocked this many times at one spot = stop the cycle (0 = off)", 0, 10, 1, ""),
+    "approach.blocked_arrive_m": ("... and count as arrived this close to the stand-off", 0, 1.5, 0.05, "m"),
     "search.look_s": ("Look pause after aiming", 0, 2, 0.05, "s"),
     "search.dwell_s": ("Stepped mode: pause between turn steps", 0, 2, 0.05, "s"),
     "search.max_sweep_deg": ("One full look-around", 90, 720, 10, "deg"),
@@ -145,6 +147,8 @@ def _edges():
           ["mission.heading_tol_deg", "search.pivot_stall_s"]),
         E(nv.ALIGN, [nv.VISUAL, nv.MAP, nv.BLIND], "pushed away: distance > 2 x {mission.arrival_tol_m} m, aligning stops and the approach goes on", ["mission.arrival_tol_m"], "", "ALIGN>approach"),
         E([nv.VISUAL, nv.MAP, nv.BLIND], nv.ARRIVED, "pass-through waypoint reached or passed (no stop, the mission switches to the next one at once)", [], "", "approach>ARRIVED"),
+        E([nv.VISUAL, nv.MAP, nv.BLIND], nv.ARRIVED, "stand-off point blocked by an obstacle: blocked {approach.blocked_cycles} times at the same spot with no progress, within {approach.blocked_arrive_m} m of it: stop here (arrived_by 'blocked')",
+          ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>ARRIVED(blocked)"),
         # ---- avoidance
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN], nv.AVOID, "path blocked for {lidar.avoid_trigger_s} s (LiDAR map / safety corridor): plan a way around; or blocked {lidar.avoid_backoff_after_s} s with no path: back off, then plan",
           ["lidar.avoid_trigger_s", "lidar.avoid_backoff_after_s", "lidar.avoid_backoff_m"], "", "approach>AVOID"),
@@ -153,6 +157,8 @@ def _edges():
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AVOID], nv.NO_PATH,
           "no A* path to the goal for {lidar.avoid_timeout_s} s, counted across back-offs and replans (the goal is inside an obstacle or walled in): the mission faults, Retry continues",
           ["lidar.avoid_timeout_s"], "", "approach>NO_PATH"),
+        E([nv.VISUAL, nv.MAP, nv.BLIND], nv.NO_PATH, "blocked {approach.blocked_cycles} times at the same spot with no progress toward the goal, further than {approach.blocked_arrive_m} m from it: the goal is blocked, the mission faults",
+          ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>NO_PATH(cycle)"),
         # ---- closed-loop turn guard
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
           "turn guard: the measured rotation has the wrong sign (> 10 deg) or the pivot turned more than the goal + 45 deg", [], "guard", "turn_guard>TURN_FAULT"),

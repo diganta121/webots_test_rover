@@ -46,7 +46,7 @@ from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
 from .zones import PoseCheck, ZoneMap
 
-TRACKS = ["cmd", "enc", "imu", "vo", "ekf", "slam", "truth"]
+TRACKS = ["cmd", "enc", "imu", "vo", "vio", "ekf", "slam", "truth"]
 REF_DT = 0.05            # control step the filter noise settings were chosen for (20 Hz); other rates are scaled to the same noise per second
 
 
@@ -89,6 +89,11 @@ class AutonomyCore:
             self.terrain = TerrainRuntime(cfg, self._event)
         self.terrain_stats = {}
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
+        # depth obstacles that left the view (closer than the minimum range, to the side) stay remembered for safety (near_memory.py)
+        self.near_mem = None
+        if self.depth is not None and float(cfg["depth"].get("memory_s", 20.0) or 0.0) > 0.0:
+            from .near_memory import NearMemory
+            self.near_mem = NearMemory(cfg)
         self.obstacles = ObstacleMap(cfg)
         self._load_obstacle_prior()
         self.yolo = YoloManager(cfg, self.cam, self._event) if self.f["yolo"] else None
@@ -115,6 +120,15 @@ class AutonomyCore:
         if vmode == "auto":
             vmode = "thread" if cfg["profile"] == "hardware" else "inline"
         self.vworker = VisionWorker(self._vision_job, vmode) if self.f["camera"] else None
+        # V7 RGB-D VIO (autonomy/vio.py): gray image registered to the depth (frame.aux rs_gray) + depth + gyro -> robot motion.
+        # Thread on hardware, inline in simulators. Results carry capture times; the odometry uses them as a speed while fresh.
+        from .vio import vio_config
+        self.vio_cfg = vio_config(cfg)
+        self.vio, self.vio_last, self._vio_M = None, None, None
+        if self.vio_cfg["enabled"] and self.f.get("depth"):
+            from .vio import RgbdVio, VioRunner, mount_matrix
+            self.vio = VioRunner(RgbdVio(cfg), threaded=(vmode == "thread"))
+            self._vio_M = mount_matrix(cfg["depth"])[:3, :3]
         # ai branch: local vision-language model advisor (autonomy/ai). Simulators: lockstep (inline, answer released after its latency)
         self.ai, self.ai_marker, self._ai_t = None, None, 0.0
         if self.f["camera"] and (cfg.get("ai") or {}).get("enabled"):
@@ -311,6 +325,8 @@ class AutonomyCore:
 
     def close(self):
         """Stop background workers (App.rebuild / shutdown)."""
+        if getattr(self, "vio", None) is not None:
+            self.vio.close()
         if self.vworker is not None:
             self.vworker.close()
         if self.detector is not None:
@@ -383,6 +399,26 @@ class AutonomyCore:
         self.track_seen[name] = True
 
     # ------------------------------------------------------------------ odometry
+    def _vio_step(self, frame, t):
+        """V7 VIO: gyro samples (rotated into the depth camera's optical frame) every step; a frame when depth + its registered gray
+        image (frame.aux rs_gray) are new; finished results polled (oldest first, the newest good one kept as vio_last)."""
+        try:
+            Mt = self._vio_M.T
+            batch = frame.imu_batch if frame.imu_batch else ([frame.imu] if frame.imu is not None else [])
+            g = [(s_.t, *(Mt @ self.imu.mount.vec(s_.gyro))) for s_ in batch if s_ is not None and s_.gyro is not None] if self.f["imu"] else []
+            if g:
+                self.vio.add_gyro(g)
+            rg = frame.aux.get("rs_gray") if frame.aux else None
+            if frame.depth_new and frame.depth is not None and rg is not None:
+                self.vio.submit(rg[1], frame.depth.depth, rg[2], float(frame.depth.t))
+            for r in self.vio.poll():
+                if r.get("ok"):
+                    self.vio_last = r
+            if self.vio.error:
+                self._event_once("vio_err", f"VIO: {self.vio.error}", "WARN", "vision", 30.0)
+        except Exception as e:                                 # noqa: BLE001  the VIO is optional: never stop the core for it
+            self._event_once("vio_err", f"VIO step failed: {e!r}", "WARN", "vision", 30.0)
+
     def _odometry(self, frame, dt, t):
         f, cm = self.f, self.cfg["cmd_model"]
         T = self.cfg["robot"]["track_width_m"]
@@ -444,6 +480,16 @@ class AutonomyCore:
         if self.vo and self.cfg["vo"]["use_for_odometry"] and vo and vo["ok"] and vo.get("_fresh"):
             ds, src, scale = vo["dx"], "vo", 1.0
             vo["_fresh"] = False
+        vr = self.vio_last
+        if vr is not None and t - float(vr["t"]) <= self.vio_cfg["max_age_s"]:
+            # the VIO motion over its own frame interval, used as a SPEED for this control step (frame and control rates differ)
+            k = dt / max(float(vr["t"]) - float(vr.get("t_prev") or vr["t"]), 1e-3)
+            ds_v, dth_v = vr["dx"] * k, vr["dyaw"] * k
+            self._track("vio", ds_v, dth_v)
+            if self.vio_cfg["use_for_odometry"]:
+                ds, src, scale = ds_v, "vio", float(vr.get("noise", 1.0))
+                if self.vio_cfg["use_yaw"] or not (f["imu"] and self.imu.fresh(t)):
+                    dth, self.yaw_src = dth_v, "vio"
         # per-source dead-reckoning tracks (pattern test / graphs)
         self._track("cmd", ds_cmd, dth_cmd)
         if enc_ok:
@@ -804,6 +850,11 @@ class AutonomyCore:
         dc = self.cfg["depth"]
         if dc["use_for_safety"]:
             self.safety.set_extra("depth", t, res.obstacles)
+            if self.near_mem is not None:
+                self.near_mem.update(res.obstacles, frame.depth, self.hist.pose_at(frame.depth.t), t)
+                if self.near_mem.blind:
+                    self._event_once("depth_blind", "depth camera: the lower image is suddenly empty (something closer than "
+                                     f"depth.min_range_m {self.cfg['depth']['min_range_m']:g} m?): stop points in front", "WARN", "depth", 5.0)
             self.safety.set_extra("crater", t, res.craters)
             self.safety.set_extra("edge", t, res.edges)             # platform drop-off (acrylic walls: the LiDAR may not see the edge)
         if len(res.edges):
@@ -1106,8 +1157,12 @@ class AutonomyCore:
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
                             "INFO", "imu")
         self._toc("imu")
+        if self.vio is not None:
+            self._vio_step(frame, t)
         ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
         self.hist.step(t, ds, dth)
+        if self.near_mem is not None and self.cfg["depth"]["use_for_safety"]:
+            self.safety.set_extra("depth_mem", t, self.near_mem.points(self.hist.pose_at(t), t))
         if f["imu"] and self.imu.raw is not None:
             ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
             self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
@@ -1374,6 +1429,10 @@ class AutonomyCore:
             filter=dict(kind=e.kind, nis=round(getattr(e, "last_nis", 0.0), 2)),
             filters=self.filters_status(),
             timing={k: round(v, 2) for k, v in self.timing.items()},
+            terrain=(self.terrain_stats if self.terrain is not None else None),
+            vio=(dict(ok=bool(self.vio_last), mode=self.vio_last.get("mode") if self.vio_last else None,
+                      quality=self.vio_last.get("quality") if self.vio_last else None, ms=round(self.vio.vio.last["ms"], 1) if self.vio.vio.last else None,
+                      dropped=self.vio.dropped, error=self.vio.error, stats=dict(self.vio.vio.stats)) if self.vio is not None else None),
             latency=dict(camera_ms=round(self.lat["camera_ms"], 1), lidar_ms=round(self.lat["lidar_ms"], 1)),
             vworker=(dict(mode=self.vworker.mode, ms=round(self.vworker.busy_ms, 1), dropped=self.vworker.dropped, error=self.vworker.error,
                           hz=round(self.vworker.hz, 1), parts={k: round(v, 1) for k, v in self.vparts.items()})
