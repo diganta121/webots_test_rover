@@ -86,6 +86,10 @@ class Mirror:
             except (OSError, ValueError, ConnectionError):
                 pass
             finally:
+                try:
+                    self._sock.close()
+                except (OSError, AttributeError):
+                    pass
                 with self.cond:
                     if self.connected:
                         self.reconnects += 1
