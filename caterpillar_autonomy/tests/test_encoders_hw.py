@@ -260,3 +260,81 @@ class CoreEventTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EncoderSelfTestStepTests(unittest.TestCase):
+    """The 'Encoders' self-test step against the fake motor board (the real step needs the wheels raised on the rover: NOT run on hardware)."""
+
+    def _app(self, link):
+        from types import SimpleNamespace
+        cfg = hw_cfg()
+        cfg["hardware"]["pwm_min"] = 70
+        m = MotorEsp32(link, cfg)
+        io = HardwareIO(cfg)
+        io.motor = m
+        app = SimpleNamespace(io=io, cfg=cfg, raw_pwm=None, notes=[], fixes={}, core=SimpleNamespace(t_prev=None, override=None, stop=lambda: None))
+        app.set_param = lambda path, value, persist=False: app.fixes.__setitem__(path, value)
+        self.stop_pump = False
+
+        def pump():                                                  # what App does with raw_pwm
+            while not self.stop_pump:
+                rp = app.raw_pwm
+                m.set_pwm(*(rp[:2] if rp and rp[2] > time.time() else (0, 0)))
+                time.sleep(0.02)
+        import threading
+        threading.Thread(target=pump, daemon=True).start()
+        self.addCleanup(lambda: (setattr(self, "stop_pump", True), setattr(m, "_run", False), link.close()))
+        return app, m
+
+    def _step(self, app, answers=None):
+        from autonomy.selftest import SelfTest
+        st = SelfTest(app)
+        st.auto_answer = answers or (lambda text, opts: "Skip" if "Start" in opts else opts[0])
+        return st
+
+    def _ready(self, m):
+        t0 = time.time()
+        while m.enc_n < 3 and time.time() - t0 < 3:
+            time.sleep(0.02)
+        self.assertGreater(m.enc_n, 2)
+
+    def test_wrong_sign_wheel_is_found_and_encoders_invert_is_fixed(self):
+        link = FakeMotorV2Link(cpr=CPR, sign=(1, -1, 1, 1)).start()
+        app, m = self._app(link)
+        self._ready(m)
+        st = self._step(app)
+        res = st.t_encoders({})
+        self.assertEqual(res[0], "pass", res)
+        self.assertEqual(app.fixes["encoders.invert"], [False, True, False, False])
+        self.assertIn("front-right", res[1])
+
+    def test_dead_wheel_fails_and_names_it(self):
+        link = FakeMotorV2Link(cpr=CPR, dead=(False, False, True, False)).start()
+        app, m = self._app(link)
+        self._ready(m)
+        res = self._step(app).t_encoders({})
+        self.assertEqual(res[0], "fail", res)
+        self.assertIn("rear-left", res[1])
+        self.assertNotIn("encoders.invert", app.fixes)
+
+    def test_counts_per_rev_from_five_hand_turns(self):
+        link = FakeMotorV2Link(cpr=1234.0).start()
+        app, m = self._app(link)
+        self._ready(m)
+
+        def answers(text, opts):
+            if "Done" in opts and "hand" not in text and "Turn the front-left" in text:
+                link.angle[0] += 5 * 2 * math.pi                      # the operator turns the wheel five times
+                time.sleep(0.15)
+                return "Done"
+            return opts[0]
+        res = self._step(app, answers).t_encoders({})
+        self.assertIn(res[0], ("pass", "warn"), res)
+        self.assertAlmostEqual(app.fixes["encoders.counts_per_rev"], 1234.0, delta=2.0)
+
+    def test_skipped_without_enc_lines_and_in_the_simulator(self):
+        link = FakeMotorV2Link(enc_hz=0.0).start()
+        app, m = self._app(link)
+        self.assertEqual(self._step(app).t_encoders({})[0], "skipped")
+        app.io.motor = None
+        self.assertEqual(self._step(app).t_encoders({})[0], "skipped")

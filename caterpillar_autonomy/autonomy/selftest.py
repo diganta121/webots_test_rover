@@ -75,6 +75,8 @@ class SelfTest:
         ("vo_check", "Visual odometry scale", "Drives 0.6 m forward and compares visual odometry with the reference distance.", "vo"),
         ("vo_scale", "Visual odometry vs tag range", "Drives ~1.5 m toward a tag: VO and the tag range must agree; says whether camera height, pitch or tag size is off.", "vo"),
         ("motors", "Motor mapping (left/right, direction)", "Detects swapped or reversed sides. Fixes swap_sides / invert_left / invert_right.", None),
+        ("encoders", "Wheel encoders (sign, ratio, counts per turn)", "Wheels raised: each side turns forward slowly; every wheel's encoder must count UP, both wheels of a side alike. "
+         "Fixes encoders.invert; optionally measures encoders.counts_per_rev from a hand-turned wheel. (motor_esp32_v2 ENC lines)", "encoders"),
         ("turn_check", "Turn direction and size", "Turns LEFT 90 deg, then RIGHT 90 deg, slowly, and measures it with the IMU, the gyro and a tag: wrong direction (invert_turn / yaw_sign), wrong size (yaw_scale / gyro_scale), stop lag.", None),
         ("turn_cal", "Search-turn PWM calibration", "Ramps the pivot PWM until the rover turns. Sets search.turn_pwm and the turn rate.", None),
         ("watchdog", "Command watchdog", "Motors must stop when commands stop arriving.", None),
@@ -1214,6 +1216,90 @@ class SelfTest:
             msg += ". Put the rover on the floor and run Turn calibration to verify the turn direction automatically."
         return PASS, msg, dict(a1=a1, a2=a2)
 
+
+    # ------------------------------------------------------------------ wheel encoders (motor ESP32 v2: ENC lines)
+    WHEELS = ("front-left", "front-right", "rear-left", "rear-right")
+
+    def t_encoders(self, s):
+        """Needs the wheels in the air. Drives each side forward slowly (through the motor-mapping fixes, so 'forward' is the rover's
+        forward) and reads the raw ENC counts: every wheel of the driven side must count UP and about alike, the other side must stay put.
+        Then, optionally, one wheel turned by hand N times gives the counts per revolution."""
+        m = getattr(self.app.io, "motor", None)
+        if m is None:
+            return SKIPPED, "no motor ESP32 attached (simulation/Webots)"
+        ec = self.app.cfg["encoders"]
+        if m.enc is None:
+            if str(ec.get("source", "auto")).lower() == "motor":
+                return FAIL, "encoders.source is motor but no ENC line arrived: is motor_esp32_v2 flashed (v1 sends none), the encoders feature on (stage 3+) and the board connected?", {}
+            return SKIPPED, "the motor board sends no ENC lines (v1 firmware, or the encoders feature / stage 3 is off)"
+        if self.ask("Encoder test. SAFETY: lift the rover so the wheels are FREE in the air and keep the power switch in reach. "
+                    "Each side will turn forward slowly for 2 s.", ("Wheels raised (recommended)", "Skip")) in (None, "Skip"):
+            return SKIPPED, "skipped"
+        pwm = int(self.app.cfg["hardware"]["pwm_min"]) + 10
+        sides = {"left": (0, 2), "right": (1, 3)}
+        d = [0] * 4                                       # raw counts of each wheel while ITS side was driven
+        cross = [0] * 4                                   # raw counts of each wheel while the OTHER side was driven
+        for side, idx in sides.items():
+            self.ask(f"Press Go. The {side} side turns FORWARD for 2 s.", ("Go",))
+            c0 = tuple(m.enc)
+            slots = self.app.io.pwm_to_slots(pwm, 0) if side == "left" else self.app.io.pwm_to_slots(0, pwm)
+            self.pulse_slots(slots[0], slots[1], 2.0)
+            self.sleep(0.3)
+            c1 = tuple(m.enc)
+            if m.enc_age() > 0.5:
+                return FAIL, "the ENC lines stopped during the test", {}
+            for i in range(4):
+                (d if i in idx else cross)[i] = c1[i] - c0[i]
+        return self._encoder_verdict(m, ec, d, cross)
+
+    def _encoder_verdict(self, m, ec, d, cross):
+        cpr = ec.get("counts_per_rev")
+        thr = max(20.0, 0.02 * float(cpr)) if cpr else 20.0
+        issues, warns = [], []
+        for i, n in enumerate(self.WHEELS):
+            if abs(d[i]) < thr:
+                issues.append(f"{n}: {d[i]} counts (no signal: encoder power / A,B wiring, or the wheel did not turn)")
+            elif abs(cross[i]) > 0.25 * abs(d[i]):
+                issues.append(f"{n}: counted {cross[i]} while the OTHER side turned (encoder wired to the wrong wheel)")
+        for a, b in ((0, 2), (1, 3)):
+            hi, lo = max(abs(d[a]), abs(d[b])), min(abs(d[a]), abs(d[b]))
+            if hi >= thr and lo / hi < 0.6:
+                warns.append(f"{self.WHEELS[a]} / {self.WHEELS[b]} count {abs(d[a])} / {abs(d[b])}: the two wheels of a side should match")
+        sl, sr = (abs(d[0]) + abs(d[2])) / 2.0, (abs(d[1]) + abs(d[3])) / 2.0
+        if min(sl, sr) >= thr and not 0.6 <= sl / sr <= 1.6:
+            warns.append(f"left {sl:.0f} vs right {sr:.0f} counts at the same PWM: unequal sides (load, trim_right, or a wheel counting wrongly)")
+        old = [bool(x) for x in (list(ec.get("invert") or []) + [False] * 4)[:4]]
+        # d holds RAW counts (the host invert is not applied to m.enc): a wheel that counted down needs invert = True
+        inv = [(d[i] < 0) if abs(d[i]) >= thr else old[i] for i in range(4)]
+        changed = [self.WHEELS[i] for i in range(4) if inv[i] != old[i]]
+        data = dict(counts=list(d), crosstalk=list(cross), invert=inv)
+        if not issues and inv != old:
+            self.fix("encoders.invert", inv)
+        cprmsg = self._measure_cpr(m, ec, data)
+        if issues:
+            return FAIL, "; ".join(issues) + cprmsg, data
+        msg = f"counts while each side drove: {d}. encoders.invert = {inv}" + (f" (was {old}; changed: {', '.join(changed)})" if changed else " (unchanged)")
+        if warns:
+            return WARN, msg + ". " + "; ".join(warns) + cprmsg, data
+        return PASS, msg + cprmsg, data
+
+    def _measure_cpr(self, m, ec, data):
+        """Optional: the operator turns one wheel by hand N full turns; counts / N = encoders.counts_per_rev."""
+        a = self.ask("Optional: counts per wheel turn. Mark the FRONT-LEFT wheel, press Start, turn it by hand exactly 5 full turns in the forward direction, then press Done.",
+                     ("Start", "Skip"))
+        if a in (None, "Skip"):
+            return ""
+        c0 = m.enc[0]
+        if self.ask("Turn the front-left wheel exactly 5 full turns forward now. Press Done when finished.", ("Done", "Skip")) in (None, "Skip"):
+            return ""
+        n = abs(m.enc[0] - c0)
+        cpr = n / 5.0
+        data["counts_per_rev_measured"] = round(cpr, 1)
+        if cpr < 50:
+            return f". counts per turn: only {n} counts for 5 turns: not used"
+        old = ec.get("counts_per_rev")
+        self.fix("encoders.counts_per_rev", round(cpr, 1))
+        return f". encoders.counts_per_rev = {cpr:.1f}" + (f" (was {old})" if old else "")
 
     # ------------------------------------------------------------------ turn direction and size (A9)
     def _yaw_tracker(self):

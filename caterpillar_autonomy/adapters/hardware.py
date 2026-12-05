@@ -244,6 +244,10 @@ class MotorEsp32:
             self._enc_cmd_t = time.monotonic()
             self.link.write_line(f"ENCRATE,{int(hz)}")
 
+    def enc_age(self, now=None):
+        """Seconds since the last ENC line (inf before the first)."""
+        return (time.monotonic() if now is None else now) - self.enc_t if self.enc is not None else float("inf")
+
     def enc_rate_hz(self, now=None):
         now = time.monotonic() if now is None else now
         t = [x for x in self.enc_times if now - x < 2.0]
