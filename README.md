@@ -1,0 +1,34 @@
+# Webots Test Rover — Caterpillar rover autonomy
+
+Autonomy stack for a Caterpillar / Lunabotics-style rover (skid steer, 1-DOF arm + dump) in a 9 × 5 m arena with three AprilTag markers, rocks and craters. **One Python core, three front ends:** the real rover, Webots, and a fast kinematic simulator. A laptop runs the core; ESP32 boards run the motors, a LiDAR + IMU, and the mechanism.
+
+Code by the friend who built it (GitHub `diganta121`); taken over by kl mithunvel. Version 0.1 · see `LICENSE`.
+
+> **Status:** this repo holds everything up to the friend's `ai-vlm` branch (v3 → v6 + local VLM + RealSense). Two further branches, `rules-2026` and `calib-lab`, are **not here yet** — see [`docs/BRANCHES.md`](docs/BRANCHES.md).
+
+## Where things are
+
+| Path | Purpose |
+|------|---------|
+| [`caterpillar_autonomy/`](caterpillar_autonomy/) | **The stack — start here.** `README.md` (what/quick start), `CONTEXT.md` (status), `USAGE.md`, `CALIBRATION.md`, `FLOW.md`, `CLAUDE.md` (developer handover). |
+| [`docs/`](docs/) | Documentation index (`README.md`), branch/merge record (`BRANCHES.md`), archived v2 docs. |
+| [`.CLAUDE/`](.CLAUDE/) | AI rules, project brief (`CLAUDE.md`), index, log. |
+| [`TODO.md`](TODO.md) | Open work. |
+| `rover-waypoints-code/`, `esp-ARM-dump-automation/` | Older, separate approaches (superseded / experimental). |
+| `webots-sim1` … `webots-sim4`, `components/`, `simulations/` | Near-identical snapshots of the first Webots controller and a PythonRobotics-style library. Kept as-is. |
+
+## Quick start (PowerShell)
+
+```powershell
+cd caterpillar_autonomy
+python -m venv .venv ; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+python main_sim.py                    # simulator + dashboard at http://127.0.0.1:8765
+python main_real.py                   # real rover, stage 1 (camera)
+python -m unittest discover -s tests  # ~300 tests, ~20-25 min, a few known failures
+```
+
+## Safety
+
+The rover never moves until **Start** is pressed in the dashboard (or `--autostart`). RC channel CH5 > 1500 (manual) and the dashboard **E-STOP** always win. On a new rover: wheels lifted, power cut-off in reach, run the dashboard **Self-test** top to bottom first. Many hardware values are still provisional or unverified — see `.CLAUDE/CLAUDE.md` → Known Technical Debt and `TODO.md`.

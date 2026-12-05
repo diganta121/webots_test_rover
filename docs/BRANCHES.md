@@ -1,0 +1,47 @@
+# Branch history and merge record
+
+Written 2026-12-03 while merging the friend's branches into `main`. Remote: `origin` = `github.com/diganta121/webots_test_rover`.
+
+## Why this file exists
+
+The project was developed by one person across several long-lived branches with no written map of them. This file records what each branch was, how they relate, what was merged and how, and what is still outside the repository.
+
+## Branches on `origin` at the time of the merge
+
+| Branch | Tip | Relationship | What it holds | Outcome |
+|---|---|---|---|---|
+| `main` | `5917842` "fixed motor esp firmware" (2026-11-14) | base | The first working stack (v1: marker navigation, SmartElex/ESP32 backends, simple dashboard) plus the older `rover-waypoints-code/`, `webots-sim1..4`, `components/`, `simulations/`. | Base of the merge. |
+| `cac-aoto-v2` | `508294d` "..." (2026-11-21) | **Separate** one-commit branch off `main` | A "v2" rewrite of the v1 stack (`core/interfaces.py`, `core/safety.py`, `estimation/`, `mapping/`, `mission/`, `planning/`, `adapters/`, tests, 2 big handover docs). | **Not merged as code.** v3 and later rewrote the same modules, so a real merge conflicts in ~17 files (mostly modify/delete). Recorded as merged with `-s ours` so its history is reachable. Its docs are kept in `docs/archive/`. |
+| `cac-autonomy-v3` | `98a23b2` "e" (2026-11-26) | Ancestor of v4 and `ai-vlm` | The `autonomy/` package rewrite (one core, three front ends), logs, calibration, tests. | Merged (contained in `ai-vlm`). |
+| `cac-autonomy-v4` | `8ff634e` v5.1 (2026-11-30) | Ancestor of `ai-vlm` | v4 (multi-rate pipeline, UKF, sand-safe search) and v5.1 (Behaviour tab, multi-model YOLO, filter bank, potential-field map). | Merged (contained in `ai-vlm`). |
+| `ai-vlm` | `f8157fd` CONTEXT.md (2026-12-01) | Newest; **contains v3 and v4** | v6 (record/replay, Jetson, GPU YOLO), local VLM search guide, monocular depth, RealSense fixes, `CONTEXT.md`. | Merged into `main` via `merge-all-branches`. |
+
+The branches form one chain: `main` → v3 → v4 → `ai-vlm`. `cac-aoto-v2` is the only side branch. That is why merging `ai-vlm` alone brings in v3 and v4.
+
+## How the merge was done
+
+On branch `merge-all-branches` (from `main`):
+
+1. Committed the project-documentation work (`0d9bdbd`).
+2. `git merge origin/ai-vlm` — one conflict, the root `.gitignore`. Kept both sides; anchored the template's `data/` rule to `/data/` so `caterpillar_autonomy/data/` (tracked app state) is not shadowed.
+3. `git merge -s ours origin/cac-aoto-v2` — records v2 as merged without taking its tree.
+4. Archived v2's two docs byte-for-byte in `docs/archive/`.
+5. Rewrote the top-level docs against the merged code (this folder).
+
+## NOT in the repository (important)
+
+The friend's `caterpillar_autonomy/CONTEXT.md` (section 1) says two more branches exist **only on the friend's laptop** and were never pushed:
+
+| Local-only branch | What it has (per CONTEXT.md) |
+|---|---|
+| `rules-2026` (= the friend's *local* `cac-autonomy-v4`, tip `8aad4fb`) | 2026 competition rules: tags only in the start zone, waypoints to excavation/dump zones, relocalise spot, two-tag heading, wall clearance, one-setting arena switch, per-arena memory. |
+| `calib-lab` (tip `12d7f27`) | Everything in `rules-2026` plus the calibration lab (`tools/calib_lab.py`, `autonomy/extrinsics.py`), fuzzing and 16 bug fixes (`tools/fuzz_core.py`, `FINDINGS_FUZZ.md`), 2026 arena-edge protections (`autonomy/arena_edge.py`), RL assessment, RealSense fixes. |
+
+The friend recommends running the rover from `calib-lab`, because the pushed `ai-vlm` lacks the 2026 rules, the acrylic-wall protection, the SLAM speed fix and the IMU-direction check. **Until those two branches are pushed and merged, this repository is missing that work.** `CONTEXT.md` expects conflicts in `autonomy/core.py`, `config/robot.yaml` and `CLAUDE.md` when `ai-vlm` and `calib-lab` are combined.
+
+Action: ask the friend to `git push origin calib-lab rules-2026` (or send a bundle), then merge them on top of this branch. Tracked in `TODO.md`.
+
+## Rules from the owner/friend that still apply
+
+- New branches are cut from `cac-autonomy-v4` (friend's rule, `CONTEXT.md`). After this merge, the equivalent base is `main`.
+- `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are the friend's personal settings and pose memory ("never commit or reset them"), yet they are tracked on `ai-vlm`. See `TODO.md`.
