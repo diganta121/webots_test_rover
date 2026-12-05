@@ -47,7 +47,8 @@ Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / t
 | GUI | agent | 5: telemetry stream (TELEMETRY.md) + separate ground-station app; rover-side rendering removed from the control process | v8/gui |
 | CAL | agent | 10, 2, 3: calibration suite review + GUI + speed; self-detection masks (autonomy/selfmask.py); depth-based marker / FOV calibration and check | v8/cal |
 | MAP | agent | 12, 4, 7: persistent learned map (garage, no layout), STVL voxel layer, 3D mesh export + viewer | v8/map |
-| later | lead / agent | 6 (WSL2 needs "Virtual Machine Platform" + BIOS virtualization: owner action; bridge code against the telemetry stream), 9 (VLM service on the LAN, Ollama qwen2.5vl:3b pulled) | - |
+| AI | agent | 9: VLM server on the laptop (Ollama), remote backend for the rover / Jetson, latency numbers | v8/ai |
+| later | lead / agent | 6 ROS bridge (after GUI: consumes the telemetry stream; WSL2 needs owner action), 8 IMU fusion (after HW: BNO085 source), VIO measurement, terrain planner -> navigator | - |
 
 ## Found on the way (added to the list)
 * Turn fault on the rover (2026-12-02, 14 faults): IMU-only speed estimate reads 0.8-1.5 m/s during pivots (encoders off) -> phantom
@@ -57,3 +58,14 @@ Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / t
   clock-driven pattern skipped them silently. Fix: closed-loop segments + pause on hold [LEAD2-A].
 * Same log: "LiDAR scan stream silent" for 20+ s held the rover; competition mode must degrade instead [LEAD2-B].
 * WSL2 cannot start (HCS_E_HYPERV_NOT_INSTALLED): enable "Virtual Machine Platform" (admin) and CPU virtualization in BIOS, reboot.
+
+## Integration order (lead)
+1. Each workstream report -> review diff (invariants, config keys commented, no hardware access, tests) -> run its tests + neighbours in its
+   worktree -> merge into `v7-realsense-3d` (no fast-forward, merge commit names the workstream).
+2. Expected conflicts: core.py (CAL depth mask, MAP STVL / learned map, LEAD2 recovery hooks, HW encoders), robot.yaml (new sections:
+   merge by hand), selftest.py (CAL + HW + ARM steps), web/app.js + index.html (CAL, ARM, MAP viewer, GUI). Merge order: HW, LEAD2, CAL,
+   MAP, ARM, AI, GUI last (it mirrors whatever the others add to the status / API).
+3. After all merges: full suite, kinsim mission sweep (tools: scratchpad sweep.py), then the second wave: IMU fusion (RealSense IMU +
+   BNO055/BNO085), ROS 2 bridge on the telemetry stream, VIO measurement, terrain planner steering.
+4. Rover day (2026-12-07): HARDWARE_V2.md first-power checklist, self-tests in the CAL guided order, garage mapping run (MAPPING.md),
+   competition-mode run with --record; debug mode for the first runs.

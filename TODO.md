@@ -8,6 +8,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.
 - [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
 - [ ] 🟡 MAP (v8/map): learned map for the garage (LiDAR + depth, saved / reloaded), STVL voxel layer, 3D mesh export + WebGL viewer.
+- [ ] 🟡 AI (v8/ai): VLM server on the laptop (Ollama `qwen2.5vl:3b`), remote backend for the rover / Jetson, latency measured.
 - [ ] 🟡 LEAD2 (v8/lead): pattern test closed-loop (square went straight); `autonomy.mode: competition | debug` with an automatic recovery ladder per fault.
 
 ## Done
@@ -49,7 +50,6 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ### 🟢 Owner's 2026-12-06 list, not started yet
 - [ ] ROS 2 on WSL2 + bridge from the telemetry stream (/scan, /odom, /tf, depth, imu, /map). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
 - [ ] RealSense D435i IMU (no magnetometer) + BNO055 / BNO085 gyro fusion and bias estimation; compare against the BNO055 first.
-- [ ] VLM service on the LAN (laptop now, Jetson streams later); Ollama `qwen2.5vl:3b`; measure latency on sim frames.
 - [ ] RGB-D VIO (wired in core, off by default): measure in sim before enabling.
 - [ ] Terrain planner output -> navigator (planner exists, not yet steering).
 - [ ] Physical rover (from 2026-12-07): self-tests in order, `imu.vel_tau_s` back to 2.5 now that pivots are fixed, record runs.
