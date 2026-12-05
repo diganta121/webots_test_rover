@@ -1,6 +1,6 @@
 # PLAN v8 (2026-12-06, owner KLM; 12-hour autonomous session, no physical rover today)
 
-Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / terrain / VIO work). Workstreams run on branches
+Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / terrain / VIO work). Code-writing agents run on Sonnet (owner: cost). Workstreams run on branches
 `v8/<name>` in worktrees `C:/Users/dutta/projects/v7wt/<name>`; the lead reviews every diff, reruns the tests and merges.
 
 ## Owner's words (verbatim intent)
@@ -30,15 +30,18 @@ Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / t
   else alternative stand-off points around the tag (angles, distances), else skip the target and come back later; debug mode: NO_PATH
   fault as before.
 * D2 (item 15): `autonomy.mode: competition | debug` (default competition). Every fault the navigator / mission can raise gets an
-  automatic recovery in competition mode (bounded retries, each logged with why), the existing fault in debug mode. Safety stops
-  (e-stop, manual, link lost, tilt) are NEVER auto-overridden: they are not faults of the autonomy.
+  automatic recovery in competition mode (bounded retries, each logged with why), the existing fault in debug mode. Revised after
+  review: E-STOP never clears by itself; RC manual resumes only when CH5 returns to auto (the operator hands control back); motor
+  link loss resumes after the link is stable 2 s (bounded count); tilt resumes after level 3 s, backing out first; a dead sensor
+  stream degrades the run (LiDAR off -> depth) instead of holding. Ladder per fault: V8_TASKS.md LEAD2-B / RECOVERY.md.
 * D3 (item 16): adding `ENC,ts,fl,fr,rl,rr` to the motor firmware is the owner's request (the protocol rule protected the owner's
   firmware; the owner now asks for the change). The existing commands are unchanged.
 
 ## Workstreams
 | id | owner | items | branch |
 |---|---|---|---|
-| L | lead | 1, 15 (D1, D2: recovery policy), turn-fault root cause (IMU phantom speed in pivots), 11, 8 + VIO, integration, docs | v7-realsense-3d |
+| L | lead | 1 (89e69c9), turn-fault root cause (27ff291), 8 + VIO, integration, review, docs | v7-realsense-3d |
+| LEAD2 | agent | 11 (pattern), 15 (D1, D2 recovery ladder, autonomy.mode) | v8/lead |
 | HW | agent | 16, 17: motor ESP32 v2 firmware (MDD10A, PCNT encoders, iBUS), ENC parsing + encoder odometry, RPLidar adapter, BNO085 (Jetson I2C) adapter, fake-firmware tests | v8/hw |
 | ARM | agent | 13, 14: 4-DOF arm kinematics + IK, excavation sequence, current-based overload detection / correction, mechanism ESP32 v2 firmware (5 servos, ADC), Arm tab config tool, simulator | v8/arm |
 | GUI | agent | 5: telemetry stream (TELEMETRY.md) + separate ground-station app; rover-side rendering removed from the control process | v8/gui |
@@ -48,6 +51,9 @@ Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / t
 
 ## Found on the way (added to the list)
 * Turn fault on the rover (2026-12-02, 14 faults): IMU-only speed estimate reads 0.8-1.5 m/s during pivots (encoders off) -> phantom
-  translation -> the bearing never closes -> guard trips. Fix in ImuMotion (pivot = no forward speed; clamp). [L]
+  translation -> the bearing never closes -> guard trips. Fix in ImuMotion (pivot = no forward speed; clamp). **DONE 27ff291**.
 * Depth-only: rover drove into rocks that left the depth view at close range. **DONE 89e69c9** (near_memory.py).
+* Pattern test "square went straight" (rover log 2026-12-02 15:32): safety held the pivots (LiDAR stream silent, manual) and the
+  clock-driven pattern skipped them silently. Fix: closed-loop segments + pause on hold [LEAD2-A].
+* Same log: "LiDAR scan stream silent" for 20+ s held the rover; competition mode must degrade instead [LEAD2-B].
 * WSL2 cannot start (HCS_E_HYPERV_NOT_INSTALLED): enable "Virtual Machine Platform" (admin) and CPU virtualization in BIOS, reboot.
