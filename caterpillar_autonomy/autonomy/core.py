@@ -419,14 +419,29 @@ class AutonomyCore:
         except Exception as e:                                 # noqa: BLE001  the VIO is optional: never stop the core for it
             self._event_once("vio_err", f"VIO step failed: {e!r}", "WARN", "vision", 30.0)
 
+    def _encoder_feed_event(self, st):
+        """The hardware adapter reports the state of the encoder feed in frame.aux["enc"] ("ok" | "stale" | "uncalibrated" | ...).
+        A stale / unusable feed means frame.wheels is None and the command model carries the motion: say so once per change."""
+        if not st:
+            return
+        state = st.get("state", "ok")
+        if state == getattr(self, "_enc_feed_state", "ok"):
+            return
+        self._enc_feed_state = state
+        if state == "ok":
+            self._event("encoder feed is back", "INFO", "enc")
+        else:
+            self._event(f"encoder feed {state}: {st.get('note', '')} (the command model carries the motion until it is back)", "WARN", "enc")
+
     def _odometry(self, frame, dt, t):
         f, cm = self.f, self.cfg["cmd_model"]
         T = self.cfg["robot"]["track_width_m"]
         cvl, cvr = self.v_prev - self.w_prev * T / 2, self.v_prev + self.w_prev * T / 2
         wp = frame.wheel_pos
         if frame.wheels is not None:
-            w4 = frame.wheels
-            wp = ((w4[0] + w4[2]) / 2, (w4[1] + w4[3]) / 2)
+            wp = self.health.ingest(frame.wheels)              # side angles from the four wheels (a dead / wrong-sign one is left out)
+        if f["encoders"]:
+            self._encoder_feed_event(frame.aux.get("enc"))
         enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
             dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
@@ -434,6 +449,11 @@ class AutonomyCore:
             self.health.update(t, dt, cvl, cvr, self.odo, dyaw_imu)
             if self.health.state != was:
                 self._event(f"encoders {self.health.state}: {self.health.reason or 'ok'}", "WARN" if self.health.state != "OK" else "INFO", "enc")
+            wf = tuple(self.health.wheel_fault)
+            if wf != getattr(self, "_wheel_fault_seen", ("", "", "", "")):
+                self._wheel_fault_seen = wf
+                self._event(("encoder wheel check: " + self.health.wheel_fault_text()) if any(wf) else "encoder wheel check: all four wheels agree again",
+                            "WARN" if any(wf) else "INFO", "enc")
             if self.health.opposite and not getattr(self, "_opp_faulted", False):
                 self._opp_faulted = True
                 txt = ("turn direction mismatch: the IMU and the wheel encoders measure turns in OPPOSITE directions. Check imu.yaw_sign "

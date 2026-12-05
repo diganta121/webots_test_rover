@@ -1,5 +1,6 @@
 """Real-rover adapter: motor ESP32 (your motor_esp32.ino protocol), Delta2C LiDAR ESP32 (serial or TCP),
 optional IMU lines, optional mechanism ESP32, and a USB webcam."""
+import collections
 import math
 import socket
 import sys
@@ -185,6 +186,16 @@ class MotorEsp32:
         self.stop_flag = False
         self._run = True
         self.sender_t = time.monotonic()          # heartbeat of the sender thread (watchdog)
+        # ---- wheel encoders (motor_esp32_v2: ENC,ts_ms,fl,fr,rl,rr = cumulative signed x4 counts since the board booted)
+        self.enc = None                           # last counts (4 ints) as sent by the board
+        self.enc_ts_ms = None
+        self.enc_t = 0.0                          # host monotonic time of the last ENC line
+        self.enc_zero = None                      # counts at the first line: wheel angles start at 0 whatever the board's uptime
+        self.enc_n = 0
+        self.enc_bad = 0
+        self.enc_times = collections.deque(maxlen=60)
+        self.enc_fw = None                        # True once an ENC line arrived, False if the firmware does not know ENCRATE (v1)
+        self._enc_cmd_t = 0.0
         link.on_line = self._on_line
         threading.Thread(target=self._sender, daemon=True, name="motor-sender").start()
 
@@ -196,11 +207,66 @@ class MotorEsp32:
                 self.rc, self.rc_t = (int(p[1]), int(p[2]), int(p[3])), time.time()
             except (ValueError, IndexError):
                 pass
+        elif s.startswith("ENC,"):
+            self._on_enc(s)
         elif s.startswith("ACK,"):
             self.acks += 1
         elif s.startswith("ERR,"):
+            if s == "ERR,UNKNOWN_COMMAND" and time.monotonic() - self._enc_cmd_t < 1.0:
+                self.enc_fw = False                              # v1 firmware answered our ENCRATE: no encoders, not an error
+                return
             self.errs += 1
             self.last_err = s
+
+    def _on_enc(self, s):
+        """ENC,ts_ms,fl,fr,rl,rr. A board reboot (ts goes back) keeps the wheel angles continuous."""
+        try:
+            p = s.split(",")
+            if len(p) != 6:
+                raise ValueError(s)
+            ts, counts = int(p[1]), tuple(int(x) for x in p[2:6])
+        except ValueError:
+            self.enc_bad += 1
+            return
+        if self.enc is None:
+            self.enc_zero = counts
+        elif self.enc_ts_ms is not None and ts < self.enc_ts_ms - 1000:
+            self.enc_zero = tuple(counts[i] - (self.enc[i] - self.enc_zero[i]) for i in range(4))
+        self.enc, self.enc_ts_ms = counts, ts
+        self.enc_t = time.monotonic()
+        self.enc_n += 1
+        self.enc_fw = True
+        self.enc_times.append(self.enc_t)
+
+    def request_encoders(self, hz):
+        """Ask for ENC lines at `hz` (0 = leave the firmware default). A v1 board answers UNKNOWN_COMMAND, which is swallowed."""
+        if hz and hz > 0:
+            self._enc_cmd_t = time.monotonic()
+            self.link.write_line(f"ENCRATE,{int(hz)}")
+
+    def enc_rate_hz(self, now=None):
+        now = time.monotonic() if now is None else now
+        t = [x for x in self.enc_times if now - x < 2.0]
+        return (len(t) - 1) / (t[-1] - t[0]) if len(t) > 2 and t[-1] > t[0] else 0.0
+
+    def wheel_angles(self, ec, now=None):
+        """-> (angles rad (FL, FR, RL, RR) or None, status dict). status.state: ok | stale | uncalibrated | none (never any ENC line).
+        angle = (counts - first counts) * sign * 2 pi / encoders.counts_per_rev."""
+        now = time.monotonic() if now is None else now
+        if self.enc is None:
+            return None, dict(state="none", age_s=None, hz=0.0, note="no ENC line received yet")
+        age = now - self.enc_t
+        st = dict(state="ok", age_s=round(age, 3), hz=round(self.enc_rate_hz(now), 1), note="")
+        cpr = ec.get("counts_per_rev")
+        if not cpr:
+            st.update(state="uncalibrated", note="encoders.counts_per_rev is not set (CALIBRATE)")
+            return None, st
+        if age > float(ec["max_age_s"]):
+            st.update(state="stale", note=f"no ENC line for {age:.2f} s")
+            return None, st
+        k = 2 * math.pi / float(cpr)
+        inv = list(ec.get("invert") or [False] * 4) + [False] * 4
+        return tuple((self.enc[i] - self.enc_zero[i]) * (-k if inv[i] else k) for i in range(4)), st
 
     @property
     def manual(self):
@@ -494,8 +560,11 @@ class HardwareIO:
             try:
                 link = SerialLink(p, self.h["motor_baud"]).start()
                 time.sleep(1.6)                              # opening a port usually resets an ESP32 dev board
+                link.tap.data_prefixes = ("ENC,",)                 # 50 Hz of counts: counted, not stored
                 m = MotorEsp32(link, self.cfg)
                 if m.handshake(1.5):
+                    if self.cfg["features"].get("encoders"):
+                        m.request_encoders(self.cfg["encoders"].get("rate_hz", 0))
                     self.motor, self.used["motor"] = m, p
                     self.log(f"motor ESP32 on {p}")
                     self._clear("motor")
@@ -668,10 +737,7 @@ class HardwareIO:
             s = self._imu_last[0]
             f.imu = s
             f.imu_ok = s.cal[1] >= ic["min_gyro_cal"] and s.cal[0] >= ic["min_sys_cal"]
-        if self.stream.enc_ticks is not None and cfg["encoders"].get("counts_per_rev"):
-            k = 2 * math.pi / float(cfg["encoders"]["counts_per_rev"])
-            f.wheels = tuple(x * k for x in self.stream.enc_ticks)
-            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
+        self._read_wheels(f)
         if self.motor is not None:
             f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
             f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
@@ -680,6 +746,32 @@ class HardwareIO:
         f.mech = self.mech.st if self.mech is not None else MechStatus("unavailable")
         f.aux["beats"] = self.heartbeats()
         return f
+
+    def _read_wheels(self, f):
+        """frame.wheels (rad, FL FR RL RR) from the motor ESP32's ENC lines (encoders.source motor | auto) or the sensor board's.
+        frame.aux["enc"] says what the feed is doing so the core can report a stale feed; stale / uncalibrated -> wheels stay None."""
+        ec = self.cfg["encoders"]
+        src = str(ec.get("source", "auto")).lower()
+        m = self.motor
+        use_motor = m is not None and (src == "motor" or (src == "auto" and (m.enc_n > 0 or self.stream.enc_ticks is None)))
+        if use_motor:
+            ang, st = m.wheel_angles(ec, f.t)
+            if st["state"] == "none":
+                if src != "motor" or m.enc_fw is None:
+                    return                                         # auto, or still waiting for the first line: nothing to report
+                st["note"] = "no ENC line received (is this the v1 firmware?)" if m.enc_fw is False else st["note"]
+            f.aux["enc"] = dict(st, src="motor")
+            self._clear("encoders")
+            if st["state"] == "uncalibrated":
+                self._problem(f"encoders: {st['note']}", "encoders")
+            if ang is not None:
+                f.wheels = ang
+                f.wheel_pos = ((ang[0] + ang[2]) / 2, (ang[1] + ang[3]) / 2)
+            return
+        if src != "motor" and self.stream.enc_ticks is not None and ec.get("counts_per_rev"):
+            k = 2 * math.pi / float(ec["counts_per_rev"])
+            f.wheels = tuple(x * k for x in self.stream.enc_ticks)
+            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
 
     def imu_source(self, now=None):
         """Which IMU feeds frame.imu: imu.source realsense | bno055 | auto (= the D435i IMU while it streams, else the BNO055 of the
@@ -773,12 +865,20 @@ class HardwareIO:
                         fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None,
                         backend=getattr(cam, "backend", None) if cam else None, decode_ms=round(getattr(cam, "decode_ms", 0.0), 1) if cam else None,
                         requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
+            encoders=self._encoder_health(),
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
             imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)),
                      realsense=cam.imu_status() if (cam is not None and hasattr(cam, "imu_status")) else None),
             realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
             problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
             + self._imu_problems())
+
+    def _encoder_health(self):
+        m = self.motor
+        if m is None:
+            return dict(source=None)
+        _, st = m.wheel_angles(self.cfg["encoders"])
+        return dict(source="motor" if m.enc_n else None, firmware_enc=m.enc_fw, lines=m.enc_n, bad_lines=m.enc_bad, counts=list(m.enc) if m.enc else None, **st)
 
     def _imu_problems(self):
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()

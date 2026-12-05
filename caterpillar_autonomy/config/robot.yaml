@@ -199,7 +199,14 @@ imu:
   slip_recover_per_s: 0.03     # ... and recovers this much per second
   min_speed_scale: 0.6
 encoders:
-  counts_per_rev: null         # CALIBRATE; hardware has no encoders yet (USE_ENCODERS=false in firmware)
+  counts_per_rev: null         # CALIBRATE: counts per WHEEL revolution as the host sees them (x4 quadrature: 4 * pulses per rev * gear ratio). null = no wheel angles
+  source: auto                 # where the wheel counts come from: motor (ENC lines of motor_esp32_v2) | sensor (ENC lines of the LiDAR/IMU board) | auto (motor if it sends ENC, else sensor)
+  invert: [false, false, false, false]   # per wheel FL FR RL RR: flip the counting sign (forward must count up; the 'Encoders' self-test finds a wrong one)
+  rate_hz: 50                  # ENC rate asked from the motor ESP32 (ENCRATE,hz) when the encoders feature is on; 0 = leave the firmware default
+  max_age_s: 0.3               # no ENC line for this long = stale: no wheel angles, the command model carries the motion (event 'encoder feed stale')
+  wheel_window_s: 2.0          # per-wheel checks (dead / wrong sign) look at this much motion
+  wheel_min_rad: 0.6           # ... and need at least this much wheel angle on the better wheel of a side before judging
+  wheel_dead_ratio: 0.15       # a wheel that counts less than this share of its side partner is dead
   max_jump_rad: 1.0            # per step; larger is an impossible jump
   stall_cmd_mps: 0.04
   stall_time_s: 1.0
