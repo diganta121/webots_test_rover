@@ -16,7 +16,7 @@
 
 **Who.** The code was written by the owner's friend (GitHub `diganta121`, remote `origin`); `kl mithunvel` (the owner of this brief) is taking the project over. **Licence:** `LICENSE` (kept from the Claude template). **Version:** `VERSION` = 0.1 (not maintained by the friend's work).
 
-**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `caterpillar_autonomy/PLAN_v8.md`). **None of these three branches is on GitHub yet** (`origin` has main, ai-vlm, v3, v4, cac-aoto-v2, klm-work) — see `docs/BRANCHES.md`.
+**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `caterpillar_autonomy/PLAN_v8.md`). `v7-realsense-3d` is on GitHub since 2026-12-06 (carrying the other two); it is not yet merged into `main` — see `docs/BRANCHES.md`.
 
 ### Repository map
 
@@ -41,7 +41,7 @@ Cleared **in order** before writing or changing the code a gate covers; record t
 
 1. **Physical safety before any motor command.** Wheels lifted, a physical power cut-off within reach, lowest practical speed, dashboard E-STOP and RC channel CH5 (> 1500 = manual) working. The rover never moves until **Start** is pressed (or `--autostart`). Run the dashboard **Self-test** top to bottom on a new rover. *Why:* the friend found a closed-loop turn with no sign check that spun until timeout, and a wrong IMU sign that wiggled for 90 s.
 2. **Read the invariants.** `caterpillar_autonomy/CLAUDE.md` → Invariants (safety supervisor is the last step before the motors; any exception stops the rover; motor firmware protocol is the owner's; tests must not touch `user_overrides.yaml` or `data/`). *Why:* each exists because breaking it hurt in testing.
-3. **Confirm which branch/code the rover will run.** The current code is `v7-realsense-3d` (contains `rules-2026` / `calib-lab`; not on GitHub yet, see `docs/BRANCHES.md`); `main` is older. Do not assume `main` is what ran on the rover. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
+3. **Confirm which branch/code the rover will run.** The current code is `v7-realsense-3d` (contains `rules-2026` / `calib-lab`; see `docs/BRANCHES.md`); `main` is older. Do not assume `main` is what ran on the rover. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
 4. **Survey the environment before compute-heavy work** (`tools/compute_survey.py`) — YOLO/VLM/mono-depth are GPU-hungry; the stack targets Python 3.10 (Jetson) as a hard floor and runs on 3.13 here.
 5. **Confirm where it runs** — laptop + USB (default), Jetson (untested), Webots, kinematic sim. Hardware last (see `CLAUDE-COMMON.md` → Deployment Model).
 
@@ -148,7 +148,7 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 
 ## Known Technical Debt
 
-1. **Unpushed branches:** `rules-2026`, `calib-lab` and `v7-realsense-3d` (all v7 / v8 work) exist only on this laptop; push them (see `docs/BRANCHES.md`).
+1. **`main` is behind:** all v7 / v8 work (incl. `rules-2026`, `calib-lab`) is on `origin/v7-realsense-3d` (pushed 2026-12-06), not yet merged into `main` (PR after REGR).
 2. **Personal state is tracked:** `config/user_overrides.yaml` and `data/*` are committed although the friend says never to. Decide: gitignore + untrack, ship a `user_overrides.example.yaml`.
 3. **Tests.** Full run of the merged branch on this machine (Python 3.13.7, numpy 2.2.6, OpenCV 4.12, no `pupil_apriltags`, no `matplotlib`), 2026-12-03: **319 tests, 3 failures, 2 errors, 723 s**.
    - `test_runlog` ×2 **error: `matplotlib` is not installed** (`tools/plot_run.py` imports it; it is not in `requirements.txt` — add it or guard the import). Environment/dependency issue, not a logic failure.
@@ -183,7 +183,7 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 
 Legend: 🔴 Bug / rule violation  |  🟡 Incomplete feature  |  🟢 Not started  |  ✅ Done
 
-Live list: `TODO.md` (repo root). Top items: 🔴 push `v7-realsense-3d` (contains `rules-2026` + `calib-lab` + v8) and merge it into `main` by PR; 🔴 stop tracking `user_overrides.yaml` and `data/`; 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
+Live list: `TODO.md` (repo root). Top items: 🟡 PR `v7-realsense-3d` (pushed; contains `rules-2026` + `calib-lab` + v8) into `main` after REGR; 🔴 stop tracking `user_overrides.yaml` and `data/`; 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
 
 ---
 

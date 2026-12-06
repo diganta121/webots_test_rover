@@ -9,7 +9,7 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`../README.md`](../README.md) | Overview, repo map and the current status line. |
 | [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
 | [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist for the v8 code, in order (debug mode first). |
-| [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` (the current code, contains `rules-2026` + `calib-lab` + v8) is not on GitHub yet.** |
+| [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` is the current code** (contains `rules-2026` + `calib-lab` + v7 + v8; on GitHub since 2026-12-06, not yet merged into `main`). |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01, up to v6 / `calib-lab`): what was done, test status, open items. |
 
