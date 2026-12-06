@@ -445,6 +445,7 @@ class Slam:
                  math.hypot(*(self.nodes[j]["pose"][:2] - nk["pose"][:2])) < c["loop_radius_m"]]
         best = None
         t_end = time.perf_counter() + float(c.get("loop_budget_ms", 60.0)) / 1000.0
+        lim = float(c.get("loop_max_sigma_m", 0.5))
         for j in cands[-6:]:
             if time.perf_counter() > t_end:                 # the rest get their chance at the next keyframe
                 self.stats["loop_budget_cut"] = self.stats.get("loop_budget_cut", 0) + 1
@@ -460,6 +461,9 @@ class Slam:
             occ[np.clip(iy, 0, hd - 1), np.clip(ix, 0, wd - 1)] = 1
             field = LikelihoodField(cv2.dilate(occ, np.ones((2, 2), np.uint8)) > 0, res, lo)
             pose_m, score, sig = self.matcher.match(field, nk["pose"], nk["pts"], nk["w"], 0.45, 0.25)
+            if sig[0] > lim or sig[1] > lim:                 # flat optimum along a wall: it would slide the pose, not close a loop
+                self.stats["loop_degenerate"] = self.stats.get("loop_degenerate", 0) + 1
+                continue
             if score >= c["loop_min_score"] and (best is None or score > best[0]):
                 best = (score, j, pose_m, sig)
         if best is None:

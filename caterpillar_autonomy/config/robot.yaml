@@ -400,6 +400,8 @@ slam:
   loop_radius_m: 1.2
   loop_min_gap: 8              # keyframes: do not match recent neighbours
   loop_min_score: 0.58
+  loop_max_sigma_m: 0.5        # a loop candidate whose match is flat (sigma >= this, m) along x or y is skipped: a wall fragment in the narrow depth
+                               # pseudo-scan fits anywhere along the wall with score ~1.0 and dragged the pose 1 m (MAPPING.md, MAPFIX). The matcher reports 1.0 for flat axes
   loop_budget_ms: 60           # loop-closure search runs in the control tick: stop trying candidates after this (the rest: next keyframe)
   optimise_every_kf: 15
   range_weighted_hits: true    # far hits add less occupancy; the map sharpens as the rover gets closer

@@ -143,6 +143,15 @@ class GarageRunTests(IsolatedTest):
         self.assertFalse(r2["collided"])
         self.assertEqual(r2["state"], "DONE", r2["reason"])
 
+    def test_depth_only_run2_with_slam_on_finishes_without_smearing_the_map(self):
+        """MAPFIX: this FAULTed 'no path around obstacle' (false loop closures along a wall moved the pose 0.9-2.9 m, map precision 0.69)."""
+        mem = tempfile.mkdtemp(prefix="cat_garage_")
+        run_garage(mem, False, False, secs=250)
+        r2 = run_garage(mem, False, True, secs=250, save=False)
+        self.assertEqual(r2["state"], "DONE", r2["reason"])
+        self.assertFalse(r2["collided"])
+        self.assertGreater(r2["accuracy"]["precision"], 0.9)
+
 
 class MeshEndpointTests(IsolatedTest):
     def test_dashboard_serves_the_viewer_and_the_ply(self):
