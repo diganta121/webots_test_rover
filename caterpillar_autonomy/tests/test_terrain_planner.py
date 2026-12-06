@@ -172,7 +172,11 @@ class AstarHookTests(unittest.TestCase):
                     s = (rng.uniform(-0.4, 9.4), rng.uniform(-0.4, 5.4))
                     e = (rng.uniform(-0.4, 9.4), rng.uniform(-0.4, 5.4))
                     tol = float(rng.choice([0.2, 0.0, 0.5]))
-                    self.assertEqual(astar(g, s, e, tol), old_astar(g, s, e, tol), (profile, mode, s, e, tol))
+                    sx, sy = g.world_to_cell(*s)
+                    f = g.field()
+                    inside = 0 <= sx < g.nx and 0 <= sy < g.ny and f.rho_map()[sy, sx] <= f.rad    # a start inside the margin plans differently on purpose
+                    if not inside:                                                                 # (lidar.start_keepout_m, tests/test_start_margin.py)
+                        self.assertEqual(astar(g, s, e, tol), old_astar(g, s, e, tol), (profile, mode, s, e, tol))
                     n += 1
         self.assertEqual(n, 100)
 

@@ -271,7 +271,32 @@ NBRS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
         (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142))      # A* neighbour order: bit k of a step_ok mask = NBRS[k]
 
 
-def astar(grid, start, goal, goal_tol=0.2, cost_extra=None, step_ok=None, block=None, seg_ok=None, info=None):
+def _free_start_window(grid, occ, sx, sy, keepout):
+    """Start inside the INFLATION margin: around the start, out to the inflation radius, only cells closer to an occupied cell than
+    min(keepout, the start's own clearance) (less half a cell) stay blocked (occupied cells always do), so A* may leave the margin instead of being boxed
+    in (depth_yolo sim: a crater stamped 0.2 m too near left the rover 0.14 m from 'occupied' with a 0.30 m margin and a 0.18 m clearing:
+    no path, 12 s, FAULT). It never plans through occupied cells, nor closer to them than where it already stands, nor closer than the
+    body keep-out. Edits `occ` in place; does nothing when the start is outside the margin (the old behaviour, bit for bit)."""
+    field = grid.field()
+    rho = field.rho_map()                            # distance to the nearest occupied cell (m)
+    if not (0 <= sy < grid.ny and 0 <= sx < grid.nx):
+        return
+    rad = field.rad
+    if rho[sy, sx] > rad:
+        return
+    need = min(keepout, float(rho[sy, sx])) - 0.5 * grid.res          # half a cell: the distance map is quantised
+    k = int(math.ceil(rad / grid.res))
+    y0, y1, x0, x1 = max(sy - k, 0), min(sy + k + 1, grid.ny), max(sx - k, 0), min(sx + k + 1, grid.nx)
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    near = (yy - sy) ** 2 + (xx - sx) ** 2 <= k * k
+    r = rho[y0:y1, x0:x1]
+    occ[y0:y1, x0:x1][near & (r >= need) & (r > 0.0)] = False
+
+
+GOAL_TOL_M = 0.2                                 # astar: the disc around the goal that is treated as free
+
+
+def astar(grid, start, goal, goal_tol=GOAL_TOL_M, cost_extra=None, step_ok=None, block=None, seg_ok=None, info=None):
     """8-connected A* on the inflated grid. start/goal are world (x, y). Returns list of world waypoints or None.
     The start cell and a small disc around the goal are treated as free (we may begin inside the inflation).
 
@@ -300,7 +325,9 @@ def astar(grid, start, goal, goal_tol=0.2, cost_extra=None, step_ok=None, block=
     gx, gy = grid.world_to_cell(*goal)
     if not (0 <= sx < grid.nx and 0 <= sy < grid.ny and 0 <= gx < grid.nx and 0 <= gy < grid.ny):
         return None
-    r0 = int(0.18 / grid.res)                       # just the body: we may start inside the inflation, but must leave it quickly
+    keepout = float(grid.cfg["lidar"]["start_keepout_m"])
+    r0 = int(keepout / grid.res)                    # just the body: we may start inside the inflation, but must leave it quickly
+    _free_start_window(grid, occ, sx, sy, keepout)
     occ[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = False
     rg = int(goal_tol / grid.res)
     occ[max(gy - rg, 0):gy + rg + 1, max(gx - rg, 0):gx + rg + 1] = False

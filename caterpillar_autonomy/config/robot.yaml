@@ -489,6 +489,9 @@ lidar:
   hit_logodds: 0.9
   free_logodds: -0.35
   occ_thresh: 0.6              # one solid hit marks a cell (free-space beams clear stale hits)
+  start_keepout_m: 0.18        # A* from a start that stands INSIDE the inflation margin (a crater stamped too near, avoidance 'extra'): the planner may leave the
+                               # margin, but never plans through an occupied cell nor closer than this to one (the body, not the margin). Also the square around
+                               # the start that is always cleared. 0.18 = the old fixed body value
   map_mode: potential          # potential = the planner / follower / dashboard use a POTENTIAL FIELD built from the occupancy evidence (autonomy/potential.py);
                                # binary = the old occupied / inflated mask. The occupancy evidence itself (SLAM, memory) is the same in both.
   field:                       # potential field: repulsive 0.5*eta*(1/c - 1/rho0)^2 for the clearance c beyond the lethal (inflation) radius, attractive 0.5*zeta*d^2
