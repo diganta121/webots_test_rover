@@ -12,6 +12,7 @@ import numpy as np
 
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from autonomy.bno085 import Bno085Imu
 from autonomy.delta2c import Delta2CStream
 from autonomy.rplidar import RPLidarDevice, RPLidarStream
 from autonomy.linetap import LineTap
@@ -504,6 +505,7 @@ class HardwareIO:
         self.sensor_link = None
         self.stream = make_lidar_stream(cfg)
         self.imu_link = None
+        self.bno = None                     # Bno085Imu when imu.source is bno085
         self.last_cam_id = 0
         self.last_depth_id = 0
         self.problems = []
@@ -646,6 +648,18 @@ class HardwareIO:
         self._problem("LiDAR: no RPLIDAR found (set hardware.lidar_port, check rplidar.baud, or pyserial is missing)", "LiDAR")
         return False
 
+    def connect_bno085(self):
+        """BNO085 on the Jetson I2C pins. Missing library / bus / chip -> a problem line with the reason, the IMU stays off."""
+        if self.bno is not None:
+            self.bno.close()
+        self.bno = Bno085Imu(self.cfg).start()
+        if self.bno.on:
+            self._clear("BNO085")
+            self.log("BNO085 on I2C")
+            return True
+        self._problem(f"BNO085 is off: {self.bno.off_reason}", "BNO085")
+        return False
+
     def connect_mechanism(self, port="auto"):
         self.disconnect("mechanism")
         cands = [port] if port not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
@@ -712,6 +726,8 @@ class HardwareIO:
                 self.imu_link.on_line = lambda s: self.stream.feed_line(s)
             except Exception as e:
                 self._problem(f"IMU link failed: {e!r}", "IMU")
+        if str(cfg["imu"].get("source", "")).lower() in ("bno085", "bno08x") and self._want("sensor"):
+            self.connect_bno085()
         if (cfg["features"]["mechanism"] or self.only) and self._want("mechanism"):
             self.connect_mechanism(h["mechanism_port"])
         if (cfg["features"]["camera"] or self.only) and self._want("camera"):
@@ -751,7 +767,11 @@ class HardwareIO:
         src = self.imu_source(f.t)
         rs_batch = cam.take_imu() if (cam is not None and hasattr(cam, "take_imu")) else []
         bno_batch = self.stream.take_imu_all()                        # always drained (the other source is a cross-check only)
-        batch, other = (rs_batch, bno_batch) if src == "realsense" else (bno_batch, rs_batch)
+        if src == "bno085":
+            b85 = self.bno.take_all() if self.bno is not None else []
+            batch, other = b85, (rs_batch or bno_batch)
+        else:
+            batch, other = (rs_batch, bno_batch) if src == "realsense" else (bno_batch, rs_batch)
         if other:
             f.aux["imu_other"] = other[-1]                            # latest sample of the source NOT in use (disagreement check)
         if src != self._imu_src:
@@ -810,6 +830,8 @@ class HardwareIO:
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
         if want in ("realsense", "rs", "d435i"):
             return "realsense"
+        if want in ("bno085", "bno08x"):
+            return "bno085"
         if want == "auto":
             cam = self.cam
             return "realsense" if (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive(now)) else "bno055"
@@ -900,6 +922,7 @@ class HardwareIO:
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
             imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)),
                      realsense=cam.imu_status() if (cam is not None and hasattr(cam, "imu_status")) else None),
+            bno085=self.bno.status() if self.bno is not None else None,
             realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
             problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
             + self._imu_problems())
@@ -934,7 +957,7 @@ class HardwareIO:
 
     def raw_imu(self):
         """Last sample of the IMU in use (src says which: the BNO055 mount calibration must not run on RealSense samples)."""
-        if self._imu_src == "realsense":
+        if self._imu_src in ("realsense", "bno085"):
             s = self._imu_last[0] if self._imu_last else None
         else:
             s = self.stream.imu
@@ -945,3 +968,5 @@ class HardwareIO:
     def close(self):
         for k in ("motor", "mechanism", "camera", "sensor", "imu"):
             self.disconnect(k)
+        if self.bno is not None:
+            self.bno.close()

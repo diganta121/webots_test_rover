@@ -178,6 +178,7 @@ bno085:                        # used when imu.source: bno085 (BNO085 on the Jet
   rate_hz: 100                 # report / poll rate; the thread reports the rate it really gets
   max_errors: 20               # this many failed reads in a row switch the sensor off (reason in the dashboard problems list)
 imu:
+  source: bno055              # bno055 (sensor ESP32) | bno085 (BNO085 on the Jetson I2C, autonomy/bno085.py) | realsense (D435i) | auto (realsense while it streams, else bno055)
   yaw_sign: 1.0                # +1 if yaw increases counter-clockwise (turn the rover by hand to verify)
   mount_yaw_deg: 0.0
   min_gyro_cal: 3              # BNO055-style calibration flags (0..3); mag is not required (IMU-only mode)
