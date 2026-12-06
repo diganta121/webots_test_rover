@@ -756,6 +756,11 @@ class AutonomyCore:
         """Ask the model about this frame when its task is due. 'marker' only while the navigator searches for a tag the decoder does not see."""
         now = self._ai_t
         searching = (want is not None and self.nav.search is not None and not any(o.id == want for o in self.obs_all))
+        if self.ai.hosted:                              # the ground station asks the model: it only needs to know what the rover would ask for now
+            ev = self.cfg["ai"].get("every_s") or {}
+            self.ai.want = {k: v for k, v in dict(marker=bool(searching), hazard=bool(self.mission.running), narrate=True).items()
+                            if float(ev.get(k, 0.0) or 0.0) > 0.0}
+            return
         if searching and self.ai.due("marker", now):
             self.ai.submit("marker", img, t, now)
         elif self.ai.due("hazard", now) and self.mission.running:
@@ -774,6 +779,41 @@ class AutonomyCore:
             near = xy[np.hypot(xy[:, 0], xy[:, 1]) <= float(mc.get("map_max_m", 2.5))] if len(xy) else xy
             if mc.get("use_for_map", True) and self.grid is not None and self.ekf.initialised and len(near):
                 self.grid.integrate(Pose2D(*self.ekf.x), near, free=True)        # only the reliable range: < 2 m err ~0.14 m, 3-4 m ~0.8 m
+
+    def ai_inject(self, msg):
+        """A hint from a ground station that hosts the model (ai.backend ground_station), called on the telemetry reader thread.
+        Advisory only: it becomes an Advice that `_ai_poll` handles exactly like a local answer. Returns "accepted", "stale" (older than ai.max_age_s
+        in ROVER time, judged with the frame's capture time img_t), "bad" (malformed / from the future) or "ignored" (this rover does not host)."""
+        ai = self.ai
+        if ai is None or not ai.hosted:
+            return "ignored"
+        from .ai.advisor import TASKS, Advice
+        try:
+            task, t_img = str(msg["task"]), float(msg["img_t"])
+            if task not in TASKS or not math.isfinite(t_img):
+                return "bad"
+            conf = float(msg.get("conf") or 0.0)
+            ms = float(msg.get("ms") or 0.0)
+            bearing = msg.get("bearing_deg")
+            bearing = None if bearing is None else math.radians(float(bearing))
+            if not (math.isfinite(conf) and math.isfinite(ms)) or (bearing is not None and (not math.isfinite(bearing) or abs(bearing) > math.pi)):
+                return "bad"
+        except (KeyError, TypeError, ValueError):
+            return "bad"
+        now = self.t_prev
+        if now is None or t_img > now + 1.0:
+            return "bad"
+        if now - t_img > float(self.cfg["ai"].get("max_age_s", 4.0)):
+            ai.stale += 1
+            return "stale"
+        a = Advice(task, t_img)
+        a.seen, a.bearing, a.conf, a.ms = bool(msg.get("seen")), bearing, min(max(conf, 0.0), 1.0), ms
+        a.free = None if msg.get("free") is None else bool(msg["free"])
+        a.near = None if msg.get("near") is None else bool(msg["near"])
+        a.obstacle = str(msg.get("obstacle") or "")[:80]
+        a.text = str(msg.get("text") or "")[:200]
+        ai.inject(a)
+        return "accepted"
 
     def _ai_poll(self, t):
         max_age = float(self.cfg["ai"].get("max_age_s", 4.0))

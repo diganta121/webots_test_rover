@@ -329,9 +329,26 @@ class MockBackend:
             return Answer("", None, self.latency, f"{type(e).__name__}: {e}", "mock")
 
 
+class GroundStationBackend:
+    """ai.backend: ground_station. The model runs inside the ground station (ground_station/advisor.py), which sends its answers back as `hint`
+    commands over the authenticated telemetry socket. The rover never asks anything itself: ask() is never called (VlmAdvisor.hosted)."""
+    hosted = True
+
+    def describe(self):
+        return "ground station (hints over the telemetry socket)"
+
+    def available(self):
+        return True, ""
+
+    def ask(self, img, prompt, want_json=False, system=None):
+        raise RuntimeError("ai.backend ground_station: the model runs on the ground station, the rover does not ask")
+
+
 def make_backend(spec, cfg=None):
-    """'ollama:<model>' | 'florence[:base|large]' | 'remote[:<url>]' | 'mock'."""
+    """'ollama:<model>' | 'florence[:base|large]' | 'remote[:<url>]' | 'ground_station' | 'mock'."""
     kind, _, rest = str(spec).partition(":")
+    if kind == "ground_station":
+        return GroundStationBackend()
     if kind == "ollama":
         return OllamaBackend(rest or "qwen2.5vl:3b", cfg)
     if kind == "florence":
@@ -340,4 +357,4 @@ def make_backend(spec, cfg=None):
         return RemoteBackend(rest or ((cfg or {}).get("server") or {}).get("url"), cfg)
     if kind == "mock":
         return MockBackend()
-    raise ValueError(f"unknown VLM backend {spec!r} (ollama:<model> | florence[:base] | remote:<url> | mock)")
+    raise ValueError(f"unknown VLM backend {spec!r} (ollama:<model> | florence[:base] | remote:<url> | ground_station | mock)")

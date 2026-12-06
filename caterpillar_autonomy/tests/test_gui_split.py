@@ -544,5 +544,165 @@ class SeriesOnTheRoverByDefaultTests(RoverTelemetryCase):
         self.assertIn("pose.x", self.app.series.names())
 
 
+HOSTED = {"telemetry": TEL["telemetry"], "ai": {"enabled": True, "backend": "ground_station", "max_age_s": 4.0,
+                                                  "every_s": {"marker": 0.5, "hazard": 0.5, "narrate": 0.0}}}
+
+
+def hint(img_t, **kw):
+    d = dict(cmd="hint", task="marker", img_t=img_t, seen=True, bearing_deg=10.0, conf=0.9, ms=800.0)
+    d.update(kw)
+    return d
+
+
+class HintTests(RoverTelemetryCase):
+    """S8: a ground station that hosts the VLM sends hints back; the rover takes them only when ai.backend is ground_station."""
+    OVERRIDES = HOSTED
+
+    def now(self):
+        self.sa.wait_sim(2)
+        return self.app.core.t_prev
+
+    def send_and_wait(self, s, msg, key):
+        n = sum(self.srv.hints.values())
+        s.sendall(pack_json(msg))
+        self.assertTrue(wait_for(lambda: sum(self.srv.hints.values()) > n), "the rover did not answer the hint")
+        return self.srv.hints[key]
+
+    def test_a_fresh_hint_reaches_the_advisor_and_the_marker_memory(self):
+        s = self.connect(["hello"])
+        t = self.now()
+        self.assertEqual(self.send_and_wait(s, hint(t - 0.2), "accepted"), 1)
+        self.assertTrue(wait_for(lambda: self.app.core.ai_marker is not None))
+        m = self.app.core.ai_marker
+        self.assertTrue(m["seen"])
+        self.assertAlmostEqual(m["bearing_cap"], 0.17453, places=3)
+        self.assertAlmostEqual(m["t"], t - 0.2, places=2)                      # the capture time, so it is moved to now with the odometry history
+        self.assertEqual(self.app.core.ai.status()["calls"], 1)
+
+    def test_inject_then_poll_gives_the_advice(self):
+        t = self.now()
+        self.assertEqual(self.app.core.ai_inject(hint(t - 0.1, task="hazard", free=False, near=True, obstacle="rock")), "accepted")
+        got = self.app.core.ai.poll(t + 1.0)
+        self.assertEqual([(a.task, a.free, a.obstacle) for a in got], [("hazard", False, "rock")])
+
+    def test_a_stale_hint_is_dropped_and_counted(self):
+        s = self.connect(["hello"])
+        t = self.now()
+        self.assertEqual(self.send_and_wait(s, hint(t - 10.0), "stale"), 1)
+        self.sa.wait_sim(1)
+        self.assertIsNone(self.app.core.ai_marker)
+        self.assertEqual(self.app.core.ai.poll(1e18), [])
+
+    def test_a_hint_from_the_future_or_garbage_is_refused_and_nothing_breaks(self):
+        s = self.connect(["hello"])
+        t = self.now()
+        self.assertEqual(self.send_and_wait(s, hint(t + 100.0), "bad"), 1)
+        self.assertEqual(self.send_and_wait(s, hint(t, task="launch_missiles"), "bad"), 2)
+        self.assertEqual(self.send_and_wait(s, hint(t, bearing_deg="north"), "bad"), 3)
+        self.assertEqual(self.send_and_wait(s, hint(t, conf=float("nan")), "bad"), 4)
+        self.assertIsNone(self.app.core.ai_marker)
+        self.assertEqual(self.srv.errors, 0)
+        self.assertFalse(self.app.core.estop)
+
+    def test_the_hosted_advisor_never_asks_a_model_itself_and_says_what_it_wants(self):
+        self.app.command("start")
+        self.sa.wait_sim(3)
+        ai = self.app.core.ai
+        self.assertTrue(ai.hosted)
+        self.assertFalse(ai.due("hazard", 1e9))
+        st = self.app.core.status["ai"]
+        self.assertTrue(st["hosted"])
+        self.assertIn("hazard", st["want"])
+        self.assertEqual(ai.calls, 0)
+
+
+class HintIgnoredTests(RoverTelemetryCase):
+    def test_ignored_when_the_backend_is_not_ground_station(self):
+        for ai in ({"enabled": True, "backend": "mock"}, {"enabled": False}):
+            self.sa.stop()
+            self.srv.stop()
+            self.sa = SimApp(stage=5, overrides={"telemetry": TEL["telemetry"], "ai": ai}).start()
+            self.app = self.sa.app
+            self.app.start_telemetry()
+            self.srv = self.app.telemetry
+            s = self.connect(["hello"])
+            self.sa.wait_sim(2)
+            s.sendall(pack_json(hint(self.app.core.t_prev - 0.1)))
+            self.assertTrue(wait_for(lambda: sum(self.srv.hints.values()) > 0))
+            self.assertEqual(self.srv.hints["ignored"], 1, ai)
+            self.assertEqual(self.srv.hints["accepted"], 0)
+            self.assertIsNone(self.app.core.ai_marker)
+            self.assertEqual(self.srv.errors, 0)
+
+
+class HintAuthTests(IsolatedTest):
+    TOKEN = "s3cret-token-for-tests"
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        from autonomy import auth
+        patcher = mock.patch.dict(os.environ, {auth.DEFAULT_TOKEN_ENV: self.TOKEN}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sa = SimApp(stage=5, overrides=HOSTED).start()
+        self.app = self.sa.app
+        self.app.start_telemetry()
+        self.srv = self.app.telemetry
+        self.addCleanup(self.sa.stop)
+        self.addCleanup(self.srv.stop)
+        self.sa.wait_sim(2)
+
+    def conn(self):
+        s = socket.create_connection(("127.0.0.1", self.srv.port), timeout=10)
+        self.addCleanup(s.close)
+        return s
+
+    def test_a_hint_before_auth_is_refused_and_the_connection_closed(self):
+        s = self.conn()
+        s.sendall(pack_json(hint(self.app.core.t_prev - 0.1)))
+        with self.assertRaises((ConnectionError, OSError)):
+            read_frame(s)
+        self.assertEqual(sum(self.srv.hints.values()), 0)
+        self.assertIsNone(self.app.core.ai_marker)
+
+    def test_a_hint_after_auth_is_taken(self):
+        s = self.conn()
+        s.sendall(pack_json({"cmd": "auth", "token": self.TOKEN}))
+        self.assertEqual(read_frame(s)[0]["ch"], "hello")
+        s.sendall(pack_json(hint(self.app.core.t_prev - 0.1)))
+        self.assertTrue(wait_for(lambda: self.srv.hints["accepted"] == 1))
+
+
+class GroundStationAdvisorTests(GroundStationCase):
+    """The advisor on the ground station (ground_station/advisor.py): frames in, hints out over the same authenticated socket."""
+    OVERRIDES = HOSTED
+
+    def test_the_ground_station_hosts_the_model_and_the_rover_uses_the_answer(self):
+        from autonomy.ai.backends import MockBackend
+        from ground_station.advisor import GsAdvisor
+        be = MockBackend(fn=lambda img, prompt: {"free": False, "near": True, "obstacle": "rock"}, latency_ms=50.0)
+        adv = GsAdvisor(self.mirror, backend=be).start()
+        self.addCleanup(adv.stop)
+        self.app.command("start")
+        self.assertTrue(wait_for(lambda: self.app.core.ai.last.get("hazard") is not None, 40), adv.status())
+        self.assertEqual(self.app.core.ai.last["hazard"].obstacle, "rock")
+        self.assertGreater(be.calls, 0)
+        self.assertGreaterEqual(self.srv.hints["accepted"], 1)
+        self.assertEqual(adv.status()["errors"], 0)
+
+    def test_the_advisor_is_idle_when_the_rover_does_not_host_it(self):
+        from autonomy.ai.backends import MockBackend
+        from ground_station.advisor import GsAdvisor
+        self.app.cfg["ai"]["backend"] = "mock"                                # what the rover tells the ground station in its config
+        self.mirror.cfg["ai"]["backend"] = "mock"
+        be = MockBackend(text="{}")
+        adv = GsAdvisor(self.mirror, backend=be).start()
+        self.addCleanup(adv.stop)
+        self.app.command("start")
+        time.sleep(3)
+        self.assertEqual(be.calls, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

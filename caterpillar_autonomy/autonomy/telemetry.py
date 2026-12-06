@@ -191,6 +191,7 @@ class TelemetryServer:
         self.port = None
         self.errors = 0
         self.last_error = None
+        self.hints = dict(accepted=0, stale=0, bad=0, ignored=0)       # `hint` commands of a ground station that hosts the VLM (core.ai_inject)
         self.seq = {ch: 0 for ch in ALL_CHANNELS}
         self.encode_ms = {}                                           # channel -> [count, total ms] (streamer-thread cost)
         self._last = {}                                               # channel -> (time of last send, identity of the data)
@@ -283,6 +284,9 @@ class TelemetryServer:
                 self._post("/api/param", dict(path=msg["path"], value=msg["value"]))
             elif cmd == "toggle":
                 self._post("/api/cmd", dict(name="feature", arg=dict(name=msg["name"], on=bool(msg["on"]))))
+            elif cmd == "hint":                                           # only reaches here after the auth frame; accepted only when ai.backend == ground_station
+                r = app.core.ai_inject(msg)
+                self.hints[r] += 1
             elif cmd == "subscribe":
                 chs = set(msg.get("channels") or ALL_CHANNELS)             # an empty list means ALL; "nothing" is ["hello"] (TELEMETRY.md)
                 client.subs = (chs & set(ALL_CHANNELS)) | {"hello", "rpc"}
@@ -519,4 +523,4 @@ class TelemetryServer:
             e = self.encode_ms.get(ch)
             out[ch] = dict(msgs=sum(c.sent_msgs[ch] for c in cl), bytes=sum(c.sent_bytes[ch] for c in cl),
                            dropped=sum(c.dropped[ch] for c in cl), encode_ms=round(e[1] / e[0], 3) if e else None)
-        return dict(clients=len(cl), errors=self.errors, last_error=self.last_error, channels=out)
+        return dict(clients=len(cl), errors=self.errors, last_error=self.last_error, hints=dict(self.hints), channels=out)

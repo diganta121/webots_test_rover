@@ -46,6 +46,8 @@ class VlmAdvisor:
             self.err = ""
         except Exception as e:
             self.be, self.err = MockBackend(text="{}"), f"backend: {e}"
+        self.hosted = bool(getattr(self.be, "hosted", False))   # the model runs on a ground station: answers arrive by inject(), the rover asks nothing
+        self.want = {}                                          # hosted: which tasks the rover would ask for right now (the ground station reads it from the state)
         self.last_t = {k: -1e9 for k in TASKS}
         self.job = None
         self.ready = deque()                   # finished, waiting for their release time
@@ -64,12 +66,14 @@ class VlmAdvisor:
 
     # ---------------------------------------------------------------- control loop side
     def due(self, task, t):
+        if self.hosted:
+            return False
         every = float((self.c.get("every_s") or {}).get(task, 0.0) or 0.0)
         return every > 0.0 and t - self.last_t[task] >= every and not self.busy
 
     def submit(self, task, img, t, t_now=None):
         """Hand a frame over (never waits). Returns True when taken."""
-        if img is None or task not in TASKS or self.busy:
+        if img is None or task not in TASKS or self.busy or self.hosted:
             return False
         self.last_t[task] = t if t_now is None else t_now
         if self.lockstep:
@@ -80,6 +84,16 @@ class VlmAdvisor:
         self.busy = True
         self.ev.set()
         return True
+
+    def inject(self, a):
+        """An answer computed elsewhere (a ground station): released at the next poll; the core judges its age with the capture time a.t."""
+        a.t_ready = -1e18
+        self.calls += 1
+        self.ms.append(a.ms)
+        with self.lock:
+            self.ready.append(a)
+            self.last[a.task] = a
+        self.out.append(a)
 
     def poll(self, t_now):
         """Advice whose release time has come (lockstep) or that has finished (thread)."""
@@ -154,7 +168,7 @@ class VlmAdvisor:
         online = getattr(self.be, "online", True)          # a remote backend: False while its server is unreachable (it retries by itself)
         return dict(backend=self.be.describe(), error=self.err, online=online, off_reason="" if online else getattr(self.be, "off_reason", ""), calls=self.calls, fails=self.fails, parse_fail=self.parse_fail, stale=self.stale,
                     ms_p50=round(ms[len(ms) // 2]) if ms else None, ms_p90=round(ms[int(len(ms) * 0.9)]) if ms else None,
-                    busy=self.busy, lockstep=self.lockstep, last=last)
+                    busy=self.busy, lockstep=self.lockstep, hosted=self.hosted, want=dict(self.want), last=last)
 
     def close(self):
         self.stop = True

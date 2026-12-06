@@ -921,7 +921,7 @@ tagdepth:
 # Advisory only: it never drives past the safety supervisor and never feeds the pose filter. Off by default.
 ai:
   enabled: false
-  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | remote (VLM hint server on the LAN, ai.server) | mock
+  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | remote (VLM hint server on the LAN, ai.server) | ground_station (the model runs inside ground_station.py, which sends hints back over the telemetry socket: ai.ground_station) | mock
   url: "http://127.0.0.1:11434"
   timeout_s: 20.0
   max_side: 640                # the image is shrunk to this before it is sent
@@ -937,6 +937,8 @@ ai:
   max_age_s: 4.0               # older answers are ignored
   known_tag_gate_deg: 12.0     # ignore a "marker" within this of a tag the decoder reads as another id (the model cannot read ids)
   hint_gate_deg: 40.0          # when the map says where the target is (pose + layout), ignore "markers" further than this from that bearing
+  ground_station:              # ai.backend: ground_station. The rover asks nothing; ground_station.py asks the model and sends {cmd: hint} back (token-gated, advisory, age judged with the frame time)
+    backend: "ollama:qwen2.5vl:3b"   # GROUND STATION side: the model it runs (same spec as ai.backend: ollama:<model> | florence:base | remote | mock); remote = tools/vlm_server.py
   server:                      # VLM hint server (tools/vlm_server.py, AI_LAN.md): runs the model on the laptop, the rover / Jetson asks over the LAN
     host: "127.0.0.1"          # SERVER side bind address. 127.0.0.1 = this computer only; "0.0.0.0" = LAN (set the token first, see security:)
     token_env: CATERPILLAR_TOKEN   # NAME of the environment variable with the shared token, read by the server AND the remote client (value never here)

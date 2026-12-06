@@ -305,7 +305,10 @@ class Mirror:
             self._pending.pop(rid, None)
 
     def stats(self):
-        return dict(connected=self.connected, reconnects=self.reconnects, rx=dict(msgs=dict(self.rx_msgs), bytes=dict(self.rx_bytes)))
+        out = dict(connected=self.connected, reconnects=self.reconnects, rx=dict(msgs=dict(self.rx_msgs), bytes=dict(self.rx_bytes)))
+        if getattr(self, "advisor", None) is not None:
+            out["advisor"] = self.advisor.status()
+        return out
 
 
 class _MirrorApp:

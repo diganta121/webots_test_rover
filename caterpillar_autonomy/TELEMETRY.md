@@ -27,7 +27,7 @@ is rendered by a separate ground-station program on the receiving computer. The 
 | `terrain` | B | on map rev, <= 1 Hz | elevation grid float16 + known mask (when terrain.enabled) |
 
 ## Commands (client -> rover), JSON frames with `cmd`
-`estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`.
+`estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`, `hint {task, img_t, seen, bearing_deg, conf, ms, free, near, obstacle, text}` (v9: a VLM answer computed by the ground station; accepted only when `ai.backend` is `ground_station` and age-checked with `img_t`, AI_LAN.md).
 **`subscribe`:** no subscribe or `channels: []` means ALL channels (ros_bridge and the ground station rely on it), `["hello"]` means nothing (hello and rpc are always delivered); since v9 the rover encodes a channel only while at least one connected, authenticated client subscribed to it.
 Commands go through the same `App` methods as the HTTP dashboard (same validation, same safety: the SafetySupervisor stays last).
 ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter).
