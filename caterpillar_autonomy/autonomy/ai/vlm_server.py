@@ -25,13 +25,14 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
+from .. import auth
 from .backends import make_backend
 from .prompts import HAZARD_PROMPT, MARKER_HYBRID_PROMPT, NARRATE_PROMPT, parse_hazard, parse_marker
 
 TASK_PROMPTS = dict(marker=MARKER_HYBRID_PROMPT, hazard=HAZARD_PROMPT, narrate=NARRATE_PROMPT)
 
 SERVER_DEFAULTS = dict(
-    host="127.0.0.1", port=8771, backend="ollama:qwen2.5vl:3b", warmup=True, max_body_mb=4.0,
+    host="127.0.0.1", port=8771, token_env=auth.DEFAULT_TOKEN_ENV, backend="ollama:qwen2.5vl:3b", warmup=True, max_body_mb=4.0,
     queue_timeout_s=10.0, context_in_prompt=False, hfov_deg=60.0, model_timeout_s=120.0, warmup_tries=3,
 )
 
@@ -65,6 +66,7 @@ class HintService:
         self.ms = deque(maxlen=200)
         self.t0 = time.monotonic()
         self.warm, self.warm_error = False, ""
+        self.token = auth.get_token(dict(token_env=self.c.get("token_env")))     # "" = no authentication
 
     # ---------------------------------------------------------------- warm-up
     def warmup(self):
@@ -161,6 +163,7 @@ class HintService:
 
 def make_handler(service):
     max_body = int(float(service.c["max_body_mb"]) * 1024 * 1024)
+    token = service.token
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -179,7 +182,25 @@ def make_handler(service):
             except OSError:                                # the rover gave up (its timeout) before the answer was ready
                 self.close_connection = True
 
+        def _peer(self):
+            return self.client_address[0]
+
+        def _denied(self):
+            """True (after a 401) when a token is set and this non-loopback client did not present it."""
+            if auth.http_allowed(token, self._peer(), self.headers, self.path):
+                return False
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", "Bearer")
+            body = json.dumps(dict(ok=False, error="unauthorized: send 'Authorization: Bearer <token>'")).encode()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
         def do_GET(self):
+            if self._denied():
+                return
             if urlparse(self.path).path == "/health":
                 try:
                     self._send(200, service.health())
@@ -189,6 +210,9 @@ def make_handler(service):
                 self._send(404, dict(ok=False, error="GET /health or POST /hint"))
 
         def do_POST(self):
+            if self._denied():
+                self.close_connection = True                   # the unread body must not be taken for the next request
+                return
             u = urlparse(self.path)
             if u.path != "/hint":
                 self._send(404, dict(ok=False, error="GET /health or POST /hint"))
@@ -221,6 +245,7 @@ def make_handler(service):
 class VlmServer:
     def __init__(self, service, host=None, port=None):
         self.service = service
+        auth.warn_if_open("vlm server", host or service.c["host"], service.token)
         self.httpd = ThreadingHTTPServer((host or service.c["host"], int(port if port is not None else service.c["port"])), make_handler(service))
         self.httpd.daemon_threads = True
         self.th = None

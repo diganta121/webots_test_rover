@@ -2,7 +2,7 @@
 """VLM hint server for the laptop (the rover / Jetson asks it over the LAN). See autonomy/ai/vlm_server.py and AI_LAN.md.
 
     python tools/vlm_server.py                        # laptop only: 127.0.0.1:8771, model from ai.server.backend (ollama:qwen2.5vl:3b)
-    python tools/vlm_server.py --host 0.0.0.0         # reachable from the LAN: NO authentication, only on a network you trust
+    python tools/vlm_server.py --host 0.0.0.0         # reachable from the LAN: set CATERPILLAR_TOKEN first (else NO authentication)
     python tools/vlm_server.py --backend mock         # no model: canned answers (plumbing test)
 """
 import argparse
@@ -33,8 +33,6 @@ def main():
     be = make_backend(sc["backend"], dict(cfg_ai, timeout_s=sc["model_timeout_s"]))
     srv = VlmServer(HintService(be, cfg_ai, sc))
     print(f"VLM hint server on http://{sc['host']}:{srv.port}  backend {be.describe()}  (GET /health, POST /hint)", flush=True)
-    if sc["host"] not in ("127.0.0.1", "localhost", "::1"):
-        print("WARNING: listening beyond this computer; the server has no authentication.", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

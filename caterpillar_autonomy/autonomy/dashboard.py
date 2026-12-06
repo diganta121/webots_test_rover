@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
+from . import auth
+
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
@@ -409,9 +411,25 @@ def api_post(app, path, body):
     return 404, {"error": "not found"}
 
 
+# Pages and scripts carry no rover data (they are the open-source UI): served without a token so the browser can load them, then the
+# page's own script (auth.js) adds the token to every data request. Everything else needs the token (see autonomy/auth.py).
+PUBLIC_PATHS = ("/", "/index.html", "/app.js", "/runs.js", "/arm.js", "/auth.js", "/mesh", "/mesh.html", "/mesh.js")
+
+
 class Handler(BaseHTTPRequestHandler):
     app = None
+    token = ""                      # shared token (security.token_env); "" = no authentication
     protocol_version = "HTTP/1.1"
+
+    def _peer(self):
+        return self.client_address[0]
+
+    def _blocked(self, path):
+        """True (after answering 401) when this request lacks the token. Loopback clients and PUBLIC_PATHS always pass."""
+        if path in PUBLIC_PATHS or auth.http_allowed(self.token, self._peer(), self.headers, self.path):
+            return False
+        self._send(401, {"error": "unauthorized: send 'Authorization: Bearer <token>' or ?token=<token>"}, headers={"WWW-Authenticate": "Bearer"})
+        return True
 
     def log_message(self, *a):
         pass
@@ -435,10 +453,12 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path = u.path
         try:
+            if self._blocked(path):
+                return
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
-            elif path in ("/app.js", "/runs.js", "/arm.js"):
+            elif path in ("/app.js", "/runs.js", "/arm.js", "/auth.js"):
                 with open(os.path.join(WEB, path[1:]), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8")
             elif path in ("/mesh", "/mesh.html", "/mesh.js"):                    # v8: hand-written WebGL mesh viewer
@@ -471,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if self._blocked(urlparse(self.path).path):
+                return
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or b"{}")
             code, ans = api_post(self.app, self.path, body)
@@ -494,13 +516,16 @@ class _Server(ThreadingHTTPServer):
 
 
 class Dashboard:
-    def __init__(self, app, host, port):
+    def __init__(self, app, host, port, token=None):
         self.app, self.host, self.port = app, host, port
+        self.token = auth.get_token(app.cfg.get("security")) if token is None else token
         Handler.app = app
+        self.handler = type("DashHandler", (Handler,), dict(app=app, token=self.token))
         self.httpd = None
 
     def start(self):
-        self.httpd = _Server((self.host, self.port), Handler)
+        auth.warn_if_open("dashboard", self.host, self.token)
+        self.httpd = _Server((self.host, self.port), self.handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True, name="dashboard").start()
 

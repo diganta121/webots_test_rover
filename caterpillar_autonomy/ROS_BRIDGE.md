@@ -58,7 +58,7 @@ Rover or simulator side (Windows):
 python main_sim.py --telemetry --telemetry-host 0.0.0.0           # or main_real.py (wheels raised first, see CLAUDE.md gates)
 ```
 
-`0.0.0.0` listens on the LAN: **no authentication**, trusted network only. Allow inbound TCP 8770 for the Python process in Windows
+`0.0.0.0` listens on the LAN: with no token set there is **no authentication** (set `CATERPILLAR_TOKEN` on the rover and in the bridge's environment: see SECURITY below). Allow inbound TCP 8770 for the Python process in Windows
 Defender Firewall (private networks only). The WSL network sees Windows as a different host: with default NAT use the host IP from
 `ip route show default | awk '{print $3}'` inside WSL; with mirrored networking (`.wslconfig`: `[wsl2]` / `networkingMode=mirrored`) use
 `127.0.0.1`.
@@ -95,3 +95,10 @@ scaling, 16UC1 depth, IMU, time stamps), the router, and an end-to-end run again
 the launch file, the RViz config, the Trigger service, WSL <-> Windows networking and firewall, and the roll / pitch sign against a real
 `robot_state_publisher`-style check. Depth CameraInfo assumes the depth picture is registered to the colour camera (the stream carries no
 separate depth intrinsics). Nothing here was run against the real rover.
+
+## SECURITY
+
+When the rover has a token (`CATERPILLAR_TOKEN`, or the name in `security.token_env`), export the same variable where the bridge runs
+(`export CATERPILLAR_TOKEN=...` in WSL / Linux before `ros2 run` / `python3 -m ros_bridge.node`). `TelemetryClient` sends
+`{"cmd": "auth", "token": ...}` as its first frame; a wrong or missing token makes the rover close the connection and the bridge keeps
+retrying with no data published. Details: SECURITY in `GUI_SPLIT.md`.

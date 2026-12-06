@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.request
 
+from .. import auth
+
 
 class Answer:
     __slots__ = ("text", "data", "ms", "error", "model")
@@ -207,6 +209,7 @@ class RemoteBackend:
         self.quality = int(sc.get("jpeg_quality", 80))
         self.hfov_deg = sc.get("hfov_deg")
         self.model = "remote"
+        self.token = auth.get_token(dict(token_env=sc.get("token_env")))      # shared token (env var), "" = none
         self.clock = clock
         self.online, self.off_reason = True, ""
         self.down_until, self._backoff = 0.0, self.backoff0
@@ -226,9 +229,16 @@ class RemoteBackend:
         k = min(1.0, float(self.max_side) / max(h, w))
         return int(w * k), int(h * k)
 
+    def _headers(self, h=None):
+        h = dict(h or {})
+        if self.token:
+            h["Authorization"] = "Bearer " + self.token
+        return h
+
     def available(self):
         try:
-            h = json.loads(urllib.request.urlopen(self.url + "/health", timeout=min(3.0, self.timeout)).read())
+            h = json.loads(urllib.request.urlopen(urllib.request.Request(self.url + "/health", headers=self._headers()),
+                                                  timeout=min(3.0, self.timeout)).read())
             self.last_health = h
             return bool(h.get("available", h.get("ok"))), str(h.get("error") or "")
         except Exception as e:
@@ -261,7 +271,7 @@ class RemoteBackend:
         if self.hfov_deg:
             req["hfov_deg"] = float(self.hfov_deg)
         try:
-            r = urllib.request.Request(self.url + "/hint", data=json.dumps(req).encode(), headers={"Content-Type": "application/json"})
+            r = urllib.request.Request(self.url + "/hint", data=json.dumps(req).encode(), headers=self._headers({"Content-Type": "application/json"}))
             d = json.loads(urllib.request.urlopen(r, timeout=self.timeout).read())
         except urllib.error.HTTPError as e:
             try:

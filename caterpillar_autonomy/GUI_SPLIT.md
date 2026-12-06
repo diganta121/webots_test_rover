@@ -46,5 +46,23 @@ scan 22, app 16.5, grid 8.4, viz 3.1, hello/cfg/event ~1; depth 0 (the simulator
 state 0.29, app 1.8, cfg 1.0, grid 0.64, camera 1.65, scan 0.07, viz 0.08. No messages dropped, no streamer errors in these runs.
 `state` is the largest channel (the whole status dict at 20 Hz); `telemetry.state_hz` lowers it.
 
+## SECURITY
+
+One optional shared token (`autonomy/auth.py`). Set the SAME environment variable in every process that talks to the rover: the name is
+`security.token_env` in `config/robot.yaml` (default `CATERPILLAR_TOKEN`; the VLM server and its client read `ai.server.token_env`, same default).
+The value is never in a yaml file, a log line or git; `.env.example` lists the name. Not set = no authentication (as before), and binding a
+non-loopback host with no token prints one `WARN` at start.
+
+* **Dashboard / ground-station web (HTTP):** `Authorization: Bearer <token>` or `?token=<token>`; 401 otherwise. Clients on 127.0.0.1 / ::1 are
+  always allowed. The HTML and JS files (`/`, `/app.js`, ...) are served without a token (they hold no rover data); every `/api/*`, picture and
+  stream needs it. In a browser open `http://<rover>:8765/?token=<token>` once: `web/auth.js` keeps it in `sessionStorage` (this tab), removes it
+  from the address bar and adds it to fetch, EventSource, pictures and download links. The ground station checks its own web port the same way
+  and sends the token to the rover on its telemetry connection.
+* **Telemetry stream:** with a token set, the first frame of a client must be `{"cmd": "auth", "token": "..."}`; anything else, a wrong token, or
+  silence for `security.auth_timeout_s` (5 s) closes the connection, and no data (not even hello) is sent before it. No loopback exemption here.
+  `ground_station` and `ros_bridge` read the same variable and send the frame first. `estop` works for an authenticated client as before.
+* Comparisons use `hmac.compare_digest`. This is a shared secret over plain HTTP / TCP: it keeps casual LAN clients out, it does not encrypt,
+  and anyone who can sniff the network can read the token. Not tested on a real LAN or with a phone browser (loopback and a faked LAN peer only).
+
 ## Not verified
 Real rover, Wi-Fi/LAN, Jetson, depth channel with a real RealSense (only synthetic frames), more than one ground station at once, phone browser.

@@ -12,7 +12,7 @@ unchanged: only its backend differs.
 3. Core: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://127.0.0.1:8771"` (or keep `ollama:qwen2.5vl:3b`, no server).
 
 ## Run Jetson -> laptop
-1. Laptop: `python tools/vlm_server.py --host 0.0.0.0` (or `ai.server.host`). **No authentication**: only on a network you trust
+1. Laptop: `python tools/vlm_server.py --host 0.0.0.0` (or `ai.server.host`). **Set `CATERPILLAR_TOKEN` first** (see SECURITY below); without it there is no authentication and a WARN is printed
    (the rover's own Wi-Fi), and allow TCP 8771 in the Windows firewall for that network only.
 2. Jetson: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://<laptop-ip>:8771"`, `ai.latency_scale` irrelevant (real clock).
 3. Check from the Jetson: `curl http://<laptop-ip>:8771/health`.
@@ -38,3 +38,10 @@ cylinder rocks); not field accuracy.
   task from this model/prompt; the marker task is the useful one.
 * Only one model was available (`qwen2.5vl:3b`), so no per-model comparison. Not measured: Jetson, real Wi-Fi latency, real arena images.
 * Control loop with the server stalled 4 s (`tests.test_ai_remote`): slowest core step 10-17 ms over 299 steps; the advisor just reports failures.
+
+## SECURITY
+
+Set the same environment variable on the laptop (server) and on the rover / Jetson (client): `CATERPILLAR_TOKEN`, or the name in
+`ai.server.token_env`. The server answers 401 to `/health` and `/hint` without `Authorization: Bearer <token>` (clients on this computer's
+loopback address are exempt); `RemoteBackend` sends the header by itself. Unset on both = open, as before. The token is never in yaml or logs.
+Details and limits: SECURITY in `GUI_SPLIT.md`.
