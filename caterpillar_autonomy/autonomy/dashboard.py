@@ -253,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path in ("/app.js", "/runs.js"):
                 with open(os.path.join(WEB, path[1:]), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8")
+            elif path == "/api/selftest_report":
+                self._send(200, app.selftest.report())
             elif path == "/api/world":
                 with app.lock:
                     w = app.world_json()
@@ -429,6 +431,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": r})
             elif path == "/api/fsm":
                 self._send(200, app.fsm_action(body))
+            elif path == "/api/selftest_report":
+                self._send(200, app.selftest.report())
             elif path == "/api/selftest":
                 st, a = app.selftest, body.get("action")
                 if a == "run":
@@ -445,6 +449,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = True
                 elif a == "save":
                     r = st.save()
+                elif a == "discard":
+                    r = st.discard(body.get("value"))
+                elif a == "quick":
+                    r = st.run_quick()
                 else:
                     r = False
                 self._send(200, {"ok": r})

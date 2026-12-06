@@ -596,6 +596,25 @@ selfmask:
   live_min_travel_m: 0.6
   live_min_hits: 25
 
+# ---------------------------------------------------------------- v8 CAL: self-test pass / warn / fail thresholds (autonomy/selftest.py)
+calibration:
+  quick_tol_rel: 0.03          # quick check: a measured value that differs from the setting by more than this (relative) turns the step into a warning
+  lidar_min_hz: 3.0            # LiDAR rate: fail below, warn below lidar_warn_hz
+  lidar_warn_hz: 5.0
+  lidar_min_points: 150        # points per scan: warn below
+  imu_noise_warn_deg: 1.0      # IMU yaw wander while still
+  drift_warn_deg_min: 3.0      # heading drift while still: warn above, fail above drift_fail_deg_min
+  drift_fail_deg_min: 10.0
+  drift_halves_ratio: 0.5      # the two 10 s halves of the drift measurement may differ by this share (repeatability) before it is called unsteady
+  floor_rms_warn_m: 0.015      # depth floor plane flatness (RMS): warn above, fail above floor_rms_fail_m
+  floor_rms_fail_m: 0.03
+  floor_z_spread_m: 0.02       # the camera height of the individual fits may scatter this much (repeatability)
+  floor_max_pitch_change_deg: 25  # a fitted floor plane further than this from the mounted depth.pitch_deg is a wall, not the floor
+  floor_max_z_change_m: 0.3
+  mask_max_deg: 90             # self-detection mask: more than this many degrees of LiDAR (or depth fraction below) is the world, not the rover
+  mask_max_depth_frac: 0.3
+  mask_near_warn: 5            # unmasked returns closer than selfmask.lidar_max_m (per scan) that make the check warn
+
 # ---------------------------------------------------------------- v8 CAL: depth-based marker / field-of-view check (autonomy/tagdepth.py)
 # The depth camera measures the distance to the tag board directly; the tag's PnP range depends on vision.tag_size_m and the focal length.
 # Disagreement = one of those two is wrong (the self-test step "Depth marker and field of view" says which and what to set).

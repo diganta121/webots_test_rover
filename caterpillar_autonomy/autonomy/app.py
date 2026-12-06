@@ -201,7 +201,7 @@ def check_value(cfg, path, value):
         raise ValueError(f"{path} is a whole section: set its entries one by one")
     if isinstance(value, dict):
         raise ValueError(f"{path}: a mapping is not a valid value")
-    if isinstance(old, list) != isinstance(value, list) and not (old is None and not isinstance(value, list)):
+    if isinstance(old, list) != isinstance(value, list) and old is not None:          # a null default (imu.mount_matrix) takes anything
         if not flex:
             raise ValueError(f"{path}: expected {'a list' if isinstance(old, list) else 'a single value'}, got {value!r}")
     if isinstance(value, list) and not all(isinstance(x, (int, float, str, bool, list)) for x in value):
@@ -428,6 +428,8 @@ class App:
             self.core.status["loop"] = dict(hz=round(self.loop_hz, 1), tick_ms=round(ms, 3), overruns=self.overruns, target_hz=self.control_hz)
             self.core.status["record"] = self.recorder.status() if self.recorder is not None else None
             self.core.status["host"] = self.host
+            if self.selftest.worker is not None and self.selftest.worker.is_alive():
+                self.selftest.notify()                                  # event-driven waits of the self-test
             if isinstance(self.core.status.get("filters"), dict):
                 self.core.status["filters"].update(presets=[dict(name=n, label=l) for n, (l, _) in self.FILTER_PRESETS.items()],
                                                    preset=self.filter_preset_name())

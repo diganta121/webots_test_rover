@@ -96,7 +96,6 @@ class AutonomyCore:
         if self.selfmask is not None:
             self.selfmask.load()
         self.live_warn = {}                          # key -> problem text shown in the health panel (selfmask / tagdepth live checks)
-        self._depth_scale = float((cfg.get("tagdepth") or {}).get("depth_scale", 1.0) or 1.0)
         self.tagdepth = TagDepthWatch(cfg, self.cam, self._event) if (self.f["depth"] and self.f["camera"]
                                                                    and (cfg.get("tagdepth") or {}).get("live_check", True)) else None
         # depth obstacles that left the view (closer than the minimum range, to the side) stay remembered for safety (near_memory.py)
@@ -1180,13 +1179,14 @@ class AutonomyCore:
         if frame.depth is None or not frame.depth_new:
             return frame
         masked = sm is not None and sm.depth is not None and sm.c["enabled"]
-        if not masked and self._depth_scale == 1.0:
+        scale = float((self.cfg.get("tagdepth") or {}).get("depth_scale", 1.0) or 1.0)
+        if not masked and scale == 1.0:
             return frame
         d = frame.depth.depth
         if masked:
             d = sm.apply_depth(d)
-        if self._depth_scale != 1.0:
-            d = d * np.float32(self._depth_scale)
+        if scale != 1.0:
+            d = d * np.float32(scale)
         return dataclasses.replace(frame, depth=dataclasses.replace(frame.depth, depth=d))
 
     def _step(self, frame, t, dt):

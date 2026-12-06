@@ -37,6 +37,20 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .step .t{font-weight:600}.step .d{color:var(--mut);font-size:12px}.step .m{font-size:13px;margin-top:3px}
 .badge{padding:3px 8px;border-radius:6px;font-size:12px;text-align:center;background:#222b36;color:var(--mut)}
 .badge.pass,.badge.done,.badge.ok{background:#12372a;color:var(--ok)}.badge.warn,.badge.skipped{background:#3d3010;color:var(--warn)}.badge.fail,.badge.error{background:#47191b;color:var(--bad)}.badge.running,.badge.waiting{background:#143056;color:var(--acc)}
+.panel.stp{width:min(1180px,100%)}
+.stgrid{display:grid;grid-template-columns:minmax(340px,1fr) minmax(300px,1fr);gap:14px;align-items:start}@media(max-width:900px){.stgrid{grid-template-columns:1fr}}
+.strow{display:grid;grid-template-columns:78px 1fr;gap:8px;padding:7px 6px;border-bottom:1px solid var(--line);cursor:pointer;border-left:3px solid transparent}
+.strow:hover{background:#151c24}.strow.sel{background:#10243a;border-left-color:var(--acc)}.strow .t{font-weight:600;font-size:13.5px}.strow .m{font-size:12px;color:var(--mut);margin-top:2px}
+.strow .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}.strow.blocked{opacity:.6}
+.badge.blocked{background:#2a2a33;color:#9aa}.badge.pending{opacity:.7}
+.stdetail{position:sticky;top:8px;background:#121820;border:1px solid var(--line);border-radius:10px;padding:12px}
+.stdetail h3{margin:0 0 4px;font-size:15px}.stdetail .todo{background:#3d3010;border:1px solid #6b5316;border-radius:8px;padding:8px;margin:8px 0;font-size:13px;color:#f3dca0}
+.stdetail .ok2{background:#12372a;border:1px solid #1f6a4d;border-radius:8px;padding:8px;margin:8px 0;font-size:13px}
+.stdetail canvas{width:100%;height:110px;background:#0d1117;border:1px solid var(--line);border-radius:8px}
+.stdetail table{width:100%;border-collapse:collapse;font-size:12.5px}.stdetail td,.stdetail th{padding:3px 5px;border-bottom:1px solid var(--line);text-align:left}
+.stdetail .arrow{color:var(--acc)}.stdetail .gone{text-decoration:line-through;color:var(--mut)}
+.stbar{height:6px;background:#1d2631;border-radius:3px;overflow:hidden;margin:6px 0}.stbar i{display:block;height:100%;background:var(--acc)}
+@media print{.modal{position:static;background:#fff;color:#000}body *{visibility:hidden}#stReport,#stReport *{visibility:visible}#stReport{position:absolute;left:0;top:0}}
 .prompt{background:#14263d;border:1px solid #2c6cc0;border-radius:10px;padding:12px;margin:10px 0}
 table.t{border-collapse:collapse;width:100%;font-size:12.5px}table.t th,table.t td{border-bottom:1px solid var(--line);padding:3px 6px;text-align:right}table.t th{color:var(--mut);font-weight:500}table.t td:first-child,table.t th:first-child{text-align:left}
 .bar{height:14px;background:#1d2631;border-radius:4px;position:relative;overflow:hidden}.bar i{position:absolute;top:0;bottom:0;background:var(--acc)}.bar i.neg{background:var(--warn)}
@@ -320,11 +334,16 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <label class="small"><input type="checkbox" id="logScroll" checked> follow</label><button onclick="logEvents=[];renderLog()">Clear view</button><a href="/api/log/download"><button>Download</button></a></div>
   <div id="log"></div></div></section>
 
-<div class="modal" id="st"><div class="panel">
-  <div class="row"><h2 style="margin:0;flex:1;font-size:18px">Self-test and calibration</h2>
-    <button class="go" onclick="stPost('run','all')">Run all</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
-  <div class="small" style="margin-bottom:6px">Every step can be run on its own, skipped, or disabled (turns that sensor off). Fixes apply live; press <b>Save fixes</b> to keep them.</div>
-  <div id="prompt"></div><div id="steps"></div>
+<div class="modal" id="st"><div class="panel stp">
+  <div class="row"><h2 style="margin:0;flex:1;font-size:18px">Self-test and calibration <span class="small" id="stSum"></span></h2>
+    <button class="go" onclick="stPost('run','all')" title="Guided order: passive measurements share one capture window, a failed step blocks the ones that depend on it">Run all (guided)</button>
+    <button onclick="stPost('quick')" title="Under 2 minutes, asks nothing, moves nothing, changes nothing: re-checks that the calibration still holds">Quick check</button>
+    <button onclick="stReport()">Report</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
+  <div class="small" id="stHelp" style="margin:6px 0">Steps are listed in the order to do them. A step proposes settings: they apply live, you see before and after, <b>Discard</b> takes one back, <b>Save fixes</b> keeps them.</div>
+  <div id="stQuick"></div>
+  <div id="prompt"></div>
+  <div class="stgrid"><div id="steps"></div><div id="stDetail" class="stdetail"></div></div>
+  <div id="stReport" style="display:none"></div>
   <div class="row" style="margin-top:12px"><span id="fixes" style="flex:1;color:var(--mut)"></span><button class="go" id="saveBtn" onclick="stPost('save')">Save fixes</button></div>
 </div></div>
 <script src="/app.js"></script>

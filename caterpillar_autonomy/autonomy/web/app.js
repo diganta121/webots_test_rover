@@ -504,17 +504,82 @@ function renderLog() {
 }
 
 // ================================================================ SELF TEST
+// All the logic (status, order, dependencies, blocking, proposals, "what to do" text, report) is computed in autonomy/selftest.py; this only draws it.
+let stSel = null, stLastPrompt = '';
+const ST_MODE = {check: ['reads only', ''], adjust: ['proposes settings', 'acc'], move: ['moves the rover', 'warn']};
+const fmtv = v => v == null ? '-' : (typeof v === 'number' ? +v.toFixed(4) : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
+function stDeps(x, byId) {
+  return x.deps.map(d => { const s = byId[d]; const bad = s && s.status === 'fail'; return `<span class="chip mini ${bad ? 'bad' : (s && s.status === 'pass' ? 'ok' : '')}" title="${esc(s ? s.title : d)}: ${s ? s.status : ''}">needs ${esc(d)}</span>`; }).join('');
+}
+function stPlot(cv, series) {
+  const names = Object.keys(series || {});
+  const c = cv.getContext('2d'), W = cv.width = cv.clientWidth * 2, H = cv.height = 220;
+  c.clearRect(0, 0, W, H); c.font = '20px sans-serif';
+  if (!names.length) { c.fillStyle = '#667'; c.fillText('no live signal for this step yet', 10, 34); return; }
+  const cols = ['#4da3ff', '#3ecf8e', '#f5b83d', '#ff5c5c'];
+  names.forEach((n, i) => {
+    const pts = series[n]; if (pts.length < 2) return;
+    const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1; let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])); if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+    c.strokeStyle = cols[i % 4]; c.lineWidth = 3; c.beginPath();
+    pts.forEach((p, k) => { const x = 10 + (W - 20) * (p[0] - t0) / Math.max(t1 - t0, 1e-6), y = H - 30 - (H - 60) * (p[1] - lo) / (hi - lo); k ? c.lineTo(x, y) : c.moveTo(x, y); }); c.stroke();
+    c.fillStyle = cols[i % 4]; c.fillText(`${n}: ${pts[pts.length - 1][1]}  (${lo.toFixed(3)} .. ${hi.toFixed(3)})`, 10, 24 + i * 24);
+  });
+}
+function stDetail(t, x, byId) {
+  if (!x) return '<div class="small">Click a step.</div>';
+  const mode = ST_MODE[x.mode] || ST_MODE.check;
+  const busy = t.busy;
+  let h = `<h3>${esc(x.title)}</h3><div class="row"><span class="badge ${x.status}">${x.status}</span><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini ok">in quick check</span>' : ''}${x.passive ? '<span class="chip mini">shares a capture window</span>' : ''}<span class="chip mini">about ${x.est_s} s</span>${x.ran_at ? `<span class="chip mini">last run ${x.ran_at}, took ${x.dur_s} s</span>` : ''}</div>`;
+  h += `<div class="small" style="margin:6px 0">${esc(x.desc)}</div>`;
+  if (x.deps.length) h += `<div class="row">${stDeps(x, byId)}</div>`;
+  if (x.msg) h += `<div class="${x.status === 'pass' ? 'ok2' : ''}" style="margin:8px 0;font-size:13.5px">${esc(x.msg)}</div>`;
+  if (x.todo) h += `<div class="todo"><b>What to do</b><br>${esc(x.todo)}</div>`;
+  if (x.changes && x.changes.length) {
+    h += '<table><tr><th>setting</th><th>before</th><th></th><th>after</th><th></th></tr>' + x.changes.map(c => {
+      const st = c.state, gone = st === 'discarded';
+      return `<tr><td>${esc(c.path)}</td><td>${esc(fmtv(c.before))}</td><td class="arrow">&rarr;</td><td class="${gone ? 'gone' : ''}">${esc(fmtv(c.after))}</td><td>` +
+        (st === 'applied' ? `<button class="acc" onclick="stPost('discard',null,'${c.path}')">Discard</button> <span class="small">applied live</span>` : `<span class="small">${st === 'saved' ? 'saved' : st === 'discarded' ? 'discarded' : 'only proposed (quick check changes nothing)'}</span>`) + '</td></tr>';
+    }).join('') + '</table>';
+  }
+  h += `<canvas id="stCv"></canvas>`;
+  h += `<div class="row" style="margin-top:8px"><button onclick="stPost('run','${x.id}')" ${busy ? 'disabled' : ''}>Run this step</button><button onclick="stPost('skip','${x.id}')">Skip</button>${x.feature ? `<button onclick="stPost('disable','${x.id}')">Disable ${x.feature}</button>` : ''}</div>`;
+  if (x.data && Object.keys(x.data).length) h += `<details style="margin-top:8px"><summary class="small">measured details</summary><pre class="small" style="white-space:pre-wrap">${esc(JSON.stringify(x.data, null, 1)).slice(0, 3000)}</pre></details>`;
+  return h;
+}
 function renderST(t) {
   if (!t) return;
-  $('steps').innerHTML = t.steps.map(x => `<div class="step"><span class="badge ${x.status}">${x.status}</span>
-    <div><div class="t">${x.title}</div><div class="d">${x.desc}</div><div class="m">${x.msg || ''}</div></div>
-    <div class="row"><button onclick="stPost('run','${x.id}')" ${t.busy ? 'disabled' : ''}>Run</button><button onclick="stPost('skip','${x.id}')">Skip</button>${x.feature ? `<button onclick="stPost('disable','${x.id}')">Disable ${x.feature}</button>` : ''}</div></div>`).join('');
+  const byId = {}; t.steps.forEach(x => byId[x.id] = x);
+  const cnt = k => t.steps.filter(x => x.status === k).length;
+  $('stSum').textContent = `${cnt('pass')} pass, ${cnt('warn')} warn, ${cnt('fail')} fail, ${cnt('blocked')} blocked, ${cnt('pending')} to do` + (t.busy ? (t.mode === 'quick' ? ' - quick check running' : ' - running') : '');
+  if (stSel == null || !byId[stSel]) stSel = t.current || (t.steps.find(x => x.status === 'fail' || x.status === 'warn') || t.steps[0]).id;
+  if (t.current && t.busy && t.mode !== 'step') stSel = t.current;
+  $('steps').innerHTML = t.steps.map(x => {
+    const mode = ST_MODE[x.mode] || ST_MODE.check;
+    return `<div class="strow ${x.id === stSel ? 'sel' : ''} ${x.status}" onclick="stSel='${x.id}';renderST(S.selftest)"><span class="badge ${x.status}">${x.status}</span>
+      <div><div class="t">${esc(x.title)}</div><div class="m">${esc((x.msg || x.desc).slice(0, 150))}</div>
+      <div class="chips"><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini">quick</span>' : ''}${stDeps(x, byId)}${x.changes.some(c => c.state === 'applied') ? '<span class="chip mini warn">unsaved change</span>' : ''}</div></div></div>`;
+  }).join('');
+  $('stDetail').innerHTML = stDetail(t, byId[stSel], byId);
+  const cv = $('stCv'); if (cv) stPlot(cv, (t.series || {})[stSel]);
+  const q = t.quick_result;
+  $('stQuick').innerHTML = q ? `<div class="${q.status === 'pass' ? 'ok2' : 'todo'}" style="padding:8px;border-radius:8px;margin:6px 0;background:${q.status === 'pass' ? '#12372a' : '#3d3010'}"><b>Quick check ${q.when}: ${q.status.toUpperCase()}</b> - ${esc(q.msg)}. ${q.steps.filter(s => s.status !== 'pass').map(s => `<br>${esc(s.id)}: ${esc(s.msg)}`).join('')}</div>` : '';
+  if (t.busy) $('stHelp').innerHTML = `Running. About ${Math.round(t.est_total_s)} s of rover time left for the steps still to do. <div class="stbar"><i style="width:${Math.round(100 * (1 - t.est_total_s / Math.max(1, t.steps.reduce((a, x) => a + x.est_s, 0))))}%"></i></div>`;
   const pr = t.prompt;
-  if (pr) { if ($('prompt').dataset.k !== pr.text) { $('prompt').dataset.k = pr.text;
-      $('prompt').innerHTML = `<div class="prompt"><div style="margin-bottom:8px">${pr.text}</div>${pr.number ? '<input id="pnum" type="number" step="0.01" placeholder="value"> ' : ''}${pr.options.map((o, i) => `<button class="acc" onclick="answer(${i})">${o}</button>`).join(' ')}</div>`;
+  if (pr) { if (stLastPrompt !== pr.text) { stLastPrompt = pr.text;
+      $('prompt').innerHTML = `<div class="prompt"><div class="small">${esc(pr.step ? (byId[pr.step] || {}).title : '')}</div><div style="margin:4px 0 8px;font-size:15px">${esc(pr.text)}</div>${pr.number ? '<input id="pnum" type="number" step="0.01" placeholder="value"> ' : ''}${pr.options.map((o, i) => `<button class="acc" onclick="answer(${i})">${esc(o)}</button>`).join(' ')}</div>`;
       window._opts = pr.options; openST(); } }
-  else { $('prompt').innerHTML = ''; $('prompt').dataset.k = ''; }
-  const fx = Object.entries(t.fixes || {}); $('fixes').textContent = fx.length ? 'Pending fixes: ' + fx.map(([k, v]) => k + ' = ' + JSON.stringify(v)).join(',  ') : 'No pending fixes'; $('saveBtn').disabled = !fx.length;
+  else { $('prompt').innerHTML = ''; stLastPrompt = ''; }
+  const fx = Object.entries(t.fixes || {}); $('fixes').textContent = fx.length ? 'Pending (applied live, not saved): ' + fx.map(([k, v]) => k + ' = ' + fmtv(v)).join(',  ') : 'No pending fixes'; $('saveBtn').disabled = !fx.length;
+}
+async function stReport() {
+  const el = $('stReport'); if (el.style.display === 'block') { el.style.display = 'none'; $('steps').parentElement.style.display = ''; return; }
+  const r = await (await fetch('/api/selftest_report')).json();
+  const rows = r.steps.map(s => `<tr><td><span class="badge ${s.status}">${s.status}</span></td><td>${esc(s.title)}</td><td>${esc(s.ran_at || '-')}</td><td>${s.dur_s == null ? '-' : s.dur_s + ' s'}</td><td>${esc(s.msg)}${(s.changes || []).map(c => `<br><span class="small">${esc(c.path)}: ${esc(fmtv(c.before))} &rarr; ${esc(fmtv(c.after))} (${c.state})</span>`).join('')}</td></tr>`).join('');
+  const ph = r.placeholders.map(p => `<tr><td>${p.measured ? '<span class="badge pass">measured</span>' : '<span class="badge warn">placeholder</span>'}</td><td>${esc(p.path)}</td><td>${esc(fmtv(p.value))}</td><td>${esc(p.measured ? p.when + ' (' + (p.step || '') + ')' : p.note)}</td></tr>`).join('');
+  el.innerHTML = `<h3>Calibration report ${esc(r.generated)}</h3><div class="small">${r.placeholders_left} of ${r.placeholders.length} CALIBRATE placeholders are still not measured. <button onclick="window.print()">Print</button> <button onclick="stReport()">Back</button></div>
+    <h4>Steps</h4><table class="tbl"><tr><th>result</th><th>step</th><th>when</th><th>took</th><th>outcome and changes</th></tr>${rows}</table>
+    <h4>Placeholders in robot.yaml (CALIBRATE)</h4><table class="tbl"><tr><th></th><th>setting</th><th>value now</th><th>measured / what it is</th></tr>${ph}</table>`;
+  el.style.display = 'block'; $('steps').parentElement.style.display = 'none';
 }
 function answer(i) { const n = $('pnum'); const o = window._opts[i]; stPost('answer', null, (o === 'Submit' && n && n.value) ? n.value : o); }
 
