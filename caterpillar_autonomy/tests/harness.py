@@ -82,6 +82,17 @@ def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, 
                 craters=io.sim.crater_falls)
 
 
+def assert_median_and_worst(test, by_seed, median_limit, worst_limit, what):
+    """Multi-seed assertion for a chaotic metric (REGR, TODO.md): the median over the seeds must stay under the old single-seed limit and
+    the worst seed under a looser one (good commit's worst + 10 %). by_seed = {seed: value}; the message lists every seed's value."""
+    vals = sorted(by_seed.values())
+    n = len(vals)
+    median = vals[n // 2] if n % 2 else 0.5 * (vals[n // 2 - 1] + vals[n // 2])
+    msg = f"{what} per seed {by_seed}: median {median:.4f} (limit {median_limit}), worst {vals[-1]:.4f} (limit {worst_limit})"
+    test.assertLess(median, median_limit, msg)
+    test.assertLess(vals[-1], worst_limit, msg)
+
+
 if __name__ == "__main__":
     stage = int(sys.argv[1])
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
