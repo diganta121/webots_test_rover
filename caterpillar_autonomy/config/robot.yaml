@@ -107,6 +107,18 @@ world:
   flip_h: false                # mirror the layout left<->right to match the real arena (live toggle in Setup)
   flip_v: false                # mirror top<->bottom
   use_start_pose: true         # initialise the pose filter from the layout start pose (+ its uncertainty)
+  kind: arena                  # arena = the competition layout (walls / rocks / tag poles are a PRIOR map) | learned = an unknown room (the garage):
+                               # NO layout walls, rocks or poles in the map; the occupancy map is learned from LiDAR AND depth, saved and loaded
+                               # between runs (memory.*), and the safety supervisor also gets the mapped obstacles near the rover even when no
+                               # sensor sees them right now. See MAPPING.md
+  learned:
+    box: null                  # [x0, y0, w, h] map extent in the internal frame (m). null = the extent of the saved map if there is one, else
+                               # lidar.grid_origin / grid_size_m
+    map_safety: true           # mapped obstacles near the rover become safety stop points (the 'map' extra), seen now or not
+    map_safety_radius_m: 1.2   # ... within this distance of the rover (the stop distance at the top speed is well inside it)
+    map_safety_max_std_m: 0.35 # ... only while the pose is this good (a lost pose must not turn drifted walls into stop points)
+    map_safety_max_pts: 600    # thinned to at most this many points per control step
+    map_safety_min_L: 1.5      # a cell counts when its log-odds are at least this (one hit is 0.9; a wall seen a few times is above)
 
 # ---------------------------------------------------------------- search / approach
 search:
@@ -317,6 +329,27 @@ vo:
   visual_gyro: true            # yaw rate from the camera (tracked features) when there is no IMU: counts search turns at stage 1
   visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale
   visual_gyro_max_v: 0.05      # ... and used only while driving slower than this (pivots / search turns): forward motion looks like rotation
+
+# ---------------------------------------------------------------- spatio-temporal voxel layer (autonomy/stvl.py, v8)
+# A sparse 3-D voxel set in the world frame with a time stamp per voxel: marked by the gravity-aligned depth cloud and the LiDAR, cleared by
+# frustum ray-casting (free space between the sensor and the hit), expired after decay_s. The voxels in the height band become a 2-D layer
+# for the planner and stop points for the safety supervisor. OFF by default (zero cost). Needs depth (and/or the LiDAR feature).
+stvl:
+  enabled: false
+  res_m: 0.05                  # voxel edge
+  decay_s: 30.0                # a voxel not marked again within this time expires. 0 = never (a static room: the garage map)
+  max_voxels: 300000           # hard cap, the oldest go first
+  mark_min_z_m: 0.06           # depth points must be this far above the floor (+ sigma_k x the height noise of that point) to be marked
+  mark_max_z_m: 1.6            # ... and not above this (the ceiling is not an obstacle)
+  sigma_k: 2.5
+  min_pts: 2                   # depth points needed in ONE frame in a voxel to mark it (one stray pixel is not an obstacle)
+  band_m: [0.06, 0.60]         # the height band (above the floor) that becomes the 2-D layer / stop points
+  min_voxels: 1                # voxels stacked in the band over one cell for it to count
+  max_range_m: 4.0             # depth points farther than this are not marked or used for clearing
+  clear: {enabled: true, rays: 300, margin_m: 0.10, every: 1}     # frustum clearing: at most `rays` rays per depth frame, every N frames
+  lidar: {enabled: true, z_m: 0.20}      # the LiDAR ring is marked / clears at this height above the floor (CALIBRATE: the LiDAR mount height)
+  safety: {enabled: true, radius_m: 2.0, max_pts: 600}            # band cells within radius_m of the rover = safety stop points (extra "stvl")
+  planner: true                # the layer is part of the occupancy grid's occupied set (A*, potential field)
 
 # ---------------------------------------------------------------- SLAM (scan matching + pose graph + loop closure)
 slam:
@@ -569,6 +602,9 @@ sim:
   # arena / obstacles / craters come from the arena layout; tests override them
   walls: solid                 # solid | acrylic: the simulated LiDAR and depth camera see through the walls (acrylic_reflect of the beams return)
   acrylic_reflect: 0.08
+  boxes: []                    # furniture of a simulated garage: [{x, y, w, h, height}] axis-aligned boxes (centre, size, height in m); the arena
+                               # file may carry a `boxes:` list in the layout frame instead. Seen by the simulated LiDAR / depth, counted as collisions
+  collide_walls: false         # the room's own walls count as a collision (tests: a garage run must not touch them)
   platform_h_m: 0.0            # the arena floor is this much above the hall floor (the depth camera sees the drop beyond the walls)
   spectators: 0                # people walking outside the arena (seen by the LiDAR through acrylic, by the depth camera and simulated YOLO)
   marker_noise_m: 0.02         # the TRUE tag positions differ this much from the map (setup variance)

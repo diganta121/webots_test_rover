@@ -50,6 +50,7 @@ class TerrainRuntime:
         self.lethal_world = None
         self._trav_t = -1e9
         self.n = 0
+        self.last_cloud = None
 
     # ------------------------------------------------------------------ per depth frame
     def step(self, fr, frame, core, t):
@@ -58,6 +59,7 @@ class TerrainRuntime:
         if att.other:
             core._event_once("terrain_att", f"terrain: attitude sources disagree by {att.disagree_deg:.1f} deg ({att.src} vs {att.other})",
                              "WARN", "terrain", 10.0)
+        self.last_cloud = cloud                                 # the STVL (stvl.py) reuses it instead of building a second one
         odo = core.hist.pose_at(fr.t) if core.hist is not None else None
         self.local.add(cloud, odo, t=fr.t)
         if core.ekf.initialised:

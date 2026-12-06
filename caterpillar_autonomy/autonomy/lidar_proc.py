@@ -74,6 +74,7 @@ class OccupancyGrid:
         self.prior = np.zeros((self.ny, self.nx), bool)          # arena walls, layout rocks, tag poles (LiDAR-visible)
         self.blind = np.zeros((self.ny, self.nx), bool)          # craters & other things the 2D LiDAR cannot see
         self.terrain = np.zeros((self.ny, self.nx), bool)        # V7: lethal terrain from the depth elevation map (steps, drops, steep slopes)
+        self.stvl = np.zeros((self.ny, self.nx), bool)           # v8: height-band cells of the spatio-temporal voxel layer (autonomy/stvl.py)
         self.prior_version = 0
         self.rw = bool(cfg["slam"]["range_weighted_hits"])
 
@@ -152,8 +153,11 @@ class OccupancyGrid:
             d = np.load(path)
             if int(d["nx"]) != self.nx or int(d["ny"]) != self.ny or abs(float(d["res"]) - self.res) > 1e-9:
                 return False
-            self.L[:] = d["L"]
-            self.blind[:] = d["blind"]
+            L, blind = np.asarray(d["L"], np.float32), np.asarray(d["blind"], bool)
+            if L.shape != self.L.shape or blind.shape != self.blind.shape or not np.isfinite(L).all():
+                return False                                   # corrupt: ignored, the grid stays empty
+            self.L[:] = np.clip(L, -4.0, 6.0)
+            self.blind[:] = blind
             self._dirty()
             return True
         except Exception:
@@ -196,6 +200,30 @@ class OccupancyGrid:
         self.scans += 1
         self._dirty()
 
+    def near_points(self, pose, radius, min_L=1.5, max_pts=600):
+        """Robot-frame (forward, left) points of the MAPPED obstacle cells (learned evidence >= min_L, no prior / blind layers) within
+        `radius` of `pose` = (x, y, yaw), thinned evenly to at most max_pts. The learned map as a safety source (world.kind learned): it
+        stops the rover for things that nothing sees right now."""
+        x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+        k = int(math.ceil(radius / self.res))
+        cx, cy = self.world_to_cell(x, y)
+        ix0, ix1, iy0, iy1 = max(cx - k, 0), min(cx + k + 1, self.nx), max(cy - k, 0), min(cy + k + 1, self.ny)
+        if ix0 >= ix1 or iy0 >= iy1:
+            return np.zeros((0, 2))
+        sub = self.L[iy0:iy1, ix0:ix1] >= float(min_L)
+        iy, ix = np.nonzero(sub)
+        if len(ix) == 0:
+            return np.zeros((0, 2))
+        wx = self.ox + (ix + ix0 + 0.5) * self.res - x
+        wy = self.oy + (iy + iy0 + 0.5) * self.res - y
+        near = np.hypot(wx, wy) <= radius
+        wx, wy = wx[near], wy[near]
+        if len(wx) > max_pts:
+            sel = np.linspace(0, len(wx) - 1, int(max_pts)).astype(int)
+            wx, wy = wx[sel], wy[sel]
+        c, s = math.cos(yaw), math.sin(yaw)
+        return np.stack([c * wx + s * wy, -s * wx + c * wy], 1)
+
     def set_terrain(self, mask):
         """Lethal terrain cells (bool, grid shape) from the elevation map; None clears. Bumps rev only when it changed."""
         new = np.zeros_like(self.terrain) if mask is None else np.asarray(mask, bool)
@@ -203,8 +231,15 @@ class OccupancyGrid:
             self.terrain = new
             self._dirty()
 
+    def set_stvl(self, mask):
+        """Voxel-layer cells (bool, grid shape); None clears. Bumps rev only when it changed."""
+        new = np.zeros_like(self.stvl) if mask is None else np.asarray(mask, bool)
+        if new.shape == self.stvl.shape and not np.array_equal(new, self.stvl):
+            self.stvl = new
+            self._dirty()
+
     def occupied(self):
-        return (self.L > self.thresh) | self.prior | self.blind | self.terrain
+        return (self.L > self.thresh) | self.prior | self.blind | self.terrain | self.stvl
 
     def inflated(self):
         """The cells the rover body may not enter. potential mode: the lethal set of the potential field (same radius); binary mode: the old dilation."""

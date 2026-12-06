@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 from . import navigator as nv
-from .config import ROOT
+from .config import ROOT, world_kind
 from .arena_edge import ArenaEdge
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
@@ -79,6 +79,7 @@ class AutonomyCore:
         self._vis_beat_t = None
         # ai branch: monocular depth as a camera-only obstacle source (pseudo-LiDAR over the camera FOV); it also needs the map grid
         self._md_on = bool(self.f["camera"] and ((cfg.get("ai") or {}).get("monodepth") or {}).get("enabled"))
+        self.learned = world_kind(cfg) == "learned"   # world.kind: the room is unknown, the map is learned (MAPPING.md)
         self.range_src = self._range_source()        # lidar | depth | None: which sensor builds the grid / feeds SLAM (V7: LiDAR optional)
         self.grid = self._fresh_grid() if (self.range_src or self._md_on) else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.range_src) else None
@@ -88,6 +89,10 @@ class AutonomyCore:
             from .terrain.runtime import TerrainRuntime
             self.terrain = TerrainRuntime(cfg, self._event)
         self.terrain_stats = {}
+        self.stvl = None                             # v8 spatio-temporal voxel layer (stvl.py): depth cloud + LiDAR -> voxels -> planner layer + safety points
+        if (cfg.get("stvl") or {}).get("enabled") and (self.f.get("depth") or self.f.get("lidar")):
+            from .stvl import Stvl
+            self.stvl = Stvl(cfg)
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
         # depth obstacles that left the view (closer than the minimum range, to the side) stay remembered for safety (near_memory.py)
         self.near_mem = None
@@ -258,6 +263,17 @@ class AutonomyCore:
         if s == "depth":
             return "depth" if dep else None
         return "lidar" if self.f["lidar"] else ("depth" if dep else None)
+
+    def _map_points(self):
+        """world.kind learned: the mapped obstacles near the rover as safety stop points, whether or not a sensor sees them now (a shelf the
+        camera has turned away from, a box below the depth minimum range). Only with a pose good enough to trust the map."""
+        wl = (self.cfg["world"].get("learned") or {})
+        if self.grid is None or not wl.get("map_safety", True) or not self.ekf.initialised:
+            return np.zeros((0, 2))
+        if self.ekf.pos_std > float(wl.get("map_safety_max_std_m", 0.35)):
+            return np.zeros((0, 2))
+        return self.grid.near_points(self.ekf.x, float(wl.get("map_safety_radius_m", 1.2)), float(wl.get("map_safety_min_L", 1.5)),
+                                     int(wl.get("map_safety_max_pts", 600)))
 
     def _fresh_grid(self):
         g = OccupancyGrid(self.cfg)
@@ -782,6 +798,11 @@ class AutonomyCore:
         if not self.f["lidar"]:
             return                                   # still shown on the dashboard, not used for control
         self.safety.set_scan(raw_scan)
+        if self.stvl is not None and self.ekf.initialised:
+            try:
+                self.stvl.update_lidar(scan.xy, tuple(float(v) for v in self.ekf.x[:3]), t)
+            except Exception as e:                                    # noqa: BLE001
+                self._event_once("stvl_fail_l", f"stvl (LiDAR) failed: {e!r}", "WARN", "lidar", 30.0)
         self._toc("lidar")
         if self.range_src == "lidar":
             self._range_update(scan.xy, t, (self.cfg["lidar"]["x_m"], self.cfg["lidar"]["y_m"]))
@@ -888,6 +909,8 @@ class AutonomyCore:
                 self.grid.set_terrain(self.terrain.planner_mask(self.grid))
             self.terrain_stats = self.terrain.status()
             self._toc("terrain")
+        if self.stvl is not None:
+            self._stvl_depth(frame, t)
         if self.range_src == "depth":
             # the depth camera IS the range sensor (LiDAR off): its pseudo-scan feeds SLAM and the grid with free space along each ray
             self._depth_scan_n += 1
@@ -909,6 +932,26 @@ class AutonomyCore:
                     self._refresh_blind()
         self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges),
                                 floor=res.floor_residual)
+
+    def _stvl_depth(self, frame, t):
+        """Depth frame -> voxel layer (marks + frustum clearing), then the height-band cells into the occupancy grid's planner layer. Never raises
+        (a failure here is logged and the rover keeps the other sensors)."""
+        if not self.ekf.initialised or self.hist is None:
+            return
+        try:
+            fr = frame.depth
+            cloud = self.terrain.last_cloud if (self.terrain is not None and self.terrain.last_cloud is not None) else None
+            if cloud is None:
+                from .terrain.cloud import cloud_for_frame
+                cloud, _ = cloud_for_frame(fr, self.cfg, frame, self)
+            from .terrain.runtime import _compose_inv
+            pose_cap = _compose_inv(tuple(float(v) for v in self.ekf.x[:3]), self.hist.delta(fr.t))
+            self.stvl.update_depth(cloud, pose_cap, t)
+            if self.grid is not None and self.stvl.c.get("planner", True):
+                self.grid.set_stvl(self.stvl.layer_mask(self.grid))
+            self._toc("stvl")
+        except Exception as e:                                        # noqa: BLE001
+            self._event_once("stvl_fail", f"stvl (depth) failed: {e!r}", "WARN", "depth", 30.0)
 
     def _depth_stale(self, t):
         """'' or why the rover must hold: the depth camera is the ONLY range sensor (depth.required auto = depth on and used for safety,
@@ -1183,6 +1226,10 @@ class AutonomyCore:
         self.hist.step(t, ds, dth)
         if self.near_mem is not None and self.cfg["depth"]["use_for_safety"]:
             self.safety.set_extra("depth_mem", t, self.near_mem.points(self.hist.pose_at(t), t))
+        if self.learned:
+            self.safety.set_extra("map", t, self._map_points())
+        if self.stvl is not None and self.stvl.c["safety"].get("enabled", True) and self.ekf.initialised:
+            self.safety.set_extra("stvl", t, self.stvl.near_points(self.ekf.x[:3]))
         if f["imu"] and self.imu.raw is not None:
             ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
             self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
@@ -1450,6 +1497,8 @@ class AutonomyCore:
             filters=self.filters_status(),
             timing={k: round(v, 2) for k, v in self.timing.items()},
             terrain=(self.terrain_stats if self.terrain is not None else None),
+            stvl=(self.stvl.status() if self.stvl is not None else None),
+            map_kind=("learned" if self.learned else "arena"),
             vio=(dict(ok=bool(self.vio_last), mode=self.vio_last.get("mode") if self.vio_last else None,
                       quality=self.vio_last.get("quality") if self.vio_last else None, ms=round(self.vio.vio.last["ms"], 1) if self.vio.vio.last else None,
                       dropped=self.vio.dropped, error=self.vio.error, stats=dict(self.vio.vio.stats)) if self.vio is not None else None),

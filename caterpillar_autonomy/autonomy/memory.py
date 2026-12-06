@@ -8,10 +8,30 @@
   meta.json       arena signature: a saved map is only loaded if the arena size, flips and grid match
 """
 import json
+import math
 import os
 import time
 
-from .config import ROOT
+import numpy as np
+
+from .config import ROOT, world_kind
+
+
+def saved_grid_geometry(mem_dir, res):
+    """([x0, y0], [w, h]) of the saved occupancy map in `mem_dir` (world.kind learned: the map decides the extent), or None when there is
+    none, it is unreadable or it was made with another cell size. Never raises."""
+    try:
+        d = mem_dir if os.path.isabs(mem_dir) else os.path.join(ROOT, mem_dir)
+        z = np.load(os.path.join(d, "grid.npz"))
+        r, nx, ny = float(z["res"]), int(z["nx"]), int(z["ny"])
+        if abs(r - float(res)) > 1e-9 or nx < 4 or ny < 4 or nx * ny > 40_000_000:
+            return None
+        ox, oy = float(z["ox"]), float(z["oy"])
+        if not all(math.isfinite(v) for v in (ox, oy)):
+            return None
+        return [ox, oy], [(nx + 0.5) * r, (ny + 0.5) * r]
+    except Exception:
+        return None
 
 
 class WorldMemory:
@@ -27,6 +47,9 @@ class WorldMemory:
     def signature(self):
         w = self.cfg["_world"]
         lc = self.cfg["lidar"]
+        if world_kind(self.cfg) == "learned":          # an unknown room: only the grid has to fit (no layout size, no flips)
+            return dict(kind="learned", res=lc["grid_res_m"], cells=[int(lc["grid_size_m"][0] / lc["grid_res_m"]), int(lc["grid_size_m"][1] / lc["grid_res_m"])],
+                        origin=[round(float(v), 3) for v in lc["grid_origin"]])
         return dict(W=w.W, H=w.H, flip_h=w.flip_h, flip_v=w.flip_v, res=lc["grid_res_m"], size=list(lc["grid_size_m"]), origin=list(lc["grid_origin"]))
 
     def save(self, core):
@@ -66,6 +89,12 @@ class WorldMemory:
             return ["nothing saved yet"]
         if not self._sig_ok():
             return ["saved map ignored: the arena size, flips or grid changed since it was saved"]
+        try:
+            return self._load(core)
+        except Exception as e:                         # persistence never stops the rover from starting (CLAUDE.md invariant 6)
+            return [f"saved memory ignored ({e!r})"]
+
+    def _load(self, core):
         report = []
         if core.grid is not None and os.path.exists(self._p("grid.npz")):
             ok = core.grid.load(self._p("grid.npz"))

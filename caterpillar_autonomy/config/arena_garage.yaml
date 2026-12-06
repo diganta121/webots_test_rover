@@ -1,0 +1,30 @@
+# The GARAGE (select with world.arena_file: config/arena_garage.yaml and world.kind: learned; see MAPPING.md).
+# An unknown room: NO tags, NO layout walls or rocks are given to the rover as a map; this file only tells the SIMULATOR what the room
+# is like (and gives the start pose and a few map points to drive between). On the real rover the room is whatever your garage is:
+# measure the room and edit `arena` (the room box), keep `boxes` as a guide for the simulator only.
+# LAYOUT FRAME: origin top-left, x right, y DOWN, metres, headings in degrees with 0 = east, 90 = south.
+arena: {width: 8.0, height: 6.0}
+zones:
+  garage: {x: 0.0, y: 0.0, w: 8.0, h: 6.0, color: "#757575", label: "Garage"}
+berm: {x: 1.0, y: 5.0, w: 0.5, h: 0.5}
+origin_marker: {x: 0.0, y: 0.0}
+start_pose: {x: 1.0, y: 5.0, heading_deg: 0.0, sigma_m: 0.1, sigma_deg: 5.0}
+markers: {}
+# Furniture for the simulator (layout frame, centre x, y, size w (x) by h (y), height in m). A tall partition with a 1.1 m passage
+# (y 2.0 .. 3.1 at x = 4.2), a crate, a pallet and a shelf along the south wall.
+boxes:
+  - {x: 4.2, y: 1.0,  w: 0.3, h: 2.0, height: 2.0}     # partition, north part
+  - {x: 4.2, y: 4.55, w: 0.3, h: 2.9, height: 2.0}     # partition, south part (the passage is between them)
+  - {x: 2.6, y: 3.8,  w: 0.8, h: 0.8, height: 0.7}     # crate
+  - {x: 6.2, y: 2.3,  w: 1.0, h: 0.6, height: 0.4}     # pallet
+  - {x: 6.0, y: 5.6,  w: 2.4, h: 0.5, height: 1.8}     # shelf
+obstacles: []
+# Map points the rover drives between in the tour (mission.tour): west room -> through the passage -> east room -> back.
+tasks:
+  west:  {x: 2.0, y: 2.0, heading_deg: 0.0}
+  east:  {x: 6.8, y: 3.6, heading_deg: 0.0}
+  east2: {x: 5.6, y: 1.0, heading_deg: 0.0}
+  back:  {x: 1.2, y: 4.6, heading_deg: 0.0}
+mission:
+  mode: tour
+  tour: ["p:west", "p:east", "p:east2", "p:west", "p:back"]

@@ -253,6 +253,24 @@ class Handler(BaseHTTPRequestHandler):
             elif path in ("/app.js", "/runs.js"):
                 with open(os.path.join(WEB, path[1:]), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8")
+            elif path in ("/mesh", "/mesh.html", "/mesh.js"):                    # v8: hand-written WebGL mesh viewer
+                name = "mesh.js" if path == "/mesh.js" else "mesh.html"
+                with open(os.path.join(WEB, name), "rb") as f:
+                    self._send(200, f.read(), "application/javascript; charset=utf-8" if name.endswith(".js") else "text/html; charset=utf-8")
+            elif path in ("/api/mesh.ply", "/api/mesh/status"):
+                q = parse_qs(urlparse(self.path).query)
+                kind = (q.get("kind") or ["map"])[0]
+                svc = getattr(app, "_mesh_service", None)
+                if svc is None:
+                    from .terrain.mesh_service import MeshService
+                    svc = app._mesh_service = MeshService(lambda: app.core, lock=app.lock)
+                r = svc.get(kind, wait_s=float((q.get("wait") or ["8"])[0]))
+                if path == "/api/mesh/status":
+                    self._send(200, dict(state=r["state"], info=r["info"], kinds=list(svc.KINDS)))
+                elif r["state"] == "ready":
+                    self._send(200, r["data"], "application/octet-stream")
+                else:
+                    self._send(404 if r["state"] == "unavailable" else 503, dict(state=r["state"], info=r["info"]))
             elif path == "/api/world":
                 with app.lock:
                     w = app.world_json()

@@ -1,0 +1,90 @@
+"""Dashboard mesh service (v8): builds meshes on its OWN worker thread from SNAPSHOTS of the maps, caches the PLY bytes per map revision.
+The control loop never waits for it: the snapshot is a copy of a few arrays taken under the app lock, the numpy work happens off the lock.
+
+kinds: elevation (terrain.enabled: heightfield), voxels (stvl.enabled: surface of the voxel layer), map (the occupancy grid extruded)."""
+import threading
+import time
+
+import numpy as np
+
+from . import mesh as M
+
+
+class MeshService:
+    KINDS = ("elevation", "voxels", "map")
+
+    def __init__(self, core_getter, lock=None, height_m=0.5):
+        self._core = core_getter
+        self._lock = lock
+        self.height_m = float(height_m)
+        self._cache = {}                        # kind -> (rev, bytes, info)
+        self._busy = {}                         # kind -> Thread
+        self._err = {}
+        self._closed = False
+
+    def close(self):
+        self._closed = True
+
+    def _snapshot(self, kind):
+        """(rev, builder callable) from the live core; or None when that source does not exist. Copies what the builder needs."""
+        c = self._core()
+        if c is None:
+            return None
+        if kind == "elevation":
+            t = getattr(c, "terrain", None)
+            if t is None:
+                return None
+            snap = t.emap.copy()
+            return snap.rev, lambda: M.heightfield_mesh(snap)
+        if kind == "voxels":
+            s = getattr(c, "stvl", None)
+            if s is None:
+                return None
+            centres, res, rev = s.voxel_centres(), s.res, s.rev
+            return rev, lambda: M.voxel_mesh(centres, res, hmin=0.0, hmax=1.0)
+        if kind == "map":
+            g = getattr(c, "grid", None)
+            if g is None:
+                return None
+            from types import SimpleNamespace
+            snap = SimpleNamespace(L=g.L.copy(), res=g.res, ox=g.ox, oy=g.oy, nx=g.nx, ny=g.ny, thresh=g.thresh,
+                                   prior=g.prior.copy(), blind=g.blind.copy(), terrain=g.terrain.copy(), stvl=g.stvl.copy())
+            return g.rev, lambda: M.grid_mesh(snap, height_m=self.height_m)
+        return None
+
+    def _work(self, kind, rev, build):
+        try:
+            mesh = build()
+            self._cache[kind] = (rev, M.ply_bytes(mesh), dict(mesh.info, triangles=int(len(mesh.f)), rev=rev, t=time.time()))
+            self._err.pop(kind, None)
+        except Exception as e:                  # noqa: BLE001
+            self._err[kind] = repr(e)
+        finally:
+            self._busy.pop(kind, None)
+
+    def get(self, kind, wait_s=5.0):
+        """dict(state=ready|building|unavailable|error, data=PLY bytes, info). Starts a build when the cached one is older than the map."""
+        if kind not in self.KINDS or self._closed:
+            return dict(state="unavailable", data=b"", info={})
+        if self._lock is not None:
+            with self._lock:
+                snap = self._snapshot(kind)
+        else:
+            snap = self._snapshot(kind)
+        if snap is None:
+            return dict(state="unavailable", data=b"", info={})
+        rev, build = snap
+        cached = self._cache.get(kind)
+        if (cached is None or cached[0] != rev) and kind not in self._busy:
+            th = threading.Thread(target=self._work, args=(kind, rev, build), daemon=True, name=f"mesh-{kind}")
+            self._busy[kind] = th
+            th.start()
+        th = self._busy.get(kind)
+        if th is not None and (cached is None or wait_s > 0):
+            th.join(max(wait_s, 0.0))
+        cached = self._cache.get(kind)
+        if kind in self._err and cached is None:
+            return dict(state="error", data=b"", info=dict(error=self._err[kind]))
+        if cached is None:
+            return dict(state="building", data=b"", info={})
+        return dict(state="ready", data=cached[1], info=cached[2])
