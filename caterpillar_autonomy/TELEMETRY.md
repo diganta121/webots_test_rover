@@ -55,3 +55,4 @@ ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter
   client is connected. The streamer reads the core's live objects without locks (like the HTTP dashboard did); a snapshot taken while the core
   changes it is skipped and counted (`errors`), the next cycle sends a fresh one.
 * `GET /api/telemetry` (rpc or the rover's own dashboard) = per-channel messages / bytes / dropped / mean encode ms.
+* ROS 2: `ros_bridge/` is a client of this stream (ROS_BRIDGE.md); it only ever sends `subscribe` and `estop`.
