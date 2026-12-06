@@ -1,0 +1,40 @@
+# AI over the LAN: VLM hint server
+
+The vision-language model (VLM) runs on the laptop GPU (Ollama, `qwen2.5vl:3b`). The rover core, on the laptop or later on the Jetson,
+asks it for slow hints (marker in view and where, way ahead free, one-sentence narration). The advisor (`autonomy/ai/advisor.py`) is
+unchanged: only its backend differs.
+
+    rover / Jetson core --(remote backend, advisor thread)--> POST /hint --> tools/vlm_server.py --> Ollama --> GPU
+
+## Run laptop only (everything on one machine)
+1. Ollama running (`ollama list` shows `qwen2.5vl:3b`).
+2. `python tools/vlm_server.py` (127.0.0.1:8770; loads the model in the background, `GET /health` says `warm: true` when ready).
+3. Core: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://127.0.0.1:8770"` (or keep `ollama:qwen2.5vl:3b`, no server).
+
+## Run Jetson -> laptop
+1. Laptop: `python tools/vlm_server.py --host 0.0.0.0` (or `ai.server.host`). **No authentication**: only on a network you trust
+   (the rover's own Wi-Fi), and allow TCP 8770 in the Windows firewall for that network only.
+2. Jetson: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://<laptop-ip>:8770"`, `ai.latency_scale` irrelevant (real clock).
+3. Check from the Jetson: `curl http://<laptop-ip>:8770/health`.
+UNTESTED: no Jetson and no second machine were used; only loopback.
+
+## Behaviour
+* Server: one request in flight per client address (second gets 429), one model call at a time (queue wait over `queue_timeout_s` gives 503),
+  body capped (`max_body_mb`), failures are `{ok:false,error}` answers. Hints: marker `{seen,conf,xfrac,bearing_deg,box}`, hazard
+  `{free,near,obstacle}`, narrate `{text}`. The rover's pose/target go along as `context` (only used in the prompt when `context_in_prompt`).
+* Client (`RemoteBackend`): runs on the advisor thread, so the control loop never waits. Failure -> advisor status `online:false` +
+  `off_reason`, back-off `backoff_s` doubling to `backoff_max_s` without touching the network, then a `/health` probe (auto-retry). 429/503 are
+  "busy", not "down". Answers older than `ai.max_age_s` are dropped (`status.stale`), also when used by the navigator.
+* Everything is in `ai.server` of `config/robot.yaml`.
+
+## Measured (this laptop, RTX 4050 6 GB, loopback, qwen2.5vl:3b, `tools/ai_lan_eval.py`, `ai_results/lan_eval_qwen2.5vl-3b.json`)
+12 poses -> 24 synthetic sim scenes, 72 questions (marker per scene, hazard with and without a drawn rock). Scenes are simple (flat floor, drawn
+cylinder rocks); not field accuracy.
+* Latency per question over HTTP: p50 1.46 s, p95 2.29 s, max 2.86 s (includes JPEG/base64/loopback; model was warm).
+* GPU memory: 5.5 GB used before the run and 5.6 GB during (other processes also use the GPU, so this is not the model's own footprint; the model
+  was already resident).
+* Marker yes/no: 17 of 24 correct; when a tag was truly visible and found, median bearing error 1.1 deg.
+* Hazard (way free yes/no): 17 of 48 correct: WORSE than chance on these scenes (it mostly answers "free" for a rock ahead). Do not rely on the hazard
+  task from this model/prompt; the marker task is the useful one.
+* Only one model was available (`qwen2.5vl:3b`), so no per-model comparison. Not measured: Jetson, real Wi-Fi latency, real arena images.
+* Control loop with the server stalled 4 s (`tests.test_ai_remote`): slowest core step 10-17 ms over 299 steps; the advisor just reports failures.
