@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
+from autonomy import auth
 from autonomy.lidar_proc import OccupancyGrid
 from autonomy.telemetry import PROTOCOL, ALL_CHANNELS, pack_json, read_frame
 from autonomy.vision import CameraModel
@@ -27,7 +28,8 @@ class _Yolo:
 
 
 class Mirror:
-    def __init__(self, host, port, retry_s=1.0, channels=None):
+    def __init__(self, host, port, retry_s=1.0, channels=None, token=None):
+        self.token = auth.get_token(None) if token is None else token      # env CATERPILLAR_TOKEN (security.token_env); "" = none
         self.host, self.port, self.retry_s = host, int(port), retry_s
         self.channels = list(channels) if channels else None
         self.cond = threading.Condition()
@@ -76,6 +78,8 @@ class Mirror:
                 s.settimeout(None)
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self._sock = s
+                if self.token:
+                    s.sendall(pack_json(dict(cmd="auth", token=self.token)))             # must be the first frame when the rover has a token
                 with self.cond:
                     self.connected = True
                     self.cond.notify_all()

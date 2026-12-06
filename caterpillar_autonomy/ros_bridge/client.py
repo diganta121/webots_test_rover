@@ -4,11 +4,13 @@ import socket
 import threading
 import time
 
+from autonomy import auth
 from autonomy.telemetry import pack_json, read_frame
 
 
 class TelemetryClient:
-    def __init__(self, host, port, on_message, channels=None, retry_s=1.0):
+    def __init__(self, host, port, on_message, channels=None, retry_s=1.0, token=None):
+        self.token = auth.get_token(None) if token is None else token      # env CATERPILLAR_TOKEN (security.token_env); "" = none
         self.host, self.port, self.retry_s = host, int(port), retry_s
         self.on_message = on_message              # called as on_message(header, payload) on the reader thread
         self.channels = list(channels) if channels else None
@@ -53,6 +55,8 @@ class TelemetryClient:
                 s.settimeout(None)
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self._sock = s
+                if self.token:
+                    s.sendall(pack_json({"cmd": "auth", "token": self.token}))          # must be the first frame when the rover has a token
                 self.connected = True
                 if self.channels:
                     self.send({"cmd": "subscribe", "channels": self.channels})

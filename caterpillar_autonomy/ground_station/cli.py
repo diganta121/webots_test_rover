@@ -10,7 +10,7 @@ from .web import Web
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--rover", default="127.0.0.1:8770", help="host:port of the rover's telemetry stream (telemetry.port)")
-    ap.add_argument("--host", default="127.0.0.1", help="web bind address (0.0.0.0 = other devices on the LAN; no authentication)")
+    ap.add_argument("--host", default="127.0.0.1", help="web bind address (0.0.0.0 = other devices on the LAN; set CATERPILLAR_TOKEN first, see SECURITY in GUI_SPLIT.md)")
     ap.add_argument("--port", type=int, default=8780, help="web port of the ground station dashboard")
     ap.add_argument("--sse-hz", type=float, default=10.0, help="most state pushes per second to a browser")
     a = ap.parse_args(argv)

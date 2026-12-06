@@ -6,6 +6,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
+from autonomy import auth
 from autonomy import dashboard as D
 
 LOCAL = ("/api/state", "/map.png", "/lidar.png", "/frame.jpg", "/frame_raw.png", "/depth.jpg")      # answered from the mirror (api_get)
@@ -31,7 +32,9 @@ class Handler(D.Handler):
         u = urlparse(self.path)
         path = u.path
         try:
-            if path in ("/", "/index.html", "/app.js", "/runs.js", "/arm.js", "/mesh", "/mesh.html", "/mesh.js"):
+            if self._blocked(path):
+                return
+            if path in D.PUBLIC_PATHS:
                 return D.Handler.do_GET(self)
             if path == "/api/stream":
                 return self._sse()
@@ -67,6 +70,8 @@ class Handler(D.Handler):
 
     def do_POST(self):
         try:
+            if self._blocked(urlparse(self.path).path):
+                return
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or b"{}")
             if body.get("name") == "estop" and self.path == "/api/cmd":      # the fast path, own frame: never behind another request
@@ -104,12 +109,14 @@ class Handler(D.Handler):
 
 
 class Web:
-    def __init__(self, mirror, host, port, sse_hz=10.0):
-        self.handler = type("GSHandler", (Handler,), dict(mirror=mirror, app=mirror.app, sse_hz=sse_hz))
+    def __init__(self, mirror, host, port, sse_hz=10.0, token=None):
+        self.token = auth.get_token(None) if token is None else token      # the same environment variable the rover reads
+        self.handler = type("GSHandler", (Handler,), dict(mirror=mirror, app=mirror.app, sse_hz=sse_hz, token=self.token))
         self.host, self.port = host, port
         self.httpd = None
 
     def start(self):
+        auth.warn_if_open("ground station", self.host, self.token)
         self.httpd = D._Server((self.host, self.port), self.handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]

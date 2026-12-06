@@ -18,6 +18,8 @@ from collections import deque
 import cv2
 import numpy as np
 
+from . import auth
+
 PROTOCOL = 1
 MAX_FRAME = 64 * 1024 * 1024
 CH_ORDER = ("rpc", "event", "hello", "cfg", "state", "app", "viz", "scan", "grid", "camera", "depth")      # send priority, high first
@@ -85,6 +87,7 @@ def strip_cfg(cfg):
 
 class _Client:
     """One connected ground station: a bounded queue per channel (drop-oldest), a writer thread and a reader thread."""
+    authed = True                                              # instances of a server with a token start False and flip on a valid auth frame
 
     def __init__(self, server, sock, addr):
         self.server, self.sock, self.addr = server, sock, addr
@@ -94,6 +97,7 @@ class _Client:
                   for ch in ALL_CHANNELS}
         self.subs = set(ALL_CHANNELS)
         self.alive = True
+        self.authed = not server.token                         # with a token set, nothing is sent until the first frame {cmd: auth, token}
         self.dropped = {ch: 0 for ch in ALL_CHANNELS}
         self.sent_bytes = {ch: 0 for ch in ALL_CHANNELS}
         self.sent_msgs = {ch: 0 for ch in ALL_CHANNELS}
@@ -108,7 +112,7 @@ class _Client:
 
     def push(self, ch, data):
         """Queue an encoded frame; the oldest one of that channel is dropped when the queue is full. Never blocks."""
-        if ch not in self.subs and ch not in ("hello", "rpc"):
+        if not self.authed or (ch not in self.subs and ch not in ("hello", "rpc")):
             return
         with self.cond:
             q = self.q[ch]
@@ -151,8 +155,17 @@ class _Client:
             self.close()
 
     def _reader(self):
-        self.sock.settimeout(None)
         try:
+            if not self.authed:
+                self.sock.settimeout(self.server.auth_timeout_s)      # a silent connection does not hold a slot for ever
+                msg, _ = read_frame(self.sock)
+                if not isinstance(msg, dict) or msg.get("cmd") != "auth" or not auth.tokens_match(msg.get("token"), self.server.token):
+                    self.server.auth_failures += 1
+                    self.server.auth_rejected(self)
+                    return
+                self.authed = True
+                self.server.greet(self)
+            self.sock.settimeout(None)
             while self.alive:
                 msg, _ = read_frame(self.sock)
                 self.server.on_command(self, msg)
@@ -166,6 +179,10 @@ class TelemetryServer:
     def __init__(self, app):
         self.app = app
         self.tc = app.cfg["telemetry"]
+        sec = app.cfg.get("security")
+        self.token = auth.get_token(sec)                          # "" = no authentication
+        self.auth_timeout_s = float((sec or {}).get("auth_timeout_s", 5.0))
+        self.auth_failures = 0
         self.clients = []
         self.lock = threading.Lock()
         self.have_client = threading.Event()
@@ -183,6 +200,7 @@ class TelemetryServer:
 
     # ------------------------------------------------------------------ lifecycle
     def start(self):
+        auth.warn_if_open("telemetry", self.tc["host"], self.token)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind((self.tc["host"], int(self.tc["port"])))
@@ -213,13 +231,22 @@ class TelemetryServer:
                 c = _Client(self, s, addr)
                 with self.lock:
                     self.clients.append(c)
-                self._last.clear()                                    # a new client gets every channel again at once
-                self._cfg_json = None
-                self._app_json = None
-                c.push("hello", self._hello())
-                self.have_client.set()
+                if c.authed:
+                    self.greet(c)
             except Exception as e:
                 self._fail("accept", e)
+
+    def greet(self, c):
+        """The client may receive data now (at once without a token, after its auth frame with one): hello first, then every channel."""
+        self._last.clear()                                            # a new client gets every channel again at once
+        self._cfg_json = None
+        self._app_json = None
+        c.push("hello", self._hello())
+        self.have_client.set()
+
+    def auth_rejected(self, c):
+        """A first frame that is not a valid auth: logged (never the token), the connection is closed by the caller."""
+        self.app.core._event(f"telemetry: rejected {c.addr[0]} (no valid auth frame)", "WARN", "telemetry")
 
     def _forget(self, c):
         with self.lock:
