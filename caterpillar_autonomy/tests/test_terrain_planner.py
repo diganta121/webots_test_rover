@@ -62,7 +62,7 @@ def old_astar(grid, start, goal, goal_tol=0.2):
     return None
 
 
-def old_prune(path, grid):
+def old_prune(path, grid):                              # the back-scan version (as before calib-lab c944a6a)
     """Line-of-sight smoothing: drop intermediate waypoints that are not needed. In potential-field mode a shortcut must also not cost more
     (integral of the clearance cost) than the A* route it replaces, so smoothing never drags the path back against an obstacle."""
     if len(path) < 3:
@@ -74,31 +74,15 @@ def old_prune(path, grid):
     def ok(i, j):
         return _line_free(grid, path[i], path[j]) and (mult is None or _line_cost(grid, mult, path[i], path[j]) <= (cum[j] - cum[i]) * 1.02 + 1e-9)
 
-    # farthest visible waypoint by an exponential, then binary search: ~2 log n segment checks per kept waypoint instead of up to n
-    # (the old back-scan from the path end cost up to 120 ms per replan on a laptop, inside the control tick; fuzz_core I7)
+    # the farthest visible waypoint: the plain back-scan (visibility is not monotone, so a binary search is NOT equivalent; tests/test_prune.py)
     n = len(path)
     out, i = [path[0]], 0
     while i < n - 1:
-        good, step = i + 1, 1
-        while True:
-            j = min(i + 1 + step, n - 1)
-            if not ok(i, j):
-                bad = j
-                break
-            good = j
-            if j == n - 1:
-                bad = None
-                break
-            step *= 2
-        if bad is not None:
-            while bad - good > 1:
-                mid = (good + bad) // 2
-                if ok(i, mid):
-                    good = mid
-                else:
-                    bad = mid
-        out.append(path[good])
-        i = good
+        j = n - 1
+        while j > i + 1 and not ok(i, j):
+            j -= 1
+        out.append(path[j])
+        i = j
     return out
 
 
