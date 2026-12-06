@@ -2,10 +2,12 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL)
-- [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; PAUSED 2026-12-06 afternoon by the owner; usage limit until 14:10)
+- [ ] 🟡 REGR (v8/regr, paused by the usage limit, nothing committed yet): bisect the 3 tests that fail in every run on this branch but passed on main 2026-12-03 (arena depth_and_yolo "no path", slam_crosses 0.32 vs 0.2 m, tag_hidden 0.381 vs 0.35 m). Resume the same agent; scratch worktree `v7wt/regr_main`.
+- [ ] 🟢 Push `v7-realsense-3d` and open a PR to main (after REGR + a full suite).
 
 ## Done
+- [x] CAL merged (2713daa): `selfmask.py` (LiDAR + depth self-detection masks, live watch), `tagdepth.py` (tag range vs depth: tag size / focal length / depth scale, live check), self-test rework (proposals + Discard, read-only quick check 3.9 s, guided order with blocking, shared capture windows: 7 passive steps 44.8 -> 30.5 s), calibration report, new self-test GUI, `CALIB_REVIEW.md`. 133 tests OK after merge.
 - [x] MAPFIX merged (3c24b9b): depth-only run 2 on a reloaded garage map faulted "no path" because SLAM accepted 16 false loop closures (a single wall fragment in the 87 deg depth view matches anywhere along the wall), pose error 2.9 m. `slam.loop_max_sigma_m: 0.5` skips flat matches. Same run: DONE, precision 0.976 / recall 0.942. Only seed 1 tested.
 - [x] AUTH merged (db735b1): optional shared token (`security.token_env`, default env var CATERPILLAR_TOKEN, `.env.example`) for dashboard, telemetry, ground-station web and VLM server; unset = no auth + one WARN when bound beyond loopback. Token is plaintext over HTTP/TCP (keeps casual clients out, not a sniffer).
 - [x] ROS merged (7977dc4): `ros_bridge/` (odom / tf / scan / map / camera / depth / imu / static TFs from the telemetry stream, e-stop Trigger service, no cmd_vel), launch + RViz config, `ROS_BRIDGE.md`. 23 tests without rclpy. The rclpy node itself is unverified until WSL2 works.
@@ -53,6 +55,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
 
 ### 🟡 Open from the merged workstreams
+- [ ] CAL: owner: is the LiDAR plane ever at arm / bucket height? Was the printed tag measured with a ruler (decides whether the depth check blames focal length or tag size)? `calibration:` thresholds, mask bin 2 deg / cell 8 px are first guesses; `autotune.py` not reviewed; self-test GUI not seen in a browser.
 - [ ] MAP: owner: is the garage passage >= 1.0 m for the 0.5 x 0.45 m rover? (depth-only "no path" fixed by MAPFIX; other seeds / real RealSense untested)
 - [ ] ARM: every arm value is a CALIBRATE placeholder (links, servo zero / sign / limits, current sensor mV/A + zero, GPIO39 divider); firmware hold check uses arm current (total - left - right), not raw total.
 - [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off); LAN server has no authentication (add a shared token before binding 0.0.0.0).

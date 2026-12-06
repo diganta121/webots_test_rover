@@ -18,8 +18,8 @@ each step relies on the ones before. Stop at the first step that fails and fix i
 ## 2. Sensors
 - [ ] Connections tab: motor, sensor board / RPLidar (`lidar.kind`, `lidar.mirror: true` for the RPLidar), RealSense; problems list empty.
 - [ ] IMU self-tests in order: IMU stream, BNO055 / board, calibration, mounting, turn direction, gyro units, drift.
-- [ ] Self-detection mask (rover still, nothing within 1.2 m): LiDAR + depth masks (CAL workstream, if merged).
-- [ ] Depth floor calibration on a flat floor; depth marker / FOV check with a tag in view (CAL, if merged).
+- [ ] Self-detection mask (rover still, nothing within 1.2 m): LiDAR + depth masks (self-test "Self-detection mask").
+- [ ] Depth floor calibration on a flat floor; "Depth marker and field of view" with a tag in view (measure the printed tag first). "Quick check" re-verifies everything in seconds.
 - [ ] Turn direction and size; camera focal length with the measured printed tag.
 
 ## 3. Pattern test (Tools tab)

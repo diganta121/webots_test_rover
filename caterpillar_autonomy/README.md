@@ -7,6 +7,7 @@ construction zone with the berm).
 
 * **CONTEXT.md**: START HERE. (V7 work in progress: PLAN_v7.md = the plan, V7_PROGRESS.md = what happened, V7_RESULTS.md = numbers + decisions for the owner.) Which folder / branch has what, everything done so far, test status, open items, next steps.
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
+* **CALIB_REVIEW.md**: every self-test step (what it measures, accuracy, self-check, time, gaps); self-detection masks and the depth marker check.
 * **ROS_BRIDGE.md**: the ROS 2 bridge (`ros_bridge/`): telemetry stream to odom / scan / map / camera / TF topics, frame mapping, WSL2 setup.
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.

@@ -71,8 +71,8 @@ Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / t
    competition-mode run with --record; debug mode for the first runs.
 
 ## Status 2026-12-06 09:50 and what comes next
-Merged: HW, MAP, ARM, LEAD2, AI, FUSE, GUI, ROS, AUTH, MAPFIX (+ lead fixes: stuck cycle, near memory, IMU pivot drift, wheel radius, port clash,
-IMU mount save). Running: CAL. WSL2 still blocked (owner admin action), so the ROS bridge is tested without rclpy.
+Merged: HW, MAP, ARM, LEAD2, AI, FUSE, GUI, ROS, AUTH, MAPFIX, CAL (+ lead fixes: stuck cycle, near memory, IMU pivot drift, wheel radius, port
+clash, IMU mount save, dashboard tab-by-URL). Paused by the owner; REGR (3 recurring test failures) waits for the usage limit. WSL2 still blocked (owner admin action), so the ROS bridge is tested without rclpy.
 Next, in order:
 1. Merge CAL, GUI, FUSE as they report (review + tests per merge).
 2. Full suite on the merged branch (~20 min); fix new failures; compare with the 2026-12-06 baseline (511 tests, 6 F / 2 E).
