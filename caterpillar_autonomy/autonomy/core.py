@@ -52,6 +52,33 @@ TRACKS = ["cmd", "enc", "imu", "vo", "vio", "ekf", "slam", "truth"]
 REF_DT = 0.05            # control step the filter noise settings were chosen for (20 Hz); other rates are scaled to the same noise per second
 
 
+def camera_stall_check(cs, T, min_expect_m=0.3, min_fraction=0.25):
+    """Pure decision of AutonomyCore._camera_stall. cs = [(t, v, {tag id: (range_m, bearing)})] over the window of T seconds.
+    A tag in view in both the first and the last quarter must have changed its range by at least `min_fraction` of the travel
+    commanded BETWEEN those two groups of samples (a tag that drifts out of view early leaves its last samples well before the
+    window end, so the whole-window travel would over-state what the range should have done). Whether the rover drove enough to
+    judge (`min_expect_m`) still uses the whole-window travel. Returns the fault text, or None."""
+    cum = [0.0]                                      # commanded travel up to each sample
+    for a, b in zip(cs, cs[1:]):
+        cum.append(cum[-1] + abs(b[1]) * (b[0] - a[0]))
+    travel = cum[-1]
+    q = max(2, len(cs) // 4)
+    for tid in sorted(set().union(*(e[2].keys() for e in cs[:q]))):
+        i0 = [i for i in range(q) if tid in cs[i][2]]
+        i1 = [i for i in range(len(cs) - q, len(cs)) if tid in cs[i][2]]
+        if len(i0) < 2 or len(i1) < 2:
+            continue
+        r0 = [cs[i][2][tid] for i in i0]
+        ra, rb = float(np.median([r for r, _ in r0])), float(np.median([cs[i][2][tid][0] for i in i1]))
+        cosb = abs(math.cos(float(np.median([b for _, b in r0]))))
+        expect = travel * cosb
+        span = float(np.interp(np.mean(i1), range(len(cum)), cum) - np.interp(np.mean(i0), range(len(cum)), cum)) * cosb
+        if expect > min_expect_m and abs(rb - ra) < min_fraction * span:
+            return (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
+                    f"(expected ~{span:.2f} m change). Pushing a rock / wall or dug in: stopped (safety.camera_stall_s)")
+    return None
+
+
 class AutonomyCore:
     def __init__(self, cfg, camera=None, logger=None):
         self.cfg = cfg
@@ -1190,23 +1217,11 @@ class AutonomyCore:
             self._cs.popleft()
         if len(self._cs) < 8 or t - self._cs[0][0] < 0.9 * T:
             return
-        cs = list(self._cs)
-        travel = sum(abs(b[1]) * (b[0] - a[0]) for a, b in zip(cs, cs[1:]))
-        q = max(2, len(cs) // 4)
-        for tid in set().union(*(e[2].keys() for e in cs[:q])):
-            r0 = [e[2][tid] for e in cs[:q] if tid in e[2]]
-            r1 = [e[2][tid][0] for e in cs[-q:] if tid in e[2]]
-            if len(r0) < 2 or len(r1) < 2:
-                continue
-            ra, rb = float(np.median([r for r, _ in r0])), float(np.median(r1))
-            expect = travel * abs(math.cos(float(np.median([b for _, b in r0]))))
-            if expect > 0.3 and abs(rb - ra) < 0.25 * expect:
-                txt = (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
-                       f"(expected ~{expect:.2f} m change). Pushing a rock / wall or dug in: stopped (safety.camera_stall_s)")
-                self._event(txt, "ERROR", "safety")
-                self._cs.clear()
-                self.mission.fault(txt, t, kind="stall")
-                return
+        txt = camera_stall_check(list(self._cs), T)
+        if txt:
+            self._event(txt, "ERROR", "safety")
+            self._cs.clear()
+            self.mission.fault(txt, t, kind="stall")
 
     def _factory_intrinsics(self, intr):
         """A camera that knows its own intrinsics (RealSense: (w, h, fx, fy, cx, cy) in frame.aux["cam_intr"]) replaces the guess from

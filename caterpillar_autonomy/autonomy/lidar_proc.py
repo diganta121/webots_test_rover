@@ -1,5 +1,6 @@
 """LiDAR processing for stage 5: scan filtering, occupancy grid, footprint clearance, A* and a path follower.
 Scope is deliberately small (review item: obstacle stop and avoid only)."""
+import functools
 import heapq
 import math
 
@@ -270,7 +271,32 @@ NBRS = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
         (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142))      # A* neighbour order: bit k of a step_ok mask = NBRS[k]
 
 
-def astar(grid, start, goal, goal_tol=0.2, cost_extra=None, step_ok=None, block=None, seg_ok=None, info=None):
+def _free_start_window(grid, occ, sx, sy, keepout):
+    """Start inside the INFLATION margin: around the start, out to the inflation radius, only cells closer to an occupied cell than
+    min(keepout, the start's own clearance) (less half a cell) stay blocked (occupied cells always do), so A* may leave the margin instead of being boxed
+    in (depth_yolo sim: a crater stamped 0.2 m too near left the rover 0.14 m from 'occupied' with a 0.30 m margin and a 0.18 m clearing:
+    no path, 12 s, FAULT). It never plans through occupied cells, nor closer to them than where it already stands, nor closer than the
+    body keep-out. Edits `occ` in place; does nothing when the start is outside the margin (the old behaviour, bit for bit)."""
+    field = grid.field()
+    rho = field.rho_map()                            # distance to the nearest occupied cell (m)
+    if not (0 <= sy < grid.ny and 0 <= sx < grid.nx):
+        return
+    rad = field.rad
+    if rho[sy, sx] > rad:
+        return
+    need = min(keepout, float(rho[sy, sx])) - 0.5 * grid.res          # half a cell: the distance map is quantised
+    k = int(math.ceil(rad / grid.res))
+    y0, y1, x0, x1 = max(sy - k, 0), min(sy + k + 1, grid.ny), max(sx - k, 0), min(sx + k + 1, grid.nx)
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    near = (yy - sy) ** 2 + (xx - sx) ** 2 <= k * k
+    r = rho[y0:y1, x0:x1]
+    occ[y0:y1, x0:x1][near & (r >= need) & (r > 0.0)] = False
+
+
+GOAL_TOL_M = 0.2                                 # astar: the disc around the goal that is treated as free
+
+
+def astar(grid, start, goal, goal_tol=GOAL_TOL_M, cost_extra=None, step_ok=None, block=None, seg_ok=None, info=None):
     """8-connected A* on the inflated grid. start/goal are world (x, y). Returns list of world waypoints or None.
     The start cell and a small disc around the goal are treated as free (we may begin inside the inflation).
 
@@ -299,7 +325,9 @@ def astar(grid, start, goal, goal_tol=0.2, cost_extra=None, step_ok=None, block=
     gx, gy = grid.world_to_cell(*goal)
     if not (0 <= sx < grid.nx and 0 <= sy < grid.ny and 0 <= gx < grid.nx and 0 <= gy < grid.ny):
         return None
-    r0 = int(0.18 / grid.res)                       # just the body: we may start inside the inflation, but must leave it quickly
+    keepout = float(grid.cfg["lidar"]["start_keepout_m"])
+    r0 = int(keepout / grid.res)                    # just the body: we may start inside the inflation, but must leave it quickly
+    _free_start_window(grid, occ, sx, sy, keepout)
     occ[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = False
     rg = int(goal_tol / grid.res)
     occ[max(gy - rg, 0):gy + rg + 1, max(gx - rg, 0):gx + rg + 1] = False
@@ -505,39 +533,59 @@ def _prune(path, grid, mult=_AUTO, seg_ok=None, block=None):
     if mult is not None:
         seg = _step_costs(grid, mult, path)
         cum = np.concatenate([[0.0], np.cumsum(seg)])
-    def ok(i, j):
-        if j == i + 1:
-            return True                                  # an A* step: already checked by the search (also near the start / goal clearing)
-        free = _line_free(grid, path[i], path[j]) if block is None else _mask_line_free(grid, block, path[i], path[j])
-        cheap = mult is None or _line_cost(grid, mult, path[i], path[j]) <= (cum[j] - cum[i]) * 1.02 + 1e-9
-        return free and cheap and (seg_ok is None or seg_ok(path[i], path[j]))
-
-    # farthest visible waypoint by an exponential, then binary search: ~2 log n segment checks per kept waypoint instead of up to n
-    # (the old back-scan from the path end cost up to 120 ms per replan on a laptop, inside the control tick; fuzz_core I7)
+    occ = grid.inflated() if block is None else np.asarray(block, bool)
     n = len(path)
+
+    def cost_ok(i, j):
+        return mult is None or _line_cost(grid, mult, path[i], path[j]) <= (cum[j] - cum[i]) * 1.02 + 1e-9
+
+    # From each kept waypoint i take the LARGEST j > i that is visible (and cheap enough, and passes seg_ok). Visibility is NOT monotone in j
+    # (a later waypoint can be visible again after a blocked one), so a binary search (calib-lab c944a6a, added for the 120 ms replan cost,
+    # fuzz_core I7) returns some visible/blocked boundary, not the farthest one: it changed 42 of 63 replans of a sim run and moved the SLAM
+    # crossing test's pose error 4x. So: the exact back-scan, but its dominant cost, the per-segment occupancy lookup, is done for a
+    # batch of candidate segments at once (one numpy lookup per batch, sampling identical to _line_free / _mask_line_free).
     out, i = [path[0]], 0
     while i < n - 1:
-        good, step = i + 1, 1
-        while True:
-            j = min(i + 1 + step, n - 1)
-            if not ok(i, j):
-                bad = j
+        best, hi = i + 1, n - 1                          # j == i + 1 is an A* step: always ok (also near the start / goal clearing)
+        while hi >= i + 2:
+            lo = max(i + 2, hi - _PRUNE_BATCH + 1)
+            free = _segments_free(grid, occ, path[i], path[lo:hi + 1])
+            for k in range(len(free) - 1, -1, -1):       # descending j
+                j = lo + k
+                if free[k] and cost_ok(i, j) and (seg_ok is None or seg_ok(path[i], path[j])):
+                    best = j
+                    break
+            if best > i + 1:
                 break
-            good = j
-            if j == n - 1:
-                bad = None
-                break
-            step *= 2
-        if bad is not None:
-            while bad - good > 1:
-                mid = (good + bad) // 2
-                if ok(i, mid):
-                    good = mid
-                else:
-                    bad = mid
-        out.append(path[good])
-        i = good
+            hi = lo - 1
+        out.append(path[best])
+        i = best
     return out
+
+
+_PRUNE_BATCH = 48                                        # candidate segments looked up per numpy call in _prune (speed only, not the result)
+
+
+@functools.lru_cache(maxsize=1024)
+def _unit_ts(n):
+    return np.linspace(0.0, 1.0, n + 1)
+
+
+def _segments_free(grid, occ, a, ends):
+    """[segment a -> b free of the True cells of `occ` and on the grid, for b in ends]: the same sample points as _line_free /
+    _mask_line_free (n = max(2, int(length / (res / 2))), linspace, int cell index) for all segments in ONE lookup."""
+    ns = [max(2, int(math.hypot(b[0] - a[0], b[1] - a[1]) / (grid.res * 0.5))) for b in ends]
+    cnt = np.asarray(ns) + 1
+    t = np.concatenate([_unit_ts(n) for n in ns])
+    B = np.asarray(ends, np.float64)
+    dx = np.repeat(B[:, 0] - a[0], cnt)
+    dy = np.repeat(B[:, 1] - a[1], cnt)
+    ix = ((a[0] + dx * t - grid.ox) / grid.res).astype(int)
+    iy = ((a[1] + dy * t - grid.oy) / grid.res).astype(int)
+    bad = (ix < 0) | (ix >= grid.nx) | (iy < 0) | (iy >= grid.ny)
+    bad |= occ[np.clip(iy, 0, grid.ny - 1), np.clip(ix, 0, grid.nx - 1)]
+    starts = np.concatenate([[0], np.cumsum(cnt)[:-1]])
+    return ~np.logical_or.reduceat(bad, starts)
 
 
 class PathFollower:

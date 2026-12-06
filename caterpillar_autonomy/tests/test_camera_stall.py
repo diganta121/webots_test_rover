@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from tests import IsolatedTest  # noqa: E402
 from tests.harness import front_of_cfg, run_mission  # noqa: E402
+from autonomy.core import camera_stall_check  # noqa: E402
 
 
 class CameraStallTests(IsolatedTest):
@@ -33,6 +34,37 @@ class CameraStallTests(IsolatedTest):
     def test_normal_approach_does_not_trigger(self):
         r = run_mission(stage=1, start=front_of_cfg(1, 4.5), secs=80, overrides={"mission": {"tour": [1]}})
         self.assertEqual(r["state"], "DONE", r["reason"])
+
+
+def window(speed, n=30, dt=0.1, tag_until=None, r0=4.4, gain=1.0, bearing=0.1):
+    """Synthetic camera_stall window: n samples dt apart at commanded `speed`; tag 0 is in view up to sample `tag_until`
+    (default: always). The range closes by gain * commanded travel (gain 0 = a stuck rover with a constant range)."""
+    cs = []
+    for i in range(n):
+        seen = {0: (r0 - gain * speed * dt * i, bearing)} if (tag_until is None or i < tag_until) else {}
+        cs.append((i * dt, speed, seen))
+    return cs
+
+
+class CameraStallDecisionTests(unittest.TestCase):
+    def test_tag_that_leaves_the_view_early_is_not_a_stall(self):
+        """tag_hidden seed 3: the tag is seen while closing for ~1.9 s of the 3 s, then lost; the rover really moved."""
+        cs = window(0.15, tag_until=25, gain=0.3)
+        # observed change 0.09 m: below 0.25 * whole-window travel (0.11) but above 0.25 * the travel between the medians (0.08)
+        self.assertIsNone(camera_stall_check(cs, 3.0))
+
+    def test_stuck_rover_faults_at_several_speeds(self):
+        for speed in (0.12, 0.15, 0.3):
+            with self.subTest(speed=speed):
+                txt = camera_stall_check(window(speed, gain=0.0), 3.0)
+                self.assertIsNotNone(txt)
+                self.assertIn("not moving", txt)
+
+    def test_stuck_rover_with_early_lost_tag_still_faults(self):
+        self.assertIsNotNone(camera_stall_check(window(0.2, tag_until=25, gain=0.0), 3.0))
+
+    def test_normal_closing_does_not_fault(self):
+        self.assertIsNone(camera_stall_check(window(0.2), 3.0))
 
 
 if __name__ == "__main__":
