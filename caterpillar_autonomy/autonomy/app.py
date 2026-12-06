@@ -421,7 +421,7 @@ class App:
                     self.health = self.io.health()
                 except Exception as e:
                     self.health = {"problems": [repr(e)]}
-                rp = self.core.role_warnings
+                rp = list(self.core.role_warnings) + self.core.live_problems()
                 if rp:
                     self.health = dict(self.health, problems=list(self.health.get("problems") or []) + rp)
                 if self.core.yolo is not None:                                  # missing ultralytics / torch / weights: said on the health panel
@@ -433,6 +433,8 @@ class App:
             self.core.status["loop"] = dict(hz=round(self.loop_hz, 1), tick_ms=round(ms, 3), overruns=self.overruns, target_hz=self.control_hz)
             self.core.status["record"] = self.recorder.status() if self.recorder is not None else None
             self.core.status["host"] = self.host
+            if self.selftest.worker is not None and self.selftest.worker.is_alive():
+                self.selftest.notify()                                  # event-driven waits of the self-test
             if isinstance(self.core.status.get("filters"), dict):
                 self.core.status["filters"].update(presets=[dict(name=n, label=l) for n, (l, _) in self.FILTER_PRESETS.items()],
                                                    preset=self.filter_preset_name())

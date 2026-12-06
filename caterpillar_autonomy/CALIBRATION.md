@@ -142,6 +142,28 @@ slow or zig-zag near obstacles: keep `apf_gain` at 0 (default) or lower `apf_max
 ### Auto-tune experiments
 Search sweep speed (`search.sweep_rate_rad_s`, `turn_pwm`), Minimum drive PWM (`hardware.pwm_min`), Turn PID (`approach.k_w`, `kd_w`), Acceleration limit (`safety.accel_mps2`), Approach trials, Command model (`cmd_model.v_gain`, `w_gain`), Drive straight (`hardware.trim_right`), Latencies (`camera.latency_s`, `cmd_model.lag_s`, `imu.predict_max_s`). Results are pending until Apply / Save.
 
+### v8: the self-test page, quick check and report (`autonomy/selftest.py`, `autonomy/calreport.py`; review in `CALIB_REVIEW.md`)
+* **Guided order**: *Run all* follows the list order. A step whose dependency FAILED is shown as `blocked` (with why) instead of producing a
+  wrong number. Passive measurements (rover still, nothing asked) share ONE capture window per group, so the rover time is the longest of them,
+  not the sum.
+* **Proposals**: a step applies its result live (the next steps need it) but it stays a proposal: the detail pane shows *before -> after* per
+  setting, **Discard** takes one back, **Save fixes** keeps them (and records when in `calibration_log.json` next to the learned map).
+* **Quick check** (button): under 2 minutes of rover time, asks nothing, moves nothing, changes nothing. It re-measures what can be measured
+  while standing still (LiDAR rate, IMU noise, depth floor plane, self-detection mask, tag vs depth) and says which stored setting no longer
+  matches (`would change: depth.z_m 0.199 -> 0.35`).
+* **Report** (button, printable): every step with result, time, duration and changes, and every `CALIBRATE` placeholder of `robot.yaml` with
+  "placeholder" or "measured <when> by <step>".
+* **Self-detection mask** (`selfmask`): rover standing still, nothing but the rover within 1.2 m: the returns of the arm / mast / cables are
+  stored per LiDAR bin and per depth cell and removed before mapping / safety. The floor is never masked (the depth cell must be nearer
+  than the floor plane), a mask that would hide more than `calibration.mask_max_deg` / `mask_max_depth_frac` is refused as "the world, not the
+  rover", *Capture and pivot* keeps only what moves with the rover. A rock beyond the part (further range, same direction) is never hidden.
+  While driving, a NEW unmasked return fixed to the rover goes into the problems list. File: `<memory dir>/self_mask.npz`.
+* **Depth marker and field of view** (`depth_tag`): tag range from the picture vs the median depth inside the tag quad, at up to 3
+  distances. `ratio = z_tag / z_depth` must be 1 +- `tagdepth.warn_ratio`. A wrong ratio is blamed on the tag size when the camera model is
+  factory / calibrated, on the focal length when a pivot test (gyro, independent of tag size and depth) says so, and a tape distance checks
+  the depth scale (`tagdepth.depth_scale`). With the rover still and a tag in view, the same comparison runs live in the core
+  (`tagdepth.live_check`) and reports in the problems list.
+
 ## Troubleshooting
 
 ### "My distances are wrong"

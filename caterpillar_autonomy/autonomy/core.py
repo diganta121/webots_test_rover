@@ -30,6 +30,8 @@ from .encoders import FAULT, EncoderHealth, EncoderOdometry
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
 from .lidar_proc import OccupancyGrid, corridor_clearance, filter_scan
+from .selfmask import SelfMask, selfmask_cfg
+from .tagdepth import TagDepthWatch
 from .mathutil import Pose2D, clamp, wrap
 from .memory import WorldMemory
 from .metrics import CollectionMetric, OdomCompare, WheelMetrics
@@ -94,6 +96,13 @@ class AutonomyCore:
             from .stvl import Stvl
             self.stvl = Stvl(cfg)
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
+        # v8: self-detection mask (parts of the rover the LiDAR / depth camera see) and the depth marker check; both do nothing without data
+        self.selfmask = SelfMask(cfg, self._event) if (self.f["lidar"] or self.f["depth"]) and selfmask_cfg(cfg)["enabled"] else None
+        if self.selfmask is not None:
+            self.selfmask.load()
+        self.live_warn = {}                          # key -> problem text shown in the health panel (selfmask / tagdepth live checks)
+        self.tagdepth = TagDepthWatch(cfg, self.cam, self._event) if (self.f["depth"] and self.f["camera"]
+                                                                   and (cfg.get("tagdepth") or {}).get("live_check", True)) else None
         # depth obstacles that left the view (closer than the minimum range, to the side) stay remembered for safety (near_memory.py)
         self.near_mem = None
         if self.depth is not None and float(cfg["depth"].get("memory_s", 20.0) or 0.0) > 0.0:
@@ -620,6 +629,17 @@ class AutonomyCore:
         delta = self.hist.delta(t)                    # robot motion since the frame was captured
         before = {o.id for o in self.obs_all}
         raw = r["obs"]
+        if self.tagdepth is not None and raw and self.last_depth is not None:
+            try:                                         # v8: tag range vs the depth image (the depth was already scaled / masked in _mask_depth)
+                self.tagdepth.observe(raw, t, self.last_depth, abs(self.v_prev) + 0.5 * abs(self.w_prev))
+                pr = self.tagdepth.problem()
+                if pr:
+                    self.live_warn["tagdepth"] = pr
+                    self._event_once("tagdepth", pr, "WARN", "vision", 600.0)
+                else:
+                    self.live_warn.pop("tagdepth", None)
+            except Exception as e:                       # an advisory check must never stop the rover
+                self._event_once("tagdepth_err", f"depth marker check failed: {e!r}", "WARN", "vision", 600.0)
         for o in raw:
             self.obs_log.append((t, o.id, o.bearing, o.range_m))
         obs = [self._obs_now(o, delta) for o in raw]
@@ -792,7 +812,16 @@ class AutonomyCore:
         return dataclasses.replace(scan, xy=xy)
 
     def _lidar(self, frame, t):
-        raw_scan = self._deskew(filter_scan(frame.lidar, self.cfg), t)
+        sm = self.selfmask
+        raw_scan = self._deskew(filter_scan(frame.lidar, self.cfg, sm if (sm is not None and sm.lidar_r is not None) else None), t)
+        if sm is not None and sm.c.get("live_check", True):
+            sus = sm.watch(raw_scan.xy, self.cfg["lidar"], self.dist_total)
+            if sus:
+                self.live_warn["selfmask"] = (f"LiDAR sees something fixed to the rover at {sus[0][0]:+.0f} deg, {sus[0][1]:.2f} m that is not in the "
+                                              "self-detection mask (moved arm / new cable?): run the self-test step 'Self-detection mask'")
+                self._event_once("selfmask_new", self.live_warn["selfmask"], "WARN", "lidar", 600.0)
+            elif "selfmask" in self.live_warn and not sm._watch:
+                del self.live_warn["selfmask"]
         self.last_scan = scan = raw_scan
         if self.edge.acrylic and self.ekf.initialised and len(raw_scan.xy):
             # clear acrylic walls: the LiDAR sees PEOPLE outside the arena through them. Points clearly beyond the walls are not mapped,
@@ -1217,8 +1246,29 @@ class AutonomyCore:
         the tag detector, ground VO, camera gyro, YOLO projection, coverage map and the dashboard overlay all follow."""
         self.cam.copy_from(CameraModel.from_config(self.cfg, ROOT))
 
+    def live_problems(self):
+        """Advisory problems from the live calibration checks (self-detection mask, depth marker): health panel."""
+        return list(self.live_warn.values())
+
+    def _mask_depth(self, frame):
+        """Self-detection mask (and depth.scale) applied to the depth image once, before every depth user (obstacles, terrain, VIO)."""
+        sm = self.selfmask
+        if frame.depth is None or not frame.depth_new:
+            return frame
+        masked = sm is not None and sm.depth is not None and sm.c["enabled"]
+        scale = float((self.cfg.get("tagdepth") or {}).get("depth_scale", 1.0) or 1.0)
+        if not masked and scale == 1.0:
+            return frame
+        d = frame.depth.depth
+        if masked:
+            d = sm.apply_depth(d)
+        if scale != 1.0:
+            d = d * np.float32(scale)
+        return dataclasses.replace(frame, depth=dataclasses.replace(frame.depth, depth=d))
+
     def _step(self, frame, t, dt):
         f = self.f
+        frame = self._mask_depth(frame)
         T0 = time.perf_counter()
         self._acc = {}
         self._tic()
@@ -1490,6 +1540,8 @@ class AutonomyCore:
                        map=(self.grid.field().summary() if (self.grid is not None and self.grid.map_mode == "potential") else dict(mode="binary"))),
             slam=sl,
             depth=self.depth_stats if self.depth else None,
+            calcheck=dict(selfmask=self.selfmask.status() if self.selfmask is not None else None,
+                          tagdepth=self.tagdepth.stats() if self.tagdepth is not None else None),
             yolo=(dict(backend=self.yolo.kind, fps=round(self.yolo.fps, 1), n=sum(len(r["disc"]) for r in list(self.yolo.last_by.values())),
                        ms=round(max([r["ms"] for r in list(self.yolo.last_by.values())] or [0.0]), 0),
                        error=self.yolo.error, landmarks=len([o for o in self.obstacles.confirmed() if o["src"] != "layout"]),

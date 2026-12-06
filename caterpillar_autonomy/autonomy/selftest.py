@@ -4,6 +4,7 @@ Every step can be Run, Skipped, or Disabled (disabling turns that sensor off for
 (moving an object, lifting the wheels) show a prompt in the dashboard.  Fixes are applied live and only written to
 config/user_overrides.yaml when you press "Save fixes".
 """
+import collections
 import math
 import os
 import threading
@@ -14,12 +15,50 @@ import numpy as np
 from .depth import DepthProcessor
 from .imu import MountCalibrator
 from .mathutil import wrap
+from .selfmask import SelfMask
 from .slam import detect_circles
 from .turnguard import guarded_turn, stop_lead
 from .types import DriveCommand
 
-PENDING, RUNNING, WAITING, PASS, WARN, FAIL, SKIPPED, DISABLED = (
-    "pending", "running", "waiting", "pass", "warn", "fail", "skipped", "disabled")
+PENDING, RUNNING, WAITING, PASS, WARN, FAIL, SKIPPED, DISABLED, BLOCKED = (
+    "pending", "running", "waiting", "pass", "warn", "fail", "skipped", "disabled", "blocked")
+
+# Per step: deps = steps that must not FAIL before this one is worth running (guided order), mode = check (reads only) | adjust (proposes
+# settings) | move (the rover moves), quick = part of the < 2 min "quick check" (no prompts, nothing changed), passive = can share one
+# capture window with the other passive steps (the rover stands still, nothing is asked), est_s = typical rover time in seconds,
+# todo = what to do when the step warns or fails (shown next to the result).
+META = {
+    "links": dict(deps=[], mode="check", quick=True, passive=False, est_s=1, todo="Connections tab: connect the board named in the message (motor, LiDAR / sensor board, camera, mechanism), wait for its green chip, run this step again."),
+    "rc": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=20, todo="Check the iBUS cable to the motor ESP32 and the CH5 switch assignment on the transmitter (high = manual)."),
+    "bandwidth": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=3, todo="Use the TCP LiDAR link (lidar_port tcp://192.168.4.1:8888) or reduce the scan output; a full serial link drops IMU lines."),
+    "lidar_rate": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Check the LiDAR motor supply and the baud rate / link; fewer than the minimum scans per second makes SLAM and the safety corridor unreliable."),
+    "lidar_axes": dict(deps=["lidar_rate"], mode="adjust", quick=False, passive=False, est_s=40, todo="Put ONE clear object in front, then to the left, at 0.5-1.5 m, nothing else near the rover, and repeat."),
+    "selfmask": dict(batch="late", deps=["lidar_rate"], mode="adjust", quick=True, passive=True, est_s=6, todo="Clear everything but the rover from the 1.2 m around the LiDAR (people, boxes, walls) and repeat; with 'pivot' the step also proves that the masked returns move with the rover."),
+    "imu": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Let the rover sit still while it measures; calibrate the BNO055 (IMU calibration step) if the heading wanders."),
+    "imu_board": dict(deps=["imu"], mode="check", quick=False, passive=False, est_s=3, todo="Flash firmware/lidar_imu_esp32 (IMUPLUS mode, magnetometer off) and check the BNO055 wiring."),
+    "imu_cal": dict(deps=["imu_board"], mode="adjust", quick=False, passive=False, est_s=40, todo="Keep still for the gyro, then tilt slowly through all orientations for the accelerometer until the flags reach 3."),
+    "imu_mount": dict(deps=["imu"], mode="adjust", quick=False, passive=False, est_s=15, todo="Rest the rover level, then push / drive it straight forward when asked; a rotated or tilted IMU needs this before any heading is trusted."),
+    "imu_axes": dict(deps=["imu_mount"], mode="adjust", quick=False, passive=False, est_s=20, todo="Turn the rover counter-clockwise by hand about 45 degrees; keep it level."),
+    "gyro_scale": dict(deps=["imu_axes"], mode="adjust", quick=False, passive=False, est_s=15, todo="Re-run on a flat floor; the ratio must be 1.00 (rad/s) or 57.3 (deg/s)."),
+    "imu_drift": dict(deps=["imu"], mode="adjust", quick=False, passive=True, est_s=20, todo="Keep the rover completely still (no vibration, motors idle). Drift above the limit: re-calibrate the BNO055 and let it warm up for 5 minutes."),
+    "camera": dict(deps=["links"], mode="adjust", quick=False, passive=False, est_s=10, todo="Clean the lens, check the light and the USB port (a 480p fallback or < 15 fps is a USB2 port / hub)."),
+    "cam_focal": dict(deps=["camera"], mode="adjust", quick=False, passive=False, est_s=90, todo="Measure the PRINTED tag and the three distances with a tape, tag facing the camera squarely."),
+    "cam_intrinsics": dict(deps=["camera"], mode="adjust", quick=False, passive=False, est_s=120, todo="Hold a flat printed chessboard at many positions and angles, sharp, filling the frame."),
+    "cam_mount": dict(deps=["camera"], mode="adjust", quick=False, passive=False, est_s=60, todo="Lay out the tag pattern at the measured positions of calib_pattern in robot.yaml."),
+    "cam_yaw": dict(deps=["camera"], mode="adjust", quick=False, passive=False, est_s=30, todo="Put a tag straight ahead on the rover's centre line, 2 m away, squarely facing it."),
+    "filter_cal": dict(batch="late", deps=["camera", "imu"], mode="adjust", quick=False, passive=True, est_s=10, todo="Stand 1.5-3 m from a tag, in good light, and do not touch the rover for 10 s."),
+    "cam_lidar": dict(deps=["camera", "lidar_axes"], mode="adjust", quick=False, passive=False, est_s=8, todo="A tag whose pole is at LiDAR height, in view of both sensors."),
+    "depth_floor": dict(deps=["links"], mode="adjust", quick=True, passive=True, est_s=3, todo="Clear flat floor 0.5-3 m in front of the depth camera, nothing standing on it."),
+    "depth_tag": dict(batch="late", deps=["camera", "depth_floor"], mode="adjust", quick=True, passive=True, est_s=5, todo="Hold a flat tag 1-3 m ahead, facing the camera, rover still; tag size and focal length disagree with the depth camera otherwise."),
+    "yolo_cal": dict(deps=["cam_mount"], mode="adjust", quick=False, passive=False, est_s=30, todo="One rock at a measured distance straight ahead."),
+    "vo_check": dict(deps=["camera"], mode="move", quick=False, passive=False, est_s=15, todo="Textured floor, good light; wheels on the ground."),
+    "vo_scale": dict(deps=["cam_focal", "depth_floor"], mode="move", quick=False, passive=False, est_s=25, todo="Textured floor, a tag 2-3 m ahead; it blames the camera height / pitch or the tag size."),
+    "motors": dict(deps=["links", "rc"], mode="move", quick=False, passive=False, est_s=20, todo="Wheels lifted, power cut-off in reach: a swapped or reversed side is fixed in hardware.swap_sides / invert_*."),
+    "turn_check": dict(deps=["motors", "imu_axes"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor 1 m around the rover; a wrong direction / size is fixed by invert_turn / yaw_scale."),
+    "turn_cal": dict(deps=["turn_check"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor, rover on its normal surface."),
+    "watchdog": dict(deps=["motors"], mode="move", quick=False, passive=False, est_s=5, todo="The motor firmware must stop within its timeout when commands stop: check the ESP32 watchdog."),
+    "mechanism": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=3, todo="Connect the mechanism ESP32 (stage 6) and set its servo limits."),
+}
 
 
 class Cancelled(Exception):
@@ -55,6 +94,7 @@ class SelfTest:
         ("bandwidth", "LiDAR link bandwidth", "Measured bytes/s against the serial link capacity.", "lidar"),
         ("lidar_rate", "LiDAR rate and coverage", "Scans per second, points per scan, angular coverage.", "lidar"),
         ("lidar_axes", "LiDAR axes (front / left, mirror)", "Place an object in front, then to the left. Fixes lidar.yaw_deg and lidar.mirror.", "lidar"),
+        ("selfmask", "Self-detection mask (LiDAR + depth)", "Rover standing still, nothing else within 1.2 m: returns of the rover's own arm / mast / cables are stored as a mask and never become obstacles. Optional pivot proves it.", "lidar"),
         ("imu", "IMU stream", "Rate, calibration flags, stillness noise.", "imu"),
         ("imu_board", "BNO055 on the sensor board", "Is the BNO055 present, in IMUPLUS mode (magnetometer OFF), with a stored calibration?", "imu"),
         ("imu_cal", "BNO055 calibration", "Keep still (gyro), then tilt gently (accelerometer); stores the offsets on the board (IMU_SAVE).", "imu"),
@@ -72,6 +112,7 @@ class SelfTest:
         ("filter_cal", "Pose filter calibration (tag scatter)", "Rover standing 1.5-3 m from a tag for 10 s: the scatter of its fixes is the tag measurement noise (ekf.tag_sigma_pos0 / yaw0); also shows each pose filter error against the tag.", "ekf"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
         ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
+        ("depth_tag", "Depth marker and field of view", "Tag range from the picture vs the depth camera at several distances: finds a wrong vision.tag_size_m, focal length (camera.hfov_rad) or depth scale. Optional pivot checks the field of view with the gyro.", "depth"),
         ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
         ("vo_check", "Visual odometry scale", "Drives 0.6 m forward and compares visual odometry with the reference distance.", "vo"),
         ("vo_scale", "Visual odometry vs tag range", "Drives ~1.5 m toward a tag: VO and the tag range must agree; says whether camera height, pitch or tag size is off.", "vo"),
@@ -86,7 +127,12 @@ class SelfTest:
 
     def __init__(self, app):
         self.app = app
-        self.steps = [dict(id=i, title=t, desc=d, feature=f, status=PENDING, msg="", data={}) for i, t, d, f in self.STEPS]
+        self.steps = []
+        for i, t, d, f in self.STEPS:
+            m = META.get(i, {})
+            self.steps.append(dict(id=i, title=t, desc=d, feature=f, status=PENDING, msg="", data={}, deps=list(m.get("deps", [])),
+                                   mode=m.get("mode", "check"), quick=bool(m.get("quick")), passive=bool(m.get("passive")),
+                                   est_s=m.get("est_s", 10), todo="", ran_at=None, dur_s=None, changes=[]))
         self.prompt = None
         self._answer = None
         self._ev = threading.Event()
@@ -94,25 +140,65 @@ class SelfTest:
         self.rebuild_needed = False
         self.worker = None
         self._cancel = False
-        self.current = None
+        self._cur = None
+        self._tl = threading.local()     # per step thread: the step id, batch (no prompts) flag
+        self.cv = threading.Condition()  # notified by every control tick: waits are event driven instead of polling
+        self.readonly = False            # quick check: fix() only RECORDS what it would change
+        self.series = {}                 # step id -> {name: deque[(t, value)]}: the live plot of the running step
+        self.quick_result = None
+        self.mode = None                 # "all" | "quick" | "step" while running
         self.auto_answer = None          # tests: callable(text, options) -> answer, answers every prompt automatically
+
+    @property
+    def current(self):
+        return getattr(self._tl, "cur", None) or self._cur
+
+    @current.setter
+    def current(self, v):
+        self._cur = v
+        self._tl.cur = v
+
+    def notify(self):
+        with self.cv:
+            self.cv.notify_all()
+
+    def plot(self, name, value, sid=None):
+        """One point of the live plot of the running step (dashboard: Self-test, detail pane)."""
+        sid = sid or self.current
+        if sid is None or value is None:
+            return
+        d = self.series.setdefault(sid, {}).setdefault(name, collections.deque(maxlen=300))
+        d.append((round(self.now(), 2), round(float(value), 4)))
 
     # ------------------------------------------------------------------ API used by the dashboard
     def snapshot(self):
+        run = [x["id"] for x in self.steps if x["status"] in (RUNNING, WAITING)]
+        cur = self._cur if self._cur in run else (run[0] if run else self._cur)
         return dict(steps=self.steps, prompt=self.prompt, fixes=self.fixes, busy=bool(self.worker and self.worker.is_alive()),
-                    current=self.current, rebuild_needed=self.rebuild_needed)
+                    current=cur, running=run, rebuild_needed=self.rebuild_needed, mode=self.mode, quick_result=self.quick_result,
+                    series={k: {n: list(v)[-120:] for n, v in d.items()} for k, d in self.series.items() if k in run or k == cur or k == self._last_done()},
+                    est_total_s=sum(x["est_s"] for x in self.steps if x["status"] in (PENDING, RUNNING, WAITING)))
+
+    def _last_done(self):
+        done = [x for x in self.steps if x.get("ran_at")]
+        return max(done, key=lambda x: x["ran_at"])["id"] if done else None
 
     def step(self, sid):
         return next(s for s in self.steps if s["id"] == sid)
 
-    def run(self, sid="all"):
+    def run(self, sid="all", quick=False):
         if self.worker and self.worker.is_alive():
             return False
         self._cancel = False
+        self.mode = "quick" if quick else ("all" if sid == "all" else "step")
         self.app.core.stop()
-        self.worker = threading.Thread(target=self._run, args=(sid,), daemon=True, name="selftest")
+        self.worker = threading.Thread(target=self._run, args=(sid, quick), daemon=True, name="selftest")
         self.worker.start()
         return True
+
+    def run_quick(self):
+        """Quick check (< 2 min): re-verify what can be measured without touching the rover or the settings; nothing is asked, nothing changes."""
+        return self.run("all", quick=True)
 
     def skip(self, sid):
         s = self.step(sid)
@@ -139,41 +225,163 @@ class SelfTest:
         self._ev.set()
 
     def save(self):
+        from . import calreport
         for path, v in self.fixes.items():
-            self.app.set_param(path, v, persist=True)
+            if path != "selfmask.mask":
+                self.app.set_param(path, v, persist=True)
+        if getattr(self, "_mask_pending", False) and self.app.core.selfmask is not None:
+            self.app.core.selfmask.save()
+            self._mask_pending = False
+        calreport.record(self.app.cfg, {k: ("stored" if k == "selfmask.mask" else v) for k, v in self.fixes.items()}, step="self-test")
         if self.rebuild_needed:
             self.app.rebuild()
             self.rebuild_needed = False
         n = len(self.fixes)
+        for s in self.steps:
+            for ch in s["changes"]:
+                if ch["state"] == "applied":
+                    ch["state"] = "saved"
         self.fixes = {}
         return n
 
+    def discard(self, path):
+        """Take one proposed value back: the setting returns to what it was before the step (it was applied live, never saved)."""
+        for s in self.steps:
+            for ch in reversed(s["changes"]):
+                if ch["path"] == path and ch["state"] == "applied":
+                    try:
+                        if path == "selfmask.mask":
+                            sm = self.app.core.selfmask
+                            sm.lidar_r, sm.depth, sm.depth_shape = self._mask_old
+                            sm._dcache = None
+                            self._mask_pending = False
+                        elif ch["before"] is not None:
+                            self.app.set_param(path, ch["before"], persist=False)
+                    except Exception as e:                      # noqa: BLE001  reported, the setting keeps its value
+                        return f"could not restore {path}: {e!r}"
+                    ch["state"] = "discarded"
+                    self.fixes.pop(path, None)
+                    return True
+        return False
+
+    def report(self):
+        from . import calreport
+        return calreport.build(self)
+
     # ------------------------------------------------------------------ helpers for steps
-    def _run(self, sid):
+    def _blocked_by(self, s):
+        bad = [d for d in s["deps"] if self.step(d)["status"] == FAIL]
+        return bad
+
+    def _exec(self, s, batch=False):
+        """One step, in the calling thread (a worker thread for passive batches)."""
+        self._tl.cur = s["id"]
+        self._tl.batch = batch
+        self._cur = s["id"]
+        t0, w0 = self.now(), time.time()
+        s["status"], s["msg"], s["data"], s["changes"], s["todo"] = RUNNING, "", {}, [], ""
+        self.series.pop(s["id"], None)
         try:
-            for s in self.steps:
-                if sid != "all" and s["id"] != sid:
-                    continue
-                if s["status"] in (SKIPPED, DISABLED) and sid == "all":
-                    continue
-                self.current = s["id"]
-                s["status"], s["msg"], s["data"] = RUNNING, "", {}
-                try:
-                    res = getattr(self, "t_" + s["id"])(s)
-                    s["status"], s["msg"] = res[0], res[1]
-                    if len(res) > 2:
-                        s["data"] = res[2]
-                except Cancelled:
-                    if s["status"] not in (SKIPPED, DISABLED):
-                        s["status"], s["msg"] = SKIPPED, "cancelled"
-                except Exception as e:
-                    s["status"], s["msg"] = FAIL, f"test error: {e!r}"
-                finally:
-                    self.app.raw_pwm = None
-                    self.app.core.override = None
+            res = getattr(self, "t_" + s["id"])(s)
+            s["status"], s["msg"] = res[0], res[1]
+            if len(res) > 2:
+                s["data"] = res[2]
+        except Cancelled:
+            if s["status"] not in (SKIPPED, DISABLED):
+                s["status"], s["msg"] = SKIPPED, "cancelled"
+        except Exception as e:                                   # noqa: BLE001  a broken step is a result, not a crash
+            s["status"], s["msg"] = FAIL, f"test error: {e!r}"
         finally:
-            self.current = None
+            if not batch:
+                self.app.raw_pwm = None
+                self.app.core.override = None
+        self._finish(s, t0, w0)
+
+    def _finish(self, s, t0, w0):
+        """Result bookkeeping: duration, time, readonly drift, the 'what to do' text."""
+        s["dur_s"] = round(self.now() - t0, 1)
+        s["ran_at"] = time.strftime("%H:%M:%S")
+        if self.readonly:
+            drift = [c for c in s["changes"] if c["state"] == "proposed" and self._differs(c["before"], c["after"])]
+            if drift and s["status"] == PASS:
+                s["status"] = WARN
+            if drift:
+                s["msg"] += " | would change: " + "; ".join(f"{c['path']} {c['before']} -> {c['after']}" for c in drift)
+        if s["status"] in (WARN, FAIL):
+            s["todo"] = META.get(s["id"], {}).get("todo", "")
+
+    def _differs(self, a, b):
+        tol = float(((self.app.cfg.get("calibration") or {}).get("quick_tol_rel", 0.03)))
+        try:
+            return abs(float(a) - float(b)) > tol * max(abs(float(a)), abs(float(b)), 1e-6)
+        except (TypeError, ValueError):
+            return a != b
+
+    def _run_batch(self, batch):
+        """Passive steps (rover still, nothing asked) share ONE capture window: they run in parallel threads, the wall / rover time is the
+        longest of them, not the sum."""
+        if not batch:
+            return
+        if len(batch) == 1:
+            self._exec(batch[0], batch=False)
+            return
+        ths = [threading.Thread(target=self._exec, args=(b, True), daemon=True, name="st_" + b["id"]) for b in batch]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+
+    def _run(self, sid, quick=False):
+        self.readonly = bool(quick)
+        try:
+            order = [s for s in self.steps if (sid == "all" or s["id"] == sid) and (not quick or s["quick"])
+                     and not (s["status"] in (SKIPPED, DISABLED) and sid == "all")]
+            groups = {}                                           # passive steps share one capture window per group (guided run only)
+            if sid == "all":
+                for s in order:
+                    if s["passive"]:
+                        groups.setdefault("q" if quick else META[s["id"]].get("batch", "early"), []).append(s)
+            # "early" group runs where its first member is (it only needs the links), "late" where its last member is (needs the camera /
+            # LiDAR / depth calibrations of the steps before it); the quick check is one group
+            trigger = {id(g[-1] if k == "late" else g[0]): g for k, g in groups.items()}
+            member = {id(x) for g in groups.values() for x in g}
+            for s in order:
+                if self._cancel:
+                    break
+                if id(s) in trigger:
+                    live = [x for x in trigger[id(s)] if not self._blocked_by(x) or quick]
+                    for x in trigger[id(s)]:
+                        if x not in live:
+                            self._block(x)
+                    if live and not quick and self.auto_answer is None:
+                        self.ask("Guided run, passive measurements (" + ", ".join(x["title"] for x in live) + "): put the rover STILL on flat open floor with "
+                                 "nothing within 1.2 m of it, a flat tag 1.5-3 m ahead facing it, and do not touch it for about 20 s. Press Ready.",
+                                 ("Ready",), sid_status=live[0])
+                    self._run_batch(live)
+                    continue
+                if id(s) in member:
+                    continue
+                bad = self._blocked_by(s) if (sid == "all" and not quick) else []
+                if bad:
+                    self._block(s)
+                    continue
+                self._exec(s)
+            if quick:
+                steps = [x for x in self.steps if x["quick"]]
+                worst = FAIL if any(x["status"] == FAIL for x in steps) else (WARN if any(x["status"] == WARN for x in steps) else PASS)
+                self.quick_result = dict(status=worst, steps=[dict(id=x["id"], status=x["status"], msg=x["msg"]) for x in steps],
+                                         when=time.strftime("%H:%M:%S"),
+                                         msg=f"{sum(1 for x in steps if x['status'] == PASS)} of {len(steps)} checks pass; nothing was changed")
+        finally:
+            self.readonly = False
+            self._cur = None
+            self.mode = None
             self.prompt = None
+
+    def _block(self, s):
+        bad = self._blocked_by(s)
+        s["status"], s["msg"] = BLOCKED, "blocked: " + ", ".join(self.step(b)["title"] for b in bad) + " failed"
+        s["todo"] = "Fix the failed step first, then run this one."
 
     def now(self):
         """Control-loop time (simulation time in the simulator, monotonic time on the rover)."""
@@ -181,26 +389,30 @@ class SelfTest:
         return t if t is not None else time.time()
 
     def sleep(self, sec):
+        """Wait `sec` of control-loop time. Event driven: the app notifies after every tick, so a wait ends within one tick of its time."""
         end, w_end = self.now() + sec, time.time() + sec * 50 + 5      # wall guard if the loop is paused
-        while self.now() < end and time.time() < w_end:
-            if self._cancel:
-                raise Cancelled()
-            time.sleep(0.005)
+        with self.cv:
+            while self.now() < end and time.time() < w_end:
+                if self._cancel:
+                    raise Cancelled()
+                self.cv.wait(0.05)
 
-    def ask(self, text, options=("Done",), number=False, timeout=240):
+    def ask(self, text, options=("Done",), number=False, timeout=240, sid_status=None):
         if self.auto_answer is not None:
             return self.auto_answer(text, list(options))
+        if self.readonly or getattr(self._tl, "batch", False):          # quick check / passive batch: nothing is asked, the first option is taken
+            return None if number else list(options)[0]
         self._answer = None
         self._ev.clear()
-        self.prompt = dict(text=text, options=list(options), number=number)
-        self.step(self.current)["status"] = WAITING
+        self.prompt = dict(text=text, options=list(options), number=number, step=(sid_status or self.step(self.current))["id"])
+        (sid_status or self.step(self.current))["status"] = WAITING
         t0 = time.time()
         while not self._ev.wait(0.1):
             if self._cancel or time.time() - t0 > timeout:
                 self.prompt = None
                 raise Cancelled()
         self.prompt = None
-        self.step(self.current)["status"] = RUNNING
+        (sid_status or self.step(self.current))["status"] = RUNNING if sid_status is None else PENDING
         if self._cancel:
             raise Cancelled()
         return self._answer
@@ -209,6 +421,20 @@ class SelfTest:
         self.app.notes.append(text)
 
     def fix(self, path, value, rebuild=False):
+        """A step PROPOSES a setting. Normally it is applied live (the next steps need it) and kept pending until 'Save fixes'; the dashboard
+        can take it back (`discard`). In the quick check it is only recorded."""
+        from .app import get_path
+        sid = self.current
+        st = self.step(sid) if sid else None
+        try:
+            before = get_path(self.app.cfg, path)
+        except Exception:                                        # noqa: BLE001
+            before = None
+        if st is not None:
+            st["changes"] = [c for c in st["changes"] if c["path"] != path] + [dict(
+                path=path, before=before, after=value, state="proposed" if self.readonly else "applied")]
+        if self.readonly:
+            return
         self.app.set_param(path, value, persist=False)
         self.fixes[path] = value
         self.rebuild_needed |= rebuild
@@ -281,6 +507,10 @@ class SelfTest:
 
     # ------------------------------------------------------------------ steps
     def t_links(self, s):
+        if not self.is_hw and not hasattr(self.app.io, "health_links"):
+            h = self.health
+            if not h["motor"]["connected"]:
+                return PASS, "simulation: no serial links to check (run this step on the rover)", h
         h = self.health
         rows, bad, warn = {}, [], []
         rows["motor"] = h["motor"]["connected"] and h["motor"]["link_ok"]
@@ -338,11 +568,17 @@ class SelfTest:
             return FAIL, "no scan available", l
         ang = np.degrees(np.arctan2(sc.xy[:, 1], sc.xy[:, 0]))
         cover = len(set((np.floor((ang + 180) / 10)).astype(int))) / 36.0
+        cal = self.app.cfg.get("calibration") or {}
         info = dict(scan_hz=l["scan_hz"], points=len(sc.xy), coverage=round(cover, 2))
-        if l["scan_hz"] < 3:
+        self.plot("scans/s", l["scan_hz"])
+        if l["scan_hz"] < float(cal.get("lidar_min_hz", 3.0)):
             return FAIL, f"only {l['scan_hz']} scans/s (check LiDAR motor supply and baud)", info
-        if len(sc.xy) < 150:
+        if l["scan_hz"] < float(cal.get("lidar_warn_hz", 5.0)):
+            return WARN, f"{l['scan_hz']} scans/s is low: SLAM and the safety corridor work on old data (LiDAR motor supply / link)", info
+        if len(sc.xy) < float(cal.get("lidar_min_points", 150)):
             return WARN, f"only {len(sc.xy)} points/scan", info
+        if cover < 0.9:
+            return WARN, f"only {int(cover * 100)}% of the 10-degree sectors have returns: the LiDAR is partly blocked (cable, mast) - the 'Self-detection mask' step shows what", info
         return PASS, f"{l['scan_hz']} scans/s, {len(sc.xy)} points, {int(cover * 100)}% of 10-degree sectors have returns", info
 
     def _raw_object(self, tries=6):
@@ -395,6 +631,230 @@ class SelfTest:
                 check = f" Verified: object now at {b:.0f} deg (expected about +90)."
         return PASS, f"sensor angles run {'clockwise' if mirror else 'counter-clockwise'}; zero offset {yaw} deg. Applied.{check}", dict(front=f, left=l)
 
+    # ------------------------------------------------------------------ v8: self-detection mask, depth marker check
+    def _raw_scans(self, n, timeout=20.0):
+        """n distinct LiDAR scans in the robot frame, range gated and footprint-filtered but NOT masked (the mask is what is being made)."""
+        from .lidar_proc import filter_scan
+        out, last, t0 = [], None, self.now()
+        while len(out) < n and self.now() - t0 < timeout:
+            fr = self.app.last_frame
+            if fr is not None and fr.lidar is not None and fr.lidar is not last and fr.lidar_new:
+                last = fr.lidar
+                out.append(filter_scan(fr.lidar, self.app.cfg).xy)
+                self.plot("scans", len(out))
+            self.sleep(0.05)
+        return out
+
+    def _raw_depths(self, n, timeout=20.0):
+        out, last, t0 = [], None, self.now()
+        while len(out) < n and self.now() - t0 < timeout:
+            fr = self.app.last_frame
+            if fr is not None and fr.depth is not None and fr.depth is not last and fr.depth_new:
+                last = fr.depth
+                out.append(fr.depth)
+            self.sleep(0.05)
+        return out
+
+    def _yaw_unwrapped(self):
+        st = dict(last=None, acc=0.0)
+
+        def get():
+            y = self.yaw_now()
+            if y is None:
+                return None
+            if st["last"] is not None:
+                st["acc"] += wrap(y - st["last"])
+            st["last"] = y
+            return st["acc"]
+        return get
+
+    def _pivot(self, deg, rate=0.5):
+        """Turn in place by deg with the turn guards; returns the guarded_turn result."""
+        cfg = self.app.cfg
+        get = self._yaw_unwrapped()
+        get()
+        tr = guarded_turn(lambda w: self._set_turn(w, self._turn_pwm()), get, self.now, self.sleep, lambda: self._cancel, math.radians(deg), rate,
+                          lead_rad=stop_lead(rate, float(cfg["search"].get("turn_stop_lag_s", 0.15))), settle_s=1.0, max_extra_deg=30.0, wrong_deg=15.0)
+        self.app.core.override = None
+        return tr
+
+    def t_selfmask(self, s):
+        core, cfg = self.app.core, self.app.cfg
+        sm = core.selfmask
+        cal = cfg.get("calibration") or {}
+        if sm is None:
+            return SKIPPED, "self-detection mask is off (selfmask.enabled) or neither LiDAR nor depth is on"
+        c, lc = sm.c, cfg["lidar"]
+        have_l, have_d = bool(core.f["lidar"]), core.depth is not None
+        if self.readonly:                                              # quick check: compare with the stored mask, change nothing
+            sc = self._raw_scans(5, 8.0)
+            if not sc:
+                return (FAIL if have_l else SKIPPED), "no LiDAR scans", {}
+            near = max(sm.check_scan(x, lc)["near_unmasked"] for x in sc)
+            nb = int(np.isfinite(sm.lidar_r).sum()) if sm.lidar_r is not None else 0
+            if near > int(cal.get("mask_near_warn", 5)):
+                return WARN, (f"{near} returns closer than {c['lidar_max_m']:g} m are not in the mask ({nb} bins masked): a new part on the rover, or an obstacle right next to it"), dict(near=near, bins=nb)
+            return PASS, f"{nb} LiDAR bins masked, no unmasked return within {c['lidar_max_m']:g} m", dict(near=near, bins=nb)
+        opt = self.ask(f"Self-detection mask: put the rover STILL in open space. NOTHING except the rover's own parts may be within {c['lidar_max_m']:g} m of the LiDAR "
+                       f"or {c['depth_max_m']:g} m of the depth camera (no people, boxes, walls, cables you can remove). Arm / bucket in the position it has while driving. "
+                       "'Capture and pivot' also turns the rover about 35 degrees and keeps only what moved WITH the rover (needs wheels on the ground, free space).",
+                       ("Capture", "Capture and pivot", "Skip"))
+        if opt == "Skip":
+            return SKIPPED, "skipped by operator"
+        new = SelfMask(cfg, core._event)
+        new.c = dict(sm.c)
+        info, pivot_ok = {}, False
+        sc_a = self._raw_scans(int(c["min_scans"]) + 4, 25.0) if have_l else []
+        dp_a = self._raw_depths(int(c["min_frames"]) + 3, 25.0) if have_d else []
+        if have_l and len(sc_a) < int(c["min_scans"]):
+            return FAIL, f"only {len(sc_a)} LiDAR scans in the capture time (need {c['min_scans']}): LiDAR rate too low, see 'LiDAR rate and coverage'", {}
+        if have_d and len(dp_a) < int(c["min_frames"]):
+            return FAIL, f"only {len(dp_a)} depth frames (need {c['min_frames']}): depth stream too slow", {}
+
+        def cal_depth(frames):
+            d0 = frames[0]
+            m = SelfMask(cfg)
+            m.c = dict(sm.c)
+            m.calibrate_depth([f.depth for f in frames], intr=(d0.fx, d0.fy, d0.cx, d0.cy), mount=cfg["depth"])
+            return m
+        if have_l:
+            new.calibrate_lidar(sc_a, lc)
+        if have_d:
+            md = cal_depth(dp_a)
+            new.depth, new.depth_shape = md.depth, md.depth_shape
+        if opt == "Capture and pivot":
+            tr = self._pivot(35.0)
+            if tr["status"] not in ("ok",):
+                self._pivot(-tr.get("turned", 0.0) * 180 / math.pi) if abs(tr.get("turned", 0.0)) > 0.05 else None
+                return FAIL, f"the pivot failed ({tr['status']}): nothing stored. Check the turn direction step, or capture without the pivot", dict(turn=tr)
+            self.sleep(0.5)
+            sc_b = self._raw_scans(int(c["min_scans"]) + 4, 25.0) if have_l else []
+            dp_b = self._raw_depths(int(c["min_frames"]) + 3, 25.0) if have_d else []
+            if have_l and sc_b:
+                other = SelfMask(cfg)
+                other.c = dict(sm.c)
+                other.calibrate_lidar(sc_b, lc)
+                new.lidar_r = SelfMask.combine_lidar(new.lidar_r, other.lidar_r, float(c["lidar_tol_m"]))
+            if have_d and dp_b:
+                new.combine_depth(cal_depth(dp_b).depth)
+            self._pivot(-math.degrees(tr["turned"]))
+            pivot_ok = True
+        nb = int(np.isfinite(new.lidar_r).sum()) if new.lidar_r is not None else 0
+        nc = int(new.depth.sum()) if new.depth is not None else 0
+        deg = nb * float(c["lidar_bin_deg"])
+        frac = (nc / float(new.depth.size)) if new.depth is not None else 0.0
+        info = dict(lidar_bins=nb, lidar_deg=round(deg, 1), depth_cells=nc, depth_frac=round(frac, 3), pivot=pivot_ok, scans=len(sc_a), frames=len(dp_a))
+        # residual check: with the new mask applied, nothing near and unmasked may remain (a person walking by, a swinging cable)
+        if have_l:
+            hold = sm.lidar_r
+            sm.lidar_r = new.lidar_r
+            chk = self._raw_scans(6, 8.0)
+            sm.lidar_r = hold
+            left = max([new.check_scan(x, lc)["near_unmasked"] for x in chk] or [0])
+            info["unmasked_near_after"] = left
+            if left > int(cal.get("mask_near_warn", 5)):
+                return FAIL, (f"{left} returns within {c['lidar_max_m']:g} m are still not in the mask after the capture: something was moving next to the rover. "
+                              "Clear the area and repeat (the old mask is kept)"), info
+        if deg > float(cal.get("mask_max_deg", 90)) or frac > float(cal.get("mask_max_depth_frac", 0.2)):
+            return FAIL, (f"the mask would hide {deg:.0f} degrees of LiDAR and {frac * 100:.0f} % of the depth image: that is the WORLD, not the rover. "
+                          f"Move the rover away from walls / people (nothing within {c['lidar_max_m']:g} m) or use 'Capture and pivot'. Nothing stored"), info
+        self._stage_mask(sm, new)
+        parts = []
+        if have_l:
+            parts.append(f"LiDAR {nb} bins ({deg:.0f} deg)")
+        if have_d:
+            parts.append(f"depth {nc} cells ({frac * 100:.1f} % of the image)")
+        msg = "mask built: " + ", ".join(parts) + (". Pivot confirmed that these returns move with the rover" if pivot_ok else
+                                                   ". NOT verified by a pivot: if anything else stood within the range it is masked too")
+        if nb == 0 and nc == 0:
+            return PASS, "no part of the rover is seen by the LiDAR / depth camera: the mask is empty (nothing hidden)", info
+        return (PASS if pivot_ok else WARN), msg + ". Applied live, stored on 'Save fixes'", info
+
+    def _stage_mask(self, sm, new):
+        """Apply the new mask live; the file is written by save(); discard('selfmask.mask') restores the old one."""
+        self._mask_old = (sm.lidar_r, sm.depth, sm.depth_shape)
+        sm.lidar_r, sm.depth, sm.depth_shape = new.lidar_r, new.depth, new.depth_shape
+        sm._dcache = None
+        sm.meta.update(new.meta)
+        self._mask_pending = True
+        st = self.step(self.current)
+        st["changes"] = [c for c in st["changes"] if c["path"] != "selfmask.mask"] + [dict(
+            path="selfmask.mask", before="previous mask", after="new mask", state="applied")]
+        self.fixes["selfmask.mask"] = "new mask"
+
+    def t_depth_tag(self, s):
+        from . import tagdepth
+        core, cfg = self.app.core, self.app.cfg
+        c = cfg["tagdepth"]
+        cal = cfg.get("calibration") or {}
+        if core.depth is None or not core.f["camera"]:
+            return SKIPPED, "needs the camera and the depth camera"
+        if not c.get("aligned", True):
+            return SKIPPED, "tagdepth.aligned is false: the depth image is not registered to the colour image"
+        cam = core.cam
+        samples, pos_notes = [], []
+
+        def grab(n, tmax=14.0):
+            got, t0, last = [], self.now(), None
+            while len(got) < n and self.now() - t0 < tmax:
+                img, dep = core.last_image, core.last_depth
+                if img is not last and dep is not None and core.obs_all:
+                    last = img
+                    o = min(core.obs_all, key=lambda o: o.range_m)
+                    smp, why = tagdepth.sample_from_obs(o, dep, cam, c)
+                    if smp is not None and abs(core.v_prev) < float(c["max_speed_mps"]):
+                        got.append(smp)
+                        self.plot("tag range / depth", smp["ratio"])
+                self.sleep(0.05)
+            return got
+        self.ask("Depth marker check: hold a FLAT tag 1-3 m straight ahead of the camera, facing it, in good light, rover still. Press Ready.", ("Ready",))
+        first = grab(14)
+        samples += first
+        if not first:
+            return FAIL, "no tag with a usable depth: tag not in view / not flat / outside 0.7-4 m / the depth camera does not see it (check 'Depth camera floor calibration' and the depth stream)", {}
+        pos_notes.append(f"{np.median([x['z_depth'] for x in first]):.2f} m")
+        for k in (2, 3):
+            a = self.ask(f"Position {k} of 3 (optional but separates a scale error from an offset): move the rover about 0.7 m further from the tag (or let it back up), "
+                         "still facing the tag, then press Done.", ("Done", "Back up 0.7 m", "Skip"))
+            if a == "Skip":
+                break
+            if a == "Back up 0.7 m":
+                self.drive_for(-0.15, 0.0, 4.7)
+            more = grab(14)
+            if not more:
+                break
+            samples += more
+            pos_notes.append(f"{np.median([x['z_depth'] for x in more]):.2f} m")
+        tape = None
+        if not self.readonly:
+            tape = self._number("Optional: tape-measure the distance from the camera lens to the tag NOW (metres) to check the depth camera's own scale, or Skip.", None)
+        fx_rot = None
+        piv = self.ask("Optional field-of-view check with the gyro: the rover pivots +-20 degrees and the tag's movement in the image is compared with the turn "
+                       "(needs the tag to stay in view). Press Pivot or Skip.", ("Pivot", "Skip"))
+        if piv == "Pivot":
+            u0 = [o.center_px[0] for o in core.obs_all][:1]
+            tr1 = self._pivot(20.0)
+            self.sleep(0.6)
+            o1 = [o.center_px[0] for o in core.obs_all][:1]
+            self._pivot(-math.degrees(tr1["turned"]))
+            if u0 and o1 and tr1["status"] == "ok":
+                fx_rot = tagdepth.fov_from_rotation(u0[0], o1[0], tr1["turned"], cam)
+        trust = "focal" if (cam.note or "").startswith(("factory", "calibration")) or cfg["camera"].get("calibration_file") else "auto"
+        r = tagdepth.solve(samples, cam, float(cfg["vision"]["tag_size_m"]), trust=trust, fx_rot=fx_rot, tape=tape, c=c)
+        info = {k: v for k, v in r.items() if k != "fix"}
+        info.update(positions=pos_notes, fx_rot=None if fx_rot is None else round(fx_rot, 1), fx_cfg=round(cam.fx, 1), trust=trust)
+        if fx_rot:
+            dev = abs(fx_rot / cam.fx - 1.0)
+            info["fov_check_pct"] = round(dev * 100, 1)
+            r["text"] += f". Pivot check: focal length {fx_rot:.0f} px vs {cam.fx:.0f} px in use ({dev * 100:+.1f} %)" + ("" if dev < 0.04 else " - the field of view IS off")
+        for path, val in r["fix"].items():
+            self.fix(path, val)
+        if r.get("depth_scale") and abs(r["depth_scale"] - 1.0) > 0.03 and not r["fix"]:
+            self.fix("tagdepth.depth_scale", round(float(c.get("depth_scale", 1.0)) * r["depth_scale"], 4))
+            r["text"] += f". Depth scale {r['depth_scale']:.3f} from the tape: tagdepth.depth_scale set"
+        lvl = {"pass": PASS, "warn": WARN, "fail": FAIL}[r["status"]]
+        return lvl, r["text"], info
+
     def t_imu(self, s):
         h = self.health["lidar"]
         fr = self.app.last_frame
@@ -410,7 +870,7 @@ class SelfTest:
         sd = math.degrees(float(np.std(np.unwrap(ys)))) if len(ys) > 5 else 99
         imu = self.app.io.raw_imu() or {}
         info = dict(rate_hz=h.get("imu_hz"), noise_deg=round(sd, 2), cal=[imu.get(k) for k in ("sys", "gyro", "accel", "mag")])
-        if sd > 1.0:
+        if sd > float((self.app.cfg.get("calibration") or {}).get("imu_noise_warn_deg", 1.0)):
             return WARN, f"yaw wanders {sd:.1f} deg while still (let it sit, or calibrate the BNO055)", info
         if h.get("imu_hz", 50) and h.get("imu_hz", 50) < 15:
             return WARN, f"IMU rate low ({h.get('imu_hz')} Hz)", info
@@ -595,19 +1055,42 @@ class SelfTest:
         if self.yaw_now() is None:
             return SKIPPED, "no IMU yaw"
         self.ask("Keep the rover completely still for 20 s (heading drift measurement). Press Ready.", ("Ready",))
+        cal = self.app.cfg.get("calibration") or {}
+        t_wait = self.now()
+        while self.now() - t_wait < 10.0:                  # a rover still coasting from the previous step is not drift: wait until it is still
+            ya = self.yaw_now()
+            self.sleep(0.5)
+            yb = self.yaw_now()
+            if ya is not None and yb is not None and abs(math.degrees(wrap(yb - ya))) / 0.5 < 1.0:
+                break
         y0, t0 = self.yaw_now(), self.now()
-        acc, yp = 0.0, y0
+        acc, yp, half = 0.0, y0, None
         while self.now() - t0 < 20.0:
             self.sleep(0.2)
             y = self.yaw_now()
             if y is not None:
                 acc += wrap(y - yp)
                 yp = y
-        rate = abs(math.degrees(acc)) / ((self.now() - t0) / 60.0)
+            if half is None and self.now() - t0 >= 10.0:
+                half = acc
+            self.plot("yaw drift deg", math.degrees(acc))
+        T = self.now() - t0
+        rate = abs(math.degrees(acc)) / (T / 60.0)
+        r1 = abs(math.degrees(half or 0.0)) / (min(T, 10.0) / 60.0)
+        r2 = abs(math.degrees(acc - (half or 0.0))) / (max(T - 10.0, 1e-3) / 60.0)
+        unsteady = abs(r1 - r2) > float(cal.get("drift_halves_ratio", 0.5)) * max(r1, r2, 1.0) and abs(r1 - r2) > 1.5
         val = round(max(0.3, rate * 1.5), 2)
+        info = dict(drift_deg_min=round(rate, 3), first_half=round(r1, 2), second_half=round(r2, 2))
+        if rate > float(cal.get("drift_fail_deg_min", 10.0)):
+            return FAIL, (f"drift {rate:.1f} deg/min while still is far too large for a BNO055 gyro: the rover moved / vibrated, or the gyro is not calibrated "
+                          "(run 'BNO055 calibration', let it warm up). Not applied"), info
+        if unsteady:
+            self.fix("imu.yaw_drift_deg_per_min", val)
+            return WARN, (f"drift {r1:.1f} deg/min in the first half and {r2:.1f} in the second: not steady (warming up, or something moved). "
+                          f"Assuming {val} deg/min; repeat after 5 minutes of warm-up"), info
         self.fix("imu.yaw_drift_deg_per_min", val)
-        lvl = PASS if rate < 3.0 else WARN
-        return lvl, f"drift {rate:.2f} deg/min while still; the filter now assumes {val} deg/min (with margin)", dict(drift_deg_min=round(rate, 3))
+        lvl = PASS if rate < float(cal.get("drift_warn_deg_min", 3.0)) else WARN
+        return lvl, f"drift {rate:.2f} deg/min while still (halves {r1:.1f} / {r2:.1f}); the filter now assumes {val} deg/min (with margin)", info
 
     def _both_imu_rates(self):
         """(t, w_bno055, w_realsense): robot yaw rate (rad/s, raw gyro) of both IMUs from the latest frame, or None. The sample in use is
@@ -724,10 +1207,24 @@ class SelfTest:
         z = round(float(np.median([f["z_m"] for f in fits])), 3)
         p = round(float(np.median([f["pitch_deg"] for f in fits])), 2)
         rms = float(np.median([f["rms"] for f in fits]))
+        spread = float(np.ptp([f["z_m"] for f in fits]))
+        cal = self.app.cfg.get("calibration") or {}
+        info = dict(fits=fits, rms_m=round(rms, 4), z_spread_m=round(spread, 4))
+        self.plot("floor rms mm", rms * 1000.0)
+        if rms > float(cal.get("floor_rms_fail_m", 0.03)):
+            return FAIL, (f"the floor is not flat enough to fit a plane (RMS {rms * 1000:.0f} mm): clear objects, cables and sand ridges from the "
+                          "0.5-3 m in front of the camera and repeat. Not applied"), info
+        dc = self.app.cfg["depth"]
+        if abs(p - float(dc.get("pitch_deg", 0.0))) > float(cal.get("floor_max_pitch_change_deg", 25.0)) or abs(z - float(dc.get("z_m", z))) > float(cal.get("floor_max_z_change_m", 0.3)):
+            return FAIL, (f"the plane found (height {z} m, pitch {p} deg) is far from the mounted depth camera (depth.z_m {dc.get('z_m')}, depth.pitch_deg {dc.get('pitch_deg')}): "
+                          "it is probably a wall or a large object, not the floor. Aim the rover at open floor (no wall in the lower half of the image) or correct "
+                          "depth.z_m / pitch_deg by hand if the mount really changed. Not applied"), info
         self.fix("depth.z_m", z)
         self.fix("depth.pitch_deg", p)
-        lvl = PASS if rms < 0.015 else WARN
-        return lvl, f"floor plane: camera height {z} m, pitch {p} deg down, flatness {rms * 1000:.0f} mm RMS. Applied.", dict(fits=fits)
+        if spread > float(cal.get("floor_z_spread_m", 0.02)) or rms > float(cal.get("floor_rms_warn_m", 0.015)):
+            return WARN, (f"floor plane: camera height {z} m, pitch {p} deg down, but the fits scatter ({spread * 1000:.0f} mm in height, {rms * 1000:.0f} mm RMS): "
+                          "a moving rover / uneven floor / bumpy depth. Applied; repeat on a flat floor to confirm"), info
+        return PASS, f"floor plane: camera height {z} m, pitch {p} deg down, flatness {rms * 1000:.0f} mm RMS, repeatable to {spread * 1000:.0f} mm. Applied.", info
 
     def t_filter_cal(self, s):
         """Stationary rover, tag in view: scatter of the tag fixes = measurement noise. Compares it with the configured tag sigma and fixes

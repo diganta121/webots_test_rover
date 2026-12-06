@@ -302,6 +302,8 @@ def api_get(app, path, query=""):
     if path == "/api/arm":                                        # v8 ARM: arm config / state (Arm tab)
         with app.lock:
             return 200, app.arm_state(), "application/json"
+    if path == "/api/selftest_report":                         # v8 CAL: calibration report (what was measured when, CALIBRATE placeholders)
+        return 200, app.selftest.report(), "application/json"
     if path == "/api/telemetry":
         return 200, (app.telemetry.stats() if getattr(app, "telemetry", None) else dict(clients=0, enabled=False)), "application/json"
     if path == "/api/state":
@@ -389,6 +391,8 @@ def api_post(app, path, body):
         return 200, {"ok": r}
     if path == "/api/fsm":
         return 200, app.fsm_action(body)
+    if path == "/api/selftest_report":
+        return 200, app.selftest.report()
     if path == "/api/selftest":
         st, a = app.selftest, body.get("action")
         if a == "run":
@@ -405,6 +409,10 @@ def api_post(app, path, body):
             r = True
         elif a == "save":
             r = st.save()
+        elif a == "discard":                                   # v8 CAL: undo a proposed / applied fix
+            r = st.discard(body.get("value"))
+        elif a == "quick":                                     # v8 CAL: read-only quick check
+            r = st.run_quick()
         else:
             r = False
         return 200, {"ok": r}

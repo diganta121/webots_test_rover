@@ -10,8 +10,9 @@ from .mathutil import clamp, wrap
 from .types import LidarScan
 
 
-def filter_scan(scan, cfg):
-    """Range gate, remove self-hits on the body box, drop non-finite points. Points are in the robot frame."""
+def filter_scan(scan, cfg, mask=None):
+    """Range gate, remove self-hits on the body box, drop non-finite points. Points are in the robot frame.
+    mask: an autonomy.selfmask.SelfMask with a LiDAR mask: returns of parts that stick out of the footprint (arm, mast, cables) go too."""
     lc, rb = cfg["lidar"], cfg["robot"]
     pts = scan.xy
     frac = getattr(scan, "frac", None)
@@ -25,6 +26,8 @@ def filter_scan(scan, cfg):
     keep = (r >= lc["min_range_m"]) & (r <= lc["max_range_m"])
     hl, hw = rb["length_m"] / 2.0, rb["width_m"] / 2.0
     keep &= ~((np.abs(pts[:, 0]) < hl) & (np.abs(pts[:, 1]) < hw))      # inside our own footprint
+    if mask is not None:
+        keep &= mask.lidar_keep(pts, lc)
     return LidarScan(scan.t, pts[keep], scan.n_raw, frac[keep] if frac is not None else None, t0)
 
 
