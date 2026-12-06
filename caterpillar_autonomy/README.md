@@ -10,6 +10,7 @@ construction zone with the berm).
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
 * **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
+* **IMU_FUSION.md**: two IMUs (D435i + BNO055 / BNO085): `imu.source fused`, how to choose, simulator numbers, the VIO measurement.
 * **PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 

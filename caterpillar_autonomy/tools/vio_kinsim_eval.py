@@ -41,6 +41,10 @@ def one(variant, preset, seed, stage, secs):
                err_max=float(np.max(errs)), collided=bool(r["collided"]))
     if core.vio is not None:
         tr, tt = core.tracks["vio"], core.tracks["truth"]
+        for k in ("cmd", "imu", "enc"):                    # the other dead-reckoning tracks (never corrected by tags) against the same truth
+            if core.track_seen.get(k):
+                out[k + "_track_end_err"] = float(math.hypot(core.tracks[k][0] - tt[0], core.tracks[k][1] - tt[1]))
+                out[k + "_dist"] = core.track_dist[k]
         out.update(vio_track_end_err=float(math.hypot(tr[0] - tt[0], tr[1] - tt[1])), vio_dist=core.track_dist["vio"], truth_dist=core.track_dist["truth"],
                    ms_p50=float(np.median(ms)) if ms else None, ms_p95=float(np.percentile(ms, 95)) if ms else None,
                    vio_stats=dict(core.vio.vio.stats), vio_error=core.vio.error)
