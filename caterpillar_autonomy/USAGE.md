@@ -563,7 +563,7 @@ positions differ from the map by `sim.marker_noise_m` / `marker_noise_deg`, like
 ## 13. Tests
 
 ```bash
-python -m unittest discover -s tests            # all 283 tests (about 20 minutes on a laptop)
+python -m unittest discover -s tests            # all 319 tests (about 20-25 minutes on a laptop)
 python -m unittest tests.test_imu -v            # one file
 python -m unittest tests.test_search.SweepTests -v                      # one class
 python -m unittest tests.test_slam.LoopClosureTests.test_slam_finds_loop_and_corrects_drift   # one test

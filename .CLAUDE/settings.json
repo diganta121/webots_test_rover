@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "allow": [],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(rm:*)",
+      "Bash(npm install:*)",
+      "Bash(pip install:*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": []
+  },
+  "protected_paths": [
+    "migrations/**",
+    "generated/**"
+  ],
+  "model_tiers": {
+    "low": "",
+    "medium": "",
+    "high": ""
+  },
+  "council": {
+    "enabled": false,
+    "reviewer": ""
+  }
+}

@@ -9,7 +9,6 @@ construction zone with the berm).
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
-* **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
 * **PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 
@@ -35,7 +34,7 @@ firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + 
 config/robot.yaml    every setting, commented     config/arena.yaml   the arena drawing (factory layout)
 data/                persistent memory: setup edits, LiDAR map, learned obstacles, last pose (created at run time)
 tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
-tests/               282 automated tests, each file runnable on its own
+tests/               319 automated tests, each file runnable on its own
 main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
 ```
 
@@ -48,7 +47,7 @@ python main_sim.py                                   # simulator: rulebook arena
 python main_real.py                                  # REAL rover, stage 1 (camera); open http://127.0.0.1:8765
 python main_real.py --stage 5 --lidar tcp://192.168.4.1:8888 --motor-port COM7
 python tools/run_part.py imu                         # one part on its own (lidar, imu, camera, depth, map, motors, calibrate, pattern, tune)
-python -m unittest discover -s tests                 # all 283 tests (about 20 minutes; 1-2 known failures, see CLAUDE.md)
+python -m unittest discover -s tests                 # all 319 tests (about 20-25 minutes; known failures/errors, see CLAUDE.md)
 ```
 
 The rover never moves until you press **Start** (or pass `--autostart`). CH5 > 1500 (manual, as in your firmware) and
@@ -119,7 +118,7 @@ Depth, YOLO and visual odometry are switches on top of any stage (Dashboard > Se
 
 ## What was and was not verified
 
-**Verified here** (283 tests in `tests/`; 1-2 known failures listed in CLAUDE.md). v5 calibration steps were also checked in headless Webots (CALIBRATION.md has the accuracy table). Earlier list: unit tests of every module; the motor protocol against a fake of
+**Verified here** (319 tests in `tests/` on the latest merged-branch run; 3 failures and 2 environment/logic errors listed in CLAUDE.md). v5 calibration steps were also checked in headless Webots (CALIBRATION.md has the accuracy table). Earlier list: unit tests of every module; the motor protocol against a fake of
 your firmware; the sensor-board protocol parser; IMU mount calibration on simulated IMUs mounted at several
 orientations; slip, stall and tilt detection; depth obstacle/crater/floor processing; the YOLO ground projection and
 pitch calibration with a simulated detector; visual odometry on a textured floor (and refusing a featureless one); SLAM

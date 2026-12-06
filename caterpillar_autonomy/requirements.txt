@@ -2,6 +2,8 @@ numpy
 opencv-python
 pyyaml
 pyserial
+# run-log PNG plots and dashboard Full plot
+matplotlib
 # optional, faster/more accurate tag decoding (falls back to OpenCV's AprilTag support if missing):
 # pupil-apriltags
 # optional, YOLO detection: pothole -> crater and COCO objects (weights are in models/, see models/README.md), plus your own rock / crater model

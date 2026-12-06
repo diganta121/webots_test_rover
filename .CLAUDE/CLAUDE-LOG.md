@@ -1,5 +1,12 @@
 # Claude Log
 
+## 2026-12-06 — Dependency and documentation cleanup
+- Added `matplotlib` to `caterpillar_autonomy/requirements.txt` and created a Python 3.13 venv with the project requirements.
+- Reconciled the stack README and USAGE test-count text to the latest merged-branch result (319 tests), and removed the duplicate CALIBRATION.md entry from the README.
+- Moved the Matplotlib/documentation work from TODO.md's In Progress state to Done.
+- Surveyed the environment: Windows 11, 16 CPU cores, 15.8 GB RAM, 137.9 GB free disk, RTX 4050 with CUDA, sufficient for the simulator and optional AI tools.
+- Validation: `py_compile` passed for `tools/plot_run.py` and `autonomy/dashboard.py`; `python -m unittest tests.test_runlog -v` passed all 3 tests, including PNG generation.
+
 ## 2026-12-03 (4) — Review and merge PR #1
 - Reviewed PR #1 (415 files, +41.5k/-3.4k): no secrets (matches were rule text in docs), all Python compiles, large files are the friend's existing weights/images/data. Full test suite not re-run (earlier: 319 tests, 3 failures, 2 errors).
 - Owner had agreed the merge with the friend. Merged with a merge commit (history kept): `e64b2c8`, 2026-12-03 16:28 UTC. Branch `merge-all-branches` left on the remote.

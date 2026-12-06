@@ -5,6 +5,8 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ## In Progress
 
 ## Done
+- [x] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests) — 2026-12-06.
+- [x] Add Matplotlib to the laptop requirements and verify run-log PNG generation — 2026-12-06.
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.
@@ -37,7 +39,6 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ### 🟢 Housekeeping
 - [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
-- [ ] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests; references to `CALIB_LAB.md` / `FINDINGS_FUZZ.md` / `RL_NOTES.md` that live only on `calib-lab`).
 - [ ] Pin or constrain `requirements.txt` (all unpinned).
 - [ ] Decide the fate of `rover-waypoints-code/` and `esp-ARM-dump-automation/` (superseded/experimental, undocumented, hardcoded config).
 - [ ] `webots-sim1..4` and `components/` are duplicates — **do not modify (owner)**; decide later whether to archive.
