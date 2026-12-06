@@ -14,7 +14,9 @@ import cv2
 import numpy as np
 
 from autonomy import auth
+from autonomy.app import flatten_status
 from autonomy.lidar_proc import OccupancyGrid
+from autonomy.logger import SeriesBuffer
 from autonomy.telemetry import PROTOCOL, ALL_CHANNELS, pack_json, read_frame
 from autonomy.vision import CameraModel
 from autonomy.world import WorldMap
@@ -51,6 +53,8 @@ class Mirror:
         self._send_lock = threading.Lock()
         self._rpc_id = 0
         self._pending = {}
+        self.series = SeriesBuffer(6000)                       # the graphs' history, built here from the state stream (flatten_status), not asked from the rover
+        self._series_t = -1e9
         self.frames = deque(maxlen=8)                          # (capture time, image) of the last camera frames: the overlay is drawn on the frame its tags belong to
         self.wm = None                                         # WorldMap rebuilt from the `world` channel (None = the rover has none: /api/world by rpc)
         self.world_extras = {}
@@ -133,6 +137,9 @@ class Mirror:
         c = self.core.cam
         c.width, c.height, c.fx, c.fy, c.cx, c.cy = cam["w"], cam["h"], cam["fx"], cam["fy"], cam["cx"], cam["cy"]
         c.dist, c.note = np.asarray(cam["dist"], float), cam.get("note", "")
+        n_series = int((cfg.get("log") or {}).get("series_len", 6000))
+        if n_series != self.series.maxlen:
+            self.series = SeriesBuffer(n_series)
         c.rev += 1
         try:
             self.core.grid = OccupancyGrid(cfg)
@@ -158,11 +165,23 @@ class Mirror:
             self.core.status = st
             self.core.t_prev = h.get("t")
             self.t_state = time.monotonic()
+            self._add_series(st)
             self.wall = h.get("wall")
             if h.get("wall"):
                 self.lat_ms.append((time.time() - h["wall"]) * 1000.0)
             self.seq += 1
             self.cond.notify_all()
+
+    def _add_series(self, st):
+        """One sample of every graph signal per 0.1 s of rover time (the rover did this itself at 10 Hz before)."""
+        t = st.get("t")
+        if t is None or t - self._series_t < 0.1:
+            return
+        self._series_t = t
+        try:
+            self.series.add(t, flatten_status(st, self.appd.get("health")))
+        except Exception:
+            pass
 
     def _on_app(self, h, _):
         with self.cond:
@@ -307,6 +326,10 @@ class _MirrorApp:
     @property
     def cam_overlay(self):
         return bool(self.m.appd.get("overlay"))
+
+    @property
+    def series(self):
+        return self.m.series
 
     def snapshot(self):
         return self.m.snapshot()

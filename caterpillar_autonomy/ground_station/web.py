@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 from autonomy import auth
 from autonomy import dashboard as D
 
-LOCAL = ("/api/state", "/map.png", "/lidar.png", "/frame.jpg", "/frame_raw.png", "/depth.jpg")      # answered from the mirror (api_get)
+LOCAL = ("/api/state", "/map.png", "/lidar.png", "/frame.jpg", "/frame_raw.png", "/depth.jpg", "/api/series/names", "/api/series", "/api/series.csv")      # answered from the mirror (api_get)
 
 
 def _pct(vals):

@@ -498,5 +498,51 @@ class MirrorFrameRingTests(IsolatedTest):
         self.assertEqual(render_camera(self.m.app).shape[:2], (48, 64))
 
 
+class SeriesOnTheGroundStationTests(GroundStationCase):
+    """S7: the graphs' history is kept by the ground station from the state stream; the rover is not asked."""
+
+    def test_series_are_answered_locally_from_the_streamed_state(self):
+        self.app.command("start")
+        self.sa.wait_sim(5)
+        time.sleep(1.0)
+        n_rpc = self.mirror.rx_msgs["rpc"]
+        names = json.loads(self.get("/api/series/names")[1])
+        self.assertIn("pose.x", names)
+        self.assertIn("cmd.v", names)
+        data = json.loads(self.get("/api/series?names=pose.x,cmd.v&max=100")[1])
+        self.assertGreater(len(data["t"]), 5)
+        self.assertEqual(len(data["pose.x"]), len(data["t"]))
+        csv = self.get("/api/series.csv")[1].decode()
+        self.assertTrue(csv.startswith("t,") or "pose.x" in csv.splitlines()[0])
+        self.assertEqual(self.mirror.rx_msgs["rpc"], n_rpc, "the ground station asked the rover for the series")
+
+    def test_since_returns_only_newer_samples(self):
+        self.sa.wait_sim(3)
+        time.sleep(0.5)
+        d1 = json.loads(self.get("/api/series?names=pose.x&max=500")[1])
+        last = d1["t"][-1]
+        time.sleep(1.0)
+        d2 = json.loads(self.get(f"/api/series?names=pose.x&since={last}&max=500")[1])
+        self.assertTrue(all(t > last for t in d2["t"]))
+
+
+class SeriesOffTheRoverTests(RoverTelemetryCase):
+    OVERRIDES = {"telemetry": TEL["telemetry"], "log": {"series_on_rover": False}}
+
+    def test_the_rover_keeps_no_series_when_told_so(self):
+        self.sa.wait_sim(3)
+        self.assertEqual(self.app.series.names(), [])
+
+    def test_the_headless_preset_turns_the_rover_series_off(self):
+        from autonomy.config import headless_overrides
+        self.assertFalse(headless_overrides({})["log"]["series_on_rover"])
+
+
+class SeriesOnTheRoverByDefaultTests(RoverTelemetryCase):
+    def test_the_default_keeps_the_series_for_the_rover_dashboard(self):
+        self.sa.wait_sim(3)
+        self.assertIn("pose.x", self.app.series.names())
+
+
 if __name__ == "__main__":
     unittest.main()

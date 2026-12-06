@@ -373,6 +373,7 @@ class App:
         self.notes = []
         self.series = SeriesBuffer(int(cfg["log"]["series_len"]))
         self._series_t = -1e9
+        self._series_on = bool(cfg["log"].get("series_on_rover", True))
         self.connect_state = dict(busy=False, msg="")
         self._last_save = time.time()
         from .autotune import AutoTuner
@@ -405,7 +406,7 @@ class App:
                 c = self.core
                 self.recorder.add(frame, cmd, c.ekf.x if c.ekf.initialised else None, c.nav.node(), c.mission.state)
             self._chain_tail(frame, cmd, raw_active)
-            if frame.t - self._series_t >= 0.1:
+            if self._series_on and frame.t - self._series_t >= 0.1:
                 self._series_t = frame.t
                 try:
                     self.series.add(frame.t, flatten_status(self.core.status, self.health))
