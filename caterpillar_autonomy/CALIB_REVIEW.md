@@ -47,7 +47,21 @@ a person adds their own time.
 
 ## Rover time, before / after (simulator, automatic answers)
 
-@TIMING@
+Measured with `python tools/selftest_timing.py` (per step) and a script that runs the same 7 passive steps one by one and then through *Run all*:
+
+| | before v8 (original code) | after v8 |
+|---|---|---|
+| bandwidth / lidar_rate / imu / depth_floor | 3.0 / 3.15 / 3.05 / 2.4 s | 3.3 / 3.2 / 3.1 / 2.7 s (same; they now overlap) |
+| imu_drift | 20.1 s (and wrong: 12.3 deg/min while the rover still coasted) | 20.7 s (waits for stillness first; 1.4 deg/min) |
+| filter_cal | 10.15 s | 10.2 s |
+| 7 passive steps, one after the other | about 44 s (sum of the above plus depth_tag) | 44.8 s |
+| the same 7 steps in *Run all* | n/a (always one after the other) | **30.5 s** (one capture window per group: -32 %) |
+| quick check (7 steps, nothing asked / moved / changed) | n/a | **3.9 s** of rover time (limit 120 s) |
+| whole list one by one, automatic answers | 78.3 s (several steps ERRORED or were skipped, so this is not a like-for-like total) | 94 s with the two new steps (14 s of that is `depth_tag` waiting for a tag that had left the view in the harness) |
+
+Wall time of one 5 ms-polled step is dominated by the simulation speed; the event-driven wait removes the 5 ms polling and a wait now ends
+within one control tick of its time (not measured separately: it is below the noise of the simulation speed). The saving that matters on the
+rover is the shared capture window: the rover stands still once, not seven times.
 
 ## Honest limits
 
