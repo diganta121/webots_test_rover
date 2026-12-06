@@ -313,7 +313,8 @@ class MissionAndSimTests(IsolatedTest):
         from tests.test_sim_missions import front_of
         cfg = load_config(profile="webots", stage=6)
         r = run_mission(6, seed=0, secs=600, start=front_of(cfg, 2, 3.0),
-                        overrides={"mission": {"cycles_total": 1}, "arm": {"enabled": True, "sim": {"rocks": ROCK}}})
+                        overrides={"mission": {"cycles_total": 1}, "arm": {"enabled": True, "sim": {"rocks": ROCK}},
+                                   "autonomy": {"mode": "competition"}})        # the rock overload retries (tests/harness defaults to debug)
         self.assertEqual(r["state"], "DONE", r["reason"])
         ex = r["core"].mission.arm
         self.assertTrue(any(e["kind"] in ("rise", "level") for e in ex.events))

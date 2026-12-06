@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure the VLM hint path: latency (p50 / p95), GPU memory and hint quality on labelled simulator scenes. See AI_LAN.md.
 
-    python tools/ai_lan_eval.py --url http://127.0.0.1:8770 --n 12 --out ai_results/lan_eval_<model>.json
+    python tools/ai_lan_eval.py --url http://127.0.0.1:8771 --n 12 --out ai_results/lan_eval_<model>.json
     python tools/ai_lan_eval.py --save-scenes data_ai/lan_scenes           # only write the scene images + truth
 
 Scenes (autonomy/sim KinSim camera, SYNTHETIC: flat-shaded floor, the tag is a texture warped onto a plane, rocks are DRAWN grey cylinders,
@@ -102,7 +102,7 @@ def pct(v, p):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", default="http://127.0.0.1:8770")
+    ap.add_argument("--url", default="http://127.0.0.1:8771")
     ap.add_argument("--n", type=int, default=12, help="poses (each gives one tag-facing and one tag-away scene)")
     ap.add_argument("--out")
     ap.add_argument("--save-scenes")

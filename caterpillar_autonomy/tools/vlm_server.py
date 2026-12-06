@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VLM hint server for the laptop (the rover / Jetson asks it over the LAN). See autonomy/ai/vlm_server.py and AI_LAN.md.
 
-    python tools/vlm_server.py                        # laptop only: 127.0.0.1:8770, model from ai.server.backend (ollama:qwen2.5vl:3b)
+    python tools/vlm_server.py                        # laptop only: 127.0.0.1:8771, model from ai.server.backend (ollama:qwen2.5vl:3b)
     python tools/vlm_server.py --host 0.0.0.0         # reachable from the LAN: NO authentication, only on a network you trust
     python tools/vlm_server.py --backend mock         # no model: canned answers (plumbing test)
 """

@@ -3,7 +3,7 @@ Answer.error), so a missing or crashed model can never stop the rover (same rule
 
     make_backend("ollama:qwen2.5vl:3b", cfg)   local Ollama server (http://127.0.0.1:11434), images as base64 JPEG
     make_backend("florence:base", cfg)         Florence-2 through transformers (open-vocabulary boxes, fast)
-    make_backend("remote:http://laptop:8770")  a VLM hint server on the LAN (tools/vlm_server.py), for the rover / Jetson
+    make_backend("remote:http://laptop:8771")  a VLM hint server on the LAN (tools/vlm_server.py), for the rover / Jetson
     make_backend("mock", cfg)                  tests: answers from a callable (truth-driven) or canned text
 
 Ollama runs on Windows (portable zip) and on the Jetson (official arm64 build); see PLAN_AI.md / AI_RESULTS.md.
@@ -199,7 +199,7 @@ class RemoteBackend:
     def __init__(self, url, cfg=None, clock=time.monotonic):
         c = cfg or {}
         sc = dict(c.get("server") or {})
-        self.url = str(url or sc.get("url") or "http://127.0.0.1:8770").rstrip("/")
+        self.url = str(url or sc.get("url") or "http://127.0.0.1:8771").rstrip("/")
         self.timeout = float(sc.get("timeout_s", c.get("timeout_s", 20.0)))
         self.backoff0 = float(sc.get("backoff_s", 2.0))
         self.backoff_max = float(sc.get("backoff_max_s", 30.0))

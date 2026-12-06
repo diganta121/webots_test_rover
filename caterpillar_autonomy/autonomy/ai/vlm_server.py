@@ -1,7 +1,7 @@
 """VLM hint server (laptop side). The rover / Jetson streams camera frames here over the LAN and gets small JSON hints back; the model
 (Ollama qwen2.5vl by default, or any backend of autonomy/ai/backends.py) runs on this machine's GPU.
 
-    python tools/vlm_server.py                       # 127.0.0.1:8770 (laptop only); --host 0.0.0.0 only when the owner decides (no authentication!)
+    python tools/vlm_server.py                       # 127.0.0.1:8771 (laptop only); --host 0.0.0.0 only when the owner decides (no authentication!)
 
 Endpoints (JSON, stdlib http.server):
     GET  /health   -> {ok, model, backend, warm, available, error, inflight, calls, fails, busy_rejects, ms_p50, ms_p95, uptime_s}
@@ -31,7 +31,7 @@ from .prompts import HAZARD_PROMPT, MARKER_HYBRID_PROMPT, NARRATE_PROMPT, parse_
 TASK_PROMPTS = dict(marker=MARKER_HYBRID_PROMPT, hazard=HAZARD_PROMPT, narrate=NARRATE_PROMPT)
 
 SERVER_DEFAULTS = dict(
-    host="127.0.0.1", port=8770, backend="ollama:qwen2.5vl:3b", warmup=True, max_body_mb=4.0,
+    host="127.0.0.1", port=8771, backend="ollama:qwen2.5vl:3b", warmup=True, max_body_mb=4.0,
     queue_timeout_s=10.0, context_in_prompt=False, hfov_deg=60.0, model_timeout_s=120.0, warmup_tries=3,
 )
 

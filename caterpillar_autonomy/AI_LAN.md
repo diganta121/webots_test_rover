@@ -8,14 +8,14 @@ unchanged: only its backend differs.
 
 ## Run laptop only (everything on one machine)
 1. Ollama running (`ollama list` shows `qwen2.5vl:3b`).
-2. `python tools/vlm_server.py` (127.0.0.1:8770; loads the model in the background, `GET /health` says `warm: true` when ready).
-3. Core: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://127.0.0.1:8770"` (or keep `ollama:qwen2.5vl:3b`, no server).
+2. `python tools/vlm_server.py` (127.0.0.1:8771; loads the model in the background, `GET /health` says `warm: true` when ready).
+3. Core: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://127.0.0.1:8771"` (or keep `ollama:qwen2.5vl:3b`, no server).
 
 ## Run Jetson -> laptop
 1. Laptop: `python tools/vlm_server.py --host 0.0.0.0` (or `ai.server.host`). **No authentication**: only on a network you trust
-   (the rover's own Wi-Fi), and allow TCP 8770 in the Windows firewall for that network only.
-2. Jetson: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://<laptop-ip>:8770"`, `ai.latency_scale` irrelevant (real clock).
-3. Check from the Jetson: `curl http://<laptop-ip>:8770/health`.
+   (the rover's own Wi-Fi), and allow TCP 8771 in the Windows firewall for that network only.
+2. Jetson: `ai.enabled: true`, `ai.backend: "remote"`, `ai.server.url: "http://<laptop-ip>:8771"`, `ai.latency_scale` irrelevant (real clock).
+3. Check from the Jetson: `curl http://<laptop-ip>:8771/health`.
 UNTESTED: no Jetson and no second machine were used; only loopback.
 
 ## Behaviour
