@@ -109,6 +109,38 @@ def _arena_memory_dir(raw, overrides):
     m["dir"] = os.path.join(m.get("dir", "data"), "arena_" + stem)
 
 
+def world_kind(cfg):
+    """'arena' (the competition layout is a prior) or 'learned' (an unknown room: the map is learned). Anything else counts as arena."""
+    k = str((cfg.get("world") or {}).get("kind", "arena")).lower()
+    return "learned" if k == "learned" else "arena"
+
+
+def apply_learned(raw):
+    """world.kind: learned. The layout's walls, rocks and tag poles are NOT a prior, nothing compares the LiDAR with arena walls, no
+    virtual walls; the map extent is world.learned.box, else the extent of the saved map, else lidar.grid_*. Called by load_config."""
+    raw["slam"]["use_prior_map"] = False
+    raw["arena_edge"]["virtual_walls"] = False
+    raw["plausibility"]["lidar_walls"] = False
+    raw["yolo"]["use_layout_prior"] = False
+    box = (raw["world"].get("learned") or {}).get("box")
+    src = "config"
+    if box is not None:
+        try:
+            x0, y0, w, h = (float(v) for v in box)
+            if w > 0 and h > 0:
+                raw["lidar"]["grid_origin"], raw["lidar"]["grid_size_m"] = [x0, y0], [w, h]
+                src = "world.learned.box"
+        except (TypeError, ValueError):
+            print("[config] world.learned.box ignored (needs [x0, y0, w, h] numbers)")
+    else:
+        from .memory import saved_grid_geometry
+        g = saved_grid_geometry(raw["memory"]["dir"], raw["lidar"]["grid_res_m"])
+        if g is not None:
+            raw["lidar"]["grid_origin"], raw["lidar"]["grid_size_m"] = g
+            src = "saved map"
+    raw["_learned_extent"] = src
+
+
 def load_config(path=None, stage=None, profile=None, overrides=None):
     path = path or os.path.join(ROOT, "config", "robot.yaml")
     with open(path, "r", encoding="utf-8") as f:
@@ -150,6 +182,8 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
         if k not in mine:
             raw["mission"][k] = copy.deepcopy(v)
     raw = deep_merge(raw, overrides or {})        # again: explicit overrides (tests) win over the layout products
+    if world_kind(raw) == "learned":
+        apply_learned(raw)
     feats = dict(STAGE_FEATURES[int(raw["stage"])])
     st = int(raw["stage"])
     feats["slam"] = bool(st >= 5 and raw["slam"]["enabled"])

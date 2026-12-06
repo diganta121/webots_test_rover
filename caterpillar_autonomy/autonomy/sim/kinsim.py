@@ -153,6 +153,18 @@ class KinSim:
             self.min_dist_to_obstacle = min(self.min_dist_to_obstacle, d)
             if d < 0.5 * min(rb["length_m"], rb["width_m"]) * 0.8:
                 self.collided = True
+        lim = 0.5 * min(rb["length_m"], rb["width_m"]) * 0.8
+        for b in self.boxes:
+            d = box_distance(b, self.x, self.y)
+            self.min_dist_to_obstacle = min(self.min_dist_to_obstacle, d)
+            if d < lim:
+                self.collided = True
+        if s.get("collide_walls"):        # the room's own walls count as a collision too (garage runs)
+            x0, x1, y0, y1 = self._rect()
+            dw = min(self.x - x0, x1 - self.x, self.y - y0, y1 - self.y)
+            self.min_dist_to_obstacle = min(self.min_dist_to_obstacle, dw)
+            if dw < lim:
+                self.collided = True
         inside = any(math.hypot(self.x - c["x"], self.y - c["y"]) < c["r"] * 0.9 for c in self.craters)
         if inside and not self._in_crater:
             self.crater_falls += 1
@@ -164,6 +176,7 @@ class KinSim:
         s = cfg["sim"]
         self.obstacles = [dict(o) for o in s["obstacles"]]
         self.craters = [dict(o) for o in s.get("craters", [])]
+        self.boxes = [dict(b) for b in (s.get("boxes") or [])]      # garage furniture: axis-aligned boxes (x, y = centre, w, h = size, height)
         if (s.get("terrain") or {}).get("enabled"):
             from .terrain import Terrain
             self.terrain = Terrain.from_config(cfg)
@@ -265,6 +278,8 @@ class KinSim:
             hit = disc >= 0
             t0 = np.where(hit, -b - np.sqrt(np.where(hit, disc, 0)), np.inf)
             rng = np.where(hit & (t0 > 0.0), np.minimum(rng, t0), rng)
+        for b in self.boxes:
+            rng = np.minimum(rng, ray_box_xy(ox, oy, dx, dy, b))
         rng = rng + self.rng.normal(0, 0.01, n)
         valid = (rng > lc["min_range_m"]) & (rng < lc["max_range_m"])
         pts = np.stack([rng * np.cos(ang), rng * np.sin(ang)], 1)[valid]
@@ -473,6 +488,38 @@ def imu_sample(self):
                      lin=tuple(float(x) for x in lin_s), cal=(3, 3, 3, 0), ts_us=int(self.t * 1e6))
 
 
+def box_distance(b, x, y):
+    """Distance from the point (x, y) to the box footprint (0 inside)."""
+    dx = max(abs(x - b["x"]) - b["w"] / 2.0, 0.0)
+    dy = max(abs(y - b["y"]) - b["h"] / 2.0, 0.0)
+    return math.hypot(dx, dy)
+
+
+@np.errstate(all="ignore")
+def ray_box_xy(ox, oy, dx, dy, b):
+    """Nearest hit distance of horizontal rays (unit direction dx, dy) with the box footprint (any height). inf if none."""
+    x0, x1, y0, y1 = b["x"] - b["w"] / 2, b["x"] + b["w"] / 2, b["y"] - b["h"] / 2, b["y"] + b["h"] / 2
+    ta, tb = (x0 - ox) / dx, (x1 - ox) / dx
+    tc, td = (y0 - oy) / dy, (y1 - oy) / dy
+    tmin = np.maximum(np.minimum(ta, tb), np.minimum(tc, td))
+    tmax = np.minimum(np.maximum(ta, tb), np.maximum(tc, td))
+    tmin = np.where(np.isnan(tmin), -np.inf, tmin)
+    return np.where((tmax >= tmin) & (tmax > 0) & (tmin > 0), tmin, np.inf)
+
+
+@np.errstate(all="ignore")
+def ray_box(O, D, b):
+    """Nearest hit t of 3-D rays (D: (N,3)) with the box x/y footprint of `b`, z in [0, b["height"]]. inf if none (slab method)."""
+    lo = np.array([b["x"] - b["w"] / 2, b["y"] - b["h"] / 2, 0.0])
+    hi = np.array([b["x"] + b["w"] / 2, b["y"] + b["h"] / 2, float(b.get("height", 0.5))])
+    t1, t2 = (lo[None, :] - O[None, :]) / D, (hi[None, :] - O[None, :]) / D
+    t1 = np.where(np.isnan(t1), -np.inf, t1)
+    t2 = np.where(np.isnan(t2), np.inf, t2)
+    tmin = np.minimum(t1, t2).max(1)
+    tmax = np.maximum(t1, t2).min(1)
+    return np.where((tmax >= tmin) & (tmin > 0), tmin, np.inf)
+
+
 @np.errstate(all="ignore")
 def _ray_cyl(O, D, c, r, hmax, zmin=0.0):
     """Nearest hit t of rays (D: (N,3)) with a vertical cylinder at c (x,y), radius r, z in [zmin,hmax]. inf if none."""
@@ -538,6 +585,8 @@ def render_depth(self, w=None, h=None):
         t = np.minimum(t, _ray_cyl(C, D, (o["x"], o["y"]), o["r"], o.get("h", 0.18)))
     for m in self.truth_markers.values():
         t = np.minimum(t, _ray_cyl(C, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 0.5))
+    for b in self.boxes:
+        t = np.minimum(t, ray_box(C, D, b))
     for p in self.spectators:
         t = np.minimum(t, _ray_cyl(C, D, (p["x"], p["y"]), p["r"], p["h"] - H, zmin=-H))
     a = cfg["sim"]["arena"]

@@ -183,6 +183,18 @@ class WorldMap:
             out.append(dict(kind=o["kind"], x=x, y=y, r=o["r"], uid=o.get("uid")))
         return out
 
+    def boxes_internal(self):
+        """Furniture boxes of the layout (garage): [{x, y, w, h, height}] in the internal frame. The layout's `boxes:` list is in the
+        layout frame (centre, size)."""
+        out = []
+        for b in self.L.get("boxes") or []:
+            try:
+                x, y = self.l2i(float(b["x"]), float(b["y"]))
+                out.append(dict(x=x, y=y, w=float(b["w"]), h=float(b["h"]), height=float(b.get("height", 0.5))))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
     def zones_display(self):
         out = {}
         for k, z in self.L["zones"].items():
@@ -329,4 +341,6 @@ def inject_world(raw):
     sim["arena"] = dict(cx=w.W / 2, cy=w.H / 2, w=w.W, h=w.H)
     sim["obstacles"] = w.obstacles_internal("rock")
     sim["craters"] = w.obstacles_internal("crater")
+    if w.L.get("boxes"):
+        sim["boxes"] = w.boxes_internal()
     return w
