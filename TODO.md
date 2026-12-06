@@ -2,15 +2,16 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: LEAD2, CAL, MAP, ARM; queued: GUI, AI)
-- [ ] 🟡 ARM (v8/arm): 4-DOF arm FK/IK from config, excavation sequence, current sensing (left / right / total + voltage) with overload correction, mechanism ESP32 v2 sketch (5 servos), "Arm" config tab, sim arm + soil.
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL, GUI, FUSE)
+- [ ] 🟡 FUSE (v8/fuse): RealSense IMU + BNO055/BNO085 gyro fusion (no magnetometer), IMU comparison self-test, VIO measured in sim.
 - [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.
 - [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
-- [ ] 🟡 MAP (v8/map): learned map for the garage (LiDAR + depth, saved / reloaded), STVL voxel layer, 3D mesh export + WebGL viewer.
-- [ ] 🟡 AI (v8/ai): VLM server on the laptop (Ollama `qwen2.5vl:3b`), remote backend for the rover / Jetson, latency measured.
-- [ ] 🟡 LEAD2 (v8/lead): pattern test closed-loop (square went straight); `autonomy.mode: competition | debug` with an automatic recovery ladder per fault.
 
 ## Done
+- [x] MAP merged (f8b63ac): `world.kind: learned` garage map saved / reloaded + map safety points, STVL voxel layer (off by default, 3.3 ms / 424x240 frame), 3D mesh (PLY/OBJ) + WebGL viewer `/mesh`, `MAPPING.md`. Garage sim: LiDAR + depth 0 collisions, map precision 1.00.
+- [x] ARM merged (722adbe): 4-DOF arm FK/IK from config, excavation machine, current monitor (left / right / total + voltage) with overload back-off and shallower retry, mechanism ESP32 v2 firmware (compiles; LIMITS_CONFIRMED false), "Arm" tab, `ARM.md`. `arm.enabled` false by default.
+- [x] LEAD2 merged (1526e70): pattern test closed loop (fixes "square went straight"); `autonomy.mode: competition | debug` with recovery ladders (`RECOVERY.md`); arena seed-4 "no path" case now DONE in competition.
+- [x] AI merged (9572fd3): VLM hint server on the laptop + remote backend (`AI_LAN.md`), port 8771. qwen2.5vl:3b: 1.5 s p50; marker task usable, hazard task not.
 - [x] HW workstream merged (b524c6f): motor ESP32 v2 firmware (compiles, esp32 core 3.3.10; not flashed), ENC parsing + encoder health, "Encoders" self-test, RPLidar adapter, BNO085 adapter (Blinka only), `caterpillar_autonomy/HARDWARE_V2.md`. 78 tests OK after merge. Hardware wheel radius typo 0.80 -> 0.08 fixed.
 - [x] Stuck forward/back at a blocked stand-off (tag visible + obstacle) — 89e69c9: `Navigator._blocked_cycle`, ARRIVED short / NO_PATH after 3 cycles.
 - [x] Depth-only collisions (rock inside the camera's minimum range) — 89e69c9: `autonomy/near_memory.py`.
@@ -47,16 +48,21 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] Jetson path (TensorRT, V4L2/GStreamer) untested on a Jetson.
 - [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
 
+### 🟡 Open from the merged workstreams
+- [ ] MAP: depth-only run 2 with SLAM on faults "no path" in the garage sim (scan matcher drifts against the loaded map); LiDAR + depth is fine. Owner: is the garage passage >= 1.0 m for the 0.5 x 0.45 m rover?
+- [ ] ARM: every arm value is a CALIBRATE placeholder (links, servo zero / sign / limits, current sensor mV/A + zero, GPIO39 divider); firmware hold check uses arm current (total - left - right), not raw total.
+- [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off); LAN server has no authentication (add a shared token before binding 0.0.0.0).
+- [ ] LEAD2: owner decisions: skip an unreachable target and return once, or keep retrying until the time budget? Behaviour-tab position of the RECOVER node unchecked.
+- [ ] Web pages (Arm tab, mesh viewer, pattern panel) only tested through their APIs, never in a browser.
+
 ### 🟢 Owner's 2026-12-06 list, not started yet
 - [ ] ROS 2 on WSL2 + bridge from the telemetry stream (/scan, /odom, /tf, depth, imu, /map). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
-- [ ] RealSense D435i IMU (no magnetometer) + BNO055 / BNO085 gyro fusion and bias estimation; compare against the BNO055 first.
-- [ ] RGB-D VIO (wired in core, off by default): measure in sim before enabling.
 - [ ] Terrain planner output -> navigator (planner exists, not yet steering).
 - [ ] Physical rover (from 2026-12-07): self-tests in order, `imu.vel_tau_s` back to 2.5 now that pivots are fixed, record runs.
 
 ### 🔴 Full suite 2026-12-06 (511 tests, 1053 s): 6 failures, 2 errors
 - [x] `test_review_fixes.ImuHeartbeatTests` ×2 (test fake missing `_imu_src`) and `test_hostinfo` (3.12-only f-string in `tools/make_terrain_world.py`) — fixed.
-- [ ] `test_arena.test_full_cycle_with_mechanism_in_cluttered_arena`: FAULT "no path around obstacle" at 69 s (seed 4). Already failing before this session (checked on 89e69c9^); target for the competition-mode recovery (LEAD2), recheck after merge.
+- [x] `test_arena.test_full_cycle_with_mechanism_in_cluttered_arena`: now runs in competition mode and reaches DONE (recovery); debug mode still faults as before.
 - [ ] Known flaky (friend's list): `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_imu_mount_calibration_on_a_rotated_imu`, `test_depth_and_yolo_find_unknown_craters`.
 
 ### 🟢 Housekeeping
