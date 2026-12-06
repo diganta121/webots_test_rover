@@ -2,11 +2,14 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL, ROS)
-- [ ] 🟡 ROS (v8/ros): ROS 2 bridge on the telemetry stream (pure-Python conversions tested on Windows; thin rclpy node + launch + RViz config). Running it needs WSL2 (owner admin action, still HCS_E_HYPERV_NOT_INSTALLED at 2026-12-06 afternoon).
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL)
 - [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
 
 ## Done
+- [x] MAPFIX merged (3c24b9b): depth-only run 2 on a reloaded garage map faulted "no path" because SLAM accepted 16 false loop closures (a single wall fragment in the 87 deg depth view matches anywhere along the wall), pose error 2.9 m. `slam.loop_max_sigma_m: 0.5` skips flat matches. Same run: DONE, precision 0.976 / recall 0.942. Only seed 1 tested.
+- [x] AUTH merged (db735b1): optional shared token (`security.token_env`, default env var CATERPILLAR_TOKEN, `.env.example`) for dashboard, telemetry, ground-station web and VLM server; unset = no auth + one WARN when bound beyond loopback. Token is plaintext over HTTP/TCP (keeps casual clients out, not a sniffer).
+- [x] ROS merged (7977dc4): `ros_bridge/` (odom / tf / scan / map / camera / depth / imu / static TFs from the telemetry stream, e-stop Trigger service, no cmd_vel), launch + RViz config, `ROS_BRIDGE.md`. 23 tests without rclpy. The rclpy node itself is unverified until WSL2 works.
+- [x] IMU mount calibration could never save (30a606e): `check_value` refused a list for a null-default key (`imu.mount_matrix`). Found by the full suite after GUI (674 tests, 4 F / 0 E; the other 3 are the friend's known-flaky tests).
 - [x] GUI merged (d9cc59d): telemetry stream (`autonomy/telemetry.py`, TCP port 8770, off by default, `--telemetry`, `--no-dashboard`) + `ground_station.py` serving the same web UI and drawing pictures locally; SSE push with polling fallback. Sim stage 5 at 20 Hz: rover tick time unchanged within noise (p50 13-19 ms in every mode); rover -> ground station p50 1 ms; ~244 kB/s per client. Conflict: mesh + arm endpoints moved into the shared `api_get` / `api_post`. 96 tests OK after merge.
 - [x] FUSE merged (b1a1a12): `imu.source: fused` (RealSense + BNO055/BNO085 gyro fusion, still-bias learning, one-IMU failover, no magnetometer), dual-IMU sim, "IMU comparison" self-test, `IMU_FUSION.md`. Sim heading RMS 300 s: 7.9 / 13.0 / 2.3 deg (BNO055 / D435i / fused; guessed sim parameters). VIO measured: better dead reckoning, no pose-filter gain -> `vio.use_for_odometry` stays off. 85 tests OK after merge.
 - [x] MAP merged (f8b63ac): `world.kind: learned` garage map saved / reloaded + map safety points, STVL voxel layer (off by default, 3.3 ms / 424x240 frame), 3D mesh (PLY/OBJ) + WebGL viewer `/mesh`, `MAPPING.md`. Garage sim: LiDAR + depth 0 collisions, map precision 1.00.
@@ -50,7 +53,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
 
 ### 🟡 Open from the merged workstreams
-- [ ] MAP: depth-only run 2 with SLAM on faults "no path" in the garage sim (scan matcher drifts against the loaded map); LiDAR + depth is fine. Owner: is the garage passage >= 1.0 m for the 0.5 x 0.45 m rover?
+- [ ] MAP: owner: is the garage passage >= 1.0 m for the 0.5 x 0.45 m rover? (depth-only "no path" fixed by MAPFIX; other seeds / real RealSense untested)
 - [ ] ARM: every arm value is a CALIBRATE placeholder (links, servo zero / sign / limits, current sensor mV/A + zero, GPIO39 divider); firmware hold check uses arm current (total - left - right), not raw total.
 - [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off); LAN server has no authentication (add a shared token before binding 0.0.0.0).
 - [ ] LEAD2: owner decisions: skip an unreachable target and return once, or keep retrying until the time budget? Behaviour-tab position of the RECOVER node unchecked.
@@ -59,7 +62,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] Web pages (Arm tab, mesh viewer, pattern panel, ground station) only tested through their APIs, never in a browser.
 
 ### 🟢 Owner's 2026-12-06 list, not started yet
-- [ ] ROS 2 on WSL2: running the bridge (code: ROS workstream, In Progress). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
+- [ ] ROS 2 on WSL2: run `ros_bridge/node.py` (code merged, `ROS_BRIDGE.md`); verify rclpy start, QoS with RViz, launch file, roll/pitch signs, depth registration. Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
 - [ ] Terrain planner output -> navigator (planner exists, not yet steering).
 - [ ] Physical rover (2026-12-07): follow `caterpillar_autonomy/ROVER_DAY.md` (debug mode first).
 

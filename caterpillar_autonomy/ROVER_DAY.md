@@ -27,8 +27,8 @@ each step relies on the ones before. Stop at the first step that fails and fix i
 
 ## 4. Garage map — `MAPPING.md`
 - [ ] `world.kind: learned`, LiDAR + depth on. Drive slowly through the garage (Start with waypoints or RC in manual with mapping on), save.
-- [ ] Restart, load the map, drive a route: nothing mapped may be touched. Depth-only + SLAM on a reloaded map is known to fault "no path"
-      in the sim: keep the LiDAR on for this test.
+- [ ] Restart, load the map, drive a route: nothing mapped may be touched. Then the same depth-only (the sim's "no path" fault is fixed by
+      MAPFIX, `slam.loop_max_sigma_m`; check `slam` stats `loop_degenerate` in the log).
 
 ## 5. Mechanism / arm — `ARM.md`
 - [ ] Mechanism ESP32 v2: flash, servo angles measured one by one, then `LIMITS_CONFIRMED = true` and reflash.
@@ -44,4 +44,4 @@ each step relies on the ones before. Stop at the first step that fails and fix i
 
 ## Optional
 - [ ] VLM hints from the laptop (`AI_LAN.md`, port 8771): marker task only.
-- [ ] Ground station: rover `python main_real.py --telemetry --telemetry-host 0.0.0.0 --no-dashboard`, laptop `python ground_station.py --rover <rover-ip>:8770` (`GUI_SPLIT.md`). Trusted network only (no auth).
+- [ ] Ground station: rover `python main_real.py --telemetry --telemetry-host 0.0.0.0 --no-dashboard`, laptop `python ground_station.py --rover <rover-ip>:8770` (`GUI_SPLIT.md`). Set `CATERPILLAR_TOKEN` on both machines before binding 0.0.0.0 (AUTH; browser: open `/?token=...` once).
