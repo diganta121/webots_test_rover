@@ -177,6 +177,17 @@ class KinSim:
             m["y"] += rs.normal(0, s.get("marker_noise_m", 0.02))
             m["normal_yaw"] += math.radians(rs.normal(0, s.get("marker_noise_deg", 1.0)))
 
+    def self_parts_world(self, lidar=False):
+        """sim.self_parts (robot frame) -> [(x, y, r, z0, z1)] in the world. Only drawn into the sensors, they never collide."""
+        out = []
+        c, s_ = math.cos(self.yaw), math.sin(self.yaw)
+        for p in self.cfg["sim"].get("self_parts") or []:
+            if lidar and not p.get("lidar", True):
+                continue
+            out.append((self.x + c * p["x"] - s_ * p["y"], self.y + s_ * p["x"] + c * p["y"], float(p.get("r", 0.05)),
+                        float(p.get("z0", 0.0)), float(p.get("z1", 0.5))))
+        return out
+
     def _circles(self):
         out = [(o["x"], o["y"], o["r"]) for o in self.obstacles]
         out += [(m["x"], m["y"], self.cfg["sim"]["pole_radius_m"]) for m in self.truth_markers.values()]
@@ -257,7 +268,7 @@ class KinSim:
         if self.acrylic:                                   # clear acrylic: most beams pass through (a few reflect)
             refl = self.erng.random(n) < float(self.cfg["sim"].get("acrylic_reflect", 0.08))
             rng = np.where(refl, rng, np.inf)
-        for cx, cy, r in self._circles() + [(p["x"], p["y"], p["r"]) for p in self.spectators]:
+        for cx, cy, r in self._circles() + [(p["x"], p["y"], p["r"]) for p in self.spectators] + [q[:3] for q in self.self_parts_world(True)]:
             fx, fy = ox - cx, oy - cy
             b = fx * dx + fy * dy
             c = fx * fx + fy * fy - r * r
@@ -494,6 +505,19 @@ def _ray_cyl(O, D, c, r, hmax, zmin=0.0):
     return np.where(cap, np.minimum(t, tt), t)
 
 
+def _ray_board(O, D, m, size):
+    """t of rays (D: (N,3)) with the flat square tag board of marker m (centre x, y, center_z; faces normal_yaw; side `size`). inf if none."""
+    nrm = np.array([math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]), 0.0])
+    P0 = np.array([m["x"], m["y"], m["center_z"]])
+    den = D @ nrm
+    with np.errstate(all="ignore"):
+        tt = np.where(den < -1e-9, ((P0 - O) @ nrm) / den, np.inf)
+    P = O[None, :] + tt[:, None] * D - P0[None, :]
+    u = P @ np.array([-nrm[1], nrm[0], 0.0])
+    ok = (tt > 0) & (np.abs(u) <= size / 2) & (np.abs(P[:, 2]) <= size / 2)
+    return np.where(ok, tt, np.inf)
+
+
 @np.errstate(all="ignore")
 def render_depth(self, w=None, h=None):
     """Depth image (z-depth, metres) like a RealSense / Webots RangeFinder: floor, craters (lower floor), rocks, poles, walls.
@@ -536,10 +560,17 @@ def render_depth(self, w=None, h=None):
         t = np.where(inside & (tc > 0), np.where(floor_in, tc, tw), t)
     for o in self.obstacles:
         t = np.minimum(t, _ray_cyl(C, D, (o["x"], o["y"]), o["r"], o.get("h", 0.18)))
-    for m in self.truth_markers.values():
-        t = np.minimum(t, _ray_cyl(C, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 0.5))
+    boards = bool(cfg["sim"].get("depth_tag_boards"))
+    for mid, m in self.truth_markers.items():
+        tp = _ray_cyl(C, D, (m["x"], m["y"]), self.cfg["sim"]["pole_radius_m"], 0.5)
+        if boards and mid not in self.hidden:
+            tb = _ray_board(C, D, m, (cfg["sim"].get("camera_true") or {}).get("tag_size_m") or m.get("size_m", cfg["vision"]["tag_size_m"]))
+            tp = np.where(np.isfinite(tb), tb, tp)             # the board replaces the pole where the ray hits it
+        t = np.minimum(t, tp)
     for p in self.spectators:
         t = np.minimum(t, _ray_cyl(C, D, (p["x"], p["y"]), p["r"], p["h"] - H, zmin=-H))
+    for px, py, pr, pz0, pz1 in self.self_parts_world():            # parts of the rover itself (sim.self_parts): seen, never collided with
+        t = np.minimum(t, _ray_cyl(C, D, (px, py), pr, pz1, zmin=pz0))
     a = cfg["sim"]["arena"]
     seen = (self.erng.random(len(D)) < float(cfg["sim"].get("acrylic_reflect", 0.08))) if self.acrylic else np.ones(len(D), bool)
     for axis, val in ((0, a["cx"] - a["w"] / 2), (0, a["cx"] + a["w"] / 2), (1, a["cy"] - a["h"] / 2), (1, a["cy"] + a["h"] / 2)):

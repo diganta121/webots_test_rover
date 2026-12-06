@@ -416,7 +416,7 @@ class App:
                     self.health = self.io.health()
                 except Exception as e:
                     self.health = {"problems": [repr(e)]}
-                rp = self.core.role_warnings
+                rp = list(self.core.role_warnings) + self.core.live_problems()
                 if rp:
                     self.health = dict(self.health, problems=list(self.health.get("problems") or []) + rp)
                 if self.core.yolo is not None:                                  # missing ultralytics / torch / weights: said on the health panel

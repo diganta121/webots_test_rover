@@ -548,7 +548,7 @@ class TagDetector:
         view = abs(wrap(nh + math.pi - los))           # 0 when the tag faces the camera squarely
         return TagObs(id=r.id, t=t, p_robot=(fwd, left), normal_heading=nh, range_m=rng, bearing=los,
                       quality=r.quality, err=r.err, center_px=r.center, view_angle=view, size_px=r.size_px, corners_px=r.corners,
-                      agree=max(len(r.passes), 1))
+                      agree=max(len(r.passes), 1), cam_xyz=tuple(float(v) for v in np.asarray(r.t, float).ravel()[:3]))
 
 
 def render_tag_image(tag_id, size_px=200, family="tag36h11", border_modules=1):

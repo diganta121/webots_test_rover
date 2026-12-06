@@ -21,6 +21,7 @@ class TagObs:
     size_px: float = 0.0              # mean side length of the detected tag outline in the image (camera focal length calibration)
     corners_px: tuple = ()            # the four detected corners (image pixels), for the dashboard overlay
     agree: int = 1                    # how many preprocessing passes found this tag (multi-pass mode): the detection confidence
+    cam_xyz: tuple = ()               # the tag centre in the CAMERA frame (x right, y down, z forward, m) from the pose solution: z is compared with the depth image
 
 
 @dataclass
