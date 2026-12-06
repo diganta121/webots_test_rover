@@ -19,7 +19,7 @@ $('mode').onchange = e => cmd('set_mode', e.target.value);
 $('stage').onchange = e => cmd('set_stage', parseInt(e.target.value));
 
 // ---------------------------------------------------------------- tabs
-const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['runs', 'Runs'], ['log', 'Log']];
+const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['arm', 'Arm'], ['runs', 'Runs'], ['log', 'Log']];
 $('tabs').innerHTML = TABS.map(t => `<button data-t="${t[0]}" class="${t[0] == 'dash' ? 'on' : ''}">${t[1]}</button>`).join('');
 function showTab(t) {
   TAB = t;
@@ -31,6 +31,7 @@ function showTab(t) {
   if (t === 'beh' && window.B) B.poll();
   if (t === 'log') renderLog();
   if (t === 'runs' && !R.names) R.list();
+  if (t === 'arm' && window.ARM) ARM.open();
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
 if (TABS.some(t => t[0] === location.hash.slice(1))) showTab(location.hash.slice(1));      // /#beh opens that tab

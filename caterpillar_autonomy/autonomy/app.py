@@ -390,6 +390,7 @@ class App:
             frame = self.io.read_frame()
             self.last_frame = frame
             cmd = self.core.step(frame)
+            self._arm_watch(frame)
             raw_active = bool(self.raw_pwm and time.time() < self.raw_pwm[2] and not frame.manual and getattr(self.io, "motor", None))
             if raw_active:
                 self.io.motor.set_pwm(self.raw_pwm[0], self.raw_pwm[1])           # self-test / tuner: slot-level PWM, bypasses mixer
@@ -1137,6 +1138,67 @@ class App:
                         recovery=dict(order=order or list(RECOVERY_OPTIONS), options=list(RECOVERY_OPTIONS), labels=RECOVERY_LABELS),
                         plan=dict(waypoints=sorted(cfg.get("waypoints", {})), routes=sorted(cfg.get("routes", {})), steps=copy.deepcopy(c.mission.plan), custom=bool(cfg["mission"].get("plan")), generated=default_plan(cfg, c.mission.mode, c.mission.mech_on),
                                   error=c.mission.plan_error, running=c.mission.running, markers=sorted(cfg["markers"]), tasks=sorted(cfg["tasks"])))
+
+    # ------------------------------------------------------------ arm tab (logic in autonomy/arm/tool.py; the page only draws)
+    def _arm_watch(self, frame):
+        """Keep the arm's last angles and a short current history for the Arm tab (cheap; nothing when the arm is off)."""
+        arm = frame.mech.arm
+        if arm is None:
+            return
+        from collections import deque
+        from .arm.current import CurrentMonitor
+        if getattr(self, "arm_mon", None) is None:
+            self.arm_mon, self.arm_hist = CurrentMonitor(self.cfg["arm"]["current"]), deque(maxlen=600)
+        for smp in arm.cur:
+            self.arm_mon.feed(smp, smp.t or frame.t)
+        if arm.cur:
+            m = self.arm_mon
+            self.arm_hist.append([round(frame.t, 2), round(m.arm_mA), round(m.left), round(m.right), round(m.total), round(m.mV)])
+        self.arm_seen = (list(arm.servo_deg) if arm.servo_deg else None, arm.state, arm.limits_ok, arm.nack, arm.ovl)
+
+    def arm_state(self):
+        from .arm import tool
+        d = tool.describe(self.cfg)
+        seen = getattr(self, "arm_seen", None)
+        d.update(actual=seen[0] if seen else None, board_state=seen[1] if seen else "", limits_ok=seen[2] if seen else False,
+                 nack=seen[3] if seen else "", ovl=seen[4] if seen else "", hist=list(getattr(self, "arm_hist", [])),
+                 hardware=not hasattr(self.io, "sim"))
+        ex = getattr(self.core.mission, "arm", None)
+        if ex is not None:
+            d["task"] = dict(task=ex.task, state=ex.state, retries=ex.retries, depth_scale=round(ex.depth_scale, 3), events=ex.events[-8:], mode=ex.mode)
+        return d
+
+    def arm_action(self, b):
+        from .arm import tool
+        a = b.get("action")
+        with self.lock:
+            if a == "fk":
+                return tool.fk(self.cfg, b["servo"])
+            if a == "ik":
+                return tool.ik(self.cfg, b["target"], b.get("pitch"), b.get("seed"))
+            if a == "jog":
+                hw = not hasattr(self.io, "sim")
+                mech = getattr(self.io, "mech", None)
+                seen = getattr(self, "arm_seen", None)
+                ok, why = tool.jog_allowed(self.cfg, self.core.mission.running, hw, mech is not None, bool(seen and seen[2]))
+                if not ok:
+                    return dict(ok=False, reason=why)
+                from .arm.kinematics import ArmChain
+                ch = ArmChain.from_cfg(self.cfg)
+                servo = [float(x) for x in b["servo"]]
+                bad = ch.check_limits(servo)
+                if bad:
+                    return dict(ok=False, reason="; ".join(bad))
+                full = list(seen[0]) if seen and seen[0] else [90.0] * 5
+                for j, v in zip(ch.joints, servo):
+                    full[j.channel] = v
+                speed = float(self.cfg["arm"]["speed"]["joint_dps"])
+                if hw:
+                    mech.send_joints(full, speed)
+                else:
+                    mech.arm_command(full, speed)
+                return dict(ok=True, sent=full)
+        return dict(ok=False, reason=f"unknown action {a!r}")
 
     def fsm_action(self, a):
         """POST /api/fsm. Returns a dict with ok (+ errors / value). Thresholds are range-checked; the transitions themselves are not editable."""
