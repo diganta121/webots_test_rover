@@ -114,6 +114,28 @@ class GraphTests(unittest.TestCase):
 
 
 class LoopClosureTests(unittest.TestCase):
+    def _wall_nodes(self, **ov):
+        """Slam with 14 keyframes that all saw only a straight wall 1 m ahead (a narrow depth pseudo-scan), poses 0.1 m apart along it."""
+        cfg = load_config(profile="webots", stage=5, overrides=dict(slam=ov))
+        slam = Slam(cfg)
+        wall = np.stack([np.full(50, 1.0), np.linspace(-0.6, 0.6, 50)], 1)       # robot frame: wall at x = 1 m, facing +x
+        for i in range(14):
+            slam.maybe_keyframe(float(i), np.array([0.0, 0.1 * i, 0.0]), wall, min_points=15)
+        slam.nodes[-1]["pose"] = slam.nodes[-1]["pose"] + np.array([0.0, 0.3, 0.0])      # the newest keyframe is 0.3 m off along the wall
+        return slam
+
+    def test_flat_wall_fragment_is_not_a_loop_closure(self):
+        """MAPFIX: a wall fragment fits at any offset along the wall with score ~1.0; accepting it as a loop dragged the pose 1 m (depth-only,
+        reloaded map). It must be skipped and counted."""
+        slam = self._wall_nodes(kf_dist_m=0.05, loop_radius_m=2.0)
+        self.assertIsNone(slam.find_loop())
+        self.assertGreater(slam.stats.get("loop_degenerate", 0), 0)
+        self.assertEqual(slam.stats["loops"], 0)
+
+    def test_the_degeneracy_check_can_be_switched_off(self):
+        slam = self._wall_nodes(kf_dist_m=0.05, loop_radius_m=2.0, loop_max_sigma_m=5.0)
+        self.assertIsNotNone(slam.find_loop())
+
     def test_slam_finds_loop_and_corrects_drift(self):
         cfg, g, sim = setup(pose=(3.0, 1.5, 0.0), sim={"obstacles": [dict(x=4.2, y=1.2, r=0.2), dict(x=5.2, y=2.4, r=0.25), dict(x=3.4, y=2.8, r=0.2)]})
         slam = Slam(cfg)
