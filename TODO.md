@@ -2,11 +2,12 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL, GUI)
-- [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL, ROS)
+- [ ] 🟡 ROS (v8/ros): ROS 2 bridge on the telemetry stream (pure-Python conversions tested on Windows; thin rclpy node + launch + RViz config). Running it needs WSL2 (owner admin action, still HCS_E_HYPERV_NOT_INSTALLED at 2026-12-06 afternoon).
 - [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
 
 ## Done
+- [x] GUI merged (d9cc59d): telemetry stream (`autonomy/telemetry.py`, TCP port 8770, off by default, `--telemetry`, `--no-dashboard`) + `ground_station.py` serving the same web UI and drawing pictures locally; SSE push with polling fallback. Sim stage 5 at 20 Hz: rover tick time unchanged within noise (p50 13-19 ms in every mode); rover -> ground station p50 1 ms; ~244 kB/s per client. Conflict: mesh + arm endpoints moved into the shared `api_get` / `api_post`. 96 tests OK after merge.
 - [x] FUSE merged (b1a1a12): `imu.source: fused` (RealSense + BNO055/BNO085 gyro fusion, still-bias learning, one-IMU failover, no magnetometer), dual-IMU sim, "IMU comparison" self-test, `IMU_FUSION.md`. Sim heading RMS 300 s: 7.9 / 13.0 / 2.3 deg (BNO055 / D435i / fused; guessed sim parameters). VIO measured: better dead reckoning, no pose-filter gain -> `vio.use_for_odometry` stays off. 85 tests OK after merge.
 - [x] MAP merged (f8b63ac): `world.kind: learned` garage map saved / reloaded + map safety points, STVL voxel layer (off by default, 3.3 ms / 424x240 frame), 3D mesh (PLY/OBJ) + WebGL viewer `/mesh`, `MAPPING.md`. Garage sim: LiDAR + depth 0 collisions, map precision 1.00.
 - [x] ARM merged (722adbe): 4-DOF arm FK/IK from config, excavation machine, current monitor (left / right / total + voltage) with overload back-off and shallower retry, mechanism ESP32 v2 firmware (compiles; LIMITS_CONFIRMED false), "Arm" tab, `ARM.md`. `arm.enabled` false by default.
@@ -54,10 +55,11 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off); LAN server has no authentication (add a shared token before binding 0.0.0.0).
 - [ ] LEAD2: owner decisions: skip an unreachable target and return once, or keep retrying until the time budget? Behaviour-tab position of the RECOVER node unchecked.
 - [ ] FUSE: owner: primary IMU (`imu.fusion.primary`, default bno055)? Hardware path untested (clock of both IMUs, D435i mount); run "IMU comparison" on the rover.
-- [ ] Web pages (Arm tab, mesh viewer, pattern panel) only tested through their APIs, never in a browser.
+- [ ] GUI: owner: telemetry on by default on the rover? Lower `state_hz` / trimmed state (54 % of bandwidth)? SSE 10 Hz adds ~25 ms to the state age (raise with `--sse-hz`)? Untested: LAN / Wi-Fi, Jetson, real depth channel, several ground stations, phone browser.
+- [ ] Web pages (Arm tab, mesh viewer, pattern panel, ground station) only tested through their APIs, never in a browser.
 
 ### 🟢 Owner's 2026-12-06 list, not started yet
-- [ ] ROS 2 on WSL2 + bridge from the telemetry stream (/scan, /odom, /tf, depth, imu, /map). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
+- [ ] ROS 2 on WSL2: running the bridge (code: ROS workstream, In Progress). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
 - [ ] Terrain planner output -> navigator (planner exists, not yet steering).
 - [ ] Physical rover (2026-12-07): follow `caterpillar_autonomy/ROVER_DAY.md` (debug mode first).
 

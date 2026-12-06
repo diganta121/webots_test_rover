@@ -44,4 +44,4 @@ each step relies on the ones before. Stop at the first step that fails and fix i
 
 ## Optional
 - [ ] VLM hints from the laptop (`AI_LAN.md`, port 8771): marker task only.
-- [ ] Ground station on the laptop instead of the in-process dashboard (GUI workstream, if merged).
+- [ ] Ground station: rover `python main_real.py --telemetry --telemetry-host 0.0.0.0 --no-dashboard`, laptop `python ground_station.py --rover <rover-ip>:8770` (`GUI_SPLIT.md`). Trusted network only (no auth).
