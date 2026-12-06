@@ -21,7 +21,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from adapters.hardware import HardwareIO  # noqa: E402
 from autonomy.app import App  # noqa: E402
-from autonomy.config import load_config  # noqa: E402
+from autonomy.config import headless_overrides, load_config  # noqa: E402
 
 
 def main(): 
@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--telemetry-host", default=None, help="telemetry bind address (default 127.0.0.1; 0.0.0.0 = the LAN, trusted network only)")
     ap.add_argument("--telemetry-port", type=int, default=None)
     ap.add_argument("--no-dashboard", action="store_true", help="no local web dashboard (use with --telemetry and ground_station.py)")
+    ap.add_argument("--headless-rover", action="store_true",
+                    help="the rover only senses, thinks and streams: telemetry on, dashboard off, lowest-cost stream (robot.yaml headless_rover:); draw with ground_station.py")
     a = ap.parse_args()
     ov = {"hardware": {}, "dashboard": {}}
     if a.motor_port:
@@ -69,6 +71,9 @@ def main():
     for flag, key in ((a.depth, "depth"), (a.yolo, "yolo"), (a.vo, "vo")):
         if flag:
             ov[key] = {"enabled": True}
+    if a.headless_rover:
+        ov = headless_overrides(ov)
+        print("[main] headless rover: telemetry on, no dashboard; open the views with python ground_station.py --rover <host>:<telemetry port>", flush=True)
     cfg = load_config(profile=a.profile, stage=a.stage, overrides=ov)
     print(f"[main] stage {cfg['stage']}, profile {cfg['profile']}, features {cfg['features']}", flush=True)
     io = HardwareIO(cfg).connect()

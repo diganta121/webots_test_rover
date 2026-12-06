@@ -318,5 +318,63 @@ class GroundStationKeepsDrawingWhenTheRoverRendersNothing(GroundStationCase):
             self.assertGreater(len(body), 300, p)
 
 
+class HeadlessPresetTests(IsolatedTest):
+    """S4: --headless-rover = telemetry on + dashboard off + the lowest-cost values of robot.yaml `headless_rover:`."""
+
+    def test_the_preset_turns_telemetry_on_and_the_dashboard_and_its_rendering_off(self):
+        from autonomy.config import headless_overrides, load_config
+        cfg = load_config(profile="webots", stage=5, overrides=headless_overrides({}))
+        self.assertTrue(cfg["telemetry"]["enabled"])
+        self.assertFalse(cfg["dashboard"]["enabled"])
+        self.assertEqual(cfg["dashboard"]["render"], "off")
+
+    def test_the_preset_is_cheaper_than_the_defaults_and_never_opens_the_lan(self):
+        from autonomy.config import headless_overrides, load_config
+        base = load_config(profile="webots", stage=5)
+        cfg = load_config(profile="webots", stage=5, overrides=headless_overrides({}))
+        for k in ("state_hz", "camera_hz", "depth_hz", "jpeg_q", "camera_max_w"):
+            self.assertLessEqual(cfg["telemetry"][k], base["telemetry"][k], k)
+        self.assertLess(cfg["telemetry"]["camera_hz"], base["telemetry"]["camera_hz"])
+        self.assertEqual(cfg["telemetry"]["host"], base["telemetry"]["host"])          # the host is the operator's choice (--telemetry-host)
+        self.assertIn(cfg["telemetry"]["host"], ("127.0.0.1", "localhost"))
+
+    def test_explicit_flags_win_over_the_preset(self):
+        from autonomy.config import headless_overrides
+        ov = headless_overrides({"telemetry": {"host": "0.0.0.0", "camera_hz": 9}})
+        self.assertEqual(ov["telemetry"]["host"], "0.0.0.0")
+        self.assertEqual(ov["telemetry"]["camera_hz"], 9)
+        self.assertTrue(ov["telemetry"]["enabled"])
+
+    def test_main_sim_starts_headless_and_streams(self):
+        import subprocess
+        import tempfile
+        env = dict(os.environ, CATERPILLAR_CONFIG_DIR=tempfile.mkdtemp(), CATERPILLAR_DATA_DIR=tempfile.mkdtemp(), PYTHONUNBUFFERED="1")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+        probe.close()
+        p = subprocess.Popen([sys.executable, os.path.join(root, "main_sim.py"), "--headless-rover", "--telemetry-port", str(free), "--no-autostart"],
+                             cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            port, lines, end = None, [], time.time() + 60
+            while time.time() < end and port is None:
+                ln = p.stdout.readline()
+                lines.append(ln)
+                if ln.startswith("[telemetry]"):
+                    port = int(ln.strip().rsplit(":", 1)[1])
+            self.assertIsNotNone(port, "".join(lines))
+            self.assertFalse(any(ln.startswith("[dashboard]") for ln in lines), "".join(lines))
+            s = socket.create_connection(("127.0.0.1", port), timeout=10)
+            h, _ = read_frame(s)
+            s.close()
+            self.assertEqual(h["cfg"]["dashboard"]["render"], "off")
+            self.assertFalse(h["cfg"]["dashboard"]["enabled"])
+        finally:
+            p.kill()
+            p.wait(10)
+            p.stdout.close()
+
+
 if __name__ == "__main__":
     unittest.main()

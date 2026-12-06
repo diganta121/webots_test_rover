@@ -668,6 +668,24 @@ telemetry:
   event_queue_len: 400
   send_timeout_s: 5.0          # a client that accepts nothing for this long is disconnected
 
+# main_real.py / main_sim.py --headless-rover: the rover only senses, thinks and streams; every picture is drawn by ground_station.py. These values are
+# applied under the command-line flags (an explicit flag wins), never touch telemetry.host (LAN: --telemetry-host) and are measured in GUI_SPLIT.md.
+headless_rover:
+  dashboard: {enabled: false, render: "off"}
+  telemetry:
+    enabled: true
+    state_hz: 10               # status dict
+    app_hz: 1
+    viz_hz: 5
+    world_hz: 1
+    scan_hz: 5
+    grid_hz: 1
+    camera_hz: 5               # the camera JPEG is the biggest encoder (1.7 ms at 1280x720 + 30 kB/s per 10 Hz)
+    depth_hz: 2
+    jpeg_q: 60
+    camera_max_w: 424
+    depth_stride: 3
+
 # ---------------------------------------------------------------- ROS 2 bridge (ros_bridge/, ROS_BRIDGE.md)
 # A separate process (WSL2 / Linux with ROS 2 Humble) that reads the telemetry stream and publishes ROS topics. The rover never
 # imports it. These keys are read by ros_bridge/ only; nothing here changes the rover.
