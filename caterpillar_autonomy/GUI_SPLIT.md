@@ -46,6 +46,63 @@ scan 22, app 16.5, grid 8.4, viz 3.1, hello/cfg/event ~1; depth 0 (the simulator
 state 0.29, app 1.8, cfg 1.0, grid 0.64, camera 1.65, scan 0.07, viz 0.08. No messages dropped, no streamer errors in these runs.
 `state` is the largest channel (the whole status dict at 20 Hz); `telemetry.state_hz` lowers it.
 
+## Measured 2026-12-07 (PLAN_v9 part 5, before the second split step)
+
+`tools/bench_gui_split.py` (`--all --modes abcdefg --repeats 3 --seconds 30 [--depth]`): the rover process is the kinematic simulator + `App` at a
+fixed 20 Hz in real time, stage 5, only `app.tick` is timed; the viewer is ALWAYS another process (so its parsing does not take the rover's GIL);
+modes alternate in order per repeat. Besides tick time it reports the rover process CPU and the CPU (`time.thread_time`) spent in every view-only
+function (`dashboard.api_get` per path, `render_*`, JSON sending, series buffer, status-dict build, telemetry encoders). Windows quantises
+`thread_time` to 15.6 ms ticks, so a per-call CPU figure is only good as a sum over many calls (per-call wall times are in the JSON).
+The "browser" is what `autonomy/web/app.js` asks for on the Dashboard tab: `/api/state` 3.3/s, `/api/world` 1.7/s, `/frame.jpg` 8/s (the MJPEG
+stream), `/lidar.png` 2/s, `/map.png` 2/s, `/depth.jpg` 2.5/s, `/api/log` 1/s. Machine: this laptop, 5 GB free RAM, one process at a time.
+
+| mode | depth | runs | tick mean ms (range of runs) | tick p95 ms | tick max ms | overruns of 600 | rover process CPU s/s | view-only CPU in the rover ms/s | telemetry thread CPU ms/s |
+|---|---|---|---|---|---|---|---|---|---|
+| a dashboard off, telemetry off (baseline) | no | 3 | 21.1 (17.4-28.3) | 60 | 130 | 54 | 0.88 | 0 | 0 |
+| b dashboard on, no browser | no | 3 | 22.0 (17.4-30.2) | 65 | 150 | 57 | 0.90 | 0 | 0 |
+| c dashboard on + simulated browser | no | 3 | 20.7 (18.3-23.2) | 59 | 111 | 45 | 1.13 | 296 | 0 |
+| d telemetry on, client subscribed to all | no | 6 | 18.9 (17.8-21.1) | 53 | 109 | 35 | 0.88 | 0 | 29 |
+| e telemetry on, client subscribed to nothing | no | 3 | 19.8 (19.0-20.6) | 54 | 105 | 42 | 0.89 | 0 | 28 |
+| f dashboard + telemetry on, nobody connected | no | 3 | 20.3 (19.7-21.0) | 54 | 103 | 43 | 0.90 | 0 | 0 |
+| g telemetry + ground station (other process) + browser on it | no | 3 | 19.0 (18.7-19.1) | 52 | 108 | 33 | 0.85 | 36 | 33 |
+| c (as above), simulated depth camera on | yes | 2 | 25.0 (24.7-25.3) | 67 | 128 | 58 | 1.20 | 228 | 0 |
+| d / e / g with the depth camera on | yes | 2 | 24.6 / 24.4 / 25.6 | 67 / 66 / 70 | 135 / 138 / 128 | 61 / 58 / 61 | 0.96 / 0.93 / 0.99 | 0 / 0 / 35 | 30 / 25 / 33 |
+
+What the numbers say (and do not say):
+* **Tick time does not separate the modes.** The tick is dominated by the core (SLAM scan-match bursts, p95 ~50-60 ms against a 50 ms period) and
+  the run-to-run spread of the SAME mode (a: 17.4 to 28.3 ms mean; the first run of a series is always slower) is larger than any difference. No
+  mode is measurably worse for the control tick on this laptop at 20 Hz. Do not claim a tick-time gain from the split; the claim that holds is CPU.
+* **An idle dashboard costs nothing** (b = a, f = d without a client): every picture / JSON is built only when a request arrives.
+* **An open browser costs the rover ~0.25-0.3 of a CPU core** (c: process CPU 1.13 vs 0.88; view-only functions 296 ms/s, 228 with depth): camera
+  overlay + JPEG 85-90 ms/s (`render_camera` ~22 ms per fresh frame, cached at `dashboard.overlay_hz` 6), `/map.png` 48-54, `/lidar.png` 46-51 (pixel
+  loop in Python), `/depth.jpg` 5-58, `/api/world` 33 (`world_json`, 21 ms per call, holds `app.lock` the whole time so the next tick waits for it),
+  JSON sending 8. Only `/frame.jpg` is cached; maps, lidar and depth are redrawn per request, so N tabs cost N times.
+* **With the ground station (g) the rover still computes `/api/world`** (35 ms/s + the lock; `LOCAL` in `ground_station/web.py` does not contain
+  it) next to the streamer: view-only 36 ms/s instead of 296 (-88 %). Behaviour / Sensors / Runs tabs add `/api/fsm`, `/api/series`, `/api/traffic`
+  the same way (not in this benchmark).
+* **The streamer works for nobody** (e): its thread CPU is the same as with a full-rate client (25-28 ms/s vs 29-30) and every channel is still
+  encoded 5 to 20 times a second (state 5.2 ms/s, camera JPEG 10.6, app 2.6, cfg 2.2, grid 0.9) because `_cycle` encodes first and `_Client.push`
+  drops it afterwards. A client with `subscribe` for one channel pays for all of them. Also: `subscribe` with an empty list means ALL.
+* **Telemetry to a ground station costs 0.03 core** (streamer ~25-29 ms/s + writer 6 ms/s) and ~270-310 kB/s (~2.2-2.5 Mbit/s); with the browser's
+  rpc traffic on top (g) 326-350 kB/s.
+* **Always, in every mode:** building the status dict `core._publish` 14 ms/s CPU (1.3 ms per call at 10 Hz) and `RunLogger.sample` 1 ms/s,
+  series flatten 0.5-0.9 ms/s: 1.5 % of a core; the status dict feeds the run log, so it stays.
+
+Bytes per second per telemetry channel (one client, 20 Hz loop, 640x480 sim camera at 520 px, 160x120 sim depth; messages per second in brackets):
+
+| channel | kB/s | | channel | kB/s |
+|---|---|---|---|---|
+| state | 141-147 (19.9) | | grid | 8.4-8.7 (2) |
+| camera | 59-61 (9.7) | | viz | 3.1-3.3 (5) |
+| app | 31-34 (1) | | depth (sim, 160x120 stride 2) | 20 (5) |
+| scan | 21-22 (6.5) | | hello / cfg / event | 0.2-0.7 |
+| total | 270 (no depth), 292 (depth) | | + rpc of a browser on the ground station | +57 |
+
+Streamer cost per message (wall ms, 640x480 sim): state 0.24, app 1.2-1.6, cfg 1.0-1.1, grid 0.5-0.6, camera 1.1-1.6, depth 0.4-0.7, scan 0.05, viz 0.06.
+Micro-benchmark of the real camera sizes (synthetic image): 1280x720 resize to 520 px + JPEG q70 = 1.7 ms (so ~17 ms/s at 10 Hz); depth 848x480
+stride 2 + zlib level 1 = 5.9 ms (~29 ms/s at 5 Hz, noise-like data is the worst case); `colorize` 848x480 = 4.6 ms.
+Not measured: Jetson, Webots, a real RealSense, Wi-Fi.
+
 ## SECURITY
 
 One optional shared token (`autonomy/auth.py`). Set the SAME environment variable in every process that talks to the rover: the name is
