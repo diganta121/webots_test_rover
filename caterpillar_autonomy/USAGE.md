@@ -19,6 +19,11 @@ Contents
 13. Tests
 14. Troubleshooting
 15. What is new in v5 (observability, speed, camera model, turn guards)
+16. What is new after v5 (A11 - A13)
+17. What is new in v6
+18. 2026 rules: tags only in the start zone
+19. 2026 arena edge: acrylic walls
+20. What is new in v8 (competition mode, perfboard v2, garage map, arm, new self-test, telemetry, ground station, ROS 2)
 
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -60,7 +65,14 @@ python main_real.py --camera-source realsense --depth                    # RealS
 python main_real.py --yolo --vo                                          # YOLO and visual odometry on
 python main_real.py --host 0.0.0.0                                       # dashboard reachable from a phone (trusted Wi-Fi only)
 python main_real.py --autostart                                          # start the mission immediately
+python main_real.py --record                                             # record every control tick to recordings/ (replay: main_replay.py)
+python main_real.py --hz 20                                              # control loop rate (default runtime.control_hz, 50 on the rover)
+python main_real.py --telemetry --telemetry-host 0.0.0.0 --no-dashboard  # v8: stream to a ground station, no local web page (section 20)
 ```
+
+`--telemetry` switches the stream on (default 127.0.0.1:8770); `--telemetry-host` and `--telemetry-port` set where it listens
+(giving either also switches it on); `--no-dashboard` skips the local web dashboard. `main_sim.py` has the same four
+telemetry flags. The first rover runs of the v8 code follow `ROVER_DAY.md` (section 20).
 
 Then open **http://127.0.0.1:8765**. Every port, the camera index and the camera type can also be chosen later in the
 **Connections** tab; choices are saved to `config/user_overrides.yaml`.
@@ -74,6 +86,8 @@ python main_sim.py --depth --yolo --vo    # with the depth camera, the simulated
 python main_sim.py --speed 3              # three times faster than real time
 python main_sim.py --imu-mount 90 0 180   # IMU mounted rotated: try the IMU mount calibration on it
 python main_sim.py --no-autostart --port 8770
+python main_sim.py --telemetry --no-dashboard   # v8: stream only, view it with ground_station.py (section 20)
+python main_sim.py --record --seed 3            # record the run; --seed changes the random world
 ```
 
 Edits in the Setup tab change the simulated world immediately (add a rock and it is there).
@@ -171,6 +185,9 @@ not reliable (for example when the organisers randomise rocks).
 
 ## 5. First bring-up on the real rover (checklist)
 
+The v8 code (perfboard v2, encoders, new self-test, competition mode) has its own day plan: **`ROVER_DAY.md`**. Follow that one
+for the first run of v8 and use the list below as the background. Set `autonomy.mode: debug` for the first runs (section 20.1).
+
 1. Flash `firmware/lidar_imu_esp32` to the sensor board (libraries: Adafruit BNO055, Adafruit Unified Sensor). Wire
    the BNO055 to SDA 21 / SCL 22 / 3.3 V / GND. Keep your motor sketch as it is.
 2. `python tools/serial_budget.py`: about 60 % at 921600 baud. If you use the original LiDAR-only sketch it is 94 %; prefer TCP.
@@ -193,6 +210,10 @@ not reliable (for example when the organisers randomise rocks).
 
 Every step: **Run** (on its own), **Skip**, **Disable** (turns that sensor off). Fixes apply live and are written to
 `config/user_overrides.yaml` only when you press **Save fixes**.
+
+Since v8 the page also has **Run all** (guided order), **Quick check**, **Discard** per proposal and a printable **Report**, and the
+list has three new steps (Encoders, Self-detection mask, Depth marker and field of view) that the table below does not show.
+See section 20.7 and `CALIBRATION.md` (v8 part). Open the page directly with `http://127.0.0.1:8765/#selftest`.
 
 | Step | What you do | What it sets |
 |---|---|---|
@@ -234,7 +255,7 @@ records, from the same start, the dead-reckoned path of every source: **cmd** (c
 started), end pose, path length and, with truth, error vs truth and path-length error in %. On the real rover enter
 the tape-measured end offset (forward, left, degrees) to get real errors. Results are also saved to `logs/pattern_*.json`.
 
-The drive is **closed loop** (v8): a turn ends when the measured yaw change (IMU, else filter / encoders / command model) reaches
+The drive is **closed loop** (v8; section 20.2): a turn ends when the measured yaw change (IMU, else filter / encoders / command model) reaches
 the target, a straight leg when the measured distance does; each segment has a time-out of 3x its nominal time, and the coast
 after a stop is made up by the next segment of the same kind (`pattern.settle_s`). It **refuses to start** under E-STOP, RC manual
 (CH5), a safety hold, a down motor link, a critical watchdog or a running mission (the state line says why). If the safety
@@ -766,3 +787,148 @@ Tests: `tests/test_arena_edge.py`. Findings: FINDINGS_FUZZ.md.
 On the rover, before the competition: drive slowly at a wall with the dashboard's map open. You should see LiDAR points beyond the
 wall (people) being dropped, the virtual wall in the stop reason ("obstacle ahead" with no LiDAR point there), and with a depth
 camera the drop-off ("depth camera: floor drop-off ... (platform edge)" in the log).
+
+
+## 20. What is new in v8 (PLAN_v8.md, 2026-12-06)
+
+Everything in this section was tested on the simulators and with fake boards only. Nothing was run on the real rover yet. Each item
+says what is untested. The first hardware day is `ROVER_DAY.md`: do its steps in order and stop at the first one that fails.
+
+### 20.1 Competition mode and debug mode (`RECOVERY.md`)
+
+Key `autonomy.mode: competition | debug`, default `competition`. Dashboard: the toggle "COMPETITION mode" (off = debug). In competition
+mode a fault in the mission is corrected by a short ladder of steps (stop and re-measure, reverse, try another stand-off point around
+the tag, turn away, then skip the target and come back to it later). Every step is logged (WARN, category `recovery`) and counted;
+after `autonomy.max_recoveries` (20 per run) the mission faults as in debug mode. In debug mode a fault stops the rover and waits for you
+(Retry). Use **debug for the first rover runs**: you want to see where it goes wrong.
+
+The safety supervisor is still the last step. E-STOP never clears by itself. RC manual (CH5 > 1500) is resumed only when you put CH5 back
+to auto. A lost motor link resumes after the link has been stable for 2 s (at most `autonomy.max_link_resumes` = 5 times). A silent LiDAR
+or IMU (`autonomy.sensor_dead_s` = 3 s) is dropped for the run instead of holding the rover (LiDAR only if the depth camera can guard).
+Core exceptions, mechanism failures and bad plans are never recovered. A stand-off blocked by an obstacle: the rover stops short at
+`approach.blocked_arrive_m` (0.6 m) when it is that close, else tries other stand-off points.
+
+What to check: provoke a blocked stand-off and a short link loss and read the `recovery` events in the Log tab. Untested on the rover:
+real LiDAR dropouts, recovery turns under load, reversing without a rear LiDAR.
+
+### 20.2 The pattern test is closed loop now (section 7)
+
+The old pattern test ran on a clock, so when safety held the pivots (manual, silent LiDAR) it skipped them and the "square" went
+straight. Now every turn and leg ends on the measured yaw / distance, the test refuses to start under E-STOP, manual, a safety hold, a
+down motor link or a running mission, and it pauses while safety holds the motors (abort after `pattern.hold_abort_s`, 10 s). Start it
+from Tools > Pattern test, or `python tools/run_part.py pattern square`. Read the per-segment table (requested vs measured). Settings: `pattern.settle_s`
+(0.6), `pattern.timeout_factor` (3.0), `pattern.early_deg` (3.0). Untested on the rover: the pivots with the raw `search.turn_pwm`.
+
+### 20.3 Perfboard v2: motor board, encoders, RPLidar, BNO085 (`HARDWARE_V2.md`)
+
+New wiring: motor ESP32 with two Cytron MDD10A drivers and four quadrature encoders, an RPLidar, and a BNO085 on the Jetson I2C. The v1
+firmware and its protocol are unchanged.
+
+* **Motor board:** flash `firmware/motor_esp32_v2` (arduino-esp32 core 3.x only). New lines: `ENC,ts_ms,fl,fr,rl,rr` (counts), `ENCRATE,hz`,
+  `CAPS?`. GPIO12 (RL direction) is a boot strapping pin: if the board does not boot, move it. Encoders must be 3.3 V logic.
+* **Encoders:** `encoders.counts_per_rev` (null = unknown, no wheel angles), `encoders.invert` (four flags, order FL FR RL RR),
+  `encoders.rate_hz` (50), `encoders.max_age_s` (0.3), `encoders.source` (auto). The host sends `ENCRATE` at stage 3 and up. A dead wheel or one with a wrong
+  sign is left out and the state becomes DEGRADED.
+* **Self-test "Encoders"** (wheels raised): fixes `encoders.invert`, names dead or cross-wired wheels, and can measure `counts_per_rev` from five
+  hand turns of the front-left wheel.
+* **RPLidar:** `lidar.kind: rplidar` (default `delta2c`), `rplidar.baud` (115200 for an A1), `rplidar.motor` (`dtr` | `cmd` | `none`), `lidar.mirror: true`
+  (its angles run clockwise), `hardware.lidar_port` (auto probes). Set `lidar.max_range_m` and `slam.max_match_range_m` for the model. `mode: express` is unverified.
+* **BNO085 on the Jetson:** `pip install adafruit-circuitpython-bno08x adafruit-blinka`, I2C on the header, `imu.source: bno085`, address `bno085.i2c_address` (74 = 0x4A).
+  No magnetometer. Redo the IMU mount calibration. The BNO055 calibration steps do not apply.
+* The hardware profile now has `robot.wheel_radius_m: 0.08` (it was a 0.80 typo until 2026-12-06). Check it against your wheels.
+
+Untested: all of it. The v2 sketch compiled with arduino-cli but was never flashed. Nothing has run with the real MDD10A, encoders, RPLidar or BNO085.
+
+### 20.4 IMU fusion (`IMU_FUSION.md`)
+
+`imu.source` picks the IMU: `bno055` (default), `bno085`, `realsense` (D435i gyro + accel only), `auto` (RealSense while it streams, else BNO055),
+or `fused` (the yaw rate of both, inverse-variance weighted, bias learned while the rover is still). No magnetometer anywhere. Use the self-test
+step **IMU comparison** (20 s still, then turn the rover by hand about 90 degrees): it reports noise, bias and a recommendation, and proposes
+`imu.fusion.noise_prior.*`. Then run **IMU heading drift** for the source you chose. `imu.fusion.primary` keeps `imu.mount_matrix` valid.
+Set `fused` only when both IMUs stream; the problems list names a missing one. In the simulator `fused` gave 2.3 deg RMS heading error against 7.9 deg
+(BNO055) and 13.0 deg (D435i) over 300 s; these are simulator numbers with made-up noise. Untested on the rover, including the time stamps of the RealSense IMU.
+`vio.use_for_odometry` stays false (measured only).
+
+### 20.5 Garage map, STVL, 3D mesh (`MAPPING.md`)
+
+For an unknown room (the garage) without a layout.
+
+* **Learned map:** `world.kind: learned` (default `arena`), `world.arena_file: config/arena_garage.yaml` (copy it and edit the room size and start pose),
+  `world.learned.box: [x0, y0, w, h]` (m; null = the saved map or the grid size). The layout's walls, rocks and tag poles are then not in the map.
+  The map is learned from LiDAR and depth, saved every `memory.autosave_s` (15 s) and loaded at the next start (`memory.load_map`; `memory.map_load_scale` 0.5
+  makes a loaded map half as confident). `world.learned.map_safety` (on) turns mapped obstacles within 1.2 m into stop points. Use stage 5 or 6, depth on.
+  Run 1 maps, run 2 starts from the same spot and heading and uses the map. The start pose is trusted: a wrong start spot gives a wrong map.
+* **STVL** (spatio-temporal voxel layer): `stvl.enabled: true` (default off). Marks depth and LiDAR points in voxels, clears them by ray casting, and forgets
+  voxels after a time. The planner and the safety supervisor see it. It is not saved between runs. Status: `status.stvl`.
+* **3D mesh:** open `http://127.0.0.1:8765/mesh` (choose learned map, voxel layer or elevation). Files: `python tools/export_mesh.py --grid data/<arena folder> --out garage`
+  (PLY and OBJ; `--elevation` and `--sim-garage` are the other sources). The elevation mesh needs `terrain.enabled: true` (Setup tab or `user_overrides.yaml`; the
+  `terrain:` block in `robot.yaml`, default off) and depth on.
+* **`slam.loop_max_sigma_m`** (0.5): a loop closure whose scan match is flat along one axis (one wall fragment) is skipped. This fixed a depth-only run whose false loop
+  closures smeared the map. Skipped ones are counted in `slam` stats `loop_degenerate`; look at it in the log.
+
+Untested: any real garage or RealSense. The `/mesh` page was never opened in a browser, only its HTTP endpoints; open it once and check. Narrow passages
+(under about 1.0 m) are not planned through with the hardware robot size.
+
+### 20.6 The 4-DOF arm (`ARM.md`)
+
+Off by default. `arm.enabled: true` (and stage 6): the excavate step runs a scoop, the dump step a dump, "back from manual" a stow. Off: the old
+ARM_DOWN / ARM_UP / DUMP actions as before. Everything is set in the **Arm** tab: link lengths, mount, joint axes, signs, zero and limits per servo,
+jog sliders, click-to-IK, a side and top drawing, and a plot of the three motor currents. The same values live in `arm:` in `robot.yaml`; all are CALIBRATE placeholders.
+
+Current sensing: left drivers, right drivers and total, on the mechanism board v2 (`firmware/mechanism_esp32_v2`, ADC1 pins 34, 35, 36, voltage 39). The arm current is
+total minus left minus right. An overload (level, fast rise = rock hit, brown-out, stalled joint) in competition mode: hold, wait `arm.overload.settle_s` (0.4 s), back off, replan
+with a shallower, slower scoop, at most `arm.overload.max_retries` (3) times, then skip the scoop and carry on. In debug mode: hold and fault.
+
+The board stays locked until you set `LIMITS_CONFIRMED = true` in the sketch (it is false) after measuring every servo angle, then reflash. Until then every joint command is refused with
+`LIMITS_NOT_CONFIRMED`. Steps: measure links and servo limits, zero the current sensors with the motors off, set mV per A, check the plot, jog slowly, then `arm.enabled: true`.
+Untested: no real servo has moved; the soil model of the simulator is made up; the sketch compiled but was never flashed.
+
+### 20.7 The reworked self-test (`CALIB_REVIEW.md`, `CALIBRATION.md`)
+
+Open it with the Self-test button (or `#selftest` in the address).
+
+* **Run all** goes in the listed order. A step whose dependency failed shows `blocked` with the reason. Passive steps (rover still) share one capture window.
+* **Proposals:** every fix is applied live but stays a proposal: the detail shows before -> after. **Discard** takes it back. **Save fixes** keeps it (and logs when in `calibration_log.json`).
+* **Quick check:** under 2 minutes, asks nothing, moves nothing, changes nothing. It says which stored setting no longer matches ("would change: depth.z_m 0.199 -> 0.35"). Tolerance `calibration.quick_tol_rel` (0.03).
+* **Report:** printable; every step, and every `CALIBRATE` placeholder as "placeholder" or "measured <when> by <step>".
+* **Self-detection mask** (`selfmask`): rover still, nothing else within 1.2 m. Returns of its own arm, mast and cables are stored for LiDAR and depth and never become obstacles.
+  A mask that would hide more than `calibration.mask_max_deg` (90) or `calibration.mask_max_depth_frac` (0.3) is refused. File `self_mask.npz` in the memory folder.
+* **Depth marker and field of view** (`depth_tag`): a tag at up to 3 distances; tag range from the picture against the depth inside the tag. The ratio must be 1 plus or minus
+  `tagdepth.warn_ratio` (0.06). The live version (`tagdepth.live_check`, on) reports in the problems list. Measure the printed tag first.
+* `IMU heading drift` now waits until the rover is still; `Depth floor calibration` refuses an implausible fit (a wall in view).
+
+Untested: the mask and the depth marker never saw a real arm or RealSense; the thresholds in `calibration:` are first guesses. `autotune.py` was not reviewed.
+
+### 20.8 Telemetry and the ground station (`TELEMETRY.md`, `GUI_SPLIT.md`)
+
+The rover can stream its data and a second program shows it. Rover: `python main_real.py --telemetry --telemetry-host 0.0.0.0 --no-dashboard`
+(simulator: `python main_sim.py --telemetry --no-dashboard`). Keys `telemetry.*` (default off, `host` 127.0.0.1, `port` 8770, `state_hz` 20).
+Any other computer: `python ground_station.py --rover <rover-ip>:8770` then open `http://127.0.0.1:8780` (`--port`, `--host`, `--sse-hz` 10 are the other flags).
+It reconnects by itself and shows the same pages as the dashboard; commands (Start, Stop, E-STOP, settings, self-test) are forwarded to the rover. Without `--no-dashboard`
+the old dashboard on 8765 and the stream run together. `/api/run*` (Runs tab plots) is not forwarded yet. In the simulator the split showed no measurable cost or saving
+for the control tick; it was not tried on a Jetson or over Wi-Fi. Allow TCP 8770 in the firewall for the private network only.
+
+### 20.9 Shared token (`GUI_SPLIT.md`, SECURITY)
+
+Set the same environment variable on every machine that talks to the rover: `CATERPILLAR_TOKEN` (name in `security.token_env`). Not set = no authentication, and binding a
+non-loopback host prints one WARN. With a token: HTTP needs `Authorization: Bearer <token>` or `?token=<token>` (127.0.0.1 is always allowed); in a browser open
+`http://<rover>:8765/?token=<token>` once, the page keeps it for that tab. The telemetry stream wants an `auth` frame first (the ground station and the ROS bridge send it
+by themselves; the wait limit is `security.auth_timeout_s`, 5 s). PowerShell: `$env:CATERPILLAR_TOKEN = "..."`. The token is never in yaml. It is a shared secret over plain HTTP: it keeps casual
+clients out and does not encrypt. Tried on loopback and a faked LAN peer only.
+
+### 20.10 VLM server on the LAN (`AI_LAN.md`)
+
+The vision-language model runs on the laptop GPU and the rover (or later the Jetson) asks it for hints. Laptop: Ollama with `qwen2.5vl:3b`, then `python tools/vlm_server.py` (port 8771,
+`--host 0.0.0.0` for the LAN, set the token first; `--backend`, `--port`, `--no-warmup`). Check `http://<laptop>:8771/health` (`warm: true`). Rover: `ai.enabled: true`, `ai.backend: remote`,
+`ai.server.url: "http://<laptop-ip>:8771"` (defaults: `ai.enabled` false, url `http://127.0.0.1:8771`). The control loop never waits for it; if the server is down the advisor shows `online: false` and retries.
+Use the marker hint only: on synthetic scenes the marker answer was right 17 of 24, the hazard answer 17 of 48 (worse than chance). Latency about 1.5 s per question on loopback.
+Untested: Jetson, real Wi-Fi, real arena images.
+
+### 20.11 ROS 2 bridge (`ROS_BRIDGE.md`)
+
+`ros_bridge/` turns the telemetry stream into ROS 2 topics (`/caterpillar/odom`, `/tf`, `/caterpillar/imu`, `/caterpillar/scan`, `/caterpillar/map`, camera, depth) and an
+`/caterpillar/estop` service. There is no `cmd_vel`; manual driving stays on the RC. It needs ROS 2 Humble on Ubuntu 22.04 in WSL2, which is an **owner admin step** (admin PowerShell: enable
+Virtual Machine Platform and Windows Subsystem for Linux, CPU virtualization on in the BIOS, reboot, `wsl --install -d Ubuntu-22.04`; it did not start on this laptop yet). Then, in Ubuntu, with the rover running
+`--telemetry --telemetry-host 0.0.0.0`: `python3 -m ros_bridge.node --ros-args -p host:=<rover host> -p port:=8770`, or `ros2 launch ros_bridge/launch/bridge.launch.py host:=<rover host> rviz:=true`.
+Settings: `ros_bridge:` in `robot.yaml`. Export `CATERPILLAR_TOKEN` there too if the rover has one. The `odom` frame is the arena frame (tags and SLAM can make it jump). Tested without ROS
+(`python -m unittest tests.test_ros_bridge`); the rclpy node, QoS, launch file, RViz config and WSL networking are untested.

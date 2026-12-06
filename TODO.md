@@ -3,8 +3,8 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; PAUSED 2026-12-06 afternoon by the owner; usage limit until 14:10)
-- [ ] 🟡 REGR (v8/regr, paused by the usage limit, nothing committed yet): bisect the 3 tests that fail in every run on this branch but passed on main 2026-12-03 (arena depth_and_yolo "no path", slam_crosses 0.32 vs 0.2 m, tag_hidden 0.381 vs 0.35 m). Resume the same agent; scratch worktree `v7wt/regr_main`. Bisect result so far: `slam_crosses` first fails at c944a6a (calib-lab: 16 bug fixes, arena edge, fuzzing); root cause inside that commit not yet found; the other two tests not bisected yet.
-- [ ] 🟢 Push `v7-realsense-3d` and open a PR to main (after REGR + a full suite).
+- [ ] 🟡 REGR (v8/regr, paused by the usage limit, nothing committed yet): bisect the 3 tests that fail in every run on this branch but passed on main 2026-12-03 (arena depth_and_yolo "no path", slam_crosses 0.32 vs 0.2 m, tag_hidden 0.381 vs 0.35 m). Resume the same agent; scratch worktree `v7wt/regr_main`. Bisect result so far: `slam_crosses` first fails at c944a6a (calib-lab: 16 bug fixes, arena edge, fuzzing); root cause inside that commit not yet found; the other two tests not bisected yet. Note: the friend measured slam_crosses as chaotic (pose error 0.1-0.35 m depending on the route, limit 0.2; `caterpillar_autonomy/CLAUDE.md` Testing), so the first bad commit may only have changed the route: check that before blaming a calib-lab change.
+- [ ] 🔴 Push `v7-realsense-3d` (and `rules-2026`, `calib-lab`): checked 2026-12-06 with `git ls-remote`, none of them is on GitHub, so all v7 / v8 work exists only on this laptop. Then a PR to main (after REGR + a full suite).
 
 ## Done
 - [x] CAL merged (2713daa): `selfmask.py` (LiDAR + depth self-detection masks, live watch), `tagdepth.py` (tag range vs depth: tag size / focal length / depth scale, live check), self-test rework (proposals + Discard, read-only quick check 3.9 s, guided order with blocking, shared capture windows: 7 passive steps 44.8 -> 30.5 s), calibration report, new self-test GUI, `CALIB_REVIEW.md`. 133 tests OK after merge.
@@ -23,7 +23,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] Depth-only collisions (rock inside the camera's minimum range) — 89e69c9: `autonomy/near_memory.py`.
 - [x] "Turn went too far" faults on the rover (2026-12-02) — 27ff291: IMU speed estimate no longer integrates the pivot's centripetal acceleration.
 - [x] Pattern "square went straight" — root cause found (safety held pivots; clock-driven pattern skipped them) — fix in LEAD2.
-- [x] `rules-2026` and `calib-lab` are in the repo (pushed by the friend), contained in `v7-realsense-3d`.
+- [x] `rules-2026` and `calib-lab` are in this clone (local branches, NOT on GitHub), contained in `v7-realsense-3d`.
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.
@@ -76,8 +76,9 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_depth_and_yolo_find_unknown_craters` ("no path"): the friend called them flaky, but they fail identically in every run on this branch -> REGR (In Progress). Full suite after GUI: 674 tests, these 3 failures + the fixed one, 0 errors.
 
 ### 🟢 Housekeeping
+- [ ] Write `caterpillar_autonomy/TERRAIN.md` (planned in PLAN_v7, never written): how the 3D terrain layer works, every key (`terrain:` in robot.yaml + `autonomy/terrain/__init__.py` DEFAULTS), how to set the risk / hard limits. Also `REALSENSE.md` (v7 numbers are in V7_RESULTS / V7_PROGRESS).
 - [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
-- [ ] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests; references to `CALIB_LAB.md` / `FINDINGS_FUZZ.md` / `RL_NOTES.md` that live only on `calib-lab`).
+- [x] Reconcile doc drifts (2026-12-06 on `v7-realsense-3d`): stack README doc list (duplicate CALIBRATION.md, 7 missing docs), module tree (v7 / v8 modules), test counts (674), `docs/README.md` + `.CLAUDE/CLAUDE_INDEX.md` index every v7 / v8 doc, `docs/BRANCHES.md` 2026-12-06 status, USAGE.md section 20 (v8), three doc lines contradicted by the code (wheel radius, telemetry auth, terrain block).
 - [ ] Pin or constrain `requirements.txt` (all unpinned).
 - [ ] Decide the fate of `rover-waypoints-code/` and `esp-ARM-dump-automation/` (superseded/experimental, undocumented, hardcoded config).
 - [ ] `webots-sim1..4` and `components/` are duplicates — **do not modify (owner)**; decide later whether to archive.

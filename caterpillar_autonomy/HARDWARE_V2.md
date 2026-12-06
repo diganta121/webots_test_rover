@@ -37,7 +37,7 @@ Compile result: `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/motor_esp
 * Stale feed (no ENC for `max_age_s`): no wheel angles, the command model carries the motion, one event "encoder feed stale". Back again: one event.
 * `EncoderHealth` per-wheel checks: a wheel that counts < 15 % of its side partner is "dead", a wheel counting against its partner (and against the command) is "wrong sign". It is left out, its partner carries the side, state DEGRADED with the wheel named.
 * Self-test step "Encoders" (wheels raised): fixes `encoders.invert`, names dead / cross-wired wheels, optionally measures `counts_per_rev` from five hand turns of the front-left wheel.
-* Open: `hardware` profile has `robot.wheel_radius_m: 0.80`; 160 mm wheels would be 0.08. Odometry from encoders scales with it. Check before trusting distances.
+* Fixed (401274e, 2026-12-06): the `hardware` profile had `robot.wheel_radius_m: 0.80`, now 0.08 (160 mm wheels). Odometry from encoders scales with it: measure the real wheel and check distances with the pattern test.
 
 ### First power-on checklist
 1. Wheels lifted, power cut-off in reach, lowest speed, E-STOP and CH5 working (CLAUDE.md gate 1).

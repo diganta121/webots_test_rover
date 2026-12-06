@@ -41,6 +41,16 @@ The friend recommends running the rover from `calib-lab`, because the pushed `ai
 
 Action: ask the friend to `git push origin calib-lab rules-2026` (or send a bundle), then merge them on top of this branch. Tracked in `TODO.md`.
 
+## Update 2026-12-06: where the code is now
+
+- `rules-2026` (tip `8aad4fb`) and `calib-lab` (tip `43ce06b`) are **local branches in this clone**; both are ancestors of `v7-realsense-3d`.
+  The table above ("NOT in the repository") is history: the work is here, but still **not on GitHub**.
+- `v7-realsense-3d` = `calib-lab` + V7 (RealSense 3D terrain, VIO; branches `v7/*`) + the v8 work of 2026-12-06 (`caterpillar_autonomy/PLAN_v8.md`;
+  workstream branches `v8/*` merged one at a time with merge commits naming each: hw, map, arm, lead, ai, fuse, gui, ros, auth, mapfix, cal).
+  `main` (PR #1, #2) is older: it has `ai-vlm` but not `rules-2026` / `calib-lab` / v7 / v8.
+- `git ls-remote --heads origin` on 2026-12-06 listed only `main`, `ai-vlm`, `cac-aoto-v2`, `cac-autonomy-v3`, `cac-autonomy-v4`, `klm-work`.
+  **Action:** push `v7-realsense-3d` (it carries the other two), then a PR to `main` after the open test regressions are settled (TODO.md -> REGR).
+
 ## Rules from the owner/friend that still apply
 
 - New branches are cut from `cac-autonomy-v4` (friend's rule, `CONTEXT.md`). After this merge, the equivalent base is `main`.

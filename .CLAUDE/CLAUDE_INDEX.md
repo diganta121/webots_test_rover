@@ -18,11 +18,14 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | File | Role | Read when |
 |------|------|-----------|
 | [README.md](../README.md) | Project overview and repo map | First look at the project |
-| [docs/README.md](../docs/README.md) | Index of every project document (friend's docs, archive, older code) | Looking for any doc |
-| [docs/BRANCHES.md](../docs/BRANCHES.md) | Branch map and merge record; lists the two branches still missing | Before merging or pushing anything |
+| [docs/README.md](../docs/README.md) | Index of every project document with sizes (stack docs, v7, v8, archive, older code) | Looking for any doc |
+| [docs/BRANCHES.md](../docs/BRANCHES.md) | Branch map and merge record; `v7-realsense-3d` / `rules-2026` / `calib-lab` are not on GitHub yet | Before merging or pushing anything |
 | [caterpillar_autonomy/CLAUDE.md](../caterpillar_autonomy/CLAUDE.md) | Stack developer handover: architecture, 18 invariants, where to change things, tests | **Before touching any stack code** |
 | [caterpillar_autonomy/CONTEXT.md](../caterpillar_autonomy/CONTEXT.md) | Friend's status dump: what was done, test status, open items, next rover steps | Picking up the work |
 | [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md), [USAGE.md](../caterpillar_autonomy/USAGE.md), [CALIBRATION.md](../caterpillar_autonomy/CALIBRATION.md), [FLOW.md](../caterpillar_autonomy/FLOW.md) | What it is, how to use every part, calibration order and accuracy, program flow | Running or calibrating the rover |
+| [caterpillar_autonomy/PLAN_v8.md](../caterpillar_autonomy/PLAN_v8.md) | v8 plan: owner's list, decisions D1–D3, workstreams, status (the v8 docs are listed in docs/README.md) | Continuing the v8 work |
+| [caterpillar_autonomy/ROVER_DAY.md](../caterpillar_autonomy/ROVER_DAY.md) | First rover run of the v8 code, in order | Before touching the rover |
+| [caterpillar_autonomy/CALIB_REVIEW.md](../caterpillar_autonomy/CALIB_REVIEW.md) | Review of every self-test step, masks, depth marker check | Calibrating |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |
 

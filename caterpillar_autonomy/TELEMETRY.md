@@ -4,7 +4,7 @@ Goal: the rover process only measures, decides and streams; everything heavy for
 is rendered by a separate ground-station program on the receiving computer. The same stream feeds the ROS 2 bridge.
 
 ## Transport
-* TCP, rover side listens on `telemetry.host:telemetry.port` (default 127.0.0.1:8770; LAN only when set; no auth today, same rule as the
+* TCP, rover side listens on `telemetry.host:telemetry.port` (default 127.0.0.1:8770; LAN only when set; optional shared token since v8 AUTH (`security.token_env`, SECURITY in GUI_SPLIT.md): without one, same rule as the
   dashboard: never expose beyond a trusted network). Many clients allowed; each has its own bounded send queue (drop-oldest per
   channel, never blocks the control loop).
 * Frame = 4-byte big-endian length N, then N bytes: 1 byte kind ('J' = JSON utf-8, 'B' = binary), then for 'J' the JSON object, for

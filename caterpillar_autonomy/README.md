@@ -5,17 +5,29 @@ It is built around your `motor_esp32.ino` protocol, your Delta2C-PRO LiDAR sketc
 the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start zone, obstacle zone, excavation zone,
 construction zone with the berm).
 
-* **CONTEXT.md**: START HERE. (V7 work in progress: PLAN_v7.md = the plan, V7_PROGRESS.md = what happened, V7_RESULTS.md = numbers + decisions for the owner.) Which folder / branch has what, everything done so far, test status, open items, next steps.
-* **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
-* **CALIB_REVIEW.md**: every self-test step (what it measures, accuracy, self-check, time, gaps); self-detection masks and the depth marker check.
-* **ROS_BRIDGE.md**: the ROS 2 bridge (`ros_bridge/`): telemetry stream to odom / scan / map / camera / TF topics, frame mapping, WSL2 setup.
-* **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
-* **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
+Docs (full index with sizes: `../docs/README.md`):
+
+* **CONTEXT.md**: START HERE for the history: which folder / branch has what, everything done up to v6, open items.
+* **ROVER_DAY.md**: the first-run checklist for the v8 code on the rover, in order (debug mode first).
+* **USAGE.md**: how to use every part, step by step, with the reasoning behind each module (section 20: everything new in v8).
 * **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
-* **GUI_SPLIT.md** / **TELEMETRY.md**: run the rover with `--telemetry --no-dashboard` and `python ground_station.py --rover host:8770` on the laptop; protocol, channels, measurements.
-* **IMU_FUSION.md**: two IMUs (D435i + BNO055 / BNO085): `imu.source fused`, how to choose, simulator numbers, the VIO measurement.
-* **PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
+* **CALIB_REVIEW.md**: every self-test step (what it measures, accuracy, self-check, time, gaps); self-detection masks and the depth marker check.
+* **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
+
+v8 (2026-12-06, plan **PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md):
+
+* **HARDWARE_V2.md**: perfboard v2: motor ESP32 v2 firmware (2x MDD10A, 4 encoders, iBUS), mechanism ESP32 v2, RPLidar, BNO085 on the Jetson.
+* **RECOVERY.md**: `autonomy.mode: competition | debug`, the recovery ladder for every fault, the recovery budget.
+* **MAPPING.md**: learning the garage map (`world.kind: learned`), STVL voxel layer, 3D mesh export and the `/mesh` viewer.
+* **ARM.md**: 4-DOF arm: kinematics / IK config, Arm tab, excavation sequence, current-based overload handling.
+* **IMU_FUSION.md**: two IMUs (D435i + BNO055 / BNO085): `imu.source fused`, how to choose, simulator numbers, the VIO measurement.
+* **GUI_SPLIT.md** / **TELEMETRY.md**: run the rover with `--telemetry --no-dashboard` and `python ground_station.py --rover host:8770` on the laptop; protocol, channels, measurements, the shared token.
+* **ROS_BRIDGE.md**: the ROS 2 bridge (`ros_bridge/`): telemetry stream to odom / scan / map / camera / TF topics, frame mapping, WSL2 setup.
+* **AI_LAN.md**: the VLM hint server on the laptop (port 8771) and the rover-side remote backend.
+
+Older plans and results: PLAN_v5.md, PLAN_v6.md, PLAN_v7.md (+ V7_PROGRESS.md, V7_RESULTS.md, V7_AGENT_BRIEF.md, PROMPT_v7_AUTONOMOUS.md), PLAN_AI.md / AI_RESULTS.md,
+CALIB_LAB.md (calibration lab), FINDINGS_FUZZ.md (fuzzing, 16 bugs), RL_NOTES.md (reinforcement learning assessment), JETSON.md, REVIEW.md.
 
 ```
 autonomy/            the core (pure Python + NumPy + OpenCV)
@@ -34,13 +46,23 @@ autonomy/            the core (pure Python + NumPy + OpenCV)
   metrics.py pattern.py autotune.py selftest.py   wheel slip & odometry %, pattern test, auto-tuner, self-test
   app.py dashboard.py web/   the orchestrator and the browser dashboard
   sim/                 kinematic simulator (camera, LiDAR, IMU, 4 encoders, depth, simulated YOLO)
+  v7: terrain/ (3D height map, traversability, terrain planner, mesh export)  vio.py (visual-inertial odometry)
+  v8: recovery.py      competition / debug mode, automatic recovery ladders (RECOVERY.md)
+      near_memory.py   depth obstacles remembered after they leave the camera view
+      encoders.py rplidar.py bno085.py   perfboard v2 wheel encoders, RPLidar, BNO085 on the Jetson (HARDWARE_V2.md)
+      imu_fusion.py    two-IMU yaw fusion (IMU_FUSION.md)     stvl.py   spatio-temporal voxel layer (MAPPING.md)
+      arm/             4-DOF arm kinematics / IK, excavation sequence, current monitor (ARM.md)
+      selfmask.py tagdepth.py calreport.py   self-detection masks, depth marker / FOV check, calibration report (CALIB_REVIEW.md)
+      telemetry.py auth.py   telemetry stream for the ground station / ROS bridge, optional shared token (GUI_SPLIT.md)
+      ai/              VLM hints, remote backend + server on the LAN (AI_LAN.md)
 adapters/            hardware.py (motor, sensor board, mechanism, webcam / RealSense)   webots_io.py   realsense.py
-firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + BNO055, NEW) · mechanism_esp32
+firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + BNO055) · mechanism_esp32 · v8 perfboard: motor_esp32_v2, mechanism_esp32_v2
 config/robot.yaml    every setting, commented     config/arena.yaml   the arena drawing (factory layout)
 data/                persistent memory: setup edits, LiDAR map, learned obstacles, last pose (created at run time)
 tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
-tests/               282 automated tests, each file runnable on its own
+tests/               63 files, 674 tests (full run 2026-12-06: ~28 min), each file runnable on its own
 main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
+ground_station.py ground_station/   separate GUI program for the laptop (v8)     ros_bridge/   ROS 2 bridge (v8, needs WSL2 / Linux)
 ```
 
 ## Quick start
@@ -52,7 +74,7 @@ python main_sim.py                                   # simulator: rulebook arena
 python main_real.py                                  # REAL rover, stage 1 (camera); open http://127.0.0.1:8765
 python main_real.py --stage 5 --lidar tcp://192.168.4.1:8888 --motor-port COM7
 python tools/run_part.py imu                         # one part on its own (lidar, imu, camera, depth, map, motors, calibrate, pattern, tune)
-python -m unittest discover -s tests                 # all 283 tests (about 20 minutes; 1-2 known failures, see CLAUDE.md)
+python -m unittest discover -s tests                 # all 674 tests (about 28 minutes; 3 known failures, see ../TODO.md -> REGR)
 ```
 
 The rover never moves until you press **Start** (or pass `--autostart`). CH5 > 1500 (manual, as in your firmware) and
@@ -126,7 +148,7 @@ Depth, YOLO and visual odometry are switches on top of any stage (Dashboard > Se
 
 ## What was and was not verified
 
-**Verified here** (283 tests in `tests/`; 1-2 known failures listed in CLAUDE.md). v5 calibration steps were also checked in headless Webots (CALIBRATION.md has the accuracy table). Earlier list: unit tests of every module; the motor protocol against a fake of
+**Verified here** (674 tests in `tests/` on 2026-12-06; 3 known failures, see ../TODO.md -> REGR; before v7: 283). v5 calibration steps were also checked in headless Webots (CALIBRATION.md has the accuracy table). Earlier list: unit tests of every module; the motor protocol against a fake of
 your firmware; the sensor-board protocol parser; IMU mount calibration on simulated IMUs mounted at several
 orientations; slip, stall and tilt detection; depth obstacle/crater/floor processing; the YOLO ground projection and
 pitch calibration with a simulated detector; visual odometry on a textured floor (and refusing a featureless one); SLAM

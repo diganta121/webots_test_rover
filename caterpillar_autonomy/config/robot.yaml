@@ -348,6 +348,16 @@ vo:
   visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale
   visual_gyro_max_v: 0.05      # ... and used only while driving slower than this (pivots / search turns): forward motion looks like rotation
 
+# ---------------------------------------------------------------- 3D terrain layer (autonomy/terrain/, v7; MAPPING.md, PLAN_v7.md)
+# Depth image -> elevation map + traversability + terrain safety points. Needs depth on. Every other terrain key (res_m, stride, noise, fuse,
+# clear, local, scan, attitude, limits, w_terrain, plan) has its default in autonomy/terrain/__init__.py DEFAULTS / planner.py DEFAULTS and
+# can be overridden here. This block exists so the dashboard / user_overrides can switch it (a key missing from robot.yaml cannot be set).
+terrain:
+  enabled: false               # build the 3D terrain map from the depth camera (elevation mesh in /mesh, terrain safety points)
+  risk: 0.3                    # traversability caution: 0 cautious .. 1 only the hard limits (bends and scales SOFT costs; hard limits never move)
+  trav_hz: 2.0                 # traversability update rate (Hz)
+  safety_half_m: 1.5           # half size of the square around the rover whose lethal cells become safety points (m)
+
 # ---------------------------------------------------------------- spatio-temporal voxel layer (autonomy/stvl.py, v8)
 # A sparse 3-D voxel set in the world frame with a time stamp per voxel: marked by the gravity-aligned depth cloud and the LiDAR, cleared by
 # frustum ray-casting (free space between the sensor and the hit), expired after decay_s. The voxels in the height band become a 2-D layer

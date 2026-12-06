@@ -6,27 +6,66 @@ Where every document in this repository lives and what it is for. The friend's d
 
 | Read | When |
 |---|---|
-| [`../README.md`](../README.md) | Overview and repo map. |
-| [`BRANCHES.md`](BRANCHES.md) | How the repo got into this state: which branches existed, what was merged, **what is still missing** (two unpushed branches). |
+| [`../README.md`](../README.md) | Overview, repo map and the current status line. |
+| [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
+| [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist for the v8 code, in order (debug mode first). |
+| [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` (the current code, contains `rules-2026` + `calib-lab` + v8) is not on GitHub yet.** |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
-| [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01): what was done, test status, open items, next steps on the rover. Some parts are about branches not in this repo — see `BRANCHES.md`. |
-| [`../TODO.md`](../TODO.md) | Open work. |
+| [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01, up to v6 / `calib-lab`): what was done, test status, open items. |
 
-## The stack: `caterpillar_autonomy/` (friend's docs)
+Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `caterpillar_autonomy/`.
 
-| Document | Content | Size |
+## The stack: how to use, calibrate and change it
+
+| Document | Content | Lines |
 |---|---|---|
-| `README.md` | What the stack is, folder layout, quick start, stages 0–6, hardware notes, what was/was not verified. | 115 lines |
-| `USAGE.md` | How to use every part, step by step (largest doc; section 13 lists the test files, section 17 v6, section 19 the 2026 arena edge). | 591 lines |
-| `CALIBRATION.md` | Every calibration in order, how to check it, measured accuracy. | 187 lines |
-| `FLOW.md` | Program flow, threads, one control tick, decision diagrams (mission / navigator / search / safety). | 361 lines |
-| `CLAUDE.md` | **Developer handover**: architecture, frames and units, 18 invariants that must not break, "where to change things" table, testing, history, open items. Binding for code work. | 167 lines |
-| `REVIEW.md` | The critical review that shaped v1. | 89 lines |
-| `PLAN_v5.md`, `PLAN_v6.md` | Version plans and status. | 491 / 74 lines |
-| `PLAN_AI.md`, `AI_RESULTS.md` | Local VLM and monocular-depth experiments and results (`ai-vlm`). | 119 / 145 lines |
-| `JETSON.md` | Jetson Orin Nano notes (untested on a Jetson). | 54 lines |
-| `models/README.md` | YOLO weights, sources, licences, checksums. | 35 lines |
-| `firmware/*/` | ESP32 sketches: `motor_esp32` (owner's protocol — do not change), `lidar_imu_esp32` (+`-nowifi`), `mechanism_esp32`, `motor_esp32_test`. Uncompiled per the friend's notes. | — |
+| `README.md` | What the stack is, doc list, folder / module tree, quick start, stages 0–6, what was verified. | 164 |
+| `USAGE.md` | How to use every part, step by step (section 13 tests, 17 v6, 18–19 the 2026 rules and arena edge, 20 everything new in v8). | 770+ |
+| `CALIBRATION.md` | Every calibration in order, how to check it, measured accuracy. | 277 |
+| `CALIB_REVIEW.md` | v8 review of every self-test step: what it measures, accuracy, self-check, time, gaps; self-detection masks; depth marker check. | 71 |
+| `FLOW.md` | Program flow, threads, one control tick, decision diagrams (mission / navigator / search / safety). | 419 |
+| `CLAUDE.md` | **Developer handover**: architecture, frames and units, invariants, "where to change things", testing, history, v7 / v8 module maps. Binding for code work. | 211 |
+| `JETSON.md` | Jetson Orin Nano notes (untested on a Jetson). | 66 |
+| `models/README.md` | YOLO weights, sources, licences, checksums. | 35 |
+| `firmware/*/` | ESP32 sketches: `motor_esp32` (owner's protocol, unchanged), `lidar_imu_esp32` (+`-nowifi`), `mechanism_esp32`, `motor_esp32_test`; v8 perfboard: `motor_esp32_v2` (MDD10A, encoders, iBUS; compiles, not flashed), `mechanism_esp32_v2` (5 servos, current / voltage ADC; compiles, `LIMITS_CONFIRMED` false). | — |
+
+## v8 (2026-12-06): perfboard v2, arm, recovery, garage map, GUI split, ROS, calibration
+
+| Document | Content | Lines |
+|---|---|---|
+| `PLAN_v8.md` | The owner's list, decisions D1–D3, workstreams, integration order, status. | 85 |
+| `ROVER_DAY.md` | First rover run of the v8 code: checklist in order. | 47 |
+| `HARDWARE_V2.md` | Perfboard v2 wiring and first power: motor ESP32 v2, mechanism ESP32 v2, RPLidar, BNO085 on the Jetson. | 55 |
+| `RECOVERY.md` | `autonomy.mode: competition | debug`; recovery ladder per fault; budget. | 29 |
+| `MAPPING.md` | Learning the garage map, STVL voxel layer, 3D mesh + `/mesh` viewer, the depth-only loop-closure fix. | 53 |
+| `ARM.md` | 4-DOF arm: kinematics / IK config, Arm tab, excavation, current overload handling. | 54 |
+| `IMU_FUSION.md` | D435i + BNO055 / BNO085 fusion (`imu.source: fused`), sim numbers, VIO measurement. | 90 |
+| `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements, shared token. | 68 / 58 |
+| `ROS_BRIDGE.md` | ROS 2 bridge on the telemetry stream: topics, frame mapping, WSL2 setup, what is untested. | 104 |
+| `AI_LAN.md` | VLM hint server on the laptop (port 8771), remote backend, latency. | 47 |
+| `V8_AGENT_BRIEF.md` | Rules given to the v8 coding agents. | 25 |
+
+## v7 and `calib-lab` (RealSense 3D terrain, VIO, calibration lab, fuzzing)
+
+| Document | Content | Lines |
+|---|---|---|
+| `PLAN_v7.md` | RealSense D435i as the range sensor: 3D terrain map, depth SLAM, VIO, terrain navigation. | 196 |
+| `V7_PROGRESS.md`, `V7_RESULTS.md` | What happened in the v7 session; numbers and decisions for the owner. | 31 / 23 |
+| `V7_AGENT_BRIEF.md`, `PROMPT_v7_AUTONOMOUS.md` | Agent rules and the session prompt for v7. | 58 / 296 |
+| `CALIB_LAB.md` | Calibration lab: every camera calibration checked against the Webots truth. | 83 |
+| `FINDINGS_FUZZ.md` | Fuzzing + calibration lab bug hunt: 16 bugs fixed, decisions. | 92 |
+| `RL_NOTES.md` | Should the next stage use reinforcement learning? | 57 |
+
+Planned in PLAN_v7 / PROMPT_v7 but **never written**: `TERRAIN.md`, `REALSENSE.md`, `REVIEW_v7.md`. The RealSense desk numbers are in `V7_RESULTS.md` /
+`V7_PROGRESS.md`; the terrain defaults are commented in `autonomy/terrain/__init__.py` (`DEFAULTS`) and `traversability.py`; how to switch it on: USAGE.md 20.5, MAPPING.md.
+
+## Older plans and reviews
+
+| Document | Content | Lines |
+|---|---|---|
+| `REVIEW.md` | The critical review that shaped v1. | 102 |
+| `PLAN_v5.md`, `PLAN_v6.md` | Version plans and status. | 551 / 94 |
+| `PLAN_AI.md`, `AI_RESULTS.md` | Local VLM and monocular-depth experiments and results (`ai-vlm`). | 141 / 182 |
 
 ## Archive (older generations, kept for history)
 

@@ -16,7 +16,7 @@
 
 **Who.** The code was written by the owner's friend (GitHub `diganta121`, remote `origin`); `kl mithunvel` (the owner of this brief) is taking the project over. **Licence:** `LICENSE` (kept from the Claude template). **Version:** `VERSION` = 0.1 (not maintained by the friend's work).
 
-**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. **Two further branches (`rules-2026`, `calib-lab`) exist only on the friend's laptop and are NOT in this repo** — see `docs/BRANCHES.md`. The friend recommends running the rover from `calib-lab`, so this repo is currently behind the friend's best code.
+**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `caterpillar_autonomy/PLAN_v8.md`). **None of these three branches is on GitHub yet** (`origin` has main, ai-vlm, v3, v4, cac-aoto-v2, klm-work) — see `docs/BRANCHES.md`.
 
 ### Repository map
 
@@ -41,7 +41,7 @@ Cleared **in order** before writing or changing the code a gate covers; record t
 
 1. **Physical safety before any motor command.** Wheels lifted, a physical power cut-off within reach, lowest practical speed, dashboard E-STOP and RC channel CH5 (> 1500 = manual) working. The rover never moves until **Start** is pressed (or `--autostart`). Run the dashboard **Self-test** top to bottom on a new rover. *Why:* the friend found a closed-loop turn with no sign check that spun until timeout, and a wrong IMU sign that wiggled for 90 s.
 2. **Read the invariants.** `caterpillar_autonomy/CLAUDE.md` → Invariants (safety supervisor is the last step before the motors; any exception stops the rover; motor firmware protocol is the owner's; tests must not touch `user_overrides.yaml` or `data/`). *Why:* each exists because breaking it hurt in testing.
-3. **Confirm which branch/code the rover will run.** This repo lacks `rules-2026` / `calib-lab` (see `docs/BRANCHES.md`). Do not assume the merged `main` is what ran on the rover. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
+3. **Confirm which branch/code the rover will run.** The current code is `v7-realsense-3d` (contains `rules-2026` / `calib-lab`; not on GitHub yet, see `docs/BRANCHES.md`); `main` is older. Do not assume `main` is what ran on the rover. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
 4. **Survey the environment before compute-heavy work** (`tools/compute_survey.py`) — YOLO/VLM/mono-depth are GPU-hungry; the stack targets Python 3.10 (Jetson) as a hard floor and runs on 3.13 here.
 5. **Confirm where it runs** — laptop + USB (default), Jetson (untested), Webots, kinematic sim. Hardware last (see `CLAUDE-COMMON.md` → Deployment Model).
 
@@ -62,7 +62,7 @@ python main_real.py                        # REAL rover, stage 1 (camera); dashb
 python main_real.py --stage 5 --lidar tcp://192.168.4.1:8888 --motor-port COM7
 python main_replay.py                      # replay a recorded run
 python tools/run_part.py imu               # one part on its own: lidar imu camera depth map motors calibrate pattern tune
-python -m unittest discover -s tests       # ~300 tests, ~20-25 min, a few known failures (see CLAUDE.md there)
+python -m unittest discover -s tests       # v7-realsense-3d: 674 tests, ~28 min, 3 known failures (TODO.md -> REGR)
 python -m unittest tests.test_realsense    # one file
 ```
 
@@ -141,26 +141,26 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 
 - Transport: USB serial; the sensor board also speaks TCP port 8888.
 - Pre-deploy (dev machine): `python -m unittest discover -s tests` with only the known failures; `python main_sim.py` completes a mission; `python tools/run_part.py <part>` for any part you touched.
-- On the rover, in this order (friend's CONTEXT.md §6): Connections tab (motor, sensor, camera, empty problems list) → depth switch + "Depth floor calibration" self-test on a flat floor → "Turn direction and size" and "Camera focal length" self-tests → for the 2026 arena `arena_edge.walls: acrylic` (**this exists only on `calib-lab`**) → record runs with `--record`.
+- On the rover, in this order (friend's CONTEXT.md §6): Connections tab (motor, sensor, camera, empty problems list) → depth switch + "Depth floor calibration" self-test on a flat floor → "Turn direction and size" and "Camera focal length" self-tests → for the 2026 arena `arena_edge.walls: acrylic` (from `calib-lab`, in `v7-realsense-3d`) → record runs with `--record`. For the v8 code follow `caterpillar_autonomy/ROVER_DAY.md` (debug mode first).
 - Fix discrepancies on the dev machine, never on the device.
 
 ---
 
 ## Known Technical Debt
 
-1. **Missing branches:** `rules-2026` and `calib-lab` are not in this repo (see `docs/BRANCHES.md`).
+1. **Unpushed branches:** `rules-2026`, `calib-lab` and `v7-realsense-3d` (all v7 / v8 work) exist only on this laptop; push them (see `docs/BRANCHES.md`).
 2. **Personal state is tracked:** `config/user_overrides.yaml` and `data/*` are committed although the friend says never to. Decide: gitignore + untrack, ship a `user_overrides.example.yaml`.
 3. **Tests.** Full run of the merged branch on this machine (Python 3.13.7, numpy 2.2.6, OpenCV 4.12, no `pupil_apriltags`, no `matplotlib`), 2026-12-03: **319 tests, 3 failures, 2 errors, 723 s**.
    - `test_runlog` ×2 **error: `matplotlib` is not installed** (`tools/plot_run.py` imports it; it is not in `requirements.txt` — add it or guard the import). Environment/dependency issue, not a logic failure.
    - `test_tools…test_imu_mount_calibration_on_a_rotated_imu` (10.1° vs limit 8°) — on the friend's known-flaky list.
    - `test_camera_model…test_vo_scale_flags_a_wrong_camera_height` (message did not name `camera.z_m`) and `test_sim_missions…test_stage1_reaches_standoff_from_several_starts` (heading error 12.3° vs limit 12°) — **not** on the friend's known list; possibly platform/version-sensitive (3.13/numpy 2.x vs the friend's 3.10/3.12) or borderline thresholds. Not yet investigated.
    - Friend's other known-flaky tests (`test_slam_crosses_the_arena_and_back_with_known_obstacles`, `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again`, `test_rates.test_run_forever_reaches_the_rate`, `test_arena.test_depth_and_yolo_find_unknown_craters`) **passed** in this run.
-4. **Back-off livelock next to a wall** (open item 1 in CONTEXT.md; reproduce with `tools/fuzz_core.py` — only on `calib-lab`); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
+4. **Back-off livelock next to a wall** (open item 1 in CONTEXT.md; reproduce with `tools/fuzz_core.py`, in `v7-realsense-3d`); Stage 1 is not wall-safe. `NO_PATH` reaches the mission since v8 (LEAD2 recovery, competition mode).
 5. **Provisional values:** `camera.pitch_deg` (-10°, never measured), `vision.tag_size_m` 0.2683 (probably a FOV compensation; printed tag must be measured), `depth.z_m/pitch_deg` defaults must equal the camera mount, tag positions in `arena.yaml`, mechanism servo angles/`LIMITS_CONFIRMED`, encoder feed (`USE_ENCODERS=false`).
 6. **Unverified on hardware:** ESP32 sketches uncompiled, BNO055 gyro units (self-test checks), Jetson, sunlight/sand for RealSense, YOLO pothole model (trained on road photos).
 7. **Duplicates:** `webots-sim1..4` and `components/` (copied into each sim). Owner instruction 2026-12-03: **do not edit them**; document only.
 8. **Superseded code kept:** `rover-waypoints-code/` (hardcoded `Config`, own protocol, no requirements file, no docs) and `esp-ARM-dump-automation/`.
-9. **Two docs lists drifted:** `caterpillar_autonomy/README.md` lists CALIBRATION.md twice and says 282/283 tests while CLAUDE.md says about 300; `CONTEXT.md` refers to `CALIB_LAB.md`, `FINDINGS_FUZZ.md`, `RL_NOTES.md` that exist only on `calib-lab`.
+9. **Doc drift** (fixed 2026-12-06 on `v7-realsense-3d`: stack README doc list and test count, `docs/README.md` index; `CALIB_LAB.md`, `FINDINGS_FUZZ.md`, `RL_NOTES.md` are present there). `main` still has the old lists until the PR.
 10. **No `requirements.txt` pins** — `numpy`, `opencv-python`, `pyyaml`, `pyserial` unpinned (`requirements-jetson.txt` exists).
 11. **Root-level `VERSION`/`LICENSE`** come from the Claude template and say nothing about the rover.
 
@@ -183,7 +183,7 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 
 Legend: 🔴 Bug / rule violation  |  🟡 Incomplete feature  |  🟢 Not started  |  ✅ Done
 
-Live list: `TODO.md` (repo root). Top items: 🔴 get `rules-2026` + `calib-lab` pushed and merged; 🔴 stop tracking `user_overrides.yaml` and `data/`; 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
+Live list: `TODO.md` (repo root). Top items: 🔴 push `v7-realsense-3d` (contains `rules-2026` + `calib-lab` + v8) and merge it into `main` by PR; 🔴 stop tracking `user_overrides.yaml` and `data/`; 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
 
 ---
 
