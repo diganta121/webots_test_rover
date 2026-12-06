@@ -321,6 +321,26 @@ class SimMechanism:
         return MechStatus(self.state, self.seq, self.action, self.result, arm=fb)
 
 
+def _dual_frame(self, f):
+    """sim.dual_imu: frame.imu comes from the IMU imu.source names (bno055 | realsense | fused = the two fused); no sample = no IMU."""
+    b = self.dual.take()
+    src = str(self.cfg["imu"].get("source", "bno055")).lower()
+    if src == "fused" and self.fuser is not None:
+        batch = self.fuser.feed(b, now=self.sim.t)
+        f.aux["imu_fusion"] = self.fuser.status()
+        f.aux["imu_events"] = self.fuser.take_events()
+    else:
+        src = "realsense" if src == "realsense" else "bno055"
+        batch = b[src]
+        other = b["bno055" if src == "realsense" else "realsense"]
+        if other:
+            f.aux["imu_other"] = other[-1]
+    f.aux["imu_src"] = src
+    f.imu_batch = batch
+    f.imu = batch[-1] if batch else None
+    f.imu_yaw, f.imu_ok = None, f.imu is not None
+
+
 class SimIO:
     """Adapter with the same shape as the Webots and hardware adapters."""
 
@@ -336,6 +356,14 @@ class SimIO:
         self.manual = False
         self._cam_q = []
         self.last_cmd = DriveCommand()
+        self.dual, self.fuser = None, None
+        if (s.get("dual_imu") or {}).get("enabled"):                       # V8 FUSE: a BNO055-like and a D435i-like IMU (imu.source picks / fuses them)
+            from .dual_imu import DualImu
+            from ..imu_fusion import YawFuser
+            self.dual = DualImu(cfg, self.sim.rng)
+            if str(cfg["imu"].get("source", "")).lower() == "fused":
+                eye = np.eye(3)
+                self.fuser = YawFuser({"bno055": eye, "realsense": eye}, cfg["imu"].get("fusion"))
 
     @property
     def t(self):
@@ -343,6 +371,8 @@ class SimIO:
 
     def apply(self, cmd):
         self.last_cmd = cmd
+        if self.fuser is not None:
+            self.fuser.note_command(self.sim.t, abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6 or self.manual)
         if cmd.mech_action and self.mech:
             self.mech.request(cmd.mech_action, cmd.mech_seq, self.sim.t)
         if cmd.arm_servo is not None and self.mech:
@@ -351,6 +381,8 @@ class SimIO:
     def advance(self, dt):
         cmd = DriveCommand() if self.manual else self.last_cmd
         self.sim.step(dt, cmd)
+        if self.dual is not None:
+            self.dual.step(self.sim, dt)
 
     def read_frame(self):
         sm, cfg = self.sim, self.cfg
@@ -375,6 +407,8 @@ class SimIO:
         f.imu_ok = True
         if cfg["sim"].get("imu_full", True):
             f.imu = sm.imu_sample()
+        if self.dual is not None:
+            self._dual_frame(f)
         if sm.terrain is not None:
             _terrain_frame_aux(sm, f)
         f.wheel_pos = (sm.wl, sm.wr)
@@ -413,6 +447,7 @@ SimIO.teleport = _teleport
 SimIO.health = _sim_health
 SimIO.raw_scan = lambda self: None
 SimIO.raw_imu = lambda self: None
+SimIO._dual_frame = _dual_frame
 SimIO.emergency_stop = lambda self: setattr(self, "last_cmd", DriveCommand())
 SimIO.close = lambda self: None
 

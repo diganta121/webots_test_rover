@@ -191,6 +191,7 @@ bno085:                        # used when imu.source: bno085 (BNO085 on the Jet
   max_errors: 20               # this many failed reads in a row switch the sensor off (reason in the dashboard problems list)
 imu:
   source: bno055              # bno055 (sensor ESP32) | bno085 (BNO085 on the Jetson I2C, autonomy/bno085.py) | realsense (D435i) | auto (realsense while it streams, else bno055)
+                              # | fused (V8: yaw rate of the D435i AND the BNO055/BNO085 fused, see IMU_FUSION.md; falls back to the one that lives; no magnetometer)
   yaw_sign: 1.0                # +1 if yaw increases counter-clockwise (turn the rover by hand to verify)
   mount_yaw_deg: 0.0
   min_gyro_cal: 3              # BNO055-style calibration flags (0..3); mag is not required (IMU-only mode)
@@ -223,6 +224,23 @@ imu:
   slip_slowdown_per_s: 0.10    # speed_scale falls this much per second while slipping ...
   slip_recover_per_s: 0.03     # ... and recovers this much per second
   min_speed_scale: 0.6
+  fusion:                      # only read when imu.source is fused (autonomy/imu_fusion.py). Noise priors are CALIBRATE: 'IMU comparison' self-test measures them
+    primary: bno055            # sensor frame (imu.mount_matrix) of the fused sample and the output clock while that IMU lives: bno055 | bno085 | realsense
+    still_rate_rad_s: 0.03     # both gyros read less than this (window mean) with less scatter than still_std_rad_s = the rover is still: biases are learned
+    still_std_rad_s: 0.05
+    still_window_s: 0.6
+    bias_tau_s: 15.0           # still-bias time constant
+    rel_bias_gain: 0.002       # 1/s: slow pull of the noisier gyro's bias toward the quieter one while turning slowly (cannot tell bias from scale error)
+    rel_bias_max_w: 0.3        # ... only while |fused yaw rate| is below this (rad/s)
+    noise_prior: {bno055: 0.004, bno085: 0.003, realsense: 0.010}   # rad/s per sample before it is measured while still
+    noise_floor: 0.0005
+    noise_tau_s: 30.0
+    sat_rad_s: 6.0             # |yaw rate| above this = that gyro is saturated, dropped (event)
+    flat_n: 15                 # this many identical raw gyro samples while the other IMU turns = frozen, dropped (event)
+    flat_other_w: 0.1
+    max_age_s: 0.3             # no sample for this long = that IMU is dead (event); the other carries the heading
+    outlier_floor_rad_s: 0.15  # disagreement beyond this + outlier_sigma * combined sigma is reported (event, rate limited)
+    outlier_sigma: 6.0
 encoders:
   counts_per_rev: null         # CALIBRATE: counts per WHEEL revolution as the host sees them (x4 quadrature: 4 * pulses per rev * gear ratio). null = no wheel angles
   source: auto                 # where the wheel counts come from: motor (ENC lines of motor_esp32_v2) | sensor (ENC lines of the LiDAR/IMU board) | auto (motor if it sends ENC, else sensor)
@@ -740,6 +758,11 @@ sim:
   lidar_hz: 7.0
   imu_noise_rad: 0.003
   imu_drift_rad_s: 0.0004
+  dual_imu:                    # V8 FUSE: simulate BOTH a BNO055-like and a D435i-like IMU (own bias / bias walk / noise / lag; imu.source picks or fuses them)
+    enabled: false
+    # bno055: {noise: 0.004, bias0: 0.0005, bias_walk: 0.00005, lag_s: 0.05}       per-unit overrides (rad/s, rad/s/sqrt(s), s)
+    # realsense: {noise: 0.010, bias0: 0.0012, bias_walk: 0.00015}
+    # bno055_dies_at_s: 120      then bno055_dies_mode: silent | frozen | saturated   (same for realsense_*): tests the fallback to the other IMU
 
 # ---------------------------------------------------------------- AI (ai-vlm branch): local vision-language model advisor (PLAN_AI.md, AI_RESULTS.md)
 # Advisory only: it never drives past the safety supervisor and never feeds the pose filter. Off by default.

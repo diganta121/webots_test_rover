@@ -94,6 +94,11 @@ The older 0.6 m drive against encoders / truth / tape. Same idea, smaller.
 ### IMU group
 BNO055 calibration (gyro 3/3, accelerometer 2+, stored on the board), IMU mounting orientation (`imu.mount_matrix`), IMU turn direction (`imu.yaw_sign`, by hand), Gyro units (`imu.gyro_scale`: 0.017453 if the firmware sends deg/s), IMU heading drift (`imu.yaw_drift_deg_per_min`, 20 s still). The magnetometer is off (rulebook): the heading drifts, tag sightings re-zero it.
 
+### IMU comparison (`imu_compare`) -- V8, only with two IMUs (D435i + BNO055 / BNO085)
+Still 20 s, then turn the rover by hand about 90 deg: noise, bias, bias drift and relative scale of both gyros, and a recommendation for `imu.source`
+(bno055 | realsense | fused). Run it with `imu.source` bno055 or realsense (not fused), the other IMU is read as the cross-check. It proposes `imu.fusion.noise_prior.*`.
+Procedure and the simulator numbers: `IMU_FUSION.md`. Not yet run on a rover.
+
 ### LiDAR group
 LiDAR axes (`lidar.yaw_deg`, `lidar.mirror`), Camera / LiDAR alignment (`lidar.yaw_deg` fine offset), bandwidth and rate checks.
 

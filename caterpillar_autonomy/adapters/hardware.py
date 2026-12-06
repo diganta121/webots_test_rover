@@ -823,7 +823,14 @@ class HardwareIO:
         src = self.imu_source(f.t)
         rs_batch = cam.take_imu() if (cam is not None and hasattr(cam, "take_imu")) else []
         bno_batch = self.stream.take_imu_all()                        # always drained (the other source is a cross-check only)
-        if src == "bno085":
+        if src == "fused":                                            # V8: yaw rate of both IMUs fused (autonomy/imu_fusion.py)
+            b85 = self.bno.take_all() if self.bno is not None else []
+            fz = self._fuser()
+            batch, other = fz.feed({"realsense": rs_batch, self._fusion_second: b85 if self._fusion_second == "bno085" else bno_batch}, now=f.t), []
+            f.aux["imu_fusion"] = fz.status()
+            for ev in fz.take_events():
+                self._problem(ev, "IMU fusion")
+        elif src == "bno085":
             b85 = self.bno.take_all() if self.bno is not None else []
             batch, other = b85, (rs_batch or bno_batch)
         else:
@@ -892,10 +899,25 @@ class HardwareIO:
             return "realsense"
         if want in ("bno085", "bno08x"):
             return "bno085"
+        if want == "fused":
+            return "fused"
         if want == "auto":
             cam = self.cam
             return "realsense" if (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive(now)) else "bno055"
         return "bno055"
+
+    def _fuser(self):
+        """The yaw-rate fuser (imu.source fused): the D435i IMU + the BNO055 (or the BNO085 when imu.fusion.primary says so). Mounts: the
+        BNO's is imu.mount_matrix, the RealSense one rs_imu_mount() (depth.* mount or imu.rs_mount_matrix)."""
+        if getattr(self, "_fz", None) is None:
+            from adapters.realsense import rs_imu_mount
+            from autonomy.imu import ImuMount
+            from autonomy.imu_fusion import YawFuser
+            fc = self.cfg["imu"].get("fusion") or {}
+            self._fusion_second = "bno085" if str(fc.get("primary", "bno055")) == "bno085" or str(self.cfg["imu"].get("source", "")) == "bno085" else "bno055"
+            self._fz = YawFuser({"realsense": rs_imu_mount(self.cfg, getattr(self.cam, "R_cam_imu", None)),
+                                 self._fusion_second: ImuMount(self.cfg).R_rs}, fc)
+        return self._fz
 
     def heartbeats(self):
         """Seconds since each background piece last did its job (watchdog). Only pieces that were alive are listed: a board that never
@@ -938,6 +960,8 @@ class HardwareIO:
         return l, r
 
     def apply(self, cmd):
+        if getattr(self, "_fz", None) is not None:                    # imu.source fused: biases are learned only while nothing drives the rover
+            self._fz.note_command(time.monotonic(), abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6 or bool(getattr(self.motor, "manual", False)))
         if self.motor is not None:
             l, r = self.mix(cmd)
             self.motor.set_pwm(l, r)
@@ -999,6 +1023,8 @@ class HardwareIO:
     def _imu_problems(self):
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
         cam = self.cam
+        if want == "fused" and not (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive()):
+            return ["imu.source is fused but the RealSense IMU is not streaming: the BNO055 carries the heading alone (see the IMU fusion events)"]
         if want in ("realsense", "rs", "d435i") and not (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive()):
             note = getattr(cam, "imu_note", "") if cam is not None else ""
             return [f"imu.source is realsense but the RealSense IMU is not streaming{': ' + note if note else ' (camera.source realsense?)'}"]
@@ -1019,7 +1045,7 @@ class HardwareIO:
 
     def raw_imu(self):
         """Last sample of the IMU in use (src says which: the BNO055 mount calibration must not run on RealSense samples)."""
-        if self._imu_src in ("realsense", "bno085"):
+        if self._imu_src in ("realsense", "bno085", "fused"):
             s = self._imu_last[0] if self._imu_last else None
         else:
             s = self.stream.imu

@@ -62,6 +62,7 @@ class SelfTest:
         ("imu_axes", "IMU turn direction", "Turn the rover counter-clockwise by hand; yaw must increase. Fixes imu.yaw_sign.", "imu"),
         ("gyro_scale", "Gyro units", "Compares the gyro rate with the attitude change during a turn. Fixes imu.gyro_scale (rad/s vs deg/s).", "imu"),
         ("imu_drift", "IMU heading drift (no magnetometer)", "Stands still for 20 s and measures the yaw drift. Sets imu.yaw_drift_deg_per_min.", "imu"),
+        ("imu_compare", "IMU comparison (D435i vs BNO055)", "Still for 20 s, then turn the rover by hand about 90 deg: measures each gyro's noise, bias, bias drift and the scale of one against the other, and recommends imu.source (bno055 | realsense | fused). Needs both IMUs streaming; run it with imu.source bno055 or realsense.", "imu"),
         ("camera", "Camera and tag scale", "Frame rate, sharpness, and tag range vs. a tape measure (fixes vision.tag_size_m).", "camera"),
         ("cam_focal", "Camera focal length (tag at known distances)", "No chessboard: a tag at 3 tape-measured distances gives the focal length, i.e. camera.hfov_rad. Tag distances and visual odometry depend on it.", "camera"),
         ("cam_intrinsics", "Camera intrinsics (chessboard)", "Hold a printed chessboard in front of the camera at many positions; computes the lens model. Sets camera.calibration_file.", "camera"),
@@ -607,6 +608,65 @@ class SelfTest:
         self.fix("imu.yaw_drift_deg_per_min", val)
         lvl = PASS if rate < 3.0 else WARN
         return lvl, f"drift {rate:.2f} deg/min while still; the filter now assumes {val} deg/min (with margin)", dict(drift_deg_min=round(rate, 3))
+
+    def _both_imu_rates(self):
+        """(t, w_bno055, w_realsense): robot yaw rate (rad/s, raw gyro) of both IMUs from the latest frame, or None. The sample in use is
+        frame.imu, the other one frame.aux['imu_other'] (the adapter supplies both; the simulator with sim.dual_imu too)."""
+        fr = self.app.last_frame
+        if fr is None or fr.imu is None or not fr.aux or fr.aux.get("imu_other") is None or fr.imu.gyro is None or fr.aux["imu_other"].gyro is None:
+            return None
+        src = fr.aux.get("imu_src")
+        if src not in ("bno055", "realsense"):
+            return None
+        from .imu import ImuMount
+        cfg = self.app.cfg
+        R_main = self.app.core.imu.mount.R_rs
+        try:
+            from adapters.realsense import rs_imu_mount
+            R_rs, R_bno = (R_main, ImuMount(cfg).R_rs) if src == "realsense" else (rs_imu_mount(cfg), R_main)
+        except ImportError:
+            R_rs, R_bno = (R_main, np.eye(3)) if src == "realsense" else (np.eye(3), R_main)
+        s_main, s_oth = fr.imu, fr.aux["imu_other"]
+        main_is_rs = src == "realsense"
+        w_main = float((R_main @ np.asarray(s_main.gyro, float))[2])
+        w_oth = float(((R_bno if main_is_rs else R_rs) @ np.asarray(s_oth.gyro, float))[2])
+        return s_main.t, (w_oth if main_is_rs else w_main), (w_main if main_is_rs else w_oth)
+
+    def t_imu_compare(self, s):
+        from .imu_fusion import ImuComparison
+        if self._both_imu_rates() is None:
+            return SKIPPED, "needs both IMUs streaming (D435i + BNO055 / BNO085) and imu.source bno055 or realsense (not fused)"
+        cmp_ = ImuComparison("bno055", "realsense")
+        self.ask("Keep the rover completely still for 20 s (noise and bias of both gyros). Press Ready.", ("Ready",))
+        t0, last = self.now(), None
+        while self.now() - t0 < 20.0:
+            self.sleep(0.02)
+            r = self._both_imu_rates()
+            if r is not None and r[0] != last:
+                last = r[0]
+                cmp_.add_still(*r)
+        self.ask("Now turn the rover by hand about 90 degrees (either way, smoothly, take ~5 s) right after pressing Ready; press Done when finished.", ("Ready",))
+        t1, last = self.now(), None
+        while self.now() - t1 < 8.0:
+            self.sleep(0.02)
+            r = self._both_imu_rates()
+            if r is not None and r[0] != last:
+                last = r[0]
+                cmp_.add_turn(*r)
+        res = cmp_.result()
+        if not res.get("ok"):
+            return FAIL, res.get("reason", "no result"), {}
+        a, b = res["imus"]["bno055"], res["imus"]["realsense"]
+        msg = (f"noise (rad/s per sample): BNO {a['noise_rad_s']:.4f}, D435i {b['noise_rad_s']:.4f}; bias: BNO {a['bias_rad_s']:+.4f}, D435i "
+               f"{b['bias_rad_s']:+.4f} rad/s; bias drift {a['drift_deg_per_h_per_s']:.1f} / {b['drift_deg_per_h_per_s']:.1f} (deg/h per s). ")
+        if "scale_b_over_a" in res:
+            msg += f"turn: D435i reads {res['scale_b_over_a']:.3f} x the BNO (turned {res['turn_deg']['bno055']:.0f} deg by the BNO). "
+        else:
+            msg += "no usable turn (under 20 deg): scale not measured. "
+        msg += f"Better single IMU: {res['better_single']}; recommended imu.source: {res['recommend']}. imu.fusion.noise_prior can be set from the noise values."
+        self.fix("imu.fusion.noise_prior.bno055", round(a["noise_rad_s"], 5))
+        self.fix("imu.fusion.noise_prior.realsense", round(b["noise_rad_s"], 5))
+        return PASS, msg, res
 
     # ------------------------------------------------------------------ perception alignment
     def t_cam_lidar(self, s):
