@@ -418,10 +418,11 @@ class TelemetryServer:
                 self._safe("grid", lambda: self._grid(g))
             else:
                 self._last["grid"] = (now, key)
-        img = core.last_image
+        ref = core.last_frame_ref or ((None, core.last_image) if core.last_image is not None else None)     # (capture time, image) read once
+        img = ref[1] if ref else None
         if want["camera"] and img is not None and self._due("camera", now, tc["camera_hz"]) and self._last.get("camera", (0, None))[1] is not img:
             self._last["camera"] = (now, img)
-            self._safe("camera", lambda: self._camera(img))
+            self._safe("camera", lambda: self._camera(img, ref[0]))
         d = core.last_depth
         if want["depth"] and d is not None and d.depth is not None and self._due("depth", now, tc["depth_hz"]) and self._last.get("depth", (0, None))[1] is not d:
             self._last["depth"] = (now, d)
@@ -458,7 +459,8 @@ class TelemetryServer:
         fol = getattr(core.nav, "follower", None)
         dets = []
         if core.yolo is not None and core.t_prev is not None:
-            dets = [dict(box=list(d.box), kind=d.kind, name=d.name, conf=d.conf, model=d.model) for d in core.yolo.recent_dets(core.t_prev)]
+            timed = core.yolo.recent_dets_timed(core.t_prev) if hasattr(core.yolo, "recent_dets_timed") else [(None, d) for d in core.yolo.recent_dets(core.t_prev)]
+            dets = [dict(box=list(d.box), kind=d.kind, name=d.name, conf=d.conf, model=d.model, t_img=None if tt is None else round(float(tt), 3)) for tt, d in timed]
         return pack_json(self._hdr("viz", ekf=dict(initialised=bool(e.initialised), x=list(e.x) if e.initialised else None, pos_std=float(e.pos_std)
                                                    if e.initialised else 0.0),
                                    trail=core.trail, path=[list(p) for p in (getattr(fol, "path", None) or [])], target=core.nav.target,
@@ -489,7 +491,7 @@ class TelemetryServer:
         return pack_bin(self._hdr("grid", nx=g.nx, ny=g.ny, res=g.res, ox=g.ox, oy=g.oy, rev=g.rev, extra=float(g.extra), scans=int(g.scans),
                                   prior_version=g.prior_version), zlib.compress(b"".join(parts), 1))
 
-    def _camera(self, img):
+    def _camera(self, img, img_t=None):
         tc = self.tc
         h0, w0 = img.shape[:2]
         im = img
@@ -499,13 +501,14 @@ class TelemetryServer:
         ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, int(tc["jpeg_q"])])
         if not ok:
             return None
-        return pack_bin(self._hdr("camera", w=w0, h=h0, enc="jpeg", ts=float(self.app.core.t_prev or 0.0)), buf.tobytes())
+        return pack_bin(self._hdr("camera", w=w0, h=h0, enc="jpeg", ts=float(self.app.core.t_prev or 0.0),
+                                       img_t=None if img_t is None else round(float(img_t), 4)), buf.tobytes())
 
     def _depth(self, d):
         s = max(int(self.tc["depth_stride"]), 1)
         a = np.nan_to_num(np.asarray(d.depth, np.float32)[::s, ::s], nan=0.0)
         mm = np.clip(a * 1000.0, 0, 65535).astype(np.uint16)
-        return pack_bin(self._hdr("depth", w=mm.shape[1], h=mm.shape[0], scale=0.001), zlib.compress(mm.tobytes(), 1))
+        return pack_bin(self._hdr("depth", w=mm.shape[1], h=mm.shape[0], scale=0.001, ts=None if getattr(d, "t", None) is None else round(float(d.t), 4)), zlib.compress(mm.tobytes(), 1))
 
     # ------------------------------------------------------------------ numbers
     def stats(self):

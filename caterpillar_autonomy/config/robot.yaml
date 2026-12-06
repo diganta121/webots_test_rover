@@ -667,6 +667,8 @@ telemetry:
   queue_len: 4                 # per client and channel: newest N messages kept, older ones dropped
   event_queue_len: 400
   send_timeout_s: 5.0          # a client that accepts nothing for this long is disconnected
+  frame_ring: 8                # ground station: the last N camera frames are kept by capture time (img_t) so the tags are drawn on the frame they were found in
+  overlay_tol_s: 0.25          # ground station: a tag / box whose frame differs from the shown picture by more than this gets its time offset printed next to it
 
 # main_real.py / main_sim.py --headless-rover: the rover only senses, thinks and streams; every picture is drawn by ground_station.py. These values are
 # applied under the command-line flags (an explicit flag wins), never touch telemetry.host (LAN: --telemetry-host) and are measured in GUI_SPLIT.md.

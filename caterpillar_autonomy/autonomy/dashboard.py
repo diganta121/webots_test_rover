@@ -83,6 +83,13 @@ def camera_jpeg(app):
 def render_camera(app):
     core = app.core
     img = core.last_image
+    frame_t = skew = None
+    pick = getattr(core, "frame_for_overlay", None)            # the ground station: the frame the tags were found in (its ring of frames); the rover: the one image
+    if pick is not None:
+        r = pick()
+        if r is not None:
+            img, frame_t, skew = r
+    tol = float((app.cfg.get("telemetry") or {}).get("overlay_tol_s", 0.25))
     if img is None:
         out = np.full((360, 480, 3), 30, np.uint8)
         cv2.putText(out, "no camera image", (110, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 180, 180), 2)
@@ -105,14 +112,17 @@ def render_camera(app):
         col = (0, 255, 0) if t["id"] == tgt else (0, 200, 255)
         cv2.circle(out, (u, v), 14, col, 2)
         ag = t.get("agree", 1)
-        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg" + (f" x{ag}" if ag > 1 else ""), (max(u - 40, 2), max(v - 22, 14)),
+        late = f" ({skew * 1000:+.0f}ms)" if skew is not None and abs(skew) > tol else ""       # this frame is not the one the tag was found in
+        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg" + (f" x{ag}" if ag > 1 else "") + late, (max(u - 40, 2), max(v - 22, 14)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
     if core.yolo is not None and core.t_prev is not None:
         for d in core.yolo.recent_dets(core.t_prev):                 # YOLO boxes of every model: rocks grey-blue, craters orange, obstacles red, labels green
             x1, y1, x2, y2 = (int(v * k) for v in d.box)
             col = BOX_COLORS.get(d.kind, (200, 200, 200))
             cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
-            cv2.putText(out, det_label(d), (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+            dt_img = getattr(d, "t_img", None)
+            late = f" ({dt_img - frame_t:+.1f}s)" if frame_t is not None and dt_img is not None and abs(dt_img - frame_t) > tol else ""
+            cv2.putText(out, det_label(d) + late, (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
     if getattr(app, "cam_overlay", False):
         from .overlay import draw_overlay
         draw_overlay(out, core.cam, app.cfg["camera"], core.status.get("tags", []), k, tgt)

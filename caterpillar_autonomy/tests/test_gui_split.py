@@ -376,5 +376,127 @@ class HeadlessPresetTests(IsolatedTest):
             p.stdout.close()
 
 
+class TimeAlignmentTests(RoverTelemetryCase):
+    """S5 / S6: every picture and every overlay datum says when it was captured (rover time), the ground station matches them by that time."""
+
+    def first(self, s, ch, extra=None):
+        s.settimeout(0.5)
+        end = time.time() + 20
+        while time.time() < end:
+            try:
+                h, p = read_frame(s)
+            except socket.timeout:
+                continue
+            if h.get("ch") == ch and (extra is None or extra(h)):
+                return h, p
+        self.fail(f"no {ch} frame")
+
+    def test_the_camera_frame_carries_its_capture_time(self):
+        self.app.command("start")
+        s = self.connect(["camera"])
+        h, _ = self.first(s, "camera")
+        self.assertIn("img_t", h)
+        ref = self.app.core.last_frame_ref
+        self.assertIsNotNone(ref)
+        self.assertLessEqual(h["img_t"], self.app.core.t_prev + 1e-6)               # a capture time is never in the future
+        self.assertGreater(h["img_t"], self.app.core.t_prev - 5.0)
+
+    def test_the_frame_ref_is_one_pair_of_time_and_image(self):
+        self.app.command("start")
+        self.sa.wait_sim(2)
+        t, img = self.app.core.last_frame_ref
+        self.assertEqual(img.shape[:2], self.app.core.last_image.shape[:2])
+        self.assertGreater(t, 0)
+
+    def test_tags_in_the_state_say_which_frame_they_were_found_in(self):
+        self.app.command("start")
+        s = self.connect(["state"])
+        got = None
+        end = time.time() + 40
+        while time.time() < end and got is None:
+            h, _ = self.first(s, "state")
+            if h["st"].get("tags"):
+                got = h["st"]["tags"]
+            self.sa.wait_sim(0.5)
+        if got is None:
+            self.skipTest("no tag seen in this run")
+        for t in got:
+            self.assertIn("t_img", t)
+
+    def test_yolo_detections_in_viz_carry_the_time_of_their_frame(self):
+        from types import SimpleNamespace
+        det = SimpleNamespace(box=(1, 2, 3, 4), kind="rock", name="rock", conf=0.9, model="rocks")
+
+        class Y:
+            def problems(self):
+                return []
+
+            def recent_dets_timed(self, t, max_age=1.5):
+                return [(7.25, det)]
+
+            def recent_dets(self, t, max_age=1.5):
+                return [det]
+        self.app.core.yolo = Y()
+        s = self.connect(["viz"])
+        h, _ = self.first(s, "viz", lambda h: h["dets"])
+        self.assertEqual(h["dets"][0]["t_img"], 7.25)
+
+    def test_the_depth_frame_carries_its_capture_time(self):
+        self.app.core.last_depth = type("D", (), dict(depth=__import__("numpy").ones((12, 16), "float32"), t=3.5))()
+        s = self.connect(["depth"])
+        h, _ = self.first(s, "depth")
+        self.assertEqual(h["ts"], 3.5)
+
+
+class MirrorFrameRingTests(IsolatedTest):
+    """The ground station keeps the last camera frames by capture time and draws the tags on the frame they were found in."""
+
+    def setUp(self):
+        super().setUp()
+        from autonomy.config import load_config
+        self.cfg = load_config(profile="webots", stage=5)
+        self.m = Mirror("127.0.0.1", 1)
+        self.m._set_cfg(json.loads(json.dumps({k: v for k, v in self.cfg.items() if not str(k).startswith("_")}, default=str)),
+                        dict(w=64, h=48, fx=50.0, fy=50.0, cx=32.0, cy=24.0, dist=[0, 0, 0, 0, 0], note=""))
+
+    def frame(self, grey, img_t):
+        import cv2
+        import numpy as np
+        ok, buf = cv2.imencode(".jpg", np.full((48, 64, 3), grey, np.uint8))
+        self.m._on_camera(dict(ch="camera", w=64, h=48, enc="jpeg", img_t=img_t, ts=img_t + 5), buf.tobytes())
+
+    def test_the_overlay_uses_the_frame_of_the_tag_not_the_newest_one(self):
+        from autonomy.dashboard import render_camera
+        self.frame(40, 10.0)
+        self.frame(120, 10.2)
+        self.frame(220, 10.4)
+        self.m.core.status = dict(tags=[dict(id=1, range=1.0, bearing=0.0, px=[32, 24], t_img=10.2, corners=[], agree=1)], mission="x", nav="y")
+        out = render_camera(self.m.app)
+        self.assertLess(abs(float(out[40:48, 0:10].mean()) - 120), 15)              # the 10.2 s frame, not the newest (220)
+        self.m.core.status = dict(tags=[], mission="x", nav="y")
+        out = render_camera(self.m.app)
+        self.assertLess(abs(float(out[40:48, 0:10].mean()) - 220), 15)              # no tag: the newest frame
+
+    def test_the_ring_is_bounded_and_reports_the_skew(self):
+        for i in range(30):
+            self.frame(100, 20.0 + 0.1 * i)
+        self.assertLessEqual(len(self.m.frames), int(self.m.cfg["telemetry"]["frame_ring"]))
+        img, t, skew = self.m._frame_for_overlay([dict(t_img=22.5)])
+        self.assertAlmostEqual(t, 22.5, places=1)
+        self.assertLess(abs(skew), 0.06)
+        img, t, skew = self.m._frame_for_overlay([dict(t_img=20.0)])                      # older than the ring: the oldest frame, and the skew says so
+        self.assertAlmostEqual(t, 22.2, places=1)
+        self.assertGreater(skew, 2.0)
+
+    def test_an_old_rover_without_img_t_still_draws(self):
+        import cv2
+        import numpy as np
+        ok, buf = cv2.imencode(".jpg", np.full((48, 64, 3), 90, np.uint8))
+        self.m._on_camera(dict(ch="camera", w=64, h=48, enc="jpeg", ts=3.0), buf.tobytes())
+        self.m.core.status = dict(tags=[dict(id=1, range=1.0, bearing=0.0, px=[32, 24], corners=[], agree=1)], mission="x", nav="y")
+        from autonomy.dashboard import render_camera
+        self.assertEqual(render_camera(self.m.app).shape[:2], (48, 64))
+
+
 if __name__ == "__main__":
     unittest.main()

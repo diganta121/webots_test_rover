@@ -58,3 +58,14 @@ ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter
   changes it is skipped and counted (`errors`), the next cycle sends a fresh one.
 * `GET /api/telemetry` (rpc or the rover's own dashboard) = per-channel messages / bytes / dropped / mean encode ms.
 * ROS 2: `ros_bridge/` is a client of this stream (ROS_BRIDGE.md); it only ever sends `subscribe` and `estop`.
+
+## Time alignment (v9 GUI split)
+Every picture and every overlay datum carries the rover time it was captured, so the ground station can put them together without guessing.
+* `camera` header `img_t` = capture time of the JPEG's frame (`core.last_frame_ref`, one (time, image) tuple read once); `ts` stays the time it was streamed.
+  `depth` header `ts` = the depth frame's capture time.
+* `state.tags[*].t_img` = capture time of the frame the tag was found in (pixel `px` / `corners` belong to THAT frame); `viz.dets[*].t_img` = the frame
+  each YOLO model processed (models run at their own pace, so boxes of different models can differ).
+* The ground station keeps the last `telemetry.frame_ring` (8) camera frames by `img_t`, draws the tags on the frame closest to their `t_img` (else the
+  newest) and prints the offset next to a tag or box when it is larger than `telemetry.overlay_tol_s` (0.25 s), e.g. `ID1 1.2m +3deg (-100ms)`.
+  A rover without these fields (older) is drawn as before: newest frame, no offsets.
+* Times are the rover's own clock; nothing here needs the two computers' clocks to agree (`state.wall` is only used to print the latency on one machine).

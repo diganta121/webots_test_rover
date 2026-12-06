@@ -203,6 +203,8 @@ class AutonomyCore:
         self.stall_t = 0.0
         self.obs_all = []
         self.last_image = None
+        self.last_frame_ref = None                # (capture time, image) as ONE tuple: what telemetry sends, so a picture and its time can never be paired wrong
+        self._obs_t = None                        # capture time of the frame obs_all was found in (status tags carry it as t_img)
         self.last_scan = None
         self.last_depth = None
         self.dist_total = 0.0
@@ -646,6 +648,7 @@ class AutonomyCore:
             return
         img = r["img"]
         self.last_image = img
+        self.last_frame_ref = (float(t), img)
         for k, v in (r.get("parts") or {}).items():
             old = self.vparts.get(k)
             self.vparts[k] = v if old is None else old + 0.2 * (v - old)
@@ -671,6 +674,7 @@ class AutonomyCore:
             self.obs_log.append((t, o.id, o.bearing, o.range_m))
         obs = [self._obs_now(o, delta) for o in raw]
         self.obs_all = obs
+        self._obs_t = float(t)
         for o in obs:
             if o.id not in before:
                 self._event(f"tag {o.id} seen at {o.range_m:.2f} m, bearing {math.degrees(o.bearing):+.0f} deg", "INFO", "vision",
@@ -1537,6 +1541,7 @@ class AutonomyCore:
             target=self.nav.target, nav=self.nav.mode, nav_info=self.nav.info, reason=self.mission.reason or out.reason,
             tags=[dict(id=o.id, range=round(o.range_m, 2), bearing=round(math.degrees(o.bearing), 1),
                        px=[round(o.center_px[0]), round(o.center_px[1])], q=round(o.quality, 1), agree=o.agree, size_px=round(o.size_px, 1),
+                       t_img=None if self._obs_t is None else round(self._obs_t, 3),
                        corners=[[round(a), round(b)] for a, b in o.corners_px]) for o in self.obs_all],
             cmd=dict(v=round(out.v, 3), w=round(out.w, 3), want_v=round(raw.v, 3), want_w=round(raw.w, 3), pwm=raw.pwm_override),
             odo=osrc, dist_total=round(self.dist_total, 2),

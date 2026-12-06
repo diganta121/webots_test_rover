@@ -51,6 +51,7 @@ class Mirror:
         self._send_lock = threading.Lock()
         self._rpc_id = 0
         self._pending = {}
+        self.frames = deque(maxlen=8)                          # (capture time, image) of the last camera frames: the overlay is drawn on the frame its tags belong to
         self.wm = None                                         # WorldMap rebuilt from the `world` channel (None = the rover has none: /api/world by rpc)
         self.world_extras = {}
         self._json_cache = (None, b"")
@@ -59,7 +60,7 @@ class Mirror:
             last_image=None, last_scan=None, last_depth=None, trail=[], t_prev=None, status=self.st, grid=None, yolo=_Yolo(),
             ekf=SimpleNamespace(initialised=False, x=np.zeros(3), pos_std=0.0),
             nav=SimpleNamespace(target=None, tr=SimpleNamespace(valid=False, S=None, tag=None), follower=SimpleNamespace(path=[])),
-            cam=CameraModel(640, 480, 500.0, 500.0, 320.0, 240.0))
+            cam=CameraModel(640, 480, 500.0, 500.0, 320.0, 240.0), frame_for_overlay=self._frame_for_overlay)
         self.app = _MirrorApp(self)
 
     # ------------------------------------------------------------------ connection
@@ -126,6 +127,9 @@ class Mirror:
 
     def _set_cfg(self, cfg, cam):
         self.cfg = cfg
+        n = max(int((cfg.get("telemetry") or {}).get("frame_ring", 8)), 1)
+        if n != self.frames.maxlen:
+            self.frames = deque(self.frames, maxlen=n)
         c = self.core.cam
         c.width, c.height, c.fx, c.fy, c.cx, c.cy = cam["w"], cam["h"], cam["fx"], cam["fy"], cam["cx"], cam["cy"]
         c.dist, c.note = np.asarray(cam["dist"], float), cam.get("note", "")
@@ -197,6 +201,21 @@ class Mirror:
         if img.shape[1] != h["w"]:                              # back to the camera's own size: tag pixels, boxes and the overlay then fit
             img = cv2.resize(img, (h["w"], h["h"]), interpolation=cv2.INTER_LINEAR)
         self.core.last_image = img
+        t = h.get("img_t")                                      # an older rover has no img_t: the time it streamed the frame is the best there is
+        self.frames.append((float(t if t is not None else h.get("ts", 0.0)), img))
+
+    def _frame_for_overlay(self, tags=None):
+        """(image, its capture time, skew) for the camera view: the frame the newest tags were found in (closest capture time in the ring),
+        else the newest frame. skew = frame time - tag time (0 when there is no tag): the overlay prints it when it is larger than telemetry.overlay_tol_s."""
+        frames = list(self.frames)
+        if not frames:
+            return None
+        ts = [t["t_img"] for t in (self.core.status.get("tags") if tags is None else tags) or [] if t.get("t_img") is not None]
+        if not ts:
+            return frames[-1][1], frames[-1][0], 0.0
+        tref = max(ts)
+        t, img = min(frames, key=lambda f: abs(f[0] - tref))
+        return img, t, t - tref
 
     def _on_depth(self, h, payload):
         mm = np.frombuffer(zlib.decompress(payload), np.uint16).reshape(h["h"], h["w"])

@@ -664,6 +664,14 @@ class YoloManager:
             self._shown[p["model"]] = (p["t"], p["dets"])
         return p
 
+    def recent_dets_timed(self, t, max_age=1.5):
+        """(capture time of the frame, detection) for every recent detection: the ground station draws a box on the frame it was found in."""
+        out = []
+        for tt, dets in list(self._shown.values()):
+            if t - tt < max_age:
+                out += [(tt, d) for d in dets]
+        return out
+
     def recent_dets(self, t, max_age=1.5):
         """Detections of every model that are newer than max_age (camera time base): for the labels on the camera view."""
         out = []
