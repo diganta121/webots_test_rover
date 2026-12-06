@@ -2,12 +2,12 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL, GUI, FUSE)
-- [ ] 🟡 FUSE (v8/fuse): RealSense IMU + BNO055/BNO085 gyro fusion (no magnetometer), IMU comparison self-test, VIO measured in sim.
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: CAL, GUI)
 - [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.
 - [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
 
 ## Done
+- [x] FUSE merged (b1a1a12): `imu.source: fused` (RealSense + BNO055/BNO085 gyro fusion, still-bias learning, one-IMU failover, no magnetometer), dual-IMU sim, "IMU comparison" self-test, `IMU_FUSION.md`. Sim heading RMS 300 s: 7.9 / 13.0 / 2.3 deg (BNO055 / D435i / fused; guessed sim parameters). VIO measured: better dead reckoning, no pose-filter gain -> `vio.use_for_odometry` stays off. 85 tests OK after merge.
 - [x] MAP merged (f8b63ac): `world.kind: learned` garage map saved / reloaded + map safety points, STVL voxel layer (off by default, 3.3 ms / 424x240 frame), 3D mesh (PLY/OBJ) + WebGL viewer `/mesh`, `MAPPING.md`. Garage sim: LiDAR + depth 0 collisions, map precision 1.00.
 - [x] ARM merged (722adbe): 4-DOF arm FK/IK from config, excavation machine, current monitor (left / right / total + voltage) with overload back-off and shallower retry, mechanism ESP32 v2 firmware (compiles; LIMITS_CONFIRMED false), "Arm" tab, `ARM.md`. `arm.enabled` false by default.
 - [x] LEAD2 merged (1526e70): pattern test closed loop (fixes "square went straight"); `autonomy.mode: competition | debug` with recovery ladders (`RECOVERY.md`); arena seed-4 "no path" case now DONE in competition.
@@ -53,6 +53,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] ARM: every arm value is a CALIBRATE placeholder (links, servo zero / sign / limits, current sensor mV/A + zero, GPIO39 divider); firmware hold check uses arm current (total - left - right), not raw total.
 - [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off); LAN server has no authentication (add a shared token before binding 0.0.0.0).
 - [ ] LEAD2: owner decisions: skip an unreachable target and return once, or keep retrying until the time budget? Behaviour-tab position of the RECOVER node unchecked.
+- [ ] FUSE: owner: primary IMU (`imu.fusion.primary`, default bno055)? Hardware path untested (clock of both IMUs, D435i mount); run "IMU comparison" on the rover.
 - [ ] Web pages (Arm tab, mesh viewer, pattern panel) only tested through their APIs, never in a browser.
 
 ### 🟢 Owner's 2026-12-06 list, not started yet

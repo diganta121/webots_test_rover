@@ -46,3 +46,4 @@
 - Reviewed HW encoder parsing (bc6b358): reboot-continuous counts, v1 firmware detected, stale / uncalibrated -> no wheels + problem entry; frame time is monotonic. OK.
 - Merged HW (b524c6f; + wheel radius typo 0.80 -> 0.08, 401274e), MAP (f8b63ac), ARM (722adbe; fakes.py conflict = two new classes, both kept), LEAD2 (1526e70; mission.py conflict = arm + recovery fields, both kept), AI (+ port 8770 -> 8771, clash with telemetry; arm rock test set to competition since the harness defaults to debug: 9572fd3). Reviewed: safety extras from the map / STVL are robot-frame; arm commands never pass E-STOP / manual / link loss / hold. Tests after each merge: 78, 93, 113, 88 (+32) OK.
 - Second wave started: FUSE (IMU fusion + VIO measurement). Running: CAL, GUI, FUSE.
+- Merged FUSE (b1a1a12), no conflicts; 85 tests OK (imu_fusion, imu, hardware, bno085, encoders_hw, hostinfo, recovery).
