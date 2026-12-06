@@ -56,6 +56,12 @@ def map_accuracy(cfg, grid, tol_m=0.10):
                 false_cells=int((occ & ~near_truth).sum()))
 
 
+# Depth-only garage runs model the RealSense D435i (robot.yaml depth.min_range_m default 0.3 m), not the Webots profile's Astra RangeFinder
+# (0.6 m). With 0.6 m the simulated camera cannot see a face 0.3-0.5 m beside the rover, the planner (which routes at the lethal radius from
+# known cells) cuts an unseen box corner, and 2 of 4 seeds touch it with either version of lidar_proc._prune (REGR-F, TODO.md).
+GARAGE_DEPTH_ONLY_MIN_RANGE_M = 0.3
+
+
 def garage_overrides(mem_dir, lidar, load, box=(-0.5, -0.5, 9.0, 7.0), extra=None):
     from tests.harness import test_overrides
     ov = test_overrides(dict(x=1.0, y=1.0, yaw=0.0))
@@ -64,6 +70,8 @@ def garage_overrides(mem_dir, lidar, load, box=(-0.5, -0.5, 9.0, 7.0), extra=Non
     ov["sim"] = {"collide_walls": True, "obstacles": []}
     ov["features"] = {"lidar": bool(lidar)}
     ov["depth"] = {"enabled": True}
+    if not lidar:                                              # the camera is the only range sensor: use the real camera's blind range
+        ov["depth"]["min_range_m"] = GARAGE_DEPTH_ONLY_MIN_RANGE_M
     for k, v in (extra or {}).items():
         ov.setdefault(k, {}).update(v) if isinstance(v, dict) else ov.__setitem__(k, v)
     return ov
