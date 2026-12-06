@@ -603,6 +603,8 @@ ai:
     jpeg_quality: 80           # client: JPEG quality of the frame sent
     hfov_deg: null             # client: tell the server the camera field of view (null = server default 60)
     warmup: true               # server: load the model at start with one tiny question
+    model_timeout_s: 120.0     # server: one model call may take this long (the first one loads the weights)
+    warmup_tries: 3            # server: warm-up attempts
     max_body_mb: 4.0           # server: refuse bigger requests
     queue_timeout_s: 10.0      # server: a request waiting longer than this for the model gets 503
     context_in_prompt: false   # server: append the rover's context (pose, target) to the prompt (off: it is only logged / echoed)

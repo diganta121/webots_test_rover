@@ -30,7 +30,7 @@ def main():
             sc[k] = getattr(a, k)
     if a.no_warmup:
         sc["warmup"] = False
-    be = make_backend(sc["backend"], dict(cfg_ai, **{"url": cfg_ai.get("url")}))
+    be = make_backend(sc["backend"], dict(cfg_ai, timeout_s=sc["model_timeout_s"]))
     srv = VlmServer(HintService(be, cfg_ai, sc))
     print(f"VLM hint server on http://{sc['host']}:{srv.port}  backend {be.describe()}  (GET /health, POST /hint)", flush=True)
     if sc["host"] not in ("127.0.0.1", "localhost", "::1"):

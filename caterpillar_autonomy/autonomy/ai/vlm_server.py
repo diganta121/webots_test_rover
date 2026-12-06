@@ -32,7 +32,7 @@ TASK_PROMPTS = dict(marker=MARKER_HYBRID_PROMPT, hazard=HAZARD_PROMPT, narrate=N
 
 SERVER_DEFAULTS = dict(
     host="127.0.0.1", port=8770, backend="ollama:qwen2.5vl:3b", warmup=True, max_body_mb=4.0,
-    queue_timeout_s=10.0, context_in_prompt=False, hfov_deg=60.0,
+    queue_timeout_s=10.0, context_in_prompt=False, hfov_deg=60.0, model_timeout_s=120.0, warmup_tries=3,
 )
 
 
@@ -75,9 +75,12 @@ class HintService:
                 self.warm_error = why
                 return
             img = np.full((64, 64, 3), 127, np.uint8)
-            with self.gpu:
-                ans = self.be.ask(img, "Reply with the single word ok.", want_json=False)
-            self.warm, self.warm_error = (not ans.error), ans.error
+            for _ in range(int(self.c.get("warmup_tries", 3))):     # the first call loads the weights: it may time out once
+                with self.gpu:
+                    ans = self.be.ask(img, "Reply with the single word ok.", want_json=False)
+                self.warm, self.warm_error = (not ans.error), ans.error
+                if self.warm:
+                    break
         except Exception as e:                             # never kills the server
             self.warm_error = f"{type(e).__name__}: {e}"
 
