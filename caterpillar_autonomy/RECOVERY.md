@@ -1,0 +1,29 @@
+# Recovery: competition mode and debug mode
+
+`autonomy.mode` in `config/robot.yaml` (dashboard toggle "COMPETITION mode"):
+
+* **competition** (default): interventions cost points, so a fault is corrected by a bounded ladder (`autonomy/recovery.py`).
+  Every rung is logged (WARN, category `recovery`) and counted in `status.recovery`. Over `autonomy.max_recoveries` (20 per run)
+  the mission faults exactly as in debug mode.
+* **debug**: the old behaviour: stop, FAULT, wait for a human (Retry). Use it to find *where* something goes wrong.
+
+The safety supervisor stays the last step: recovery only changes what the mission asks for (new mission state `RECOVER`).
+Core exceptions (`core exception`), mechanism failures and bad plans are never recovered. Excavate / dump steps are not
+recovered either (only GOTO faults and the watchdog / tilt waits).
+
+| Class | Trigger | Ladder |
+|---|---|---|
+| turn | turn guard (wrong sign / too far) | 1 stop 1 s, re-measure, turn toward the goal in guarded steps <= 45 deg, retry; 2 same with slow arcs (no pivots); 3 skip the target |
+| no_path | NO_PATH / blocked stand-off | reverse 0.4 m; then other stand-offs around the tag (+30, -30, +60, -60 deg, +0.3 m each), then skip (point targets: reverse + retry, then skip) |
+| stall | wheel stalled, camera stall | 1 reverse 0.3 m, retry; 2 reverse, turn away 45 deg, replan; 3 skip |
+| not_found | target / pose lost | stop, rotate in place (<= 360 deg, guarded chunks, spin cap respected) until a tag shows, retry; 2nd time skip |
+| watchdog | critical worker silent | hold; resume 2 s after all answer again; LiDAR / IMU silent > `sensor_dead_s` (3 s) is dropped for the run (LiDAR only if depth can guard), restored after 5 s healthy |
+| link | motor link lost | safety holds; moves again 2 s after the link is stable; step time-outs do not run meanwhile; > `max_link_resumes` (5) faults |
+| tilt | tilt stop | resume after level 3 s, backing out 0.3 m first |
+| manual | RC CH5 manual | resumes 1 s after CH5 is back on auto (operator handing control back) |
+| E-STOP | dashboard / RC | **never** auto-cleared |
+
+**Skipped targets** (and the excavate / dump steps that depend on them) are appended to the end of the plan once. A second skip faults.
+
+Untested on the rover: everything here was exercised on the kinematic simulator only (`tests/test_recovery.py`). Real LiDAR dropouts,
+the recovery turns under load (`search.turn_pwm`) and reversing without rear LiDAR (`mission.excavate.allow_retrace_reverse`) need a rover run.

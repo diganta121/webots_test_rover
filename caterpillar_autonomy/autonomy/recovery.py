@@ -88,7 +88,7 @@ class Recovery:
         if not self.enabled or kind not in KINDS or not self.mission.running:
             return False
         ms = self.mission
-        if self.active and kind != "watchdog" and kind != "tilt":
+        if self.active and (kind == self.kind or kind not in ("watchdog", "tilt")):
             return True                                         # already recovering: the maneuver is bounded, do not stack
         if self.total >= int(self._a("max_recoveries")):
             self._note(f"budget of {self._a('max_recoveries')} recoveries used up: {why}", "ERROR")
