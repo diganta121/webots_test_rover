@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from tests import IsolatedTest
+import urllib.error
 import urllib.request
 
 from autonomy.telemetry import pack_json, read_frame
@@ -209,6 +210,112 @@ class GroundStationWorldTests(GroundStationCase):
         code, body = self.get("/api/world")
         self.assertEqual(code, 200)
         self.assertIn("robot", json.loads(body))
+
+
+class DashboardRenderTests(IsolatedTest):
+    """S3: dashboard.render lazy | off, and one shared render for several browser tabs."""
+
+    PICTURES = ("/map.png", "/lidar.png", "/frame.jpg", "/depth.jpg", "/api/world")
+
+    def start(self, **dash):
+        self.sa = SimApp(stage=5, overrides={"dashboard": dash, "telemetry": TEL["telemetry"]}).start()
+        self.app = self.sa.app
+        from autonomy.dashboard import Dashboard
+        self.dash = Dashboard(self.app, "127.0.0.1", 0)
+        self.dash.start()
+        self.base = f"http://127.0.0.1:{self.dash.httpd.server_address[1]}"
+        self.sa.wait_sim(2)
+
+    def tearDown(self):
+        if getattr(self, "dash", None):
+            self.dash.stop()
+        if getattr(self, "sa", None):
+            self.sa.stop()
+        super().tearDown()
+
+    def code(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_the_defaults_are_lazy_with_a_render_cache(self):
+        from autonomy.config import load_config
+        d = load_config(profile="webots", stage=5)["dashboard"]
+        self.assertEqual(d["render"], "lazy")
+        self.assertGreater(d["render_cache_hz"], 0)
+
+    def test_lazy_serves_every_picture(self):
+        self.start()
+        for p in self.PICTURES:
+            self.assertEqual(self.code(p)[0], 200, p)
+
+    def test_off_refuses_the_pictures_and_keeps_the_data(self):
+        self.start(render="off")
+        for p in self.PICTURES:
+            c, body = self.code(p)
+            self.assertEqual(c, 503, p)
+            self.assertIn("ground station", json.loads(body)["error"])
+        for p in ("/api/state", "/api/log", "/api/fsm", "/api/series/names"):
+            self.assertEqual(self.code(p)[0], 200, p)
+        self.assertEqual(self.code("/")[0], 200)
+
+    def test_off_also_covers_the_video_stream_and_the_rpc_of_a_ground_station(self):
+        self.start(render="off")
+        self.assertEqual(self.code("/video")[0], 503)
+        self.app.start_telemetry()
+        s = socket.create_connection(("127.0.0.1", self.app.telemetry.port), timeout=10)
+        try:
+            s.sendall(pack_json({"cmd": "rpc", "id": 1, "method": "GET", "path": "/map.png", "query": ""}))
+            end, ans = time.time() + 10, None
+            while time.time() < end and ans is None:
+                h, _ = read_frame(s)
+                if h.get("ch") == "rpc":
+                    ans = h
+            self.assertEqual(ans["code"], 503)
+        finally:
+            s.close()
+            self.app.telemetry.stop()
+
+    def test_two_tabs_share_one_render_inside_the_cache_window(self):
+        import autonomy.dashboard as D
+        self.start(render_cache_hz=2.0)
+        calls = []
+        orig = D.render_map
+        D.render_map = lambda *a, **k: (calls.append(1), orig(*a, **k))[1]
+        try:
+            self.code("/map.png")
+            self.code("/map.png")
+            self.assertEqual(len(calls), 1)
+            time.sleep(0.7)
+            self.code("/map.png")
+            self.assertEqual(len(calls), 2)
+        finally:
+            D.render_map = orig
+
+    def test_cache_hz_zero_means_no_cache(self):
+        import autonomy.dashboard as D
+        self.start(render_cache_hz=0)
+        calls = []
+        orig = D.render_lidar
+        D.render_lidar = lambda *a, **k: (calls.append(1), orig(*a, **k))[1]
+        try:
+            self.code("/lidar.png")
+            self.code("/lidar.png")
+            self.assertEqual(len(calls), 2)
+        finally:
+            D.render_lidar = orig
+
+
+class GroundStationKeepsDrawingWhenTheRoverRendersNothing(GroundStationCase):
+    OVERRIDES = {"telemetry": TEL["telemetry"], "dashboard": {"render": "off"}}
+
+    def test_the_ground_station_still_draws_everything(self):
+        for p in ("/map.png", "/lidar.png", "/frame.jpg", "/api/world"):
+            code, body = self.get(p)
+            self.assertEqual(code, 200, p)
+            self.assertGreater(len(body), 300, p)
 
 
 if __name__ == "__main__":

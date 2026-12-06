@@ -643,6 +643,9 @@ dashboard:
   jpeg_quality: 70
   video_fps: 8
   overlay_hz: 6                # the camera view (boxes, labels, overlay) is drawn + JPEG-encoded at most this often, shared by all browser tabs
+  render: lazy                 # lazy = draw the camera / map / lidar / depth pictures and /api/world only when a browser asks (an idle dashboard costs nothing)
+                               # off = never: those requests answer 503 "rendered on the ground station" (main_real.py --headless-rover sets it; the data, log and commands still work)
+  render_cache_hz: 6           # map.png / lidar.png / depth.jpg are drawn at most this often and shared by all tabs (0 = every request draws its own; the camera uses overlay_hz)
 
 # ---------------------------------------------------------------- telemetry stream (autonomy/telemetry.py, TELEMETRY.md, ground_station.py)
 # The rover streams its data over TCP; a separate ground station (python ground_station.py) renders the dashboard locally. Off = zero cost.

@@ -303,10 +303,13 @@ class TelemetryServer:
 
     def _rpc(self, client, msg):
         """GET / POST of the HTTP dashboard through the stream: same functions (dashboard.api_get / api_post), same answers."""
-        from .dashboard import api_get, api_post
+        from .dashboard import api_get, api_post, render_refused
         rid = msg.get("id")
         try:
-            if str(msg.get("method", "GET")).upper() == "POST":
+            refused = None if str(msg.get("method", "GET")).upper() == "POST" else render_refused(self.app, msg.get("path", ""))
+            if refused is not None:
+                code, body, ctype = refused[0], dumps(refused[1]), refused[2]
+            elif str(msg.get("method", "GET")).upper() == "POST":
                 code, ans = api_post(self.app, msg.get("path", ""), msg.get("body") or {})
                 body, ctype = dumps(ans), "application/json"
             else:
