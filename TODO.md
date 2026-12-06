@@ -2,8 +2,7 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: HW, LEAD2, CAL, MAP; queued: ARM, GUI, AI)
-- [ ] 🟡 HW (v8/hw): motor ESP32 v2 sketch for the perfboard (2x MDD10A, 4 PCNT encoders, iBUS GPIO19) + `ENC` feed + encoder odometry/health + "Encoders" self-test; RPLidar adapter; BNO085 on Jetson I2C; `HARDWARE_V2.md`.
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: LEAD2, CAL, MAP, ARM; queued: GUI, AI)
 - [ ] 🟡 ARM (v8/arm): 4-DOF arm FK/IK from config, excavation sequence, current sensing (left / right / total + voltage) with overload correction, mechanism ESP32 v2 sketch (5 servos), "Arm" config tab, sim arm + soil.
 - [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.
 - [ ] 🟡 CAL (v8/cal): calibration suite review + new GUI + faster steps; self-detection masks (LiDAR + depth); depth-based marker / FOV calibration and live check.
@@ -12,6 +11,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] 🟡 LEAD2 (v8/lead): pattern test closed-loop (square went straight); `autonomy.mode: competition | debug` with an automatic recovery ladder per fault.
 
 ## Done
+- [x] HW workstream merged (b524c6f): motor ESP32 v2 firmware (compiles, esp32 core 3.3.10; not flashed), ENC parsing + encoder health, "Encoders" self-test, RPLidar adapter, BNO085 adapter (Blinka only), `caterpillar_autonomy/HARDWARE_V2.md`. 78 tests OK after merge. Hardware wheel radius typo 0.80 -> 0.08 fixed.
 - [x] Stuck forward/back at a blocked stand-off (tag visible + obstacle) — 89e69c9: `Navigator._blocked_cycle`, ARRIVED short / NO_PATH after 3 cycles.
 - [x] Depth-only collisions (rock inside the camera's minimum range) — 89e69c9: `autonomy/near_memory.py`.
 - [x] "Turn went too far" faults on the rover (2026-12-02) — 27ff291: IMU speed estimate no longer integrates the pivot's centripetal acceleration.
@@ -41,7 +41,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ### 🟡 Incomplete / unverified (from the friend's open items)
 - [ ] Compile and test both new ESP32 sketches (`lidar_imu_esp32`, `mechanism_esp32`); set real servo angles and `LIMITS_CONFIRMED`.
-- [ ] Encoders: set `encoders.counts_per_rev` on the rover (firmware feed in HW workstream).
+- [ ] Rover: flash `motor_esp32_v2`, check GPIO12 boot with the MDD10A connected, run the "Encoders" self-test (sets `encoders.invert`, `counts_per_rev`); RPLidar: `lidar.mirror` true, raise the Delta2C 4 m range caps.
 - [ ] Set real tag positions in `config/arena.yaml` (placeholders).
 - [ ] Back-off livelock next to a wall (`tools/fuzz_core.py --gen 2 --replay 28`, `calib-lab` only); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
 - [ ] Jetson path (TensorRT, V4L2/GStreamer) untested on a Jetson.
