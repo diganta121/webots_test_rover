@@ -30,6 +30,7 @@ def test_overrides(start=None, clutter=False, fast=True):
     """Overrides every simulated test uses: temporary memory folder, start pose = where the sim starts, clean arena."""
     import tempfile
     ov = {"vision": {"fallback_passes": []}} if fast else {}
+    ov["autonomy"] = {"mode": "debug"}                # the older tests expect a fault to stay a fault; recovery tests ask for competition
     ov["memory"] = {"dir": tempfile.mkdtemp(prefix="cat_mem_"), "use_saved_layout": False, "load_map": False, "autosave": False}
     if start is not None:
         ov["start_pose"] = {"x": start["x"], "y": start["y"], "yaw": start["yaw"], "sigma_m": start.get("sigma_m", 0.15),

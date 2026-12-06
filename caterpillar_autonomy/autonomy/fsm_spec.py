@@ -279,8 +279,8 @@ APPROACH_FLOW = [
 # mission into GOTO / PAUSE / ARM_DOWN / DUMP depending on the kind of the step, or DONE / FAULT.
 ENTER_STEP = "ENTER_STEP"
 MISSION_STATE_IDS = [ms.STOPPED, ms.GOTO, ms.PAUSE, ms.ARM_DOWN, ms.ADVANCE, ms.ARM_UP, ms.RETREAT, ms.SETTLE, ms.DUMP, ms.DONE, ms.FAULT,
-                     ms.MANUAL, ms.RECOVER_ARM]
-_RUNNING = [ms.GOTO, ms.PAUSE, ms.ARM_DOWN, ms.ADVANCE, ms.ARM_UP, ms.RETREAT, ms.SETTLE, ms.DUMP, ms.RECOVER_ARM]
+                     ms.MANUAL, ms.RECOVER_ARM, ms.RECOVER]
+_RUNNING = [ms.GOTO, ms.PAUSE, ms.ARM_DOWN, ms.ADVANCE, ms.ARM_UP, ms.RETREAT, ms.SETTLE, ms.DUMP, ms.RECOVER_ARM, ms.RECOVER]
 MISSION_GROUPS = {"@ANY": MISSION_STATE_IDS, "@RUNNING": _RUNNING}
 _MNODES = [  # id, label, x, y, kind, text
     (ms.STOPPED, "STOPPED", 75, 50, "side", "Waiting for Start."),
@@ -296,6 +296,7 @@ _MNODES = [  # id, label, x, y, kind, text
     (ms.DUMP, "DUMP", 255, 265, "step", "Dump: raising the dump bed (waits for the mechanism to say DONE)."),
     (ms.MANUAL, "MANUAL (CH5)", 470, 265, "side", "The RC switch is on manual: autonomy is off, the motors are zero."),
     (ms.RECOVER_ARM, "RECOVER_ARM", 680, 265, "side", "Back from manual: the arm is raised first, then the same step again."),
+    (ms.RECOVER, "RECOVER", 680, 355, "side", "Competition mode: a fault is being corrected by a bounded recovery ladder (back off, smaller turns, another stand-off, wait for a worker...). See RECOVERY.md."),
     (ms.FAULT, "FAULT", 880, 265, "side", "A step failed (not found, no path, mechanism, stall, watchdog, exception). Fix it, then Retry."),
 ]
 
@@ -324,6 +325,11 @@ def _mission_edges():
         M(ms.MANUAL, ms.RECOVER_ARM, "CH5 back to autonomy (mechanism on): raise the arm"),
         M(ms.MANUAL, ENTER_STEP, "CH5 back to autonomy (no mechanism): the same step again", [], "", "MANUAL>ENTER_STEP"),
         M(ms.RECOVER_ARM, ENTER_STEP, "arm up: the same step again", [], "", "RECOVER_ARM>ENTER_STEP"),
+        M(ms.GOTO, ms.RECOVER, "competition mode: no path / turn guard / stall / target lost: the recovery ladder takes over instead of a fault", [], "", "GOTO>RECOVER"),
+        M([ms.PAUSE, ms.ARM_DOWN, ms.ADVANCE, ms.ARM_UP, ms.RETREAT, ms.SETTLE, ms.DUMP, ms.RECOVER_ARM], ms.RECOVER, "competition mode: a silent worker (watchdog) or a tilt stop is waited out", [], "", "any>RECOVER"),
+        M(ms.RECOVER, ms.GOTO, "recovery done: approach / search again with a fresh time budget", [], "", "RECOVER>GOTO"),
+        M(ms.RECOVER, ENTER_STEP, "target skipped after the ladder (it comes back at the end of the plan)", [], "", "RECOVER>ENTER_STEP"),
+        M(ms.RECOVER, ms.RECOVER_ARM, "recovery done during a mechanism step: raise the arm first"),
         M("@RUNNING", ms.MANUAL, "CH5 > 1500: manual drive", [], "any", "any>MANUAL"),
         M("@ANY", ms.FAULT, "not found / no path / time-out / stall / watchdog / mechanism / exception", [], "any", "any>FAULT"),
         M("@ANY", ms.STOPPED, "Stop pressed", [], "any", "any>STOPPED"),

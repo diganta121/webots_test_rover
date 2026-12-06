@@ -151,6 +151,8 @@ class AutonomyCore:
         self.nav.log = self._event
         self.mission = Mission(cfg, self.nav)
         self.mission.log = self._event
+        self.mission.recovery.log = self._event
+        self.mission.recovery.core = self
         self.timeline = Timeline()                       # every state change of the mission and the navigator, with its reason (Behaviour tab)
         self.timeline.ctx = lambda: dict(mission=self.mission.state, target=self.nav.target)
         self.nav.tl = self.mission.tl = self.timeline
@@ -1061,9 +1063,11 @@ class AutonomyCore:
             txt = self.wd.text()
             self._event_once("wd:" + ",".join(crit), txt, "ERROR", "safety", 5.0)
             if self.mission.running:
-                self.mission.fault(txt, t)
+                self.mission.fault(txt, t, kind="watchdog")
         elif self._wd_fault:
-            self._event("watchdog: every critical worker answers again (the mission stays in FAULT until Retry / Start)", "INFO", "safety")
+            self._event("watchdog: every critical worker answers again" + ("" if self.mission.recovery.enabled else
+                                                                           " (the mission stays in FAULT until Retry / Start)"), "INFO", "safety")
+        self.mission.recovery.monitor(t)
         self._wd_fault = self.wd.text()
         if soft:
             self._event_once("wd:soft", "watchdog: " + ", ".join(sorted(soft)) + " stalled: tags are treated as missing until it answers again",
@@ -1098,8 +1102,8 @@ class AutonomyCore:
                 txt = (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
                        f"(expected ~{expect:.2f} m change). Pushing a rock / wall or dug in: stopped (safety.camera_stall_s)")
                 self._event(txt, "ERROR", "safety")
-                self.mission.fault(txt, t)
                 self._cs.clear()
+                self.mission.fault(txt, t, kind="stall")
                 return
 
     def _factory_intrinsics(self, intr):
@@ -1249,13 +1253,14 @@ class AutonomyCore:
         if f["encoders"] and self.health.state == FAULT and abs(self.v_prev) + abs(self.w_prev) > 0.02:
             self.stall_t += dt
             if self.stall_t > 3.0 and self.mission.running:
-                self.mission.fault(f"wheel stalled ({self.health.stalled})", t)
+                self.mission.fault(f"wheel stalled ({self.health.stalled})", t, kind="stall")
         else:
             self.stall_t = 0.0
         # ---- safety (outranks everything) and trapezoidal ramps
         self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
-        self.safety.hold = ("tilt too large" if (f["imu"] and self.motion.valid and self.motion.tilt_stop) else
-                            (self.wd.text() if self.wd.critical else self._depth_stale(t)))
+        tilt_now = bool(f["imu"] and self.motion.valid and self.motion.tilt_stop)
+        self.safety.hold = (self.mission.recovery.gate(frame, tilt_now, t) or ("tilt too large" if tilt_now else
+                            (self.wd.text() if self.wd.critical else self._depth_stale(t))))
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
         fence = (self.edge.fence_points(self.ekf.x, self.ekf.pos_std, half_len=self.cfg["robot"]["length_m"] / 2.0)
@@ -1438,7 +1443,7 @@ class AutonomyCore:
                           hz=round(self.vworker.hz, 1), parts={k: round(v, 1) for k, v in self.vparts.items()})
                      if self.vworker else None),
             narrative=self.narrative, narrative_key=self.narrative_key, narrative_hist=list(self.narr_hist), chain=self.chain,
-            watchdog=self.wd.status(), timing_table=self.tm.table(t, 1.0 / max(self.control_hz, 1.0)),
+            watchdog=self.wd.status(), recovery=self.mission.recovery.snapshot(), timing_table=self.tm.table(t, 1.0 / max(self.control_hz, 1.0)),
             control_dt_ms=round(dt * 1000.0, 1),
             yaw_src=getattr(self, "yaw_src", None),
             camera_gyro=(dict(ok=self.vg_last["ok"], rate=round(self.vg_last["rate"], 3), n=self.vg_last["n"], reason=self.vg_last["reason"])

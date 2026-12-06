@@ -430,6 +430,30 @@ lidar:
   avoid_backoff_m: 0.25
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
+autonomy:                      # recovery.py: what happens when something falls apart
+  mode: competition            # competition = bounded recovery ladders, never stop for a human (interventions cost points) | debug = fault and wait (old behaviour)
+  max_recoveries: 20           # per run; over it the mission faults as in debug mode
+  sensor_dead_s: 3.0           # LiDAR / IMU silent this long -> dropped for the run (LiDAR only when the depth camera can guard); restored below
+  sensor_restore_s: 5.0        # a dropped sensor must answer this long before it is used again
+  watchdog_stable_s: 2.0       # every critical worker must answer this long before the mission resumes
+  wait_max_s: 90.0             # waiting for a silent worker longer than this -> fault
+  max_link_resumes: 5          # motor-board link losses survived per run
+  link_stable_s: 2.0           # link must be back this long before the rover moves again
+  tilt_level_s: 3.0            # level this long after a tilt stop before resuming
+  tilt_backout_m: 0.3          # ... and back out this far first
+  manual_resume_s: 1.0         # CH5 on auto this long after a manual takeover before the mission resumes (an operator handing control back)
+  turn_chunk_deg: 45.0         # recovery turns are guarded steps of at most this
+  turn_settle_s: 1.0           # stop this long and re-measure the heading before a recovery turn
+  turn_skip_after: 3           # turn-guard failures at one step before the target is skipped (1: small steps, 2: arcs)
+  backoff_m: 0.4               # no path: reverse this far first
+  alt_standoff_deg: [30.0, -30.0, 60.0, -60.0]   # no path: other stand-off points around the tag, tried in this order
+  alt_standoff_extra_m: 0.3    # ... each this much farther out
+  stall_reverse_m: 0.3
+  stall_turn_deg: 45.0
+  stall_skip_after: 3
+  rescan_deg: 360.0            # pose / target lost: rotate in place up to this much looking for a tag
+  pose_skip_after: 2
+  reverse_speed_mps: 0.1
 pattern:                       # dashboard Tools > pattern test (autonomy/pattern.py): closed loop on measured yaw / distance
   hold_abort_s: 10.0           # the safety supervisor held the motors this long in one stretch -> abort (the segment clock pauses meanwhile)
   early_deg: 3.0               # a turn ends this many degrees early (the rover coasts on)

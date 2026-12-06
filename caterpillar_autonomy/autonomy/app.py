@@ -150,6 +150,7 @@ TOGGLES = [
     ("yolo.rocks_enabled", "YOLO model: rocks / craters (your weights)", "both"),
     ("yolo.models.pothole.enabled", "YOLO model: potholes -> craters", "both"),
     ("yolo.models.objects.enabled", "YOLO model: objects (COCO): people / unknown in the path = obstacles, labels", "both"),
+    ("autonomy.mode", "COMPETITION mode: recover and carry on, never stop for a human (off = DEBUG: fault and wait)", "both"),
     ("lidar.map_mode", "Map for planning: POTENTIAL FIELD (off = the old binary inflated map)", "both"),
     ("plausibility.lidar_walls", "Pose check: compare LiDAR with the arena walls", "both"),
 ]
@@ -699,7 +700,7 @@ class App:
         with self.lock:
             value = check_value(self.cfg, path, value)
             old = get_path(self.cfg, path)
-            if path in ("vision.pass_mode", "lidar.map_mode"):
+            if path in ("vision.pass_mode", "lidar.map_mode", "autonomy.mode"):
                 old = None
             if isinstance(old, bool) or isinstance(value, bool):
                 value = bool(value)
@@ -711,6 +712,8 @@ class App:
                 value = int(value) if float(value).is_integer() else float(value)
             if path == "vision.pass_mode":                                # toggle (bool) <-> "all" | "fallback"
                 value = "all" if value in (True, "all", 1) else "fallback"
+            elif path == "autonomy.mode":                                 # toggle (bool) <-> "competition" | "debug"
+                value = "competition" if value in (True, "competition", 1) else "debug"
             elif path == "lidar.map_mode":                                # toggle (bool) <-> "potential" | "binary"
                 value = "potential" if value in (True, "potential", 1) else "binary"
             if path in ("search.turn_pwm", "camera.exposure") and value == 0:
@@ -1252,7 +1255,7 @@ class App:
                 continue
             v = get_path(self.cfg, path)
             out.append(dict(path=path, label=label, group=group, min=lo, max=hi, step=step, hint=hint, value=0 if v is None else v))
-        tg = [dict(path=p, label=lab, value=(get_path(self.cfg, p) == "all") if p == "vision.pass_mode" else (get_path(self.cfg, p) == "potential") if p == "lidar.map_mode"
+        tg = [dict(path=p, label=lab, value=(get_path(self.cfg, p) == "all") if p == "vision.pass_mode" else (get_path(self.cfg, p) == "potential") if p == "lidar.map_mode" else (get_path(self.cfg, p) == "competition") if p == "autonomy.mode"
                    else bool(get_path(self.cfg, p)))
               for p, lab, prof in TOGGLES if prof in ("both", self.profile)]
         return out, tg
