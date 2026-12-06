@@ -657,7 +657,7 @@ profiles:
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
     robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
-      wheel_radius_m: 0.80
+      wheel_radius_m: 0.08         # was 0.80 (typo, 2026-12-02): 160 mm wheels; 50 RPM x 2 pi x 0.08 / 60 = 0.419 m/s as stated above
       track_width_m: 0.60      # CALIBRATE: effective skid-steer track on sand
       length_m: 0.50           # CALIBRATE
       width_m: 0.45            # CALIBRATE
