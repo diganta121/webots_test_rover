@@ -1,0 +1,75 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 12
+    - Class: rviz_default_plugins/Map
+      Name: Occupancy grid
+      Enabled: true
+      Topic:
+        Value: /caterpillar/map
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Alpha: 0.8
+    - Class: rviz_default_plugins/LaserScan
+      Name: LiDAR
+      Enabled: true
+      Topic:
+        Value: /caterpillar/scan
+        Reliability Policy: Best Effort
+      Size (m): 0.05
+      Style: Flat Squares
+      Color Transformer: FlatColor
+      Color: 255; 80; 0
+    - Class: rviz_default_plugins/Odometry
+      Name: Pose (EKF)
+      Enabled: true
+      Topic:
+        Value: /caterpillar/odom
+      Keep: 200
+      Shape:
+        Value: Arrow
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Show Names: true
+    - Class: rviz_default_plugins/Image
+      Name: Camera
+      Enabled: true
+      Topic:
+        Value: /caterpillar/camera/image/compressed
+        Reliability Policy: Best Effort
+      Transport Hint: compressed
+    - Class: rviz_default_plugins/Image
+      Name: Depth
+      Enabled: false
+      Topic:
+        Value: /caterpillar/depth/image
+        Reliability Policy: Best Effort
+    - Class: rviz_default_plugins/Imu
+      Name: IMU
+      Enabled: false
+      Topic:
+        Value: /caterpillar/imu
+  Global Options:
+    Fixed Frame: odom
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Scale: 80
+      X: 4.0
+      Y: 2.0
+      Target Frame: <Fixed Frame>
+    Saved: ~

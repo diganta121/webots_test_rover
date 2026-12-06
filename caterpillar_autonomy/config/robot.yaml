@@ -642,6 +642,29 @@ telemetry:
   event_queue_len: 400
   send_timeout_s: 5.0          # a client that accepts nothing for this long is disconnected
 
+# ---------------------------------------------------------------- ROS 2 bridge (ros_bridge/, ROS_BRIDGE.md)
+# A separate process (WSL2 / Linux with ROS 2 Humble) that reads the telemetry stream and publishes ROS topics. The rover never
+# imports it. These keys are read by ros_bridge/ only; nothing here changes the rover.
+ros_bridge:
+  host: 127.0.0.1              # rover (or simulator) telemetry host; from WSL use the Windows host IP, see ROS_BRIDGE.md
+  port: 8770                   # = telemetry.port
+  topic_prefix: caterpillar    # topics are /<prefix>/scan, /<prefix>/odom, ... ; the e-stop service is /<prefix>/estop
+  world_frame: odom            # the arena frame (internal x right / y up, yaw CCW = ROS REP-103 map/ENU: the mapping is the identity)
+  base_frame: base_link
+  camera_optical_frame: camera_optical   # child of camera_link (x forward) with the optical axes (z forward, x right, y down)
+  depth_optical_frame: depth_optical
+  scan_frame: base_link        # base_link = points as the rover sends them (robot frame) | laser = re-expressed in a `laser` frame at the lidar mount
+  scan_bins: 360               # LaserScan beams (bins over -pi..pi, nearest return per bin, inf where empty)
+  lidar_z_m: 0.20              # CALIBRATE: LiDAR mount height for the static TF base_link -> laser
+  publish_map_to_odom: true    # publish an identity static TF map -> odom so RViz and Nav2 tools have a `map` frame
+  grid_free_below: 0.0         # occupancy grid: log-odds below this = free (0), above lidar.occ_thresh or prior / blind / terrain = occupied (100), else unknown (-1)
+  imu_var_known: 0.01          # covariance given to the IMU axes the stream carries (gyro z, accel x / y, roll, pitch, yaw)
+  imu_var_unknown: 1.0e6       # covariance given to the axes it does not carry (gyro x / y, accel z)
+  odom_var_floor: 1.0e-4       # smallest pose variance in the Odometry covariance (m^2 / rad^2)
+  yaw_std_rad: 0.1             # CALIBRATE: yaw standard deviation reported in the Odometry covariance (the stream only has position std)
+  reconnect_s: 1.0             # wait before reconnecting to the telemetry stream
+  channels: [hello, cfg, state, scan, grid, camera, depth]   # what the bridge subscribes to (events / viz / app are not needed)
+
 # ---------------------------------------------------------------- mechanism
 mechanism:
   enabled_in_stage: 6
