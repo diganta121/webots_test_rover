@@ -39,6 +39,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `HARDWARE_V2.md` | Perfboard v2 wiring and first power: motor ESP32 v2, mechanism ESP32 v2, RPLidar, BNO085 on the Jetson. | 55 |
 | `RECOVERY.md` | `autonomy.mode: competition | debug`; recovery ladder per fault; budget. | 29 |
 | `MAPPING.md` | Learning the garage map, STVL voxel layer, 3D mesh + `/mesh` viewer, the depth-only loop-closure fix. | 53 |
+| `TERRAIN.md` | 3D terrain layer: depth -> elevation map -> traversability -> safety points / planner mask -> mesh; every `terrain:` key, how to switch it on, hard limits vs the risk, measured vs placeholder, what is not wired yet. | 210 |
 | `ARM.md` | 4-DOF arm: kinematics / IK config, Arm tab, excavation, current overload handling. | 54 |
 | `IMU_FUSION.md` | D435i + BNO055 / BNO085 fusion (`imu.source: fused`), sim numbers, VIO measurement. | 90 |
 | `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements, shared token. | 68 / 58 |
@@ -57,8 +58,8 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `FINDINGS_FUZZ.md` | Fuzzing + calibration lab bug hunt: 16 bugs fixed, decisions. | 92 |
 | `RL_NOTES.md` | Should the next stage use reinforcement learning? | 57 |
 
-Planned in PLAN_v7 / PROMPT_v7 but **never written**: `TERRAIN.md`, `REALSENSE.md`, `REVIEW_v7.md`. The RealSense desk numbers are in `V7_RESULTS.md` /
-`V7_PROGRESS.md`; the terrain defaults are commented in `autonomy/terrain/__init__.py` (`DEFAULTS`) and `traversability.py`; how to switch it on: USAGE.md 20.5, MAPPING.md.
+Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7.md` (`TERRAIN.md` was written 2026-12-07). The RealSense desk numbers are in `V7_RESULTS.md` /
+`V7_PROGRESS.md`; the terrain defaults are commented in `autonomy/terrain/__init__.py` (`DEFAULTS`) and `traversability.py`; how to switch it on: `TERRAIN.md`, USAGE.md 20.5, MAPPING.md.
 
 ## Older plans and reviews
 
