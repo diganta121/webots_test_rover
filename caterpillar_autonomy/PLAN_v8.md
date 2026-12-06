@@ -69,3 +69,17 @@ Base: branch `v7-realsense-3d` (contains calib-lab, rules-2026, V7 RealSense / t
    BNO055/BNO085), ROS 2 bridge on the telemetry stream, VIO measurement, terrain planner steering.
 4. Rover day (2026-12-07): HARDWARE_V2.md first-power checklist, self-tests in the CAL guided order, garage mapping run (MAPPING.md),
    competition-mode run with --record; debug mode for the first runs.
+
+## Status 2026-12-06 09:50 and what comes next
+Merged: HW, MAP, ARM, LEAD2, AI (+ lead fixes: stuck cycle, near memory, IMU pivot drift, wheel radius, port clash).
+Running: CAL, GUI, FUSE (max 4 agents at a time, Sonnet).
+Next, in order:
+1. Merge CAL, GUI, FUSE as they report (review + tests per merge).
+2. Full suite on the merged branch (~20 min); fix new failures; compare with the 2026-12-06 baseline (511 tests, 6 F / 2 E).
+3. ROS 2 bridge (agent, after GUI): rclpy node consuming the telemetry stream (/scan, /odom, /tf, /imu, depth, /map), launch file,
+   docs. Testable only after the owner enables WSL2 (admin PowerShell: `wsl --install --no-distribution`, or turn on "Virtual Machine
+   Platform" in Windows features; CPU virtualization (SVM / VT-x) on in the BIOS; reboot); then ROS 2 Humble/Jazzy in Ubuntu.
+4. Push `v7-realsense-3d`, open a PR to main with the merged-and-tested list.
+5. Rover day: ROVER_DAY.md.
+After rover day: terrain planner steering (behaviour change, needs real-terrain data), depth-only localisation on a reloaded map,
+VLM hazard prompt.

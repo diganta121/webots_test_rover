@@ -58,7 +58,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ### 🟢 Owner's 2026-12-06 list, not started yet
 - [ ] ROS 2 on WSL2 + bridge from the telemetry stream (/scan, /odom, /tf, depth, imu, /map). Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
 - [ ] Terrain planner output -> navigator (planner exists, not yet steering).
-- [ ] Physical rover (from 2026-12-07): self-tests in order, `imu.vel_tau_s` back to 2.5 now that pivots are fixed, record runs.
+- [ ] Physical rover (2026-12-07): follow `caterpillar_autonomy/ROVER_DAY.md` (debug mode first).
 
 ### 🔴 Full suite 2026-12-06 (511 tests, 1053 s): 6 failures, 2 errors
 - [x] `test_review_fixes.ImuHeartbeatTests` ×2 (test fake missing `_imu_src`) and `test_hostinfo` (3.12-only f-string in `tools/make_terrain_world.py`) — fixed.
