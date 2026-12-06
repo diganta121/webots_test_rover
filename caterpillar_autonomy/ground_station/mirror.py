@@ -37,6 +37,7 @@ class Mirror:
         self.st = {}                                           # the rover's status dict (state channel)
         self.appd = {}                                         # App-level part (app channel)
         self.seq = 0                                           # bumps on every state / app message (what SSE waits for)
+        self.wall = None                                       # rover time.time() when the last state was sent (same-machine latency)
         self.t_state = None                                    # ground-station clock of the last state message
         self.events = deque(maxlen=500)
         self.rx_bytes = {ch: 0 for ch in ALL_CHANNELS}
@@ -145,6 +146,7 @@ class Mirror:
             self.core.status = st
             self.core.t_prev = h.get("t")
             self.t_state = time.monotonic()
+            self.wall = h.get("wall")
             if h.get("wall"):
                 self.lat_ms.append((time.time() - h["wall"]) * 1000.0)
             self.seq += 1
@@ -219,7 +221,7 @@ class Mirror:
         st = dict(self.st)
         st.update(self.appd)
         st["gs"] = dict(connected=self.connected, age_s=None if self.t_state is None else round(time.monotonic() - self.t_state, 2),
-                        rover=f"{self.host}:{self.port}", reconnects=self.reconnects)
+                        rover=f"{self.host}:{self.port}", reconnects=self.reconnects, rover_wall=self.wall)
         return st
 
     def state_json(self):

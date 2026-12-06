@@ -11,6 +11,11 @@ from autonomy import dashboard as D
 LOCAL = ("/api/state", "/map.png", "/lidar.png", "/frame.jpg", "/frame_raw.png", "/depth.jpg")      # answered from the mirror (api_get)
 
 
+def _pct(vals):
+    v = sorted(vals)
+    return dict(p50=round(v[len(v) // 2], 2), p95=round(v[int(len(v) * 0.95)], 2), n=len(v)) if v else None
+
+
 class Handler(D.Handler):
     mirror = None
     sse_hz = 10.0
@@ -31,7 +36,7 @@ class Handler(D.Handler):
             if path == "/api/stream":
                 return self._sse()
             if path == "/api/gs":
-                return self._send(200, dict(m.stats(), latency_ms=sorted(m.lat_ms)[len(m.lat_ms) // 2] if m.lat_ms else None))
+                return self._send(200, dict(m.stats(), latency_ms=_pct(m.lat_ms)))
             if path == "/api/state":
                 return self._send(200, m.state_json())
             if self._need_rover():

@@ -29,3 +29,29 @@ is rendered by a separate ground-station program on the receiving computer. The 
 `estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`.
 Commands go through the same `App` methods as the HTTP dashboard (same validation, same safety: the SafetySupervisor stays last).
 ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter).
+
+
+## As implemented (v8 GUI workstream; code: `autonomy/telemetry.py`, `ground_station/`)
+* Channels sent today: `hello` (protocol, profile, stage, features, the whole config as plain JSON, camera model, rates), `cfg` (the config +
+  camera model again whenever either changed), `state` (core.status + calibration narrative + `wall` = rover time.time() for latency; the
+  `tags` list is inside it), `app` (the App-level part of /api/state: settings, toggles, self-test, tuner, connections; only when it
+  changed, <= `telemetry.app_hz`), `viz` (EKF pose, trail, planned path, target, tag/LiDAR geometry, YOLO boxes: what the map and camera
+  pictures need), `event`, `scan`, `grid`, `camera`, `depth`, `rpc`.
+* `grid` payload = zlib( float16 log-odds L | packed bits prior | blind | terrain ); header nx, ny, res, ox, oy, rev, extra, scans,
+  prior_version. The ground station rebuilds a real `OccupancyGrid` from it and computes the potential field itself.
+* `camera`: JPEG of the picture shrunk to `telemetry.camera_max_w`; the header carries the camera's own w/h, the ground station scales it
+  back so tag pixels, boxes and the overlay fit. `depth`: zlib(uint16 mm), every `depth_stride`-th pixel, header scale = 0.001.
+* NOT implemented yet (reserved): `imu` (the imu block is in `state`), `tags` (in `state`), `terrain`.
+* `rpc` (client -> rover `{cmd: "rpc", id, method: GET|POST, path, query, body}`; answer = binary frame `{ch: "rpc", id, code, ctype}` + body):
+  the rover runs the very same `dashboard.api_get` / `api_post` the HTTP dashboard runs, so every /api/* answer is identical. A thread
+  per request (at most 8 in flight per client), the reader thread stays free for `estop`.
+* Commands handled on the reader thread: `estop` (never queued behind anything), `start`, `stop`, `retry` (= POST /api/cmd), `param`
+  (= POST /api/param, same validation), `toggle` (= the `feature` command), `subscribe`. A failing command is counted in
+  `TelemetryServer.errors` and logged as a WARN event; it never reaches the control loop.
+* Queues: per client and channel a deque (`telemetry.queue_len`, events `event_queue_len`); a full queue drops its OLDEST message
+  (counted per channel). A client that accepts nothing for `send_timeout_s` is disconnected. Priority when sending: rpc, event, hello, cfg,
+  state, app, viz, scan, grid, camera, depth.
+* Cost to the rover: the control loop never calls the server (no hook in `App.tick`). The streamer thread sleeps on an Event while no
+  client is connected. The streamer reads the core's live objects without locks (like the HTTP dashboard did); a snapshot taken while the core
+  changes it is skipped and counted (`errors`), the next cycle sends a fresh one.
+* `GET /api/telemetry` (rpc or the rover's own dashboard) = per-channel messages / bytes / dropped / mean encode ms.
