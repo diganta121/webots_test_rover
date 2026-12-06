@@ -43,14 +43,14 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] Depth switch on; self-test "Depth floor calibration" on a flat floor (depth mount must equal the camera mount).
 - [ ] Self-tests "Turn direction and size" and "Camera focal length" (measure the printed tag first; `vision.tag_size_m` 0.2683 is probably a FOV compensation).
 - [ ] Measure `camera.pitch_deg` (never measured; -10° is the profile value).
-- [ ] 2026 arena: `arena_edge.walls: acrylic` — exists only on `calib-lab`.
+- [ ] 2026 arena: set `arena_edge.walls: acrylic` (from `calib-lab`, now in `v7-realsense-3d`).
 - [ ] Record runs with `--record` for tuning.
 
 ### 🟡 Incomplete / unverified (from the friend's open items)
 - [ ] Compile and test both new ESP32 sketches (`lidar_imu_esp32`, `mechanism_esp32`); set real servo angles and `LIMITS_CONFIRMED`.
 - [ ] Rover: flash `motor_esp32_v2`, check GPIO12 boot with the MDD10A connected, run the "Encoders" self-test (sets `encoders.invert`, `counts_per_rev`); RPLidar: `lidar.mirror` true, raise the Delta2C 4 m range caps.
 - [ ] Set real tag positions in `config/arena.yaml` (placeholders).
-- [ ] Back-off livelock next to a wall (`tools/fuzz_core.py --gen 2 --replay 28`, `calib-lab` only); `NO_PATH` never reaches the mission; Stage 1 is not wall-safe.
+- [ ] Back-off livelock next to a wall (`tools/fuzz_core.py --gen 2 --replay 28`, in `v7-realsense-3d` via calib-lab); Stage 1 is not wall-safe. (`NO_PATH` now reaches the mission: LEAD2 recovery in competition mode.)
 - [ ] Jetson path (TensorRT, V4L2/GStreamer) untested on a Jetson.
 - [ ] Pothole YOLO weights were trained on road photos — fine-tune on sand before trusting.
 
@@ -58,7 +58,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] CAL: owner: is the LiDAR plane ever at arm / bucket height? Was the printed tag measured with a ruler (decides whether the depth check blames focal length or tag size)? `calibration:` thresholds, mask bin 2 deg / cell 8 px are first guesses; `autotune.py` not reviewed; self-test GUI not seen in a browser.
 - [ ] MAP: owner: is the garage passage >= 1.0 m for the 0.5 x 0.45 m rover? (depth-only "no path" fixed by MAPFIX; other seeds / real RealSense untested)
 - [ ] ARM: every arm value is a CALIBRATE placeholder (links, servo zero / sign / limits, current sensor mV/A + zero, GPIO39 divider); firmware hold check uses arm current (total - left - right), not raw total.
-- [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off); LAN server has no authentication (add a shared token before binding 0.0.0.0).
+- [ ] AI: hazard prompt is worse than chance on sim scenes (rework or keep off). LAN authentication: done by AUTH (set CATERPILLAR_TOKEN before binding 0.0.0.0).
 - [ ] LEAD2: owner decisions: skip an unreachable target and return once, or keep retrying until the time budget? Behaviour-tab position of the RECOVER node unchecked.
 - [ ] FUSE: owner: primary IMU (`imu.fusion.primary`, default bno055)? Hardware path untested (clock of both IMUs, D435i mount); run "IMU comparison" on the rover.
 - [ ] GUI: owner: telemetry on by default on the rover? Lower `state_hz` / trimmed state (54 % of bandwidth)? SSE 10 Hz adds ~25 ms to the state age (raise with `--sse-hz`)? Untested: LAN / Wi-Fi, Jetson, real depth channel, several ground stations, phone browser.
@@ -72,7 +72,8 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ### 🔴 Full suite 2026-12-06 (511 tests, 1053 s): 6 failures, 2 errors
 - [x] `test_review_fixes.ImuHeartbeatTests` ×2 (test fake missing `_imu_src`) and `test_hostinfo` (3.12-only f-string in `tools/make_terrain_world.py`) — fixed.
 - [x] `test_arena.test_full_cycle_with_mechanism_in_cluttered_arena`: now runs in competition mode and reaches DONE (recovery); debug mode still faults as before.
-- [ ] Known flaky (friend's list): `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_imu_mount_calibration_on_a_rotated_imu`, `test_depth_and_yolo_find_unknown_craters`.
+- [x] `test_imu_mount_calibration_on_a_rotated_imu`: not flaky, a real bug (mount matrix could not be saved) — fixed 30a606e.
+- [ ] `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_depth_and_yolo_find_unknown_craters` ("no path"): the friend called them flaky, but they fail identically in every run on this branch -> REGR (In Progress). Full suite after GUI: 674 tests, these 3 failures + the fixed one, 0 errors.
 
 ### 🟢 Housekeeping
 - [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
