@@ -178,6 +178,7 @@ def set_path(cfg, path, value):
 
 FLEX_TYPE = ("mission.roles.", "camera.source", "hardware.camera_index", "hardware.motor_port", "hardware.lidar_port",
              "hardware.mechanism_port", "mission.tour")      # may hold a number OR a text (tag id / "p:point", camera index / path, port)
+NULL_LIST_OK = ("imu.mount_matrix", "world.learned.box")     # default null, a list once set (IMU mount calibration; learned-map extent)
 
 
 def check_value(cfg, path, value):
@@ -202,7 +203,7 @@ def check_value(cfg, path, value):
         raise ValueError(f"{path} is a whole section: set its entries one by one")
     if isinstance(value, dict):
         raise ValueError(f"{path}: a mapping is not a valid value")
-    if isinstance(old, list) != isinstance(value, list) and not (old is None and not isinstance(value, list)):
+    if isinstance(old, list) != isinstance(value, list) and not (old is None and (not isinstance(value, list) or path in NULL_LIST_OK)):
         if not flex:
             raise ValueError(f"{path}: expected {'a list' if isinstance(old, list) else 'a single value'}, got {value!r}")
     if isinstance(value, list) and not all(isinstance(x, (int, float, str, bool, list)) for x in value):

@@ -158,5 +158,26 @@ class ArucoDistortionTests(unittest.TestCase):
         self.assertFalse(np.all(seen[1] == 0))                         # raw image: the model's distortion is used
 
 
+class NullDefaultListSettingTests(unittest.TestCase):
+    """imu.mount_matrix defaults to null and the IMU mount calibration saves a 3x3 list: check_value refused it ('expected a single
+    value'), so every successful mount calibration failed at save (test_tools rotated-IMU test, 2026-12-06)."""
+
+    def setUp(self):
+        self.cfg = load_config(profile="webots", stage=2, overrides=test_overrides())
+
+    def test_mount_matrix_list_is_accepted(self):
+        from autonomy.app import check_value
+        m = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]
+        self.assertEqual(check_value(self.cfg, "imu.mount_matrix", m), m)
+
+    def test_learned_map_box_list_is_accepted(self):
+        from autonomy.app import check_value
+        self.assertEqual(check_value(self.cfg, "world.learned.box", [0.0, 0.0, 6.0, 4.0]), [0.0, 0.0, 6.0, 4.0])
+
+    def test_other_null_keys_still_refuse_a_list(self):
+        from autonomy.app import check_value
+        with self.assertRaises(ValueError):
+            check_value(self.cfg, "camera.exposure", [1, 2])
+
 if __name__ == "__main__":
     unittest.main()
