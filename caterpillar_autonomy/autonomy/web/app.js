@@ -34,7 +34,6 @@ function showTab(t) {
   if (t === 'arm' && window.ARM) ARM.open();
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
-if (TABS.some(t => t[0] === location.hash.slice(1))) showTab(location.hash.slice(1));      // /#beh opens that tab
 
 // ---------------------------------------------------------------- hold-to-drive
 let drv = null;
@@ -531,7 +530,9 @@ function startStream() {
   es.onerror = () => { es.close(); if (got) { chip($('cLink'), 'stream lost, retrying', 'bad'); setTimeout(startStream, 1000); } else tick(); };
 }
 startStream();
-{ const h = (location.hash || '').slice(1); if (h === 'selftest') openST(); else if (TABS.some(t => t[0] === h)) showTab(h); }
+// /#beh opens that tab, /#selftest the self-test. After every script (runs.js, arm.js) has run: opening /#runs or /#log directly threw
+// 'R is not defined' / 'catSet before initialization' when this ran at load time (found with headless Chrome, 2026-12-06).
+document.addEventListener('DOMContentLoaded', () => { const h = (location.hash || '').slice(1); if (h === 'selftest') openST(); else if (TABS.some(t => t[0] === h)) showTab(h); });
 setInterval(() => { if (TAB === 'dash') $('lid').src = '/lidar.png?' + Date.now(); }, 500);
 
 // ================================================================ v5: what it is doing, command chain, ESP traffic, timing

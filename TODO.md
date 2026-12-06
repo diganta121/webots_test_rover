@@ -59,7 +59,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] LEAD2: owner decisions: skip an unreachable target and return once, or keep retrying until the time budget? Behaviour-tab position of the RECOVER node unchecked.
 - [ ] FUSE: owner: primary IMU (`imu.fusion.primary`, default bno055)? Hardware path untested (clock of both IMUs, D435i mount); run "IMU comparison" on the rover.
 - [ ] GUI: owner: telemetry on by default on the rover? Lower `state_hz` / trimmed state (54 % of bandwidth)? SSE 10 Hz adds ~25 ms to the state age (raise with `--sse-hz`)? Untested: LAN / Wi-Fi, Jetson, real depth channel, several ground stations, phone browser.
-- [ ] Web pages (Arm tab, mesh viewer, pattern panel, ground station) only tested through their APIs, never in a browser.
+- [ ] Mesh viewer (`/mesh`) not seen rendering: blank in headless Chrome without GPU (no errors); open it once in a normal browser. Other tabs + ground station checked in headless Chrome 2026-12-06 (Runs / Log startup error fixed).
 
 ### 🟢 Owner's 2026-12-06 list, not started yet
 - [ ] ROS 2 on WSL2: run `ros_bridge/node.py` (code merged, `ROS_BRIDGE.md`); verify rclpy start, QoS with RViz, launch file, roll/pitch signs, depth registration. Blocked: WSL2 needs "Virtual Machine Platform" (admin) + BIOS virtualization + reboot (HCS_E_HYPERV_NOT_INSTALLED).
