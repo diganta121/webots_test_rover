@@ -394,6 +394,7 @@ class App:
             if raw_active:
                 self.io.motor.set_pwm(self.raw_pwm[0], self.raw_pwm[1])           # self-test / tuner: slot-level PWM, bypasses mixer
                 cmd.mech_action = None
+                cmd.arm_servo = None
             else:
                 self.io.apply(cmd)
             if self.recorder is not None:

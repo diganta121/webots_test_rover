@@ -285,9 +285,35 @@ class MechanismEsp32:
         self.link = link
         self.st = MechStatus("idle")
         self.last_seq = 0
+        self.jseq = 0                                          # JOINTS / SPEED / HOLD sequence (v2 board)
+        self.arm_lock = threading.Lock()
+        self.arm_cur = []                                      # CurSample since the last frame (host monotonic time)
+        self.arm_servo = None                                  # last actual servo angles reported by ARM,...
+        self.arm_state, self.arm_nack, self.arm_ovl = "", "", ""
+        self.v2 = False                                        # the board has sent a v2 line (CUR / ARM)
+        self._sent = (None, None, 0.0)                         # last JOINTS angles, speed, time (re-sent as a heartbeat)
         link.on_line = self._on_line
 
     def _on_line(self, s):
+        if s[:3] in ("CUR", "ARM", "OVL") or s.startswith("NACKJ"):
+            from autonomy.arm.protocol import ArmReport, CurSample, JointNack, Overload, parse_line
+            m = parse_line(s)
+            with self.arm_lock:
+                if isinstance(m, CurSample):
+                    m.t = time.monotonic()
+                    self.v2 = True
+                    self.arm_cur.append(m)
+                    if len(self.arm_cur) > 500:
+                        del self.arm_cur[:-500]
+                elif isinstance(m, ArmReport):
+                    self.v2, self.arm_servo, self.arm_state = True, m.servo_deg, m.state
+                    if m.state != "LOCKED":
+                        self.arm_nack = ""
+                elif isinstance(m, Overload):
+                    self.arm_ovl = f"{m.reason} at {m.total_mA:.0f} mA"
+                elif isinstance(m, JointNack):
+                    self.arm_nack = m.code
+            return
         p = s.split(",")
         try:
             seq = int(p[1]) if len(p) >= 3 else None
@@ -307,6 +333,36 @@ class MechanismEsp32:
 
     def abort(self):
         self.link.write_line(f"ABORT,{self.last_seq}")
+        if self.v2:
+            self.jseq += 1
+            self.link.write_line(f"HOLD,{self.jseq}")
+
+    # ---- v2 board: joint targets and current stream (autonomy/arm/protocol.py)
+    def send_joints(self, servo_deg, speed_dps, now=None):
+        """Send the target servo angles (and the slew limit when it changed). Re-sent as a heartbeat every 0.25 s, otherwise only when changed."""
+        from autonomy.arm import protocol as ap
+        now = time.monotonic() if now is None else now
+        last, lspeed, tl = self._sent
+        servo = [round(float(a), 1) for a in servo_deg]
+        if servo == last and speed_dps == lspeed and now - tl < 0.25:
+            return False
+        if speed_dps and speed_dps != lspeed:
+            self.jseq += 1
+            self.link.write_line(ap.encode_speed(self.jseq, speed_dps))
+        self.jseq += 1
+        self.link.write_line(ap.encode_joints(self.jseq, servo))
+        self._sent = (servo, speed_dps, now)
+        return True
+
+    def arm_feedback(self):
+        """ArmFeedback for the frame (None for a legacy board), draining the CUR samples."""
+        if not self.v2:
+            return None
+        from autonomy.types import ArmFeedback
+        with self.arm_lock:
+            cur, self.arm_cur = self.arm_cur, []
+            return ArmFeedback(servo_deg=list(self.arm_servo) if self.arm_servo else None, cur=cur, state=self.arm_state,
+                               limits_ok=self.arm_nack != "LIMITS_NOT_CONFIRMED", nack=self.arm_nack, ovl=self.arm_ovl)
 
     def close(self):
         self.link.close()
@@ -677,7 +733,11 @@ class HardwareIO:
             f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
         else:
             f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
-        f.mech = self.mech.st if self.mech is not None else MechStatus("unavailable")
+        if self.mech is not None:
+            st = self.mech.st
+            f.mech = MechStatus(st.state, st.seq, st.action, st.result, arm=self.mech.arm_feedback())
+        else:
+            f.mech = MechStatus("unavailable")
         f.aux["beats"] = self.heartbeats()
         return f
 
@@ -736,6 +796,8 @@ class HardwareIO:
         if self.motor is not None:
             l, r = self.mix(cmd)
             self.motor.set_pwm(l, r)
+        if cmd.arm_servo is not None and self.mech is not None:
+            self.mech.send_joints(cmd.arm_servo, cmd.arm_speed_dps)
         if cmd.mech_action and cmd.mech_seq:
             if self.mech is not None:
                 self.mech.request(cmd.mech_action, cmd.mech_seq)
