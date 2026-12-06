@@ -2,7 +2,7 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
-## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet in worktrees `C:/Users/dutta/projects/v7wt/v8*`)
+## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; running: HW, LEAD2, CAL, MAP; queued: ARM, GUI, AI)
 - [ ] 🟡 HW (v8/hw): motor ESP32 v2 sketch for the perfboard (2x MDD10A, 4 PCNT encoders, iBUS GPIO19) + `ENC` feed + encoder odometry/health + "Encoders" self-test; RPLidar adapter; BNO085 on Jetson I2C; `HARDWARE_V2.md`.
 - [ ] 🟡 ARM (v8/arm): 4-DOF arm FK/IK from config, excavation sequence, current sensing (left / right / total + voltage) with overload correction, mechanism ESP32 v2 sketch (5 servos), "Arm" config tab, sim arm + soil.
 - [ ] 🟡 GUI (v8/gui): telemetry stream (`TELEMETRY.md`) + separate ground-station app rendering locally; measured latency / tick time.

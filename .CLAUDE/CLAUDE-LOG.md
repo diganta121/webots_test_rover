@@ -41,3 +41,6 @@
 - Gates: no hardware touched (owner: rover from tomorrow). Environment: RTX 4050 6 GB, torch CUDA OK; WSL2 blocked (needs Virtual Machine Platform + BIOS virtualization).
 - Decisions: PLAN_v8 D1-D3 (blocked stand-off behaviour, competition vs debug recovery incl. auto-resume after link loss / tilt, ENC message owner-approved). Owner: code-writing agents on Sonnet; README updated every loop.
 - Merged main (KLM docs) into `v7-realsense-3d`. Six Sonnet workstreams running in `C:/Users/dutta/projects/v7wt/v8*` (HW, ARM, GUI, CAL, MAP, LEAD2).
+- Full suite (511 tests, 1053 s): 6 failures, 2 errors. Fixed 3 (48c0956). Pre-existing arena seed-4 "no path" FAULT handed to LEAD2 as an acceptance test. The rest are on the friend's known-flaky list.
+- ~05:00: all seven Sonnet agents stopped on the 5-hour usage limit (reset 08:00). Owner: at most 4 agents at a time. 09:18: resumed HW, LEAD2, CAL, MAP (rover-critical first); ARM, GUI, AI wait with their work committed / saved in their worktrees.
+- Reviewed HW encoder parsing (bc6b358): reboot-continuous counts, v1 firmware detected, stale / uncalibrated -> no wheels + problem entry; frame time is monotonic. OK.
