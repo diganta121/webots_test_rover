@@ -39,12 +39,16 @@ class FakeMotorLink(LineLink):
                 self.applied = (0, 0)
             else:
                 self.applied = (self.hostL, self.hostR)
+            self._tick(now)
             if now - last_t >= 0.05:
                 last_t = now
                 with self._lock:
                     self.out_q.append(f"RC,{self.ch5 if self.rc_valid else 0},{self.rcL},{self.rcR}\n".encode())
                 self.history.append((now, *self.applied))
             time.sleep(0.005)
+
+    def _tick(self, now):
+        """Hook for subclasses, called every firmware loop pass."""
 
     def _read(self):
         with self._lock:
@@ -76,3 +80,57 @@ class FakeMotorLink(LineLink):
 
     def _close(self):
         self._stop = True
+
+
+class FakeMotorV2Link(FakeMotorLink):
+    """Fake of firmware/motor_esp32_v2: the v1 behaviour plus ENC,ts_ms,fl,fr,rl,rr integrated from the applied PWM.
+    Simulated wheel speed = pwm / 255 * max_rad_s (rad/s); counts = angle * cpr / 2 pi, per-wheel `sign` (+1/-1: encoder wiring)
+    and `dead` (that wheel never counts). enc_hz 0 = silent, emit = False freezes the stream (a stale feed)."""
+
+    def __init__(self, cpr=2000.0, max_rad_s=5.0, enc_hz=50.0, sign=(1, 1, 1, 1), dead=(False,) * 4, boot_counts=0):
+        super().__init__()
+        self.cpr, self.max_rad_s, self.enc_hz = cpr, max_rad_s, enc_hz
+        self.sign, self.dead = list(sign), list(dead)
+        self.angle = [0.0] * 4                         # true wheel angles (rad), FL FR RL RR, forward positive
+        self.boot_counts = boot_counts
+        self.emit = True
+        self.known_encrate = True
+        self._t_last = None
+        self._t_enc = 0.0
+        self.t0 = time.time()
+
+    def counts(self):
+        return [self.boot_counts + int(round(self.angle[i] * self.cpr / (2 * 3.141592653589793) * self.sign[i])) if not self.dead[i] else self.boot_counts
+                for i in range(4)]
+
+    def _tick(self, now):
+        if self._t_last is None:
+            self._t_last = now
+        dt, self._t_last = now - self._t_last, now
+        l, r = self.applied
+        for i, pwm in enumerate((l, r, l, r)):
+            self.angle[i] += pwm / 255.0 * self.max_rad_s * dt
+        if self.emit and self.enc_hz > 0 and now - self._t_enc >= 1.0 / self.enc_hz:
+            self._t_enc = now
+            self._push_enc(now)
+
+    def _push_enc(self, now):
+        c = self.counts()
+        with self._lock:
+            self.out_q.append(f"ENC,{int((now - self.t0) * 1000)},{c[0]},{c[1]},{c[2]},{c[3]}\n".encode())
+
+    def _write(self, data):
+        for line in data.decode().splitlines():
+            if line.startswith("ENCRATE,"):
+                self.cmds.append(line)
+                with self._lock:
+                    if self.known_encrate:
+                        self.enc_hz = float(line.split(",")[1])
+                        self.out_q.append(f"ACK,ENCRATE,{line.split(',')[1]}\n".encode())
+                    else:
+                        self.out_q.append(b"ERR,UNKNOWN_COMMAND\n")
+            elif line == "ENC?":
+                self.cmds.append(line)
+                self._push_enc(time.time())
+            else:
+                super()._write((line + "\n").encode())

@@ -167,7 +167,18 @@ approach:
   lost_search_s: 1.5
 
 # ---------------------------------------------------------------- sensors / estimation
+rplidar:                       # used when lidar.kind: rplidar (the port is hardware.lidar_port, auto = probe the free serial ports with GET_INFO)
+  baud: 115200                 # A1 / A2M8: 115200, A2M12 / A3 / S1: 256000, C1: 460800
+  mode: standard               # standard (SCAN, ~2-8 kHz depending on model) | express (EXPRESS_SCAN, decoder UNVERIFIED on a real unit)
+  motor: dtr                   # dtr (A1 USB adapter: DTR low = motor on) | cmd (SET_MOTOR_PWM, A2 / A3 / S1) | none (motor powered by itself, C1)
+  motor_pwm: 600               # 0-1023, only for motor: cmd
+bno085:                        # used when imu.source: bno085 (BNO085 on the Jetson I2C pins, autonomy/bno085.py). Game rotation vector: NO magnetometer.
+  backend: adafruit            # adafruit (adafruit-circuitpython-bno08x + Blinka); smbus2 is not implemented
+  i2c_address: 0x4A            # 0x4A, or 0x4B with the address pin high
+  rate_hz: 100                 # report / poll rate; the thread reports the rate it really gets
+  max_errors: 20               # this many failed reads in a row switch the sensor off (reason in the dashboard problems list)
 imu:
+  source: bno055              # bno055 (sensor ESP32) | bno085 (BNO085 on the Jetson I2C, autonomy/bno085.py) | realsense (D435i) | auto (realsense while it streams, else bno055)
   yaw_sign: 1.0                # +1 if yaw increases counter-clockwise (turn the rover by hand to verify)
   mount_yaw_deg: 0.0
   min_gyro_cal: 3              # BNO055-style calibration flags (0..3); mag is not required (IMU-only mode)
@@ -201,7 +212,14 @@ imu:
   slip_recover_per_s: 0.03     # ... and recovers this much per second
   min_speed_scale: 0.6
 encoders:
-  counts_per_rev: null         # CALIBRATE; hardware has no encoders yet (USE_ENCODERS=false in firmware)
+  counts_per_rev: null         # CALIBRATE: counts per WHEEL revolution as the host sees them (x4 quadrature: 4 * pulses per rev * gear ratio). null = no wheel angles
+  source: auto                 # where the wheel counts come from: motor (ENC lines of motor_esp32_v2) | sensor (ENC lines of the LiDAR/IMU board) | auto (motor if it sends ENC, else sensor)
+  invert: [false, false, false, false]   # per wheel FL FR RL RR: flip the counting sign (forward must count up; the 'Encoders' self-test finds a wrong one)
+  rate_hz: 50                  # ENC rate asked from the motor ESP32 (ENCRATE,hz) when the encoders feature is on; 0 = leave the firmware default
+  max_age_s: 0.3               # no ENC line for this long = stale: no wheel angles, the command model carries the motion (event 'encoder feed stale')
+  wheel_window_s: 2.0          # per-wheel checks (dead / wrong sign) look at this much motion
+  wheel_min_rad: 0.6           # ... and need at least this much wheel angle on the better wheel of a side before judging
+  wheel_dead_ratio: 0.15       # a wheel that counts less than this share of its side partner is dead
   max_jump_rad: 1.0            # per step; larger is an impossible jump
   stall_cmd_mps: 0.04
   stall_time_s: 1.0
@@ -390,6 +408,7 @@ yolo:
 
 # ---------------------------------------------------------------- LiDAR / mapping
 lidar:
+  kind: delta2c                # delta2c (Delta2C-PRO on the sensor ESP32, text lines) | rplidar (Slamtec RPLIDAR on a serial port, autonomy/rplidar.py; angles run clockwise: set mirror: true)
   x_m: 0.02
   y_m: 0.0
   yaw_deg: 0.0                 # mounting rotation of the sensor 0-degree axis relative to the robot front (CCW +)

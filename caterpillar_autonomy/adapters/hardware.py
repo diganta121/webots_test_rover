@@ -1,5 +1,6 @@
 """Real-rover adapter: motor ESP32 (your motor_esp32.ino protocol), Delta2C LiDAR ESP32 (serial or TCP),
 optional IMU lines, optional mechanism ESP32, and a USB webcam."""
+import collections
 import math
 import socket
 import sys
@@ -11,7 +12,9 @@ import numpy as np
 
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from autonomy.bno085 import Bno085Imu
 from autonomy.delta2c import Delta2CStream
+from autonomy.rplidar import RPLidarDevice, RPLidarStream
 from autonomy.linetap import LineTap
 from autonomy.mathutil import clamp
 from autonomy.mixer import mix as mix_pwm
@@ -165,6 +168,11 @@ def list_serial_ports():
         return []
 
 
+def make_lidar_stream(cfg):
+    """lidar.kind: delta2c (text lines from the sensor ESP32) | rplidar (binary RPLIDAR protocol)."""
+    return RPLidarStream(cfg) if str(cfg["lidar"].get("kind", "delta2c")).lower() == "rplidar" else Delta2CStream(cfg)
+
+
 # ----------------------------------------------------------------------------- motor ESP32
 class MotorEsp32:
     """Speaks the protocol of motor_esp32.ino:  HELLO,1 | DRIVE,seq,l,r | STOP,seq  ->  RC,ch5,l,r  ACK/ERR lines.
@@ -185,6 +193,16 @@ class MotorEsp32:
         self.stop_flag = False
         self._run = True
         self.sender_t = time.monotonic()          # heartbeat of the sender thread (watchdog)
+        # ---- wheel encoders (motor_esp32_v2: ENC,ts_ms,fl,fr,rl,rr = cumulative signed x4 counts since the board booted)
+        self.enc = None                           # last counts (4 ints) as sent by the board
+        self.enc_ts_ms = None
+        self.enc_t = 0.0                          # host monotonic time of the last ENC line
+        self.enc_zero = None                      # counts at the first line: wheel angles start at 0 whatever the board's uptime
+        self.enc_n = 0
+        self.enc_bad = 0
+        self.enc_times = collections.deque(maxlen=60)
+        self.enc_fw = None                        # True once an ENC line arrived, False if the firmware does not know ENCRATE (v1)
+        self._enc_cmd_t = 0.0
         link.on_line = self._on_line
         threading.Thread(target=self._sender, daemon=True, name="motor-sender").start()
 
@@ -196,11 +214,70 @@ class MotorEsp32:
                 self.rc, self.rc_t = (int(p[1]), int(p[2]), int(p[3])), time.time()
             except (ValueError, IndexError):
                 pass
+        elif s.startswith("ENC,"):
+            self._on_enc(s)
         elif s.startswith("ACK,"):
             self.acks += 1
         elif s.startswith("ERR,"):
+            if s == "ERR,UNKNOWN_COMMAND" and time.monotonic() - self._enc_cmd_t < 1.0:
+                self.enc_fw = False                              # v1 firmware answered our ENCRATE: no encoders, not an error
+                return
             self.errs += 1
             self.last_err = s
+
+    def _on_enc(self, s):
+        """ENC,ts_ms,fl,fr,rl,rr. A board reboot (ts goes back) keeps the wheel angles continuous."""
+        try:
+            p = s.split(",")
+            if len(p) != 6:
+                raise ValueError(s)
+            ts, counts = int(p[1]), tuple(int(x) for x in p[2:6])
+        except ValueError:
+            self.enc_bad += 1
+            return
+        if self.enc is None:
+            self.enc_zero = counts
+        elif self.enc_ts_ms is not None and ts < self.enc_ts_ms - 1000:
+            self.enc_zero = tuple(counts[i] - (self.enc[i] - self.enc_zero[i]) for i in range(4))
+        self.enc, self.enc_ts_ms = counts, ts
+        self.enc_t = time.monotonic()
+        self.enc_n += 1
+        self.enc_fw = True
+        self.enc_times.append(self.enc_t)
+
+    def request_encoders(self, hz):
+        """Ask for ENC lines at `hz` (0 = leave the firmware default). A v1 board answers UNKNOWN_COMMAND, which is swallowed."""
+        if hz and hz > 0:
+            self._enc_cmd_t = time.monotonic()
+            self.link.write_line(f"ENCRATE,{int(hz)}")
+
+    def enc_age(self, now=None):
+        """Seconds since the last ENC line (inf before the first)."""
+        return (time.monotonic() if now is None else now) - self.enc_t if self.enc is not None else float("inf")
+
+    def enc_rate_hz(self, now=None):
+        now = time.monotonic() if now is None else now
+        t = [x for x in self.enc_times if now - x < 2.0]
+        return (len(t) - 1) / (t[-1] - t[0]) if len(t) > 2 and t[-1] > t[0] else 0.0
+
+    def wheel_angles(self, ec, now=None):
+        """-> (angles rad (FL, FR, RL, RR) or None, status dict). status.state: ok | stale | uncalibrated | none (never any ENC line).
+        angle = (counts - first counts) * sign * 2 pi / encoders.counts_per_rev."""
+        now = time.monotonic() if now is None else now
+        if self.enc is None:
+            return None, dict(state="none", age_s=None, hz=0.0, note="no ENC line received yet")
+        age = now - self.enc_t
+        st = dict(state="ok", age_s=round(age, 3), hz=round(self.enc_rate_hz(now), 1), note="")
+        cpr = ec.get("counts_per_rev")
+        if not cpr:
+            st.update(state="uncalibrated", note="encoders.counts_per_rev is not set (CALIBRATE)")
+            return None, st
+        if age > float(ec["max_age_s"]):
+            st.update(state="stale", note=f"no ENC line for {age:.2f} s")
+            return None, st
+        k = 2 * math.pi / float(cpr)
+        inv = list(ec.get("invert") or [False] * 4) + [False] * 4
+        return tuple((self.enc[i] - self.enc_zero[i]) * (-k if inv[i] else k) for i in range(4)), st
 
     @property
     def manual(self):
@@ -426,8 +503,9 @@ class HardwareIO:
         self.cfg, self.log = cfg, log
         self.motor = self.mech = self.cam = None
         self.sensor_link = None
-        self.stream = Delta2CStream(cfg)
+        self.stream = make_lidar_stream(cfg)
         self.imu_link = None
+        self.bno = None                     # Bno085Imu when imu.source is bno085
         self.last_cam_id = 0
         self.last_depth_id = 0
         self.problems = []
@@ -494,8 +572,11 @@ class HardwareIO:
             try:
                 link = SerialLink(p, self.h["motor_baud"]).start()
                 time.sleep(1.6)                              # opening a port usually resets an ESP32 dev board
+                link.tap.data_prefixes = ("ENC,",)                 # 50 Hz of counts: counted, not stored
                 m = MotorEsp32(link, self.cfg)
                 if m.handshake(1.5):
+                    if self.cfg["features"].get("encoders"):
+                        m.request_encoders(self.cfg["encoders"].get("rate_hz", 0))
                     self.motor, self.used["motor"] = m, p
                     self.log(f"motor ESP32 on {p}")
                     self._clear("motor")
@@ -511,10 +592,12 @@ class HardwareIO:
         """LiDAR (+ BNO055) ESP32: serial port at lidar_baud, or tcp://host:8888. Found by HELLO_ACK or by its traffic."""
         self.disconnect("sensor")
         cfg = self.cfg
+        if str(cfg["lidar"].get("kind", "delta2c")).lower() == "rplidar":
+            return self._connect_rplidar(spec)
         try:
             if spec and str(spec).startswith("tcp://"):
                 self.sensor_link = open_link(spec, 0)
-                self.stream = Delta2CStream(cfg)
+                self.stream = make_lidar_stream(cfg)
                 self.sensor_link.on_line = lambda s: self.stream.feed_line(s)
                 self.sensor_link.write_line("HELLO,1")
                 self.used["sensor"] = spec
@@ -544,6 +627,37 @@ class HardwareIO:
             self._problem(f"LiDAR link failed: {e!r}", "LiDAR")
             return False
         self._problem("LiDAR/IMU ESP32 not found (set its port in Connections, or tcp://192.168.4.1:8888)", "LiDAR")
+        return False
+
+    def _connect_rplidar(self, spec):
+        """RPLIDAR on a serial port (no sensor ESP32). auto = the first free port that answers GET_INFO."""
+        cfg = self.cfg
+        self.stream = make_lidar_stream(cfg)
+        cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
+        for p in cands:
+            try:
+                if spec in (None, "", "auto") and not RPLidarDevice.probe(p, int(cfg["rplidar"]["baud"])):
+                    continue
+                dev = RPLidarDevice(cfg, self.stream, p).start()
+                self.sensor_link, self.used["sensor"] = dev, p
+                self.log(f"RPLIDAR on {p}")
+                self._clear("LiDAR")
+                return True
+            except Exception as e:
+                self.log(f"  {p}: {e!r}")
+        self._problem("LiDAR: no RPLIDAR found (set hardware.lidar_port, check rplidar.baud, or pyserial is missing)", "LiDAR")
+        return False
+
+    def connect_bno085(self):
+        """BNO085 on the Jetson I2C pins. Missing library / bus / chip -> a problem line with the reason, the IMU stays off."""
+        if self.bno is not None:
+            self.bno.close()
+        self.bno = Bno085Imu(self.cfg).start()
+        if self.bno.on:
+            self._clear("BNO085")
+            self.log("BNO085 on I2C")
+            return True
+        self._problem(f"BNO085 is off: {self.bno.off_reason}", "BNO085")
         return False
 
     def connect_mechanism(self, port="auto"):
@@ -612,6 +726,8 @@ class HardwareIO:
                 self.imu_link.on_line = lambda s: self.stream.feed_line(s)
             except Exception as e:
                 self._problem(f"IMU link failed: {e!r}", "IMU")
+        if str(cfg["imu"].get("source", "")).lower() in ("bno085", "bno08x") and self._want("sensor"):
+            self.connect_bno085()
         if (cfg["features"]["mechanism"] or self.only) and self._want("mechanism"):
             self.connect_mechanism(h["mechanism_port"])
         if (cfg["features"]["camera"] or self.only) and self._want("camera"):
@@ -651,7 +767,11 @@ class HardwareIO:
         src = self.imu_source(f.t)
         rs_batch = cam.take_imu() if (cam is not None and hasattr(cam, "take_imu")) else []
         bno_batch = self.stream.take_imu_all()                        # always drained (the other source is a cross-check only)
-        batch, other = (rs_batch, bno_batch) if src == "realsense" else (bno_batch, rs_batch)
+        if src == "bno085":
+            b85 = self.bno.take_all() if self.bno is not None else []
+            batch, other = b85, (rs_batch or bno_batch)
+        else:
+            batch, other = (rs_batch, bno_batch) if src == "realsense" else (bno_batch, rs_batch)
         if other:
             f.aux["imu_other"] = other[-1]                            # latest sample of the source NOT in use (disagreement check)
         if src != self._imu_src:
@@ -668,10 +788,7 @@ class HardwareIO:
             s = self._imu_last[0]
             f.imu = s
             f.imu_ok = s.cal[1] >= ic["min_gyro_cal"] and s.cal[0] >= ic["min_sys_cal"]
-        if self.stream.enc_ticks is not None and cfg["encoders"].get("counts_per_rev"):
-            k = 2 * math.pi / float(cfg["encoders"]["counts_per_rev"])
-            f.wheels = tuple(x * k for x in self.stream.enc_ticks)
-            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
+        self._read_wheels(f)
         if self.motor is not None:
             f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
             f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
@@ -681,12 +798,40 @@ class HardwareIO:
         f.aux["beats"] = self.heartbeats()
         return f
 
+    def _read_wheels(self, f):
+        """frame.wheels (rad, FL FR RL RR) from the motor ESP32's ENC lines (encoders.source motor | auto) or the sensor board's.
+        frame.aux["enc"] says what the feed is doing so the core can report a stale feed; stale / uncalibrated -> wheels stay None."""
+        ec = self.cfg["encoders"]
+        src = str(ec.get("source", "auto")).lower()
+        m = self.motor
+        use_motor = m is not None and (src == "motor" or (src == "auto" and (m.enc_n > 0 or self.stream.enc_ticks is None)))
+        if use_motor:
+            ang, st = m.wheel_angles(ec, f.t)
+            if st["state"] == "none":
+                if src != "motor" or m.enc_fw is None:
+                    return                                         # auto, or still waiting for the first line: nothing to report
+                st["note"] = "no ENC line received (is this the v1 firmware?)" if m.enc_fw is False else st["note"]
+            f.aux["enc"] = dict(st, src="motor")
+            self._clear("encoders")
+            if st["state"] == "uncalibrated":
+                self._problem(f"encoders: {st['note']}", "encoders")
+            if ang is not None:
+                f.wheels = ang
+                f.wheel_pos = ((ang[0] + ang[2]) / 2, (ang[1] + ang[3]) / 2)
+            return
+        if src != "motor" and self.stream.enc_ticks is not None and ec.get("counts_per_rev"):
+            k = 2 * math.pi / float(ec["counts_per_rev"])
+            f.wheels = tuple(x * k for x in self.stream.enc_ticks)
+            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
+
     def imu_source(self, now=None):
         """Which IMU feeds frame.imu: imu.source realsense | bno055 | auto (= the D435i IMU while it streams, else the BNO055 of the
         sensor ESP32). Missing key = bno055: the core needs the RealSense mount / units wiring before auto may be the default."""
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
         if want in ("realsense", "rs", "d435i"):
             return "realsense"
+        if want in ("bno085", "bno08x"):
+            return "bno085"
         if want == "auto":
             cam = self.cam
             return "realsense" if (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive(now)) else "bno055"
@@ -773,12 +918,21 @@ class HardwareIO:
                         fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None,
                         backend=getattr(cam, "backend", None) if cam else None, decode_ms=round(getattr(cam, "decode_ms", 0.0), 1) if cam else None,
                         requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
+            encoders=self._encoder_health(),
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
             imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)),
                      realsense=cam.imu_status() if (cam is not None and hasattr(cam, "imu_status")) else None),
+            bno085=self.bno.status() if self.bno is not None else None,
             realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
             problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
             + self._imu_problems())
+
+    def _encoder_health(self):
+        m = self.motor
+        if m is None:
+            return dict(source=None)
+        _, st = m.wheel_angles(self.cfg["encoders"])
+        return dict(source="motor" if m.enc_n else None, firmware_enc=m.enc_fw, lines=m.enc_n, bad_lines=m.enc_bad, counts=list(m.enc) if m.enc else None, **st)
 
     def _imu_problems(self):
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
@@ -803,7 +957,7 @@ class HardwareIO:
 
     def raw_imu(self):
         """Last sample of the IMU in use (src says which: the BNO055 mount calibration must not run on RealSense samples)."""
-        if self._imu_src == "realsense":
+        if self._imu_src in ("realsense", "bno085"):
             s = self._imu_last[0] if self._imu_last else None
         else:
             s = self.stream.imu
@@ -814,3 +968,5 @@ class HardwareIO:
     def close(self):
         for k in ("motor", "mechanism", "camera", "sensor", "imu"):
             self.disconnect(k)
+        if self.bno is not None:
+            self.bno.close()

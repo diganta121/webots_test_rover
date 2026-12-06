@@ -51,9 +51,74 @@ class EncoderHealth:
         self.opposite_s = 0.0            # how long the IMU and the encoders have measured turns in OPPOSITE directions
         self._rates = deque()            # (t, encoder yaw rate, IMU yaw rate) for the direction check
         self.opposite = False            # latched: a sign is wrong somewhere (imu.yaw_sign / encoder or motor direction)
+        # ---- per-wheel checks (four-wheel feed from the motor ESP32: FL, FR, RL, RR)
+        self.wheel_fault = ["", "", "", ""]   # "" | "dead" (counts stay put while the same-side wheel turns) | "sign" (counts the wrong way)
+        self._w_prev = None
+        self._d4 = None
+        self._pos = [0.0, 0.0]           # cumulative left / right position built from the wheel deltas (a faulty wheel is replaced by its partner)
+        self._wwin = deque()             # (t, d4, cmd_left_rad_proxy, cmd_right_rad_proxy)
+
+    WHEEL_NAMES = ("front-left", "front-right", "rear-left", "rear-right")
+    PAIRS = ((0, 2), (1, 3))             # (front, rear) of the left and of the right side
+
+    def ingest(self, w4):
+        """Four cumulative wheel angles (rad) -> cumulative (left, right) angles for EncoderOdometry. Each side is the mean of its two
+        wheels; a wheel flagged dead / wrong-sign is left out (the partner alone is used). Built from DELTAS so that switching between
+        'mean' and 'partner' never makes a jump."""
+        w4 = [float(x) for x in w4]
+        if self._w_prev is None:
+            self._w_prev = w4
+            self._d4 = [0.0] * 4
+            return tuple(self._pos)
+        self._d4 = [w4[i] - self._w_prev[i] for i in range(4)]
+        self._w_prev = w4
+        for k, (a, b) in enumerate(self.PAIRS):
+            ok = [i for i in (a, b) if not self.wheel_fault[i]] or [a, b]
+            self._pos[k] += sum(self._d4[i] for i in ok) / len(ok)
+        return tuple(self._pos)
+
+    def _check_wheels(self, t, cmd_vl, cmd_vr, dt):
+        c = self.c
+        if self._d4 is None:
+            return
+        self._wwin.append((t, list(self._d4), cmd_vl * dt, cmd_vr * dt))
+        while self._wwin and t - self._wwin[0][0] > float(c.get("wheel_window_s", 2.0)):
+            self._wwin.popleft()
+        s = [sum(w[1][i] for w in self._wwin) for i in range(4)]
+        cs = (sum(w[2] for w in self._wwin), sum(w[3] for w in self._wwin))
+        min_rad = float(c.get("wheel_min_rad", 0.6))
+        dead_ratio = float(c.get("wheel_dead_ratio", 0.15))
+        for k, (a, b) in enumerate(self.PAIRS):
+            big = max(abs(s[a]), abs(s[b]))
+            if big < min_rad:
+                continue                                  # not enough motion to judge: keep what we know
+            ma, mb = abs(s[a]), abs(s[b])
+            if min(ma, mb) < dead_ratio * big:
+                bad = a if ma < mb else b
+                self.wheel_fault[bad] = "dead"
+                self.wheel_fault[a + b - bad] = "" if self.wheel_fault[a + b - bad] == "dead" else self.wheel_fault[a + b - bad]
+            elif s[a] * s[b] < 0:
+                if abs(cs[k]) > 1e-6:
+                    bad = a if s[a] * cs[k] < 0 else b
+                else:
+                    bad = a if ma < mb else b
+                self.wheel_fault[bad] = "sign"
+                self.wheel_fault[a + b - bad] = ""
+            elif min(ma, mb) > 0.5 * big:
+                self.wheel_fault[a] = self.wheel_fault[b] = ""     # both turn the same way with similar size: healthy again
+
+    def wheel_fault_text(self):
+        out = []
+        for i, f in enumerate(self.wheel_fault):
+            if f == "dead":
+                out.append(f"{self.WHEEL_NAMES[i]} encoder dead (no counts while its side turns)")
+            elif f == "sign":
+                out.append(f"{self.WHEEL_NAMES[i]} encoder counts the wrong way (set encoders.invert for it)")
+        return "; ".join(out)
 
     def update(self, t, dt, cmd_vl, cmd_vr, odo, dyaw_imu):
         c = self.c
+        self._check_wheels(t, cmd_vl, cmd_vr, dt)
         # ---- stall: a wheel is commanded but not turning
         for side, cmd, meas in (("left", cmd_vl, odo.vl), ("right", cmd_vr, odo.vr)):
             attr = "_stall_l" if side == "left" else "_stall_r"
@@ -86,6 +151,8 @@ class EncoderHealth:
         elif resid > c["slip_yaw_tol_rad"]:
             self.state, self.reason = DEGRADED, f"encoder yaw differs from IMU by {resid:.2f} rad"
             self.trust = max(0.2, 1.0 - resid / (4 * c["slip_yaw_tol_rad"]))
+        elif any(self.wheel_fault):
+            self.state, self.reason = DEGRADED, self.wheel_fault_text()      # the partner wheel carries that side: still usable
         return self.state
 
     def _opposite_now(self):
