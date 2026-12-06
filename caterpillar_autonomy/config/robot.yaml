@@ -326,6 +326,10 @@ depth:
   memory_radius_m: 2.5         # ... and while they are within this distance of the rover
   blind_stop: true             # lower image suddenly almost all invalid (something closer than min_range_m): stop points right in front
   blind_valid_frac: 0.15       # ... "almost all invalid" = valid fraction of the lower centre band below this (normal floor: > 3x this)
+  blind_to_grid: true          # write that stop row into the occupancy grid (once per blind episode): the row is transient, after a back-off A* would replan
+                               # across the unseen corner again (REGR-F). false = the stop row only holds the rover while the camera is blind
+  blind_grid_logodds: 3.0      # the row's cells are raised to at least this log-odds (ceiling, not accumulated; occ_thresh is 0.6, 1.6 in the garage profile).
+                               # A guess, so it is not a solid hit: free-space rays (LiDAR, depth pseudo-scan) lower it by lidar.free_logodds each, like any stale hit
   required: auto               # auto = hold the rover when depth is stale and it is the ONLY range sensor (LiDAR feature off); true / false
   stale_s: 1.0                 # depth older than this counts as stale (a RealSense restart after a USB drop takes ~2-3 s)
   realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: "", stride: 2}   # depth stream size; colour runs at camera.width/height

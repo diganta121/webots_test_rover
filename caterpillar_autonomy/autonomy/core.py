@@ -964,6 +964,10 @@ class AutonomyCore:
                 if self.near_mem.blind:
                     self._event_once("depth_blind", "depth camera: the lower image is suddenly empty (something closer than "
                                      f"depth.min_range_m {self.cfg['depth']['min_range_m']:g} m?): stop points in front", "WARN", "depth", 5.0)
+                if len(self.near_mem.blind_new) and dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
+                    # REGR-F: the stop row is transient; as grid evidence it survives the back-off, so A* does not replan across the unseen corner
+                    self.grid.mark_occupied(Pose2D(*self.ekf.x), self.near_mem.blind_new, float(dc.get("blind_grid_logodds", 3.0)))
+                    self._event("depth camera: blind stop row written into the map (depth.blind_to_grid)", "INFO", "depth")
             self.safety.set_extra("crater", t, res.craters)
             self.safety.set_extra("edge", t, res.edges)             # platform drop-off (acrylic walls: the LiDAR may not see the edge)
         if len(res.edges):
