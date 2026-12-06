@@ -82,6 +82,7 @@ class SafetySupervisor:
             if lidar_mode and (self.scan is None or t - self.scan.t > self.lc["max_scan_age_s"]):
                 out = self._zero("lidar stale")
                 out.mech_action, out.mech_seq = cmd.mech_action, cmd.mech_seq
+                out.arm_servo, out.arm_speed_dps = cmd.arm_servo, cmd.arm_speed_dps
                 return out
             pts = self._points(t)
             age = (t - self.scan.t) if (lidar_mode and self.scan is not None) else 0.1
@@ -117,4 +118,4 @@ class SafetySupervisor:
         self.v_prev, self.w_prev = v, w
         pwm = cmd.pwm_override if (abs(v) < 1e-3 and abs(w) > 1e-3) else None      # raw pivot PWM only for pure turns
         return DriveCommand(v=v, w=w, mech_action=cmd.mech_action, mech_seq=cmd.mech_seq, reason=info["limit"] or cmd.reason,
-                            pwm_override=pwm, retrace=cmd.retrace)
+                            pwm_override=pwm, retrace=cmd.retrace, arm_servo=cmd.arm_servo, arm_speed_dps=cmd.arm_speed_dps)

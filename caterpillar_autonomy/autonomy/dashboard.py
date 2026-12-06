@@ -250,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
-            elif path in ("/app.js", "/runs.js"):
+            elif path in ("/app.js", "/runs.js", "/arm.js"):
                 with open(os.path.join(WEB, path[1:]), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8")
             elif path in ("/mesh", "/mesh.html", "/mesh.js"):                    # v8: hand-written WebGL mesh viewer
@@ -363,6 +363,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, app.fsm_state(since=int(q.get("since", ["0"])[0]), epoch=int(q.get("epoch", ["0"])[0])))
             elif path == "/api/filters":
                 self._send(200, app.filters_state())
+            elif path == "/api/arm":
+                with app.lock:
+                    self._send(200, app.arm_state())
             elif path == "/lidar.png":
                 self._png(render_lidar(app))
             elif path == "/map.png":
@@ -410,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": ok})
             elif path == "/api/filters":
                 self._send(200, app.filters_action(body))
+            elif path == "/api/arm":
+                self._send(200, app.arm_action(body))
             elif path == "/api/param":
                 v = app.set_param(body["path"], body["value"], persist=body.get("persist", True))
                 self._send(200, {"ok": True, "value": v})

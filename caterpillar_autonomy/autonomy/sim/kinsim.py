@@ -294,6 +294,10 @@ class SimMechanism:
     def __init__(self, cfg):
         self.cfg = cfg
         self.state, self.seq, self.action, self.result, self.t_end = "idle", 0, "", "", 0.0
+        self.arm = None                              # 4-DOF arm with soil and current sensors (autonomy/arm/sim.py), only with arm.enabled
+        if (cfg.get("arm") or {}).get("enabled"):
+            from ..arm.sim import SimArm
+            self.arm = SimArm(cfg)
 
     def request(self, action, seq, t):
         if self.state == "busy" and seq != self.seq:
@@ -303,10 +307,18 @@ class SimMechanism:
         d = self.cfg["mechanism"]["sim_dump_s"] if action == "DUMP" else self.cfg["mechanism"]["sim_arm_s"]
         self.state, self.seq, self.action, self.result, self.t_end = "busy", seq, action, "", t + d
 
-    def status(self, t):
+    def arm_command(self, servo_deg, speed_dps):
+        if self.arm is not None:
+            self.arm.command(servo_deg, speed_dps)
+
+    def status(self, t, drive=(0.0, 0.0)):
         if self.state == "busy" and t >= self.t_end:
             self.state, self.result = "idle", "DONE"
-        return MechStatus(self.state, self.seq, self.action, self.result)
+        fb = None
+        if self.arm is not None:
+            self.arm.advance(t, drive)
+            fb = self.arm.feedback()
+        return MechStatus(self.state, self.seq, self.action, self.result, arm=fb)
 
 
 class SimIO:
@@ -333,6 +345,8 @@ class SimIO:
         self.last_cmd = cmd
         if cmd.mech_action and self.mech:
             self.mech.request(cmd.mech_action, cmd.mech_seq, self.sim.t)
+        if cmd.arm_servo is not None and self.mech:
+            self.mech.arm_command(cmd.arm_servo, cmd.arm_speed_dps)
 
     def advance(self, dt):
         cmd = DriveCommand() if self.manual else self.last_cmd
@@ -374,7 +388,7 @@ class SimIO:
             from .simdetect import sim_detections
             sd = cfg["yolo"]["sim"]
             f.aux["detect"] = lambda: sim_detections(sm, drop=sd["drop"], px_noise=sd["px_noise"], false_pos=sd["false_pos"])
-        f.mech = self.mech.status(sm.t) if self.mech else MechStatus()
+        f.mech = self.mech.status(sm.t, (sm.vl, sm.vr)) if self.mech else MechStatus()
         f.truth = (sm.x, sm.y, sm.yaw)
         return f
 

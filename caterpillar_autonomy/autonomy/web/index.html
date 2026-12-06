@@ -301,6 +301,21 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="card"><h2>Status</h2><div id="connMsg" class="small"></div><div class="row"><button onclick="loadPorts()">Refresh port list</button></div><div id="portList" class="small"></div><div id="hwProblems" style="color:var(--warn)"></div></div>
 </div></section>
 
+<section class="tab" id="tab-arm"><div class="two" style="grid-template-columns:2fr 1fr">
+  <div class="card"><h2>Arm <span id="armChip" class="small"></span></h2>
+    <div class="row"><canvas id="armSide" width="560" height="360" style="width:49%;background:#0b0f14;border-radius:8px" title="side view (x forward, z up): click = inverse kinematics target"></canvas>
+      <canvas id="armTop" width="560" height="360" style="width:49%;background:#0b0f14;border-radius:8px" title="top view (x forward, y left): click sets x,y of the target"></canvas></div>
+    <div class="small" id="armMsg"></div>
+    <h2 style="margin-top:10px">Jog (servo degrees)</h2><div id="armJog"></div>
+    <div class="row"><button class="acc" onclick="ARM.sendJog()">Send to arm</button><button onclick="ARM.toHome()">Home pose</button>
+      <label class="small">target x <input id="armTx" size="5" value="1.0"> y <input id="armTy" size="5" value="0.0"> z <input id="armTz" size="5" value="0.1"> pitch <input id="armTp" size="5" value="55"></label>
+      <button onclick="ARM.solve()">Solve IK</button></div>
+    <h2 style="margin-top:10px">Current (mA): arm, left, right, total</h2>
+    <canvas id="armCur" width="1100" height="170" style="width:100%;background:#0b0f14;border-radius:8px"></canvas></div>
+  <div class="card"><h2>Chain config</h2><div class="small">Edits are saved like any setting. Frame: x forward, y left, z up (m); angle = sign x (servo - zero).</div>
+    <div id="armCfg"></div><h2 style="margin-top:10px">Task</h2><pre id="armTask" class="small" style="white-space:pre-wrap"></pre></div>
+</div></section>
+
 <section class="tab" id="tab-runs"><div class="two" style="grid-template-columns:2fr 1fr">
   <div class="card"><h2>Run path <span class="row" style="margin:0"><select id="runSel" style="max-width:340px"></select>
       <button onclick="R.list()">Refresh</button><button class="acc" onclick="R.load()">Show</button>
@@ -329,4 +344,5 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
 </div></div>
 <script src="/app.js"></script>
 <script src="/runs.js"></script>
+<script src="/arm.js"></script>
 </body></html>
