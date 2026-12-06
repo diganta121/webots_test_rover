@@ -522,7 +522,15 @@ function renderST(t) {
 function answer(i) { const n = $('pnum'); const o = window._opts[i]; stPost('answer', null, (o === 'Submit' && n && n.value) ? n.value : o); }
 
 async function tick() { try { const r = await fetch('/api/state'); S = await r.json(); render(S); } catch (e) { chip($('cLink'), 'dashboard offline', 'bad'); } setTimeout(tick, 300); }
-tick();
+// Push updates (Server-Sent Events) when the server has /api/stream (the ground station); otherwise (and whenever the stream breaks) the 300 ms polling above.
+function startStream() {
+  if (!window.EventSource) { tick(); return; }
+  let got = false;
+  const es = new EventSource('/api/stream');
+  es.onmessage = e => { got = true; try { S = JSON.parse(e.data); render(S); } catch (x) { console.error(x); } };
+  es.onerror = () => { es.close(); if (got) { chip($('cLink'), 'stream lost, retrying', 'bad'); setTimeout(startStream, 1000); } else tick(); };
+}
+startStream();
 { const h = (location.hash || '').slice(1); if (h === 'selftest') openST(); else if (TABS.some(t => t[0] === h)) showTab(h); }
 setInterval(() => { if (TAB === 'dash') $('lid').src = '/lidar.png?' + Date.now(); }, 500);
 

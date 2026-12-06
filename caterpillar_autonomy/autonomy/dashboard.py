@@ -220,6 +220,195 @@ def _load_run(p):
     return r[1]
 
 
+def _png_bytes(img):
+    ok, buf = cv2.imencode(".png", img)
+    return buf.tobytes()
+
+
+DOWNLOADS = {"/api/series.csv": "signals.csv", "/api/log/download": "events.jsonl"}       # served as file downloads
+
+
+def api_get(app, path, query=""):
+    """Every GET endpoint except the page files and the /video stream, as (code, body, content type); body = dict / list (JSON), str or
+    bytes. Shared by the HTTP dashboard (Handler) and the telemetry stream (autonomy/telemetry.py 'rpc'), so a ground station gets the
+    very same answers. None = unknown path."""
+    q = parse_qs(query or "")
+    if path == "/api/world":
+        with app.lock:
+            return 200, app.world_json(), "application/json"
+    if path == "/api/runs":
+        from .runlog import list_runs
+        return 200, dict(runs=list_runs(app.log_dir), current=os.path.basename(app.logger.path)), "application/json"
+    if path in ("/api/run", "/api/run.png"):
+        p = _run_path(app, q.get("name", [""])[0])
+        if p is None:
+            return 404, dict(error="no such log"), "application/json"
+        if path == "/api/run":
+            return 200, _load_run(p).to_json(), "application/json"
+        import tempfile
+        from tools.plot_run import draw                       # matplotlib (optional: pip install matplotlib)
+        fd, out = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            draw(_load_run(p), out)
+            with open(out, "rb") as f:
+                return 200, f.read(), "image/png"
+        finally:
+            os.remove(out)
+    if path == "/api/series/names":
+        return 200, app.series.names(), "application/json"
+    if path == "/api/series":
+        names = [n for n in q.get("names", [""])[0].split(",") if n]
+        since = float(q["since"][0]) if "since" in q else None
+        return 200, app.series.get(names, since, int(q.get("max", ["800"])[0])), "application/json"
+    if path == "/api/series.csv":
+        return 200, app.series.to_csv(), "text/csv"
+    if path == "/api/log":
+        cats = [c for c in q.get("cat", [""])[0].split(",") if c]
+        lg = app.logger
+        ev = lg.query(int(q.get("since", ["0"])[0]), q.get("level", ["INFO"])[0], cats or None, q.get("q", [""])[0], int(q.get("limit", ["800"])[0]))
+        return 200, dict(events=ev, cats=lg.categories(), counts=dict(lg.counts), last=lg.next_id - 1), "application/json"
+    if path == "/api/log/download":
+        return 200, "\n".join(json.dumps(e, default=_default) for e in list(app.logger.events)), "application/x-ndjson"
+    if path == "/api/ports":
+        io = app.io
+        out = dict(serial=io.list_ports() if hasattr(io, "list_ports") else [], hardware=hasattr(io, "connect_motor"))
+        if q.get("cams") and hasattr(io, "probe_cameras"):
+            out["cameras"] = io.probe_cameras()
+        return 200, out, "application/json"
+    if path == "/depth.jpg":
+        from .depth import colorize
+        d = app.core.last_depth
+        img = colorize(d.depth, app.cfg["depth"]["max_range_m"]) if d is not None else np.full((120, 160, 3), 30, np.uint8)
+        if d is None:
+            cv2.putText(img, "no depth", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
+        img = cv2.resize(img, (480, int(480 * img.shape[0] / img.shape[1])), interpolation=cv2.INTER_NEAREST)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return 200, buf.tobytes(), "image/jpeg"
+    if path in ("/api/mesh.ply", "/api/mesh/status"):            # v8 MAP: 3D mesh export (autonomy/terrain/mesh_service.py)
+        kind = q.get("kind", ["map"])[0]
+        svc = getattr(app, "_mesh_service", None)
+        if svc is None:
+            from .terrain.mesh_service import MeshService
+            svc = app._mesh_service = MeshService(lambda: app.core, lock=app.lock)
+        r = svc.get(kind, wait_s=float(q.get("wait", ["8"])[0]))
+        if path == "/api/mesh/status":
+            return 200, dict(state=r["state"], info=r["info"], kinds=list(svc.KINDS)), "application/json"
+        if r["state"] == "ready":
+            return 200, r["data"], "application/octet-stream"
+        return (404 if r["state"] == "unavailable" else 503), dict(state=r["state"], info=r["info"]), "application/json"
+    if path == "/api/arm":                                        # v8 ARM: arm config / state (Arm tab)
+        with app.lock:
+            return 200, app.arm_state(), "application/json"
+    if path == "/api/telemetry":
+        return 200, (app.telemetry.stats() if getattr(app, "telemetry", None) else dict(clients=0, enabled=False)), "application/json"
+    if path == "/api/state":
+        return 200, app.snapshot(), "application/json"
+    if path == "/api/traffic":
+        with app.lock:
+            return 200, app.traffic(int(q.get("since_motor", ["0"])[0]), int(q.get("since_sensor", ["0"])[0])), "application/json"
+    if path == "/api/traffic.txt":
+        which = q.get("which", ["motor"])[0]
+        tap = None
+        if hasattr(app.io, "motor") or hasattr(app.io, "sensor_link"):
+            link = (app.io.motor.link if (which == "motor" and app.io.motor is not None) else
+                    app.io.sensor_link if (which == "sensor" and app.io.sensor_link is not None) else None)
+            tap = link.tap if link is not None else None
+        else:
+            tap = app.sim_tap
+        return 200, tap.text_dump() if tap is not None else "", "text/plain; charset=utf-8"
+    if path == "/api/fsm":
+        return 200, app.fsm_state(since=int(q.get("since", ["0"])[0]), epoch=int(q.get("epoch", ["0"])[0])), "application/json"
+    if path == "/api/filters":
+        return 200, app.filters_state(), "application/json"
+    if path == "/lidar.png":
+        return 200, _png_bytes(render_lidar(app)), "image/png"
+    if path == "/map.png":
+        return 200, _png_bytes(render_map(app)), "image/png"
+    if path == "/frame_raw.png":                       # the last camera image as the vision worker got it (full size, no drawing): calibration checks
+        img = app.core.last_image
+        if img is None:
+            return 404, {"error": "no image"}, "application/json"
+        return 200, _png_bytes(img), "image/png"
+    if path == "/frame.jpg":
+        return 200, camera_jpeg(app), "image/jpeg"
+    return None
+
+
+def api_post(app, path, body):
+    """Every POST endpoint: returns (code, answer dict). Shared by the HTTP dashboard and the telemetry stream (same validation, same
+    e-stop semantics: an e-stop also cancels raw PWM, the self-test, the tuner and the pattern test)."""
+    if path == "/api/cmd":
+        ok = app.command(body["name"], body.get("arg"))
+        if body["name"] == "estop":
+            app.raw_pwm = None
+            app.selftest.cancel()
+            app.tuner.cancel()
+            app.pattern.cancel()
+        return 200, {"ok": ok}
+    if path == "/api/filters":
+        return 200, app.filters_action(body)
+    if path == "/api/arm":
+        return 200, app.arm_action(body)
+    if path == "/api/param":
+        v = app.set_param(body["path"], body["value"], persist=body.get("persist", True))
+        return 200, {"ok": True, "value": v}
+    if path == "/api/pattern":
+        p, a = app.pattern, body.get("action")
+        if a == "start":
+            r = p.start(body.get("name", "square"), float(body.get("size", 1.0)), float(body.get("speed", 0.12)),
+                        float(body.get("turn", 0.5)), int(body.get("repeats", 1)))
+        elif a == "cancel":
+            p.cancel()
+            r = True
+        elif a == "measured":
+            r = p.set_measured(float(body["dx"]), float(body["dy"]), float(body.get("dyaw", 0))) is not None
+        else:
+            r = False
+        return 200, {"ok": r}
+    if path == "/api/tune":
+        t, a = app.tuner, body.get("action")
+        if a == "run":
+            r = t.run(body.get("ids", []))
+        elif a == "cancel":
+            t.cancel()
+            r = True
+        elif a == "answer":
+            t.answer(body.get("value"))
+            r = True
+        elif a == "apply":
+            r = t.apply()
+        elif a == "save":
+            r = t.save()
+        elif a == "setting":
+            r = t.set_setting(body["exp"], body["key"], body["value"])
+        else:
+            r = False
+        return 200, {"ok": r}
+    if path == "/api/fsm":
+        return 200, app.fsm_action(body)
+    if path == "/api/selftest":
+        st, a = app.selftest, body.get("action")
+        if a == "run":
+            r = st.run(body.get("step", "all"))
+        elif a == "skip":
+            r = st.skip(body["step"]) or True
+        elif a == "disable":
+            r = st.disable(body["step"]) or True
+        elif a == "answer":
+            st.answer(body.get("value"))
+            r = True
+        elif a == "cancel":
+            st.cancel()
+            r = True
+        elif a == "save":
+            r = st.save()
+        else:
+            r = False
+        return 200, {"ok": r}
+    return 404, {"error": "not found"}
+
+
 class Handler(BaseHTTPRequestHandler):
     app = None
     protocol_version = "HTTP/1.1"
@@ -227,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, default=_default).encode()
         elif isinstance(body, str):
@@ -236,16 +425,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def _png(self, img):
-        ok, buf = cv2.imencode(".png", img)
-        self._send(200, buf.tobytes(), "image/png")
-
     def do_GET(self):
         app = self.app
-        path = self.path.split("?")[0]
+        u = urlparse(self.path)
+        path = u.path
         try:
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
@@ -257,127 +445,6 @@ class Handler(BaseHTTPRequestHandler):
                 name = "mesh.js" if path == "/mesh.js" else "mesh.html"
                 with open(os.path.join(WEB, name), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8" if name.endswith(".js") else "text/html; charset=utf-8")
-            elif path in ("/api/mesh.ply", "/api/mesh/status"):
-                q = parse_qs(urlparse(self.path).query)
-                kind = (q.get("kind") or ["map"])[0]
-                svc = getattr(app, "_mesh_service", None)
-                if svc is None:
-                    from .terrain.mesh_service import MeshService
-                    svc = app._mesh_service = MeshService(lambda: app.core, lock=app.lock)
-                r = svc.get(kind, wait_s=float((q.get("wait") or ["8"])[0]))
-                if path == "/api/mesh/status":
-                    self._send(200, dict(state=r["state"], info=r["info"], kinds=list(svc.KINDS)))
-                elif r["state"] == "ready":
-                    self._send(200, r["data"], "application/octet-stream")
-                else:
-                    self._send(404 if r["state"] == "unavailable" else 503, dict(state=r["state"], info=r["info"]))
-            elif path == "/api/world":
-                with app.lock:
-                    w = app.world_json()
-                self._send(200, w)
-            elif path == "/api/runs":
-                from .runlog import list_runs
-                self._send(200, dict(runs=list_runs(app.log_dir), current=os.path.basename(app.logger.path)))
-            elif path in ("/api/run", "/api/run.png"):
-                q = parse_qs(urlparse(self.path).query)
-                p = _run_path(app, q.get("name", [""])[0])
-                if p is None:
-                    self._send(404, dict(error="no such log"))
-                elif path == "/api/run":
-                    self._send(200, _load_run(p).to_json())
-                else:
-                    import tempfile
-                    from tools.plot_run import draw                       # matplotlib (optional: pip install matplotlib)
-                    fd, out = tempfile.mkstemp(suffix=".png")
-                    os.close(fd)
-                    try:
-                        draw(_load_run(p), out)
-                        with open(out, "rb") as f:
-                            self._send(200, f.read(), "image/png")
-                    finally:
-                        os.remove(out)
-            elif path == "/api/series/names":
-                self._send(200, app.series.names())
-            elif path == "/api/series":
-                q = parse_qs(urlparse(self.path).query)
-                names = [n for n in q.get("names", [""])[0].split(",") if n]
-                since = float(q["since"][0]) if "since" in q else None
-                self._send(200, app.series.get(names, since, int(q.get("max", ["800"])[0])))
-            elif path == "/api/series.csv":
-                body = app.series.to_csv().encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/csv")
-                self.send_header("Content-Disposition", "attachment; filename=signals.csv")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif path == "/api/log":
-                q = parse_qs(urlparse(self.path).query)
-                cats = [c for c in q.get("cat", [""])[0].split(",") if c]
-                lg = app.logger
-                ev = lg.query(int(q.get("since", ["0"])[0]), q.get("level", ["INFO"])[0], cats or None, q.get("q", [""])[0], int(q.get("limit", ["800"])[0]))
-                self._send(200, dict(events=ev, cats=lg.categories(), counts=dict(lg.counts), last=lg.next_id - 1))
-            elif path == "/api/log/download":
-                body = "\n".join(json.dumps(e, default=_default) for e in list(app.logger.events)).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/x-ndjson")
-                self.send_header("Content-Disposition", "attachment; filename=events.jsonl")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif path == "/api/ports":
-                q = parse_qs(urlparse(self.path).query)
-                io = app.io
-                out = dict(serial=io.list_ports() if hasattr(io, "list_ports") else [], hardware=hasattr(io, "connect_motor"))
-                if q.get("cams") and hasattr(io, "probe_cameras"):
-                    out["cameras"] = io.probe_cameras()
-                self._send(200, out)
-            elif path == "/depth.jpg":
-                from .depth import colorize
-                d = app.core.last_depth
-                img = colorize(d.depth, app.cfg["depth"]["max_range_m"]) if d is not None else np.full((120, 160, 3), 30, np.uint8)
-                if d is None:
-                    cv2.putText(img, "no depth", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
-                img = cv2.resize(img, (480, int(480 * img.shape[0] / img.shape[1])), interpolation=cv2.INTER_NEAREST)
-                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                self._send(200, buf.tobytes(), "image/jpeg")
-            elif path == "/api/state":
-                self._send(200, app.snapshot())
-            elif path == "/api/traffic":
-                q = parse_qs(urlparse(self.path).query)
-                with app.lock:
-                    self._send(200, app.traffic(int(q.get("since_motor", ["0"])[0]), int(q.get("since_sensor", ["0"])[0])))
-            elif path == "/api/traffic.txt":
-                q = parse_qs(urlparse(self.path).query)
-                which = q.get("which", ["motor"])[0]
-                tap = None
-                if hasattr(app.io, "motor") or hasattr(app.io, "sensor_link"):
-                    link = (app.io.motor.link if (which == "motor" and app.io.motor is not None) else
-                            app.io.sensor_link if (which == "sensor" and app.io.sensor_link is not None) else None)
-                    tap = link.tap if link is not None else None
-                else:
-                    tap = app.sim_tap
-                self._send(200, tap.text_dump() if tap is not None else "", "text/plain; charset=utf-8")
-            elif path == "/api/fsm":
-                q = parse_qs(urlparse(self.path).query)
-                self._send(200, app.fsm_state(since=int(q.get("since", ["0"])[0]), epoch=int(q.get("epoch", ["0"])[0])))
-            elif path == "/api/filters":
-                self._send(200, app.filters_state())
-            elif path == "/api/arm":
-                with app.lock:
-                    self._send(200, app.arm_state())
-            elif path == "/lidar.png":
-                self._png(render_lidar(app))
-            elif path == "/map.png":
-                self._png(render_map(app))
-            elif path == "/frame_raw.png":                       # the last camera image as the vision worker got it (full size, no drawing): calibration checks
-                img = app.core.last_image
-                if img is None:
-                    self._send(404, {"error": "no image"})
-                else:
-                    self._png(img)
-            elif path == "/frame.jpg":
-                self._send(200, camera_jpeg(app), "image/jpeg")
             elif path == "/video":
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -388,7 +455,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(buf)).encode() + b"\r\n\r\n" + buf + b"\r\n")
                     time.sleep(period)
             else:
-                self._send(404, {"error": "not found"})
+                r = api_get(app, path, u.query)
+                if r is None:
+                    self._send(404, {"error": "not found"})
+                else:
+                    hd = {"Content-Disposition": f"attachment; filename={DOWNLOADS[path]}"} if path in DOWNLOADS else None
+                    self._send(r[0], r[1], r[2], hd)
         except _GONE:
             pass
         except Exception as e:
@@ -398,81 +470,11 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self):
-        app = self.app
         try:
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or b"{}")
-            path = self.path
-            if path == "/api/cmd":
-                ok = app.command(body["name"], body.get("arg"))
-                if body["name"] == "estop":
-                    app.raw_pwm = None
-                    app.selftest.cancel()
-                    app.tuner.cancel()
-                    app.pattern.cancel()
-                self._send(200, {"ok": ok})
-            elif path == "/api/filters":
-                self._send(200, app.filters_action(body))
-            elif path == "/api/arm":
-                self._send(200, app.arm_action(body))
-            elif path == "/api/param":
-                v = app.set_param(body["path"], body["value"], persist=body.get("persist", True))
-                self._send(200, {"ok": True, "value": v})
-            elif path == "/api/pattern":
-                p, a = app.pattern, body.get("action")
-                if a == "start":
-                    r = p.start(body.get("name", "square"), float(body.get("size", 1.0)), float(body.get("speed", 0.12)),
-                                float(body.get("turn", 0.5)), int(body.get("repeats", 1)))
-                elif a == "cancel":
-                    p.cancel()
-                    r = True
-                elif a == "measured":
-                    r = p.set_measured(float(body["dx"]), float(body["dy"]), float(body.get("dyaw", 0))) is not None
-                else:
-                    r = False
-                self._send(200, {"ok": r})
-            elif path == "/api/tune":
-                t, a = app.tuner, body.get("action")
-                if a == "run":
-                    r = t.run(body.get("ids", []))
-                elif a == "cancel":
-                    t.cancel()
-                    r = True
-                elif a == "answer":
-                    t.answer(body.get("value"))
-                    r = True
-                elif a == "apply":
-                    r = t.apply()
-                elif a == "save":
-                    r = t.save()
-                elif a == "setting":
-                    r = t.set_setting(body["exp"], body["key"], body["value"])
-                else:
-                    r = False
-                self._send(200, {"ok": r})
-            elif path == "/api/fsm":
-                self._send(200, app.fsm_action(body))
-            elif path == "/api/selftest":
-                st, a = app.selftest, body.get("action")
-                if a == "run":
-                    r = st.run(body.get("step", "all"))
-                elif a == "skip":
-                    r = st.skip(body["step"]) or True
-                elif a == "disable":
-                    r = st.disable(body["step"]) or True
-                elif a == "answer":
-                    st.answer(body.get("value"))
-                    r = True
-                elif a == "cancel":
-                    st.cancel()
-                    r = True
-                elif a == "save":
-                    r = st.save()
-                else:
-                    r = False
-                self._send(200, {"ok": r})
-            else:
-                self._send(404, {"error": "not found"})
+            code, ans = api_post(self.app, self.path, body)
+            self._send(code, ans)
         except Exception as e:
             self._send(500, {"error": repr(e)})
 
