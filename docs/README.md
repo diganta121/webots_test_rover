@@ -34,6 +34,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | Document | Content | Lines |
 |---|---|---|
 | `PLAN_v8.md` | The owner's list, decisions D1–D3, workstreams, integration order, status. | 85 |
+| `PLAN_v9.md` | 2026-12-07 plan: ROS 2 here (WSL2 blocked, native / WSL1 paths), Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness; per part goal / steps / files / success / risks. | 138 |
 | `ROVER_DAY.md` | First rover run of the v8 code: checklist in order. | 47 |
 | `HARDWARE_V2.md` | Perfboard v2 wiring and first power: motor ESP32 v2, mechanism ESP32 v2, RPLidar, BNO085 on the Jetson. | 55 |
 | `RECOVERY.md` | `autonomy.mode: competition | debug`; recovery ladder per fault; budget. | 29 |

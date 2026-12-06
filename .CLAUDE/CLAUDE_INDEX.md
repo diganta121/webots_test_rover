@@ -23,6 +23,7 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | [caterpillar_autonomy/CLAUDE.md](../caterpillar_autonomy/CLAUDE.md) | Stack developer handover: architecture, 18 invariants, where to change things, tests | **Before touching any stack code** |
 | [caterpillar_autonomy/CONTEXT.md](../caterpillar_autonomy/CONTEXT.md) | Friend's status dump: what was done, test status, open items, next rover steps | Picking up the work |
 | [caterpillar_autonomy/README.md](../caterpillar_autonomy/README.md), [USAGE.md](../caterpillar_autonomy/USAGE.md), [CALIBRATION.md](../caterpillar_autonomy/CALIBRATION.md), [FLOW.md](../caterpillar_autonomy/FLOW.md) | What it is, how to use every part, calibration order and accuracy, program flow | Running or calibrating the rover |
+| [caterpillar_autonomy/PLAN_v9.md](../caterpillar_autonomy/PLAN_v9.md) | v9 plan (2026-12-07): ROS 2 on this machine, Webots bridge, RViz + STVL, self-fix proof in Webots, GUI split, rover readiness; one section per part. |
 | [caterpillar_autonomy/PLAN_v8.md](../caterpillar_autonomy/PLAN_v8.md) | v8 plan: owner's list, decisions D1–D3, workstreams, status (the v8 docs are listed in docs/README.md) | Continuing the v8 work |
 | [caterpillar_autonomy/ROVER_DAY.md](../caterpillar_autonomy/ROVER_DAY.md) | First rover run of the v8 code, in order | Before touching the rover |
 | [caterpillar_autonomy/CALIB_REVIEW.md](../caterpillar_autonomy/CALIB_REVIEW.md) | Review of every self-test step, masks, depth marker check | Calibrating |
