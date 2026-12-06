@@ -13,6 +13,7 @@ import numpy as np
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autonomy.delta2c import Delta2CStream
+from autonomy.rplidar import RPLidarDevice, RPLidarStream
 from autonomy.linetap import LineTap
 from autonomy.mathutil import clamp
 from autonomy.mixer import mix as mix_pwm
@@ -164,6 +165,11 @@ def list_serial_ports():
         return [p.device for p in list_ports.comports()]
     except Exception:
         return []
+
+
+def make_lidar_stream(cfg):
+    """lidar.kind: delta2c (text lines from the sensor ESP32) | rplidar (binary RPLIDAR protocol)."""
+    return RPLidarStream(cfg) if str(cfg["lidar"].get("kind", "delta2c")).lower() == "rplidar" else Delta2CStream(cfg)
 
 
 # ----------------------------------------------------------------------------- motor ESP32
@@ -496,7 +502,7 @@ class HardwareIO:
         self.cfg, self.log = cfg, log
         self.motor = self.mech = self.cam = None
         self.sensor_link = None
-        self.stream = Delta2CStream(cfg)
+        self.stream = make_lidar_stream(cfg)
         self.imu_link = None
         self.last_cam_id = 0
         self.last_depth_id = 0
@@ -584,10 +590,12 @@ class HardwareIO:
         """LiDAR (+ BNO055) ESP32: serial port at lidar_baud, or tcp://host:8888. Found by HELLO_ACK or by its traffic."""
         self.disconnect("sensor")
         cfg = self.cfg
+        if str(cfg["lidar"].get("kind", "delta2c")).lower() == "rplidar":
+            return self._connect_rplidar(spec)
         try:
             if spec and str(spec).startswith("tcp://"):
                 self.sensor_link = open_link(spec, 0)
-                self.stream = Delta2CStream(cfg)
+                self.stream = make_lidar_stream(cfg)
                 self.sensor_link.on_line = lambda s: self.stream.feed_line(s)
                 self.sensor_link.write_line("HELLO,1")
                 self.used["sensor"] = spec
@@ -617,6 +625,25 @@ class HardwareIO:
             self._problem(f"LiDAR link failed: {e!r}", "LiDAR")
             return False
         self._problem("LiDAR/IMU ESP32 not found (set its port in Connections, or tcp://192.168.4.1:8888)", "LiDAR")
+        return False
+
+    def _connect_rplidar(self, spec):
+        """RPLIDAR on a serial port (no sensor ESP32). auto = the first free port that answers GET_INFO."""
+        cfg = self.cfg
+        self.stream = make_lidar_stream(cfg)
+        cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
+        for p in cands:
+            try:
+                if spec in (None, "", "auto") and not RPLidarDevice.probe(p, int(cfg["rplidar"]["baud"])):
+                    continue
+                dev = RPLidarDevice(cfg, self.stream, p).start()
+                self.sensor_link, self.used["sensor"] = dev, p
+                self.log(f"RPLIDAR on {p}")
+                self._clear("LiDAR")
+                return True
+            except Exception as e:
+                self.log(f"  {p}: {e!r}")
+        self._problem("LiDAR: no RPLIDAR found (set hardware.lidar_port, check rplidar.baud, or pyserial is missing)", "LiDAR")
         return False
 
     def connect_mechanism(self, port="auto"):
