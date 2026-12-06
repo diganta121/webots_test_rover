@@ -50,7 +50,7 @@ class ArenaTests(unittest.TestCase):
         self.assertGreater(r["craters"], 0)
 
     def test_full_cycle_with_mechanism_in_cluttered_arena(self):
-        r = run_mission(6, seed=4, secs=400, clutter=True, overrides={"mission": {"cycles_total": 1}})
+        r = run_mission(6, seed=4, secs=400, clutter=True, overrides={"mission": {"cycles_total": 1}, "autonomy": {"mode": "competition"}})
         self.assertEqual(r["state"], "DONE", r["reason"])
         self.assertEqual([m for _, m in r["mech"]], ["ARM_DOWN", "ARM_UP", "DUMP"])
         self.assertFalse(r["collided"])
