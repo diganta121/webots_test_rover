@@ -8,7 +8,7 @@ Frames: robot x forward, y left, yaw counter-clockwise positive.
 import math
 from types import SimpleNamespace
 
-from .lidar_proc import GOAL_TOL_M, PathFollower, astar, line_free
+from .lidar_proc import PathFollower, astar, line_free
 from .mathutil import Pose2D, clamp, wrap
 from .turnguard import EXTRA_DEG, SIGN_MESSAGE, WRONG_DEG, stop_lead
 
@@ -127,16 +127,11 @@ class TargetTracker:
         self.dist_at_sight = math.hypot(*self.S)
         self.last_bearing = obs.bearing
 
-    def map_standoff(self, pose, marker, off):
-        """(tag, normal heading, stand-off point S), robot frame, from the marker position in the map."""
+    def set_map(self, pose, marker, off):
         tag = pose.to_robot((marker["x"], marker["y"]))
         nh = wrap(marker["normal_yaw"] - pose.yaw)
-        return tag, nh, self.standoff(tag, nh, off)
-
-    def set_map(self, pose, marker, off):
-        tag, nh, S = self.map_standoff(pose, marker, off)
         self.tag, self.nh = tag, nh
-        self.S = S
+        self.S = self.standoff(tag, nh, off)
         self.valid, self.src, self.age = True, "map", 0.0
         self.last_bearing = math.atan2(tag[1], tag[0])
 
@@ -218,7 +213,6 @@ class Navigator:
         self._ai_used_t = -1e9        # capture time of the last VLM advice acted on (each advice is used once)
         self.ki_state = 0.0
         self.blocked_t = 0.0
-        self._badgoal_t = -1e9        # last time a bad stand-off goal was logged (approach.bad_goal_log_s)
         self.nopath_t0 = None         # time of the first failed A* plan with no success since (NO_PATH after lidar.avoid_timeout_s)
         self.free_t = 0.0             # seconds the way ahead has been free (resets nopath_t0)
         self.nopath_best = 1e9        # distance to the goal when the no-path clock started (0.3 m closer resets it)
@@ -622,48 +616,8 @@ class Navigator:
         return self.s.get("turn_pwm") if self.hardware else None
 
     # ------------------------------------------------------------------ avoidance
-    def _bad_goal(self, c, S_w):
-        """Why the stand-off point S_w can never be planned to: ("outside"|"inside", text), or None. Outside the arena (approach.goal_arena_margin_m
-        inside the walls; a far tag seen at ~5 m gives a stand-off ~1 m off, which can lie beyond the wall) or no cell within the planner's goal
-        tolerance (GOAL_TOL_M, as in astar) of it is free of the inflation (inside an obstacle's safety margin)."""
-        a = (self.cfg.get("sim") or {}).get("arena")
-        if a:
-            m = float(self.a["goal_arena_margin_m"])
-            if not (a["cx"] - a["w"] / 2 + m <= S_w[0] <= a["cx"] + a["w"] / 2 - m and a["cy"] - a["h"] / 2 + m <= S_w[1] <= a["cy"] + a["h"] / 2 - m):
-                return "outside", f"outside the arena ({S_w[0]:.2f}, {S_w[1]:.2f})"
-        g = c.grid
-        gx, gy = g.world_to_cell(*S_w)
-        r = int(GOAL_TOL_M / g.res)
-        if 0 <= gx < g.nx and 0 <= gy < g.ny and g.inflated()[max(gy - r, 0):gy + r + 1, max(gx - r, 0):gx + r + 1].all():
-            return "inside", f"inside an obstacle's safety margin ({S_w[0]:.2f}, {S_w[1]:.2f})"
-        return None
-
-    def _goal_for_plan(self, c, S_w):
-        """The goal A* should plan to, or None = do not plan (and do not start the no-path clock: a bad goal is not 'no path').
-        A stand-off point taken from the camera (a far tag) that lies outside the arena or inside an obstacle's margin is replaced by the
-        map stand-off when the map knows the marker; with no map stand-off an outside goal is not planned at all. Everything else (a
-        point task, an ordinary goal, a goal inside a rock that must end in NO_PATH) is planned as before."""
-        bad = self._bad_goal(c, S_w) if (self.tr.src == "vision" and self.kind != "point") else None
-        if bad is None:
-            return S_w
-        alt = None
-        if c.map_ok and c.marker is not None:
-            alt = c.pose.to_world(self.tr.map_standoff(c.pose, c.marker, self.offset)[2])
-            if self._bad_goal(c, alt):
-                alt = None
-        if alt is None and bad[0] == "inside":
-            return S_w                                     # nothing better known: the old behaviour (A* may still get within its goal tolerance)
-        note = (f"avoid: the camera stand-off is {bad[1]}: planning to the map stand-off ({alt[0]:.2f}, {alt[1]:.2f}) instead" if alt is not None else
-                f"avoid: the camera stand-off is {bad[1]} and no map stand-off is known: not planning (no-path clock not started)")
-        if c.t - self._badgoal_t >= float(self.a["bad_goal_log_s"]):
-            self._badgoal_t = c.t
-            self.log(note, "WARN", "nav")
-        return alt
-
     def _plan_avoid(self, c):
-        S_w = self._goal_for_plan(c, c.pose.to_world(self.tr.S))
-        if S_w is None:
-            return False
+        S_w = c.pose.to_world(self.tr.S)
         path = astar(c.grid, (c.pose.x, c.pose.y), S_w)
         if path is None:
             if self.nopath_t0 is None:

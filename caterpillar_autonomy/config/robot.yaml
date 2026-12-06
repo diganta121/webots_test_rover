@@ -167,9 +167,6 @@ approach:
   v_min_mps: 0.05
   blocked_cycles: 3            # blocked at the same spot (0.4 m) this many times with no progress toward the goal: stop the forward / back cycle (0 = off)
   blocked_arrive_m: 0.6         # ... a tag approach this close to its stand-off then counts as ARRIVED ('blocked'); further away = NO_PATH
-  goal_arena_margin_m: 0.0     # a stand-off point (from a far tag seen at ~5 m) more than this outside the arena walls is a BAD GOAL: avoidance plans to the map stand-off
-                               # instead, or (no map) just waits without starting the no-path clock (a bad goal is not 'no path')
-  bad_goal_log_s: 5.0          # at most one 'bad stand-off goal' event per this many seconds
   decel_mps2: 0.25             # braking profile used to plan the slow-down towards the standoff (trapezoid)
   w_min_rad_s: 0.12            # smallest turn rate that moves a loaded skid-steer (CALIBRATE with pwm_min)
   w_turn_max_rad_s: 0.6
