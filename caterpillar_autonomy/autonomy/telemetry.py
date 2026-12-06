@@ -238,11 +238,19 @@ class TelemetryServer:
 
     def greet(self, c):
         """The client may receive data now (at once without a token, after its auth frame with one): hello first, then every channel."""
-        self._last.clear()                                            # a new client gets every channel again at once
-        self._cfg_json = None
-        self._app_json = None
+        self._forget_sent()                                           # a new client gets every channel again at once
         c.push("hello", self._hello())
         self.have_client.set()
+
+    def _forget_sent(self):
+        """Every channel is due again and the de-duplicated ones (cfg, app, grid) are re-sent: used when a client arrives or subscribes."""
+        self._last.clear()
+        self._cfg_json = None
+        self._app_json = None
+
+    def wanted(self, ch):
+        """True when at least one authenticated, connected client subscribed to `ch`: nothing is encoded for a channel nobody listens to."""
+        return any(c.authed and c.alive and ch in c.subs for c in list(self.clients))
 
     def auth_rejected(self, c):
         """A first frame that is not a valid auth: logged (never the token), the connection is closed by the caller."""
@@ -274,8 +282,9 @@ class TelemetryServer:
             elif cmd == "toggle":
                 self._post("/api/cmd", dict(name="feature", arg=dict(name=msg["name"], on=bool(msg["on"]))))
             elif cmd == "subscribe":
-                chs = set(msg.get("channels") or ALL_CHANNELS)
+                chs = set(msg.get("channels") or ALL_CHANNELS)             # an empty list means ALL; "nothing" is ["hello"] (TELEMETRY.md)
                 client.subs = (chs & set(ALL_CHANNELS)) | {"hello", "rpc"}
+                self._forget_sent()                                       # a channel nobody wanted until now is sent again at once
             elif cmd == "rpc":
                 if client.rpc_busy >= 8:
                     client.push("rpc", pack_bin(dict(ch="rpc", id=msg.get("id"), code=429, ctype="application/json"), b'{"error":"too many requests"}'))
@@ -362,7 +371,8 @@ class TelemetryServer:
         tc, app, core = self.tc, self.app, self.app.core
         if not self.clients:
             return
-        if self._due("state", now, tc["state_hz"]):
+        want = {ch: self.wanted(ch) for ch in ALL_CHANNELS}                # S1: a channel nobody subscribed to is not even encoded
+        if want["state"] and self._due("state", now, tc["state_hz"]):
             self._last["state"] = (now, None)
 
             def state():
@@ -370,28 +380,30 @@ class TelemetryServer:
                 app.calib_narrative(st)
                 return pack_json(self._hdr("state", st=st, wall=time.time()))
             self._safe("state", state)
-        if self._due("app", now, tc["app_hz"]):
+        if any(want[c] for c in ("app", "cfg", "event")) and self._due("app", now, tc["app_hz"]):
             self._last["app"] = (now, None)
-
-            def appd():
-                d = app.app_snapshot()
-                body = dumps(d)
-                if body == self._app_json:
-                    return None
-                self._app_json = body
-                return pack_json(self._hdr("app", app=d))
-            self._safe("app", appd)
-            self._safe("cfg", self._cfg_frame)
-            self._events()
-        if self._due("viz", now, tc["viz_hz"]):
+            if want["app"]:
+                def appd():
+                    d = app.app_snapshot()
+                    body = dumps(d)
+                    if body == self._app_json:
+                        return None
+                    self._app_json = body
+                    return pack_json(self._hdr("app", app=d))
+                self._safe("app", appd)
+            if want["cfg"]:
+                self._safe("cfg", self._cfg_frame)
+            if want["event"]:
+                self._events()
+        if want["viz"] and self._due("viz", now, tc["viz_hz"]):
             self._last["viz"] = (now, None)
             self._safe("viz", self._viz)
         scan = core.last_scan
-        if scan is not None and self._due("scan", now, tc["scan_hz"]) and self._last.get("scan", (0, None))[1] is not scan:
+        if want["scan"] and scan is not None and self._due("scan", now, tc["scan_hz"]) and self._last.get("scan", (0, None))[1] is not scan:
             self._last["scan"] = (now, scan)
             self._safe("scan", lambda: self._scan(scan))
         g = core.grid
-        if g is not None and self._due("grid", now, tc["grid_hz"]):
+        if want["grid"] and g is not None and self._due("grid", now, tc["grid_hz"]):
             key = (g.rev, round(g.extra, 4), g.prior_version, g.scans > 0)
             if self._last.get("grid", (0, None))[1] != key:
                 self._last["grid"] = (now, key)
@@ -399,11 +411,11 @@ class TelemetryServer:
             else:
                 self._last["grid"] = (now, key)
         img = core.last_image
-        if img is not None and self._due("camera", now, tc["camera_hz"]) and self._last.get("camera", (0, None))[1] is not img:
+        if want["camera"] and img is not None and self._due("camera", now, tc["camera_hz"]) and self._last.get("camera", (0, None))[1] is not img:
             self._last["camera"] = (now, img)
             self._safe("camera", lambda: self._camera(img))
         d = core.last_depth
-        if d is not None and d.depth is not None and self._due("depth", now, tc["depth_hz"]) and self._last.get("depth", (0, None))[1] is not d:
+        if want["depth"] and d is not None and d.depth is not None and self._due("depth", now, tc["depth_hz"]) and self._last.get("depth", (0, None))[1] is not d:
             self._last["depth"] = (now, d)
             self._safe("depth", lambda: self._depth(d))
 

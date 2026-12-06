@@ -27,6 +27,7 @@ is rendered by a separate ground-station program on the receiving computer. The 
 
 ## Commands (client -> rover), JSON frames with `cmd`
 `estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`.
+**`subscribe`:** no subscribe or `channels: []` means ALL channels (ros_bridge and the ground station rely on it), `["hello"]` means nothing (hello and rpc are always delivered); since v9 the rover encodes a channel only while at least one connected, authenticated client subscribed to it.
 Commands go through the same `App` methods as the HTTP dashboard (same validation, same safety: the SafetySupervisor stays last).
 ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter).
 
