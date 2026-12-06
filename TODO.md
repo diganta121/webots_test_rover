@@ -3,7 +3,7 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress (2026-12-06, branch `v7-realsense-3d`, plan `caterpillar_autonomy/PLAN_v8.md`; agents on Sonnet, max 4 at a time, in worktrees `C:/Users/dutta/projects/v7wt/v8*`; PAUSED 2026-12-06 afternoon by the owner; usage limit until 14:10)
-- [ ] 🟡 REGR (v8/regr, paused by the usage limit, nothing committed yet): bisect the 3 tests that fail in every run on this branch but passed on main 2026-12-03 (arena depth_and_yolo "no path", slam_crosses 0.32 vs 0.2 m, tag_hidden 0.381 vs 0.35 m). Resume the same agent; scratch worktree `v7wt/regr_main`.
+- [ ] 🟡 REGR (v8/regr, paused by the usage limit, nothing committed yet): bisect the 3 tests that fail in every run on this branch but passed on main 2026-12-03 (arena depth_and_yolo "no path", slam_crosses 0.32 vs 0.2 m, tag_hidden 0.381 vs 0.35 m). Resume the same agent; scratch worktree `v7wt/regr_main`. Bisect result so far: `slam_crosses` first fails at c944a6a (calib-lab: 16 bug fixes, arena edge, fuzzing); root cause inside that commit not yet found; the other two tests not bisected yet.
 - [ ] 🟢 Push `v7-realsense-3d` and open a PR to main (after REGR + a full suite).
 
 ## Done
