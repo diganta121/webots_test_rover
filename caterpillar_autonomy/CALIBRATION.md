@@ -239,3 +239,12 @@ Notes and honest failures:
 
 (`tests/test_turns.py::TunerBudgetTests` asserts these against the declared budgets with the simulator's true motion; the declared numbers follow the experiment's settings.)
 
+
+
+## Pattern test notes (v8)
+
+* Run it after the turn calibration (`search.turn_pwm`, "Turn direction and size"): a square is only as good as the yaw source
+  it is closed on (the segment table names it). On the real rover run it with the LiDAR stream healthy; a LiDAR watchdog hold
+  shows as "held by safety" and aborts the run after `pattern.hold_abort_s` instead of silently skipping the turns (the
+  2026-12-02 rover log: motors held, only the first leg ran).
+* A square that closes in the simulator within 0.15 m / 10 deg measured by truth is the regression bar (tests/test_tools.py).

@@ -9,6 +9,7 @@ import copy
 import math
 
 from . import navigator as nv
+from .recovery import Recovery
 from .types import DriveCommand
 
 STEP_KINDS = ("goto", "excavate", "dump", "pause", "goto_waypoint", "follow_route")
@@ -179,6 +180,7 @@ def normalize_plan(plan):
 STOPPED, GOTO, PAUSE, ARM_DOWN, ADVANCE, ARM_UP, RETREAT, SETTLE, DUMP, DONE, FAULT, MANUAL, RECOVER_ARM = (
     "STOPPED", "GOTO", "PAUSE", "EXC_ARM_DOWN", "EXC_ADVANCE", "EXC_ARM_UP", "EXC_RETREAT", "SETTLE", "DUMP",
     "DONE", "FAULT", "MANUAL", "RECOVER_ARM")
+RECOVER = "RECOVER"            # competition mode: a recovery maneuver (recovery.py) is running instead of a fault
 
 
 class Mission:
@@ -212,6 +214,11 @@ class Mission:
         if self.mech_on and (cfg.get("arm") or {}).get("enabled"):
             from .arm.excavate import Excavator
             self.arm = Excavator(cfg)
+        self.deferred = []           # skipped step groups, tried once more at the end of the plan (recovery)
+        self._retried = set()        # ids of the step dicts that come from `deferred`
+        self.recovery = Recovery(cfg, self)
+
+    GOTO, RECOVER = GOTO, RECOVER      # state names for recovery.py
 
     # -------------------------------------------------------------- plan
     def _build_plan(self):
@@ -276,12 +283,16 @@ class Mission:
             self.idx, self.cycle, self.reason = 0, 0, ""
             self.route = None
             self._arm_task = None
+            self.recovery.reset_run()
+            self.deferred, self._retried = [], set()
             self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
+            self.plan = list(self.plan)
             self.running = True
             self._enter_step(t, "Start")
 
     def stop(self):
         self.running = False
+        self.recovery.cancel()
         self.reason = "stopped by operator"
         self._to(STOPPED, "stopped by the operator")
 
@@ -293,9 +304,59 @@ class Mission:
             self.step_t0 = t                     # a fresh time budget, or a step time-out faults again at once
             self._set(GOTO, t, f"Retry: searching / approaching again ({self.step_text()})")
 
-    def fault(self, why, t):
+    def fault(self, why, t, kind=None):
+        """kind: the fault class (recovery.KINDS). In competition mode a recovery ladder may take over instead; no kind = always a fault."""
+        if kind and self.recovery.engage(kind, why, t):
+            return
+        self.recovery.cancel()
         self.reason, self.running = why, False
         self._to(FAULT, why)
+
+    # -------------------------------------------------------------- recovery (competition mode)
+    def enter_recover(self, t, why):
+        self._set(RECOVER, t, "recovery: " + why)
+
+    def skip_target(self, t, why):
+        """Give up on this target for now: skip its step and the mechanism steps that depend on it, come back at the end of the plan (once)."""
+        self.recovery.cancel()
+        i, j = self.idx, self.idx + 1
+        grp = [self.plan[i]]
+        while j < len(self.plan) and self.plan[j]["kind"] in ("excavate", "dump"):
+            grp.append(self.plan[j])
+            j += 1
+        if id(self.plan[i]) in self._retried:
+            return self.fault(f"{why}; skipped before and still failing", t)
+        self.deferred.append([dict(g) for g in grp])
+        self.recovery._note(f"skipping {self.step_text(i)} for now ({why}); it comes back at the end of the plan", "WARN")
+        self.idx = j - 1
+        self._next(t, "target skipped")
+
+    def _recovery_end(self, res, t):
+        rec = self.recovery
+        if res.startswith("fault:"):
+            rec.cancel()
+            self.reason, self.running = res[6:] or rec.why, False
+            return self._to(FAULT, self.reason)
+        if res == "escalate":
+            kind, why = rec.kind, rec.why
+            rec.gen = None
+            if rec.engage(kind, why, t):
+                return
+            rec.cancel()
+            self.reason, self.running = why, False
+            return self._to(FAULT, why)
+        was = rec.resume_state
+        rec.cancel()
+        if was == GOTO:
+            if not rec.nav_begun and self.nav.mode not in (nv.IDLE,):
+                self.nav.retry()
+            self.step_t0 = t
+            self._set(GOTO, t, "recovery done: approaching again")
+        elif self.mech_on:
+            self._mech_pending = None
+            self._set(RECOVER_ARM, t, "recovery done: raising the arm first")
+        else:
+            self._enter_step(t, "recovery done")
 
     # -------------------------------------------------------------- internals
     def _to(self, state, why="", force=False):
@@ -310,6 +371,12 @@ class Mission:
 
     def _enter_step(self, t, why=""):
         why = (why + ": ") if why else ""
+        if self.idx >= len(self.plan) and self.deferred:
+            for grp in self.deferred:
+                self.plan.extend(grp)
+                self._retried.update(id(g) for g in grp)
+            self.log(f"recovery: coming back to {sum(len(g) for g in self.deferred)} skipped step(s)", "WARN", "recovery")
+            self.deferred = []
         if self.idx >= len(self.plan):
             if self.mode == "tour" and self.cfg["mission"]["tour_loop"]:
                 self.idx = 0
@@ -317,6 +384,7 @@ class Mission:
                 self.running = False
                 self._to(DONE, why + "every step of the plan is done", force=True)
                 return
+        self.recovery.new_step()
         step = self.plan[self.idx]
         kind, tid = step["kind"], step.get("target")
         why += f"step {self.idx + 1}/{len(self.plan)}: {self.step_text()}"
@@ -473,7 +541,10 @@ class Mission:
             if self.running:
                 self._to(MANUAL, "RC switch on manual (CH5 > 1500): autonomy is off, the motors are zero")
                 self._was_manual = True
+                self.recovery.manual_seen()
             return out
+        if self._was_manual and self.running and not self.recovery.manual_stable(t):
+            return out                                # competition: CH5 must stay on auto for manual_resume_s
         if self._was_manual and self.running:
             self._was_manual = False
             self._mech_pending = None
@@ -496,11 +567,21 @@ class Mission:
                     self._set(PAUSE if self.mode == "tour" else SETTLE, t, f"arrived at the stand-off of {self.nav.target} ({self.nav.arrived_by}): hold")
             elif self.opt("timeout_s", 0.0) and t - self.step_t0 > float(self.opt("timeout_s", 0.0)):
                 self.fault(f"step {self.idx + 1} ({self.step_text()}) took longer than its {self.opt('timeout_s', 0.0):g} s time-out", t)
+            elif self.nav.mode in (nv.NOT_FOUND, nv.NO_PATH, nv.TURN_FAULT) and self.recovery.engage(
+                    {nv.NOT_FOUND: "not_found", nv.NO_PATH: "no_path", nv.TURN_FAULT: "turn"}[self.nav.mode],
+                    self.nav.fault_reason if self.nav.mode == nv.TURN_FAULT else self.nav.mode.lower().replace("_", " "), t):
+                pass
             elif self.nav.mode in (nv.NOT_FOUND, nv.NO_PATH, nv.TURN_FAULT):
                 self.reason = ("target not found" if self.nav.mode == nv.NOT_FOUND else "no path around obstacle" if self.nav.mode == nv.NO_PATH
                                else self.nav.fault_reason)
                 self.running = False
                 self._to(FAULT, self.reason)
+        elif st == RECOVER:
+            cmd, res = self.recovery.step(c, t)
+            if res is not None:
+                self._recovery_end(res, t)
+            else:
+                out.v, out.w, out.pwm_override, out.retrace, out.reason = cmd
         elif st == PAUSE:
             step = self.plan[self.idx] if 0 <= self.idx < len(self.plan) else {}
             hold = step.get("pause_s") if step.get("pause_s") is not None else (0.5 if self.route else mc["tour_pause_s"])

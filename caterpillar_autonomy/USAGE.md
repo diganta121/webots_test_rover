@@ -234,6 +234,14 @@ records, from the same start, the dead-reckoned path of every source: **cmd** (c
 started), end pose, path length and, with truth, error vs truth and path-length error in %. On the real rover enter
 the tape-measured end offset (forward, left, degrees) to get real errors. Results are also saved to `logs/pattern_*.json`.
 
+The drive is **closed loop** (v8): a turn ends when the measured yaw change (IMU, else filter / encoders / command model) reaches
+the target, a straight leg when the measured distance does; each segment has a time-out of 3x its nominal time, and the coast
+after a stop is made up by the next segment of the same kind (`pattern.settle_s`). It **refuses to start** under E-STOP, RC manual
+(CH5), a safety hold, a down motor link, a critical watchdog or a running mission (the state line says why). If the safety
+supervisor holds the motors (LiDAR watchdog, manual...) the segment clock **pauses** ("held by safety: <reason>") and the run aborts
+after `pattern.hold_abort_s` (10 s) with the reason; a pivot is never skipped silently. On hardware pivots use the raw
+`search.turn_pwm`. The result (and the Tools panel) lists per segment: requested vs measured yaw / distance, held time, result.
+
 ### Auto-tuner (Tools tab, or `tools/run_part.py tune`)
 
 | Experiment | How | Result (pending until Apply / Save) |
