@@ -17,6 +17,7 @@ from autonomy import auth
 from autonomy.lidar_proc import OccupancyGrid
 from autonomy.telemetry import PROTOCOL, ALL_CHANNELS, pack_json, read_frame
 from autonomy.vision import CameraModel
+from autonomy.world import WorldMap
 
 
 class _Yolo:
@@ -50,6 +51,8 @@ class Mirror:
         self._send_lock = threading.Lock()
         self._rpc_id = 0
         self._pending = {}
+        self.wm = None                                         # WorldMap rebuilt from the `world` channel (None = the rover has none: /api/world by rpc)
+        self.world_extras = {}
         self._json_cache = (None, b"")
         self._stop = False
         self.core = SimpleNamespace(
@@ -136,6 +139,7 @@ class Mirror:
         if h.get("protocol") != PROTOCOL:
             raise ValueError(f"telemetry protocol {h.get('protocol')} != {PROTOCOL}")
         self.hello = h
+        self.wm = None                                          # the rover sends the layout again right after hello
         self._set_cfg(h["cfg"], h["camera"])
 
     def _on_cfg(self, h, _):
@@ -171,6 +175,16 @@ class Mirror:
         c.nav = SimpleNamespace(target=h["target"], tr=SimpleNamespace(valid=tr["valid"], S=tr["S"], tag=tr["tag"]),
                                 follower=SimpleNamespace(path=[tuple(p) for p in h["path"]]))
         c.yolo.dets = [SimpleNamespace(**d) for d in h["dets"]]
+
+    def _on_world(self, h, _):
+        """The Setup layout (only when it changed) + the rover-only map extras (autonomy/worldview.py)."""
+        lay = h.get("layout")
+        if lay is not None:
+            lay["markers"] = {int(k): v for k, v in lay["markers"].items()}
+            self.wm = WorldMap(lay, *h["flips"])
+        elif self.wm is not None:
+            self.wm.flip_h, self.wm.flip_v = bool(h["flips"][0]), bool(h["flips"][1])
+        self.world_extras = h["extras"]
 
     def _on_scan(self, h, payload):
         xy = np.frombuffer(payload, np.float32).reshape(-1, 2)
@@ -277,3 +291,8 @@ class _MirrorApp:
 
     def snapshot(self):
         return self.m.snapshot()
+
+    def world_json(self):
+        """/api/world built here from the mirrored grid / scan / pose and the rover's `world` extras: the rover is not asked."""
+        from autonomy.worldview import world_view
+        return world_view(self.m.wm, self.m.core, self.m.world_extras)

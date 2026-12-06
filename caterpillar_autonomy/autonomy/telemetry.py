@@ -22,8 +22,8 @@ from . import auth
 
 PROTOCOL = 1
 MAX_FRAME = 64 * 1024 * 1024
-CH_ORDER = ("rpc", "event", "hello", "cfg", "state", "app", "viz", "scan", "grid", "camera", "depth")      # send priority, high first
-ALL_CHANNELS = ("hello", "cfg", "state", "app", "viz", "event", "scan", "grid", "camera", "depth", "rpc")
+CH_ORDER = ("rpc", "event", "hello", "cfg", "state", "app", "viz", "world", "scan", "grid", "camera", "depth")      # send priority, high first
+ALL_CHANNELS = ("hello", "cfg", "state", "app", "viz", "world", "event", "scan", "grid", "camera", "depth", "rpc")
 
 
 def _default(o):
@@ -197,6 +197,7 @@ class TelemetryServer:
         self._cfg_json = None
         self._ev_id = 0
         self._app_json = None
+        self._world_json = None                                       # the layout last sent on the world channel
 
     # ------------------------------------------------------------------ lifecycle
     def start(self):
@@ -247,6 +248,7 @@ class TelemetryServer:
         self._last.clear()
         self._cfg_json = None
         self._app_json = None
+        self._world_json = None
 
     def wanted(self, ch):
         """True when at least one authenticated, connected client subscribed to `ch`: nothing is encoded for a channel nobody listens to."""
@@ -398,6 +400,9 @@ class TelemetryServer:
         if want["viz"] and self._due("viz", now, tc["viz_hz"]):
             self._last["viz"] = (now, None)
             self._safe("viz", self._viz)
+        if want["world"] and self._due("world", now, tc["world_hz"]):
+            self._last["world"] = (now, None)
+            self._safe("world", self._world)
         scan = core.last_scan
         if want["scan"] and scan is not None and self._due("scan", now, tc["scan_hz"]) and self._last.get("scan", (0, None))[1] is not scan:
             self._last["scan"] = (now, scan)
@@ -456,6 +461,20 @@ class TelemetryServer:
                                    trail=core.trail, path=[list(p) for p in (getattr(fol, "path", None) or [])], target=core.nav.target,
                                    tr=dict(valid=bool(tr.valid), S=list(tr.S) if tr.valid else None, tag=list(tr.tag) if tr.valid else None),
                                    dets=dets))
+
+    def _world(self):
+        """The map data only the rover knows (autonomy/worldview.py): the Setup layout when it changed, the extras every time. The ground
+        station draws /api/world from this plus its own copy of the grid, scan and pose. Taken under the app lock like world_json was."""
+        from .worldview import world_extras
+        app = self.app
+        with app.lock:
+            wm = app.cfg["_world"]
+            layout = dumps(dict(wm.L, markers={str(k): v for k, v in wm.L["markers"].items()}))
+            ex = world_extras(app.core)
+            flips = [bool(wm.flip_h), bool(wm.flip_v)]
+        send_layout = layout != self._world_json
+        self._world_json = layout
+        return pack_json(self._hdr("world", layout=json.loads(layout) if send_layout else None, flips=flips, extras=ex))
 
     def _scan(self, scan):
         xy = np.ascontiguousarray(scan.xy, np.float32)

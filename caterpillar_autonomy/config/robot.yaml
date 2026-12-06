@@ -653,6 +653,7 @@ telemetry:
   state_hz: 20                 # status dict (+ narrative)
   app_hz: 2                    # settings / self-test / tuner / connections part of the state (only sent when it changed)
   viz_hz: 5                    # pose, trail, planned path, detections (what the map / camera pictures need)
+  world_hz: 2                  # the map data only the rover knows (learned obstacles / markers, route, breadcrumbs, coverage; the ground station builds /api/world from it)
   scan_hz: 10                  # LiDAR scan
   grid_hz: 2                   # occupancy grid (only when it changed)
   camera_hz: 10                # camera JPEG (encoded on the streamer thread)

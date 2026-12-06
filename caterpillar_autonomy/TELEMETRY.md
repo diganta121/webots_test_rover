@@ -21,6 +21,7 @@ is rendered by a separate ground-station program on the receiving computer. The 
 | `grid` | B | on grid.rev change, <= 2 Hz | header {nx, ny, res, ox, oy, rev}, payload zlib(uint8 occupancy 0..255) + optional terrain / lethal layers |
 | `camera` | B | <= telemetry.camera_hz (default 10) | header {w, h, enc: "jpeg"}, payload JPEG (encoded on the streamer thread, quality telemetry.jpeg_q) |
 | `depth` | B | <= telemetry.depth_hz (default 5) | header {w, h, fx, fy, cx, cy, scale}, payload zlib(uint16 mm), downsampled by telemetry.depth_stride |
+| `world` | J | `telemetry.world_hz` (2) | v9: `{layout, flips, extras}`: the Setup layout (WorldMap.L, only when it changed, else null) and the map data only the rover knows (route, learned obstacles / markers, breadcrumbs, SLAM path, search spots, coverage bits) in the internal frame, from `autonomy/worldview.py`; the ground station builds /api/world from it + its own grid / scan / pose (a rover without it: rpc). Announced by `world_hz` in `hello.rates`. |
 | `imu` | J | batched 10 Hz | list of (t, gyro, acc, q) |
 | `tags` | J | per vision result | detections (id, range, bearing, corners) |
 | `terrain` | B | on map rev, <= 1 Hz | elevation grid float16 + known mask (when terrain.enabled) |

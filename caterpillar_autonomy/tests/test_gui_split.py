@@ -1,6 +1,7 @@
 """PLAN_v9 part 5: the second GUI-split step (rover only computes what somebody asked for; the ground station builds the rest).
 python -m unittest tests.test_gui_split -v"""
 import os
+import json
 import socket
 import sys
 import time
@@ -9,7 +10,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from tests import IsolatedTest
+import urllib.request
+
 from autonomy.telemetry import pack_json, read_frame
+from ground_station.mirror import Mirror
+from ground_station.web import Web
 from tests.apprun import SimApp
 
 TEL = {"telemetry": {"enabled": True, "host": "127.0.0.1", "port": 0}}
@@ -110,6 +115,100 @@ class WantedChannelTests(RoverTelemetryCase):
         seen = self.channels_seen(s2, 3)
         self.assertIn("camera", seen)
         self.assertNotIn("state", seen)
+
+
+class WorldChannelTests(RoverTelemetryCase):
+    """S2: the rover sends the layout (when it changes) and a few hundred numbers; the ground station builds /api/world itself."""
+
+    def read_world(self, s, n):
+        s.settimeout(0.5)
+        got, end = [], time.time() + 20
+        while len(got) < n and time.time() < end:
+            try:
+                h, _ = read_frame(s)
+            except socket.timeout:
+                continue
+            if h.get("ch") == "world":
+                got.append(h)
+        return got
+
+    def test_world_channel_carries_the_layout_once_and_the_extras_every_time(self):
+        self.app.command("start")
+        s = self.connect(["world"])
+        w = self.read_world(s, 3)
+        self.assertEqual(len(w), 3)
+        self.assertIsNotNone(w[0]["layout"])
+        self.assertIn("markers", w[0]["layout"])
+        self.assertIsNone(w[1]["layout"])                                        # unchanged: not sent again
+        for k in ("route", "learned", "target", "crumbs", "markers_learned", "spots", "seen"):
+            self.assertIn(k, w[1]["extras"])
+        self.assertEqual(len(w[0]["flips"]), 2)
+
+    def test_a_changed_layout_is_sent_again(self):
+        s = self.connect(["world"])
+        self.read_world(s, 2)
+        self.app.cfg["_world"].set_marker(7, x=1.0, y=1.0, facing_deg=0.0)
+        w = self.read_world(s, 4)
+        self.assertTrue(any(m["layout"] and "7" in {str(k) for k in m["layout"]["markers"]} for m in w))
+
+    def test_hello_says_the_world_channel_exists(self):
+        s = self.connect(["hello"])
+        h, _ = read_frame(s)
+        self.assertEqual(h["ch"], "hello")
+        self.assertIn("world_hz", h["rates"])
+
+
+class GroundStationCase(RoverTelemetryCase):
+    """A real ground station (Mirror + Web) on the rover's stream."""
+
+    def setUp(self):
+        super().setUp()
+        self.mirror = Mirror("127.0.0.1", self.srv.port, retry_s=0.2).start()
+        self.web = Web(self.mirror, "127.0.0.1", 0).start()
+        self.base = f"http://127.0.0.1:{self.web.port}"
+        self.assertTrue(wait_for(lambda: self.mirror.connected and self.mirror.core.last_image is not None and self.mirror.core.last_scan is not None
+                                 and self.mirror.st and self.mirror.wm is not None))
+
+    def tearDown(self):
+        self.mirror.stop()
+        self.web.stop()
+        super().tearDown()
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=10) as r:
+            return r.status, r.read()
+
+
+class GroundStationWorldTests(GroundStationCase):
+    def test_the_ground_station_answers_api_world_itself_and_identically(self):
+        self.app.command("start")
+        self.sa.wait_sim(20)
+        self.sa._run = False                                                 # freeze the simulator, let the stream catch up
+        time.sleep(3.0)                                                      # grid (2 Hz), viz (5 Hz), scan and world (2 Hz) all arrive again
+        before = self.srv.encode_ms.get("world", [0])[0]
+        n_rpc = self.mirror.rx_msgs["rpc"]
+        code, body = self.get("/api/world")
+        self.assertEqual(code, 200)
+        self.assertEqual(self.mirror.rx_msgs["rpc"], n_rpc, "the ground station asked the rover for /api/world")
+        with self.app.lock:
+            mine = json.loads(json.dumps(self.app.world_json(), default=str))
+        theirs = json.loads(body)
+        self.assertEqual(sorted(mine), sorted(theirs))
+        for k in mine:
+            if k in ("grid", "blind"):                                       # float16 log-odds on the wire: allow a few cells at the threshold
+                a = {tuple(c) for c in mine[k]}
+                b = {tuple(c) for c in theirs[k]}
+                self.assertLessEqual(len(a ^ b), max(3, len(a) // 50), k)
+            else:
+                self.assertEqual(mine[k], theirs[k], k)
+        self.assertGreater(before, 0)
+
+    def test_a_rover_without_the_world_channel_is_still_served_by_rpc(self):
+        self.mirror.wm = None                                                # what an old rover looks like to the ground station
+        self.mirror._on_world = lambda *a: None
+        code, body = self.get("/api/world")
+        self.assertEqual(code, 200)
+        self.assertIn("robot", json.loads(body))
 
 
 if __name__ == "__main__":

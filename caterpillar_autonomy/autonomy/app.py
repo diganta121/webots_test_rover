@@ -1084,51 +1084,10 @@ class App:
         return self.filters_state()
 
     def world_json(self):
-        """Everything the map views draw, in the DISPLAY frame (x right, y down, metres)."""
-        c, w = self.core, self.cfg["_world"]
-        d = w.display_json()
-        H = w.H
-        if c.ekf.initialised:
-            x, y = w.i2d(c.ekf.x[0], c.ekf.x[1])
-            d["robot"] = dict(x=x, y=y, heading_deg=w.display_heading_from_yaw(c.ekf.x[2]), std=c.ekf.pos_std)
-        tr = c.status.get("truth")
-        if tr:
-            x, y = w.i2d(tr[0], tr[1])
-            d["truth"] = dict(x=x, y=y, heading_deg=w.display_heading_from_yaw(tr[2]))
-        d["trail"] = [list(w.i2d(*p)) for p in c.trail[-300:]]
-        rt = c.mission.route
-        d["route_active"] = dict(name=rt["name"], i=rt["i"], wps=rt["wps"]) if rt else None
-        if c.last_scan is not None and c.ekf.initialised and len(c.last_scan.xy):
-            pts = c.last_scan.xy[:: max(1, len(c.last_scan.xy) // 300)]
-            cs, sn = math.cos(c.ekf.x[2]), math.sin(c.ekf.x[2])
-            d["scan"] = [[round(c.ekf.x[0] + cs * p[0] - sn * p[1], 3), round(H - (c.ekf.x[1] + sn * p[0] + cs * p[1]), 3)] for p in pts]
-        g = c.grid
-        if g is not None:
-            for key, mask, cap in (("grid", g.L > g.thresh, 2500), ("blind", g.blind, 1500)):
-                iy, ix = np.nonzero(mask)
-                if len(ix) > cap:
-                    sel = np.linspace(0, len(ix) - 1, cap).astype(int)
-                    iy, ix = iy[sel], ix[sel]
-                d[key] = [[round(g.ox + (a + 0.5) * g.res, 3), round(H - (g.oy + (b + 0.5) * g.res), 3)] for a, b in zip(ix, iy)]
-        d["learned"] = [dict(kind=o["kind"], x=o["x"], y=H - o["y"], r=o["r"], hits=o["hits"], src=o["src"]) for o in c.obstacles.confirmed() if o["src"] != "layout"]
-        if c.nav.tr.valid and c.ekf.initialised and c.mission.running:
-            sx, sy = Pose2D(*c.ekf.x).to_world(c.nav.tr.S)
-            d["target"] = dict(x=sx, y=H - sy)
-        if c.slam:
-            d["slam_path"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.slam.trajectory()[-200:]]
-        d["crumbs"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.crumbs[-150:]]
-        d["markers_learned"] = [dict(id=m["id"], x=m["x"], y=H - m["y"], facing_deg=w.display_heading_from_yaw(m["normal_yaw"]),
-                                     n=m["n"], sigma_m=m["sigma_m"], confirmed=m["confirmed"],
-                                     views=[[v["x"], H - v["y"]] for v in m["views"]]) for m in c.markers_mem.as_list()]
-        d["search_spots"] = [[round(p[0], 3), round(H - p[1], 3)] for p in c.nav.spots]
-        pl = c.planner.last
-        if pl and "x" in pl and c.nav.node() == "GOTO_SPOT":
-            d["search_goal"] = dict(x=pl["x"], y=H - pl["y"], kind=pl.get("kind"))
-        cov = c.coverage
-        iy, ix = np.nonzero(cov.seen[::2, ::2])
-        d["seen"] = dict(res=cov.res * 2, cells=[[round(cov.x0 + (a + 0.5) * cov.res * 2, 2), round(H - (cov.y0 + (b + 0.5) * cov.res * 2), 2)]
-                                                 for a, b in zip(ix, iy)])
-        return d
+        """Everything the map views draw, in the DISPLAY frame (x right, y down, metres). Built by autonomy/worldview.py, the same code the
+        ground station runs on the `world` telemetry channel."""
+        from .worldview import world_extras, world_view
+        return world_view(self.cfg["_world"], self.core, world_extras(self.core))
 
     # ------------------------------------------------------------------ Behaviour tab: state machines, thresholds, mission plan
     def fsm_state(self, since=0, epoch=0):
