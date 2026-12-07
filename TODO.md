@@ -56,6 +56,8 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [x] Record `cac-aoto-v2` as merged (`-s ours`) and archive its two docs in `docs/archive/` — ddb8f45.
 - [x] Write `docs/BRANCHES.md` (branch map and merge record) and `docs/README.md` (documentation index); rewrite `.CLAUDE/CLAUDE.md`, `README.md`, this file and the log for the merged stack.
 
+- [ ] **v9 P9 CALIB cross-check (owner request 2026-12-07):** check every calibration / self-test works as intended, deliberately mis-set the camera (position / height / pitch / yaw / focal length) and review how well each calibration recovers the truth, in the kinematic sim (`tools/sim_calib_check.py`) and Webots (`tools/webots_calib_check.py`, `tools/calib_lab.py`); write `CALIB_CROSSCHECK.md` (table: injected error, recovered value, error, pass/fail, what to do on the real rover). Agent CALIB, branch `v9/calib`.
+
 ## Not Started
 
 ### 🔴 Must do before relying on `main`
