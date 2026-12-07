@@ -10,7 +10,14 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [ ] **P4 FAULT**: `FaultWrap` (`faults:` config) + `tools/webots_selffix.py` + `SELFFIX_WEBOTS.md`: >= 6 fault kinds in Webots, competition vs debug, E-STOP stays latched. Needs P2.
 - [ ] **P5 SPLIT**: measure the rover tick with / without GUI work, move derived views (overlays, depth colour map, map image, plots, mesh) to the ground station, `main_real.py --headless-rover`, VLM host on the ground station (design). Numbers in `GUI_SPLIT.md`.
 - [ ] **P6 SW**: `TERRAIN.md`, requirements (matplotlib + major pins), REGR-F hardening (blind stop row -> grid), REGR-B/D/E notes, terrain planner -> navigator behind `terrain.steer: false`, `user_overrides.example.yaml` (not applied).
-- [ ] **P7 ROVER (today)**: `tools/rover_preflight.py` (read-only, GO / NO-GO), `main_real.py --mode`, dry run `--stage 0`, `ROVER_DAY.md` matched to the code.
+- [~] **P7 ROVER (today)** (branch `v9/rover`, not merged): code and docs done, **hardware not yet exercised**. `tools/rover_preflight.py` (read-only, GO / NO-GO, exit 0 / 1; the only line written to a board is `HELLO,1`), `main_real.py --mode debug|competition` + startup banner, `--stage` now beats a saved `stage:` in `user_overrides.yaml` (found: `--stage 0` ran stage 6), `preflight:` block in `robot.yaml`, `tests/test_rover_preflight.py` (32 tests, fake boards), `ROVER_DAY.md` rewritten from the code (Run / Expect / If not per step). Dry run `python main_real.py --stage 0 --mode debug` on the dev laptop with no boards: banner, "[warn] ... not found" x2, dashboard up, mission STOPPED, command 0.
+  - Tonight's checklist (owner, at the rover; details in `ROVER_DAY.md`):
+    - [ ] Checkpoint: wheels lifted + power cut-off within reach + E-STOP and RC CH5 tested.
+    - [ ] `python -m unittest tests.test_rover_preflight` -> OK (32 tests).
+    - [ ] `python tools/rover_preflight.py --stage 1 --mode debug` with the boards plugged in -> `RESULT: GO`; note which WARNs appeared.
+    - [ ] `python main_real.py --stage 0 --mode debug` with the boards plugged in (wheels lifted): dashboard shows command 0, no wheel turns.
+    - [ ] Steps 1-3 of `ROVER_DAY.md` (motor board, sensors, pattern test) in `--mode debug`; step 4-7 only if time allows.
+    - [ ] Report back what differed from `ROVER_DAY.md` "Expect" lines (real `HELLO_ACK` timing, RealSense query, mechanism `ARM,` stream).
 - [ ] **P8 integration**: Webots -> telemetry -> ROS -> RViz + STVL end to end, per-file suite, merge in dependency order, report. REGR-C (pose overconfident after tag re-init, strong-model investigation) runs in wave 3.
 - [ ] OWNER (cannot be done by me): enable WSL2 = admin PowerShell `wsl --install --no-distribution`, BIOS Intel Virtualization on, reboot.
 
