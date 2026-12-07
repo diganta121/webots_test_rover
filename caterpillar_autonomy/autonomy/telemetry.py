@@ -473,14 +473,14 @@ class TelemetryServer:
 
     def _world(self):
         """The map data only the rover knows (autonomy/worldview.py): the Setup layout when it changed, the extras every time. The ground
-        station draws /api/world from this plus its own copy of the grid, scan and pose. Taken under the app lock like world_json was."""
+        station draws /api/world from this plus its own copy of the grid, scan and pose. No app lock (like every channel here: the control loop never
+        waits for the streamer); a snapshot taken while the core changes it raises, is counted in `errors` and is sent again next cycle."""
         from .worldview import world_extras
         app = self.app
-        with app.lock:
-            wm = app.cfg["_world"]
-            layout = dumps(dict(wm.L, markers={str(k): v for k, v in wm.L["markers"].items()}))
-            ex = world_extras(app.core)
-            flips = [bool(wm.flip_h), bool(wm.flip_v)]
+        wm = app.cfg["_world"]
+        layout = dumps(dict(wm.L, markers={str(k): v for k, v in wm.L["markers"].items()}))
+        ex = world_extras(app.core)
+        flips = [bool(wm.flip_h), bool(wm.flip_v)]
         send_layout = layout != self._world_json
         self._world_json = layout
         return pack_json(self._hdr("world", layout=json.loads(layout) if send_layout else None, flips=flips, extras=ex))

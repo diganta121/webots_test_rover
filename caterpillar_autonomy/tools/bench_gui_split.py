@@ -11,6 +11,8 @@ The viewer is ALWAYS another process, so its parsing / drawing does not take the
   e  telemetry on + a client subscribed to nothing     (only hello / rpc): does the streamer still work for nobody?
   f  telemetry on + dashboard on, no client, no browser (the --telemetry without --no-dashboard default)
   g  telemetry on + ground_station.py (own process) + the same browser against the ground station: what the rover STILL computes (rpc)
+  h  g with the --headless-rover preset (robot.yaml headless_rover:) and the browser also on the graphs (/api/series): v9 target
+--pin N  confines the rover process to N CPU cores (the viewers run on the others): a crude stand-in for a weaker CPU, NOT a Jetson measurement.
 
 Besides tick time (mean / p50 / p95 / max, overruns) it reports the CPU of the rover process, the CPU of each thread by name, and the CPU time
 (time.thread_time, so waiting does not count) spent in the view-only functions: dashboard.api_get per path, render_*, JSON sending, the series
@@ -37,7 +39,8 @@ sys.path.insert(0, ROOT)
 MODES = {"a": "dashboard off, telemetry off", "b": "dashboard on, no browser", "c": "dashboard on + simulated browser",
          "d": "telemetry on, client subscribed to all", "e": "telemetry on, client subscribed to nothing",
          "f": "dashboard + telemetry on, nobody connected",
-         "g": "telemetry on + ground station process + simulated browser on the ground station"}
+         "g": "telemetry on + ground station process + simulated browser on the ground station",
+         "h": "--headless-rover preset + ground station process + simulated browser on the ground station"}
 # the pages a browser on the Dashboard tab asks for (autonomy/web/app.js): path, period s
 BROWSER = [("/api/state", 0.3), ("/api/world", 0.6), ("/frame.jpg", 0.125), ("/lidar.png", 0.5), ("/map.png", 0.5), ("/depth.jpg", 0.4),
            ("/api/log?level=DEBUG&since=0&limit=200", 1.0)]
@@ -57,8 +60,9 @@ def free_port():
 
 
 # ====================================================================================================== clients (their own process)
-def run_http_client(base, seconds):
+def run_http_client(base, seconds, graphs=False):
     stop = time.time() + seconds
+    pages = BROWSER + ([("/api/series?names=pose.x,pose.y,cmd.v,cmd.w,imu.wz_deg,time.tick_ms&max=700", 0.5)] if graphs else [])
     stats = collections.defaultdict(lambda: dict(n=0, bytes=0, err=0, ms=[]))
 
     def loop(path, period):
@@ -73,7 +77,7 @@ def run_http_client(base, seconds):
             except Exception:
                 st["err"] += 1
             time.sleep(max(0.0, period - (time.perf_counter() - t0)))
-    ths = [threading.Thread(target=loop, args=p, daemon=True) for p in BROWSER]
+    ths = [threading.Thread(target=loop, args=p, daemon=True) for p in pages]
     c0 = time.process_time()
     for t in ths:
         t.start()
@@ -170,10 +174,14 @@ def run_rover(a):
     import autonomy.logger as L
     import autonomy.telemetry as T
 
-    dash, tel = a.mode in "bcf", a.mode in "defg"
+    dash, tel = a.mode in "bcf", a.mode in "defgh"
     wp, tp = free_port(), free_port()
     ov = {"dashboard": {"enabled": dash, "port": wp, "host": "127.0.0.1"}, "telemetry": {"enabled": tel, "port": tp, "host": "127.0.0.1"},
           "runtime": {"control_hz": a.hz}}
+    if a.mode == "h":
+        from autonomy.config import headless_overrides
+        ov = headless_overrides(ov)
+        ov["telemetry"]["port"], ov["telemetry"]["host"] = tp, "127.0.0.1"
     if a.depth:
         ov["depth"] = {"enabled": True}
     cfg = load_config(profile="webots", stage=a.stage, overrides=ov)
@@ -208,6 +216,9 @@ def run_rover(a):
     app.start_telemetry()
     app.command("start")
 
+    if a.pin:
+        import psutil
+        psutil.Process().cpu_affinity(list(range(a.pin)))
     dt = 1.0 / a.hz
     client = gs = None
     cl_out = None
@@ -227,16 +238,22 @@ def run_rover(a):
             if a.mode == "c":
                 client = subprocess.Popen([sys.executable, __file__, "--role", "http-client", "--base", f"http://127.0.0.1:{wp}", "--seconds", str(a.seconds)],
                                           stdout=subprocess.PIPE, text=True)
-            elif a.mode == "g":
+            elif a.mode in "gh":
                 gsp = free_port()
                 gs = subprocess.Popen([sys.executable, os.path.join(ROOT, "ground_station.py"), "--rover", f"127.0.0.1:{tp}", "--port", str(gsp)],
                                       stdout=subprocess.DEVNULL)
                 time.sleep(2.0)
-                client = subprocess.Popen([sys.executable, __file__, "--role", "http-client", "--base", f"http://127.0.0.1:{gsp}", "--seconds", str(a.seconds)],
-                                          stdout=subprocess.PIPE, text=True)
+                client = subprocess.Popen([sys.executable, __file__, "--role", "http-client", "--base", f"http://127.0.0.1:{gsp}", "--seconds", str(a.seconds)]
+                                          + (["--graphs"] if a.mode == "h" else []), stdout=subprocess.PIPE, text=True)
             elif a.mode in "de":
                 client = subprocess.Popen([sys.executable, __file__, "--role", "tel-client", "--port", str(tp), "--seconds", str(a.seconds),
                                            "--channels", "" if a.mode == "d" else "hello"], stdout=subprocess.PIPE, text=True)
+            if a.pin:
+                import psutil
+                others = list(range(a.pin, psutil.cpu_count()))
+                for pr in (client, gs):
+                    if pr is not None and others:
+                        psutil.Process(pr.pid).cpu_affinity(others)
             time.sleep(0.5)                       # the client connects; not part of the measurement window start precisely, fine (0.5 s of 30)
             thr0 = thread_cpu()
             m.d.clear()
@@ -300,7 +317,7 @@ def drive(a):
     for rep in range(a.repeats):
         for md in (modes if rep % 2 == 0 else modes[::-1]):                # alternate the order: drift / thermal effects do not favour one mode
             cmd = [sys.executable, __file__, "--role", "rover", "--mode", md, "--seconds", str(a.seconds), "--hz", str(a.hz), "--stage", str(a.stage),
-                   "--warmup", str(a.warmup)] + (["--depth"] if a.depth else [])
+                   "--warmup", str(a.warmup), "--pin", str(a.pin)] + (["--depth"] if a.depth else [])
             print(f"[bench] rep {rep + 1}/{a.repeats} mode {md} ...", file=sys.stderr, flush=True)
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.seconds + a.warmup + 120)
             line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")]
@@ -327,7 +344,7 @@ def main():
     ap.add_argument("--role", choices=["rover", "http-client", "tel-client", "driver"], default="")
     ap.add_argument("--mode", choices=sorted(MODES), default="a")
     ap.add_argument("--all", action="store_true", help="run every mode in turn (driver)")
-    ap.add_argument("--modes", default="abcdefg")
+    ap.add_argument("--modes", default="abcdefgh")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--warmup", type=float, default=3.0, help="seconds of ticks before the measured window")
@@ -336,11 +353,13 @@ def main():
     ap.add_argument("--depth", action="store_true", help="simulated depth camera on (adds the depth channel / depth.jpg)")
     ap.add_argument("--json", default="", help="driver: write every run's full JSON here")
     ap.add_argument("--base", default="")
+    ap.add_argument("--graphs", action="store_true", help="http-client: also poll /api/series (the Sensors tab)")
+    ap.add_argument("--pin", type=int, default=0, help="confine the rover process to this many CPU cores (viewers use the rest)")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--channels", default="")
     a = ap.parse_args()
     if a.role == "http-client":
-        print(json.dumps(run_http_client(a.base, a.seconds)))
+        print(json.dumps(run_http_client(a.base, a.seconds, a.graphs)))
     elif a.role == "tel-client":
         print(json.dumps(run_tel_client(a.port, a.seconds, [c for c in a.channels.split(",") if c])))
     elif a.role == "rover":
