@@ -95,9 +95,10 @@ class KinSim:
         """The camera the simulator renders: the configured one unless sim.camera_true says the real lens / mount differ."""
         ct = cfg["sim"].get("camera_true") or {}
         c = cfg["camera"]
-        if ct.get("hfov_rad"):
-            return CameraModel.from_fov(c["width"], c["height"], float(ct["hfov_rad"]))
-        return CameraModel.from_config(cfg)
+        cam = CameraModel.from_fov(c["width"], c["height"], float(ct["hfov_rad"])) if ct.get("hfov_rad") else CameraModel.from_config(cfg)
+        cam.cx += float(ct.get("cx_shift_px", 0.0))          # a principal point that is not at the image centre (calibration sweep, tools/calib_sweep.py)
+        cam.cy += float(ct.get("cy_shift_px", 0.0))
+        return cam
 
     @property
     def cam_cfg(self):
@@ -621,7 +622,8 @@ def render_depth(self, w=None, h=None):
     if self.terrain is not None:
         return _render_depth_terrain(self, w, h)
     w, h = (160 if w is None else w), (120 if h is None else h)
-    cfg, dc = self.cfg, self.cfg["depth"]
+    cfg = self.cfg
+    dc = {**cfg["depth"], **{k: v for k, v in (cfg["sim"].get("depth_true") or {}).items() if k in ("z_m", "pitch_deg", "x_m", "y_m")}}   # sim.depth_true: the real mount
     fx = (w / 2.0) / math.tan(self.cam.hfov / 2.0)
     cx, cy = w / 2.0, h / 2.0
     psi, th = self.yaw, math.radians(dc["pitch_deg"])
