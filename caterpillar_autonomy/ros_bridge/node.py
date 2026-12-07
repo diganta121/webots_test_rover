@@ -35,7 +35,10 @@ def _is_float_field(cur):
 
 def coerce(cur, v):
     """rclpy's setters reject an int for a float field (and ints inside a float array: `orientation_covariance=[k, 0, 0, ...]` raised
-    AssertionError on the first IMU message). `cur` is the field's current value (it tells the type), `v` the new one."""
+    AssertionError on the first IMU message). `cur` is the field's current value (it tells the type), `v` the new one.
+    A ROS `byte` field (DiagnosticStatus.level) holds a length-1 bytes object in rclpy: an int becomes that."""
+    if isinstance(cur, bytes) and isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 256:
+        return bytes([v])
     if isinstance(v, bool) or not _is_float_field(cur):
         return v
     if isinstance(v, (list, tuple)):
@@ -45,12 +48,15 @@ def coerce(cur, v):
     return v
 
 
-def fill(msg, d):
-    """Copy a dict (as built by ros_bridge.convert) into a ROS message object, recursively. Lists of dicts are not used except
-    TFMessage.transforms, which node code builds itself."""
+def fill(msg, d, elem=None):
+    """Copy a dict (as built by ros_bridge.convert) into a ROS message object, recursively. A list of dicts needs the class of its items
+    (rclpy lists do not know it): `elem` maps the field name to that class (`ELEMENT_FIELDS` in main()); TFMessage.transforms is built by the node."""
     for k, v in d.items():
         if isinstance(v, dict):
-            fill(getattr(msg, k), v)
+            fill(getattr(msg, k), v, elem)
+        elif isinstance(v, (list, tuple)) and v and isinstance(v[0], dict):
+            cls = (elem or {})[k]
+            setattr(msg, k, [fill(cls(), item, elem) for item in v])
         else:
             setattr(msg, k, coerce(getattr(msg, k), v))
     return msg
@@ -60,14 +66,21 @@ def main(argv=None):
     import rclpy
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-    from geometry_msgs.msg import TransformStamped
-    from nav_msgs.msg import OccupancyGrid, Odometry
-    from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Imu, LaserScan
+    from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+    from geometry_msgs.msg import Point, PoseStamped, TransformStamped
+    from nav_msgs.msg import OccupancyGrid, Odometry, Path
+    from sensor_msgs.msg import CameraInfo, CompressedImage, Image, Imu, LaserScan, PointCloud2, PointField
+    from std_msgs.msg import ColorRGBA
+    from visualization_msgs.msg import Marker, MarkerArray
     from std_srvs.srv import Trigger
     from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
     types = {"nav_msgs/Odometry": Odometry, "nav_msgs/OccupancyGrid": OccupancyGrid, "sensor_msgs/Imu": Imu, "sensor_msgs/LaserScan": LaserScan,
-             "sensor_msgs/CameraInfo": CameraInfo, "sensor_msgs/CompressedImage": CompressedImage, "sensor_msgs/Image": Image}
+             "sensor_msgs/CameraInfo": CameraInfo, "sensor_msgs/CompressedImage": CompressedImage, "sensor_msgs/Image": Image,
+             "sensor_msgs/PointCloud2": PointCloud2, "nav_msgs/Path": Path, "visualization_msgs/Marker": Marker,
+             "visualization_msgs/MarkerArray": MarkerArray, "diagnostic_msgs/DiagnosticArray": DiagnosticArray}
+    elem = {"fields": PointField, "poses": PoseStamped, "markers": Marker, "points": Point, "colors": ColorRGBA,
+            "status": DiagnosticStatus, "values": KeyValue}                 # list-of-dict field name -> item class (fill)
     rc = load_rc()
 
     class BridgeNode(Node):
@@ -88,7 +101,11 @@ def main(argv=None):
             if topic not in self.pubs:
                 if typ == "nav_msgs/OccupancyGrid":                      # latched: a late RViz still gets the last map
                     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
-                elif typ.startswith("sensor_msgs"):
+                elif typ in ("nav_msgs/Path", "visualization_msgs/MarkerArray"):   # planned path, obstacles: reliable AND latched, they are only sent when
+                    qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)   # they change
+                elif typ == "visualization_msgs/Marker":                 # terrain mesh, status text: reliable, volatile (the mesh is big; only the newest matters)
+                    qos = QoSProfile(depth=1, durability=DurabilityPolicy.VOLATILE, reliability=ReliabilityPolicy.RELIABLE)
+                elif typ.startswith("sensor_msgs"):                      # includes the stvl PointCloud2: best effort, volatile
                     qos = qos_profile_sensor_data
                 else:
                     qos = 10
@@ -107,7 +124,7 @@ def main(argv=None):
         def _publish(self, h, payload):
             for o in self.bridge.handle(h, payload, self.client.hello):
                 if o.kind == "topic":
-                    self.pub(o.topic, o.type).publish(fill(types[o.type](), o.msg))
+                    self.pub(o.topic, o.type).publish(fill(types[o.type](), o.msg, elem))
                 else:
                     tfs = [fill(TransformStamped(), t) for t in o.msg]
                     (self.static_tf if o.kind == "static_tf" else self.tf).sendTransform(tfs)
