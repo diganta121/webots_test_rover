@@ -8,7 +8,7 @@ construction zone with the berm).
 Docs (full index with sizes: `../docs/README.md`):
 
 * **CONTEXT.md**: START HERE for the history: which folder / branch has what, everything done up to v6, open items.
-* **ROVER_DAY.md**: the first-run checklist for the v8 code on the rover, in order (debug mode first).
+* **ROVER_DAY.md**: the first-run checklist on the rover, in order (debug mode first), each step with Run / Expect / If not. Start with `python tools/rover_preflight.py --stage 1 --mode debug` (read-only GO / NO-GO; same flags as `main_real.py`), then the stage-0 dry run.
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module (section 20: everything new in v8).
 * **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
 * **CALIB_REVIEW.md**: every self-test step (what it measures, accuracy, self-check, time, gaps); self-detection masks and the depth marker check.
@@ -60,8 +60,8 @@ adapters/            hardware.py (motor, sensor board, mechanism, webcam / RealS
 firmware/            motor_esp32 (yours, unchanged) · lidar_imu_esp32 (LiDAR + BNO055) · mechanism_esp32 · v8 perfboard: motor_esp32_v2, mechanism_esp32_v2
 config/robot.yaml    every setting, commented     config/arena.yaml   the arena drawing (factory layout)
 data/                persistent memory: setup edits, LiDAR map, learned obstacles, last pose (created at run time)
-tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
-tests/               63 files, 674 tests (full run 2026-12-06: ~28 min), each file runnable on its own
+tools/               rover_preflight.py (read-only GO / NO-GO), run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
+tests/               64 files, 706 tests (full run 2026-12-06: 674 tests, ~28 min; test_rover_preflight added 2026-12-07), each file runnable on its own
 main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
 ground_station.py ground_station/   separate GUI program for the laptop (v8)     ros_bridge/   ROS 2 bridge (v8, needs WSL2 / Linux)
 ```

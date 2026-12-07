@@ -28,6 +28,8 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | [caterpillar_autonomy/PLAN_v8.md](../caterpillar_autonomy/PLAN_v8.md) | v8 plan: owner's list, decisions D1–D3, workstreams, status (the v8 docs are listed in docs/README.md) | Continuing the v8 work |
 | [caterpillar_autonomy/ROVER_DAY.md](../caterpillar_autonomy/ROVER_DAY.md) | First rover run of the v8 code, in order | Before touching the rover |
 | [caterpillar_autonomy/TERRAIN.md](../caterpillar_autonomy/TERRAIN.md) | 3D terrain layer: how it works, every `terrain:` key, hard limits vs risk, what is measured / placeholder / not wired | Using or changing the terrain layer |
+| [caterpillar_autonomy/ROVER_DAY.md](../caterpillar_autonomy/ROVER_DAY.md) | First rover run, in order (Run / Expect / If not per step; preflight + `--mode`) | Before touching the rover |
+| [caterpillar_autonomy/tools/rover_preflight.py](../caterpillar_autonomy/tools/rover_preflight.py) | Read-only GO / NO-GO before the rover starts (`HELLO,1` identify only; tests `tests/test_rover_preflight.py`) | Before every rover session |
 | [caterpillar_autonomy/CALIB_REVIEW.md](../caterpillar_autonomy/CALIB_REVIEW.md) | Review of every self-test step, masks, depth marker check | Calibrating |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |

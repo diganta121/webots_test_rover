@@ -8,7 +8,7 @@ Where every document in this repository lives and what it is for. The friend's d
 |---|---|
 | [`../README.md`](../README.md) | Overview, repo map and the current status line. |
 | [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
-| [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist for the v8 code, in order (debug mode first). |
+| [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist, in order (debug mode first), every step with Run / Expect / If not; uses `tools/rover_preflight.py` and `main_real.py --mode`. |
 | [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` is the current code** (contains `rules-2026` + `calib-lab` + v7 + v8; on GitHub since 2026-12-06, not yet merged into `main`). |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01, up to v6 / `calib-lab`): what was done, test status, open items. |
@@ -35,7 +35,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 |---|---|---|
 | `PLAN_v8.md` | The owner's list, decisions D1–D3, workstreams, integration order, status. | 85 |
 | `PLAN_v9.md` | 2026-12-07 plan: ROS 2 here (WSL2 blocked, native / WSL1 paths), Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness; per part goal / steps / files / success / risks. | 138 |
-| `ROVER_DAY.md` | First rover run of the v8 code: checklist in order. | 47 |
+| `ROVER_DAY.md` | First rover run of the v8 / v9 code: checklist in order, each step with the command, the expected output and what to do if not; preflight and dry run. | 129 |
 | `HARDWARE_V2.md` | Perfboard v2 wiring and first power: motor ESP32 v2, mechanism ESP32 v2, RPLidar, BNO085 on the Jetson. | 55 |
 | `RECOVERY.md` | `autonomy.mode: competition | debug`; recovery ladder per fault; budget. | 29 |
 | `MAPPING.md` | Learning the garage map, STVL voxel layer, 3D mesh + `/mesh` viewer, the depth-only loop-closure fix. | 53 |
@@ -87,6 +87,7 @@ Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7
 | `webots-sim1` … `webots-sim4` | Near-identical snapshots of the first Webots controller (single `robot_controller.py` that follows an AprilTag), each with its own copy of `components/`. Not modified (owner's instruction). |
 | `components/`, `simulations/` | PythonRobotics-style library and demo scripts. Not imported by `caterpillar_autonomy`. |
 | `tools/compute_survey.py` | CPU/RAM/disk/GPU survey from the Claude template. |
+| `caterpillar_autonomy/tools/rover_preflight.py` | v9 part 7: read-only GO / NO-GO check before starting the rover (ports, `HELLO,1` identify only, config, calibration placeholders, mode, token, disk); thresholds in the `preflight:` block of `config/robot.yaml`; tests `tests/test_rover_preflight.py`. |
 
 ## Rules for keeping docs current
 

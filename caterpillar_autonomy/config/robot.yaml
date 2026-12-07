@@ -641,6 +641,40 @@ security:
   token_env: CATERPILLAR_TOKEN # NAME of the environment variable that holds the token (the value is not in this file, in logs or in git)
   auth_timeout_s: 5.0          # telemetry: a connection that has not sent its {cmd: auth, token} frame within this time is closed
 
+# ---------------------------------------------------------------- rover preflight (tools/rover_preflight.py, ROVER_DAY.md)
+# READ-ONLY check before the first start of the day: it only lists ports and sends the identify line below; it never sends DRIVE / STOP / RC /
+# any actuator line (the tool refuses an identify_line whose first word is not HELLO or IDENT?). Result: GO (exit 0) or NO-GO (exit 1).
+preflight:
+  min_python: [3, 10]          # the stack must stay Python 3.10 compatible (Jetson)
+  modules_required: [numpy, cv2, yaml, serial]       # import names; missing = NO-GO
+  modules_optional: [pupil_apriltags, ultralytics, pyrealsense2, matplotlib]     # missing = WARN (the stack falls back or skips the feature)
+  modules_by_feature: {yolo.enabled: ultralytics, depth.enabled: pyrealsense2}   # config switch that is on -> that module becomes required
+  identify_line: "HELLO,1"     # the ONLY line written to a board (the same read-only handshake the stack uses to find boards)
+  identities: {ESP32_ROVER: motor, ESP32_SENSOR: sensor, ESP32_MECHANISM: mechanism}   # name in HELLO_ACK,<ver>,<name>,<fw> -> board role
+  identity_prefixes: {"RC,": motor, "ARM,": mechanism, "SCAN,": sensor, "IMU,": sensor, "P,": sensor}   # a board that streams but missed the identify line
+  probe: true                  # false = list the ports only (no port is opened); same as --no-probe
+  probe_reset_wait_s: 1.8      # opening a port usually resets an ESP32 dev board: wait for it to boot before the identify line
+  probe_reply_wait_s: 1.0      # how long to listen for the answer after the identify line
+  min_free_disk_mb: 2000       # below this free space = NO-GO (recordings, logs and the saved map need room)
+  warn_free_disk_mb: 5000      # below this = WARN
+  disk_paths: [".", "data", "logs"]    # relative to the stack folder (the nearest existing parent is measured)
+  limits:                      # config sanity on the effective hardware profile (defaults + user_overrides.yaml): path: [min, max]
+    robot.wheel_radius_m: [0.03, 0.15]       # 0.80 was a typo once (2026-12-02)
+    robot.track_width_m: [0.2, 1.0]
+    robot.v_max_mps: [0.01, 0.30]            # first-run speeds stay low
+    robot.w_max_rad_s: [0.05, 1.0]
+    hardware.pwm_max: [1, 255]
+    hardware.cmd_hz: [5, 100]
+    hardware.deadman_s: [0.05, 0.28]         # the motor firmware stops by itself after 300 ms without DRIVE
+    search.spin_cap_deg: [10, 720]           # hard limit 720
+    runtime.control_hz: [10, 200]
+  calibrate_marker: CALIBRATE  # comments in robot.yaml carrying this word mark placeholders; one still at its default = WARN
+  calibrate_file: config/robot.yaml
+  calibrate_show: 10           # list this many in the table (--verbose: all)
+  mechanism_sketches: [firmware/mechanism_esp32_v2/mechanism_esp32_v2.ino]    # source files checked for the LIMITS_CONFIRMED constant
+  mechanism_flag: LIMITS_CONFIRMED
+  first_run_mode: debug        # recommended autonomy.mode for the first runs of the day (competition = recovers by itself)
+
 # ---------------------------------------------------------------- dashboard
 dashboard:
   enabled: true
