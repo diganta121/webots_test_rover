@@ -103,9 +103,9 @@ def analyse(events, samples, faults, detect_re, moving=MOVING_MPS):
     out["ladder"] = [dict(t=e["t"], level=e["level"], msg=e["msg"][:200]) for e in ladder]
     out["ladder_steps"] = len([e for e in ladder if re.search(r"#\d|DROPPED|restored|resum|skipping|budget", e["msg"])])
     stop = next((s for s in samples if start is not None and s["t"] >= start and (mission_of(s) != "GOTO" or cmd_of(s)[0] < moving and cmd_of(s)[1] < moving)), None)
-    out["stop_t"] = stop["t"] if stop else None
+    out["stop_t"] = stop["t"] if stop and (out["done_t"] is None or stop["t"] < out["done_t"]) else None       # the stand-still at the goal is not a stop
     resume = None
-    if stop:
+    if out["stop_t"] is not None:
         resume = next((s for s in samples if s["t"] > stop["t"] and mission_of(s) == "GOTO" and cmd_of(s)[0] > moving), None)
     out["resume_t"] = resume["t"] if resume else None
     out["resume_after_s"] = round(resume["t"] - start, 1) if resume and start is not None else None
@@ -266,6 +266,14 @@ def excerpt(events, samples, res, limit=26):
     return out
 
 
+def shown_stop(r):
+    """The stop time of a run, unless it is only the stand-still at the goal (a result written by an older version of this tool may still hold it)."""
+    st, dn = r.get("stop_t"), r.get("done_t")
+    if st is None or (dn is not None and st >= dn):
+        return None
+    return st if (r.get("resume_after_s") is not None or r.get("final_state") != "DONE") else None      # DONE without a resume = it only stood still at the goal
+
+
 def fmt(v, nd=1):
     return "-" if v is None else (f"{v:.{nd}f}" if isinstance(v, float) else str(v))
 
@@ -276,12 +284,13 @@ def generated_md(results, sc, meta):
           "| Fault | Mode | Injected (sim s) | Detected after (s) | Ladder steps | Final mission state | Stopped at / resumed after (s) | Done after (s) | Verdict |",
           "|---|---|---|---|---|---|---|---|---|"]
     for r in results:
-        inj = ", ".join(f"{f['kind']} t={f.get('t', '-')}" + (f" dur={f['dur']}" if f.get("dur") is not None else "") for f in r["faults"]) or "none"
+        inj = ", ".join(f"{f['kind']} " + (f"t={f['t']}" if "t" in f else f"tag={f.get('tag')}") + (f" dur={f['dur']}" if f.get("dur") is not None else "") for f in r["faults"]) or "none"
         rec = r.get("recovery") or {}
-        steps = f"{r.get('ladder_steps', 0)} (" + ", ".join(f"{k} {v}" for k, v in sorted((rec.get("by_kind") or {}).items())) + (f", link {rec['link_resumes']}" if rec.get("link_resumes") else "") + ")" if r.get("ladder_steps") or rec.get("total") else "0"
+        kinds = [f"{k} {v}" for k, v in sorted((rec.get("by_kind") or {}).items())] + ([f"link {rec['link_resumes']}"] if rec.get("link_resumes") else [])
+        steps = f"{r.get('ladder_steps', 0)} ({', '.join(kinds)})" if kinds else str(r.get("ladder_steps", 0))
         v = r["verdict"] + (f": {r['why']}" if r.get("why") else "")
         L_.append(f"| {r['scenario']} | {r['mode']} | {inj} | {fmt(r.get('detect_after_s'))}{'' if r.get('detected') else ' (not detected)' if r['faults'] else ''} | {steps} | "
-                  f"{r.get('final_state')} | {fmt(r.get('stop_t'))} / {fmt(r.get('resume_after_s'))} | {fmt(r.get('done_after_s'))} | {v} |")
+                  f"{r.get('final_state')} | {fmt(shown_stop(r))} / {fmt(r.get('resume_after_s') if shown_stop(r) is not None else None)} | {fmt(r.get('done_after_s'))} | {v} |")
     L_ += ["", "Raw log excerpts (first line of each distinct message from 1 s before the fault; `fault` lines come from the injector):", ""]
     for r in results:
         L_ += [f"### {r['scenario']} / {r['mode']}  (final {r.get('final_state')}, ended by {r.get('ended_by', '?')}, {fmt(r.get('wall_s'))} s wall, "
@@ -312,10 +321,17 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true", help="print the plan and exit (starts nothing)")
     ap.add_argument("--out", default=os.path.join(ROOT, "SELFFIX_WEBOTS.md"))
     ap.add_argument("--json", default=None, help="default: next to --out")
+    ap.add_argument("--from-json", default=None, help="rebuild the document from an earlier result JSON (starts no Webots)")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (world copy, controller log)")
     a = ap.parse_args(argv)
     rc, cfg = L.run_config(), load_config(profile="webots")
     sc = cfg["selffix"]
+    if a.from_json:
+        with open(a.from_json, encoding="utf-8") as fh:
+            old = json.load(fh)
+        write_outputs(old["scenarios"], sc, old["meta"], a.out, a.json or os.path.splitext(a.out)[0] + ".json")
+        print(f"[selffix] rebuilt {a.out} from {a.from_json}")
+        return 0
     plan = [(s, m) for s in sc["scenarios"] if not a.only or s["name"] in a.only for m in (a.modes or s.get("modes") or ["competition", "debug"])]
     unknown = sorted(set(a.only or []) - {s["name"] for s in sc["scenarios"]})
     if unknown:
