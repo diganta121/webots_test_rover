@@ -110,7 +110,8 @@ class FakeRobot:
 
 
 class WebotsMockTest(unittest.TestCase):
-    def test_controller_runs_whole_stack_and_reaches_a_tag(self):
+    def _run_controller(self, secs, faults=None):
+        """Run the real controller script for `secs` simulated seconds, 3 m in front of tag 1 with a tour to it. Returns (sim, robot, stand-off point)."""
         cfg = load_config(profile="webots", stage=6, overrides={"vision": {"fallback_passes": []}, "mission": {"tour": [1], "mode": "tour"},
                                                                "sim": {"obstacles": [], "craters": []}})
         m = cfg["markers"][1]
@@ -119,7 +120,7 @@ class WebotsMockTest(unittest.TestCase):
         ov_start = {"x": start["x"], "y": start["y"], "yaw": start["yaw"], "sigma_m": 0.15, "sigma_yaw": 0.1}
         FakeRobot.sim = KinSim(cfg, start=start)
         FakeRobot.cfg = cfg
-        FakeRobot.steps_left = int(120 / (BASIC_STEP / 1000.0))
+        FakeRobot.steps_left = int(secs / (BASIC_STEP / 1000.0))
         mod = types.ModuleType("controller")
         mod.Robot = FakeRobot
         sys.modules["controller"] = mod
@@ -130,7 +131,7 @@ class WebotsMockTest(unittest.TestCase):
 
         def patched(*a, **k):
             k["overrides"] = {**(k.get("overrides") or {}), "vision": {"fallback_passes": []}, "mission": {"tour": [1], "mode": "tour"},
-                              "start_pose": ov_start, "sim": {"obstacles": [], "craters": []}}
+                              "start_pose": ov_start, "sim": {"obstacles": [], "craters": []}, "faults": list(faults or [])}
             return orig(*a, **k)
         C.load_config = patched
         try:
@@ -140,8 +141,17 @@ class WebotsMockTest(unittest.TestCase):
             C.load_config = orig
         s = FakeRobot.sim
         tm = s.truth_markers[1]
-        S = (tm["x"] + math.cos(tm["normal_yaw"]), tm["y"] + math.sin(tm["normal_yaw"]))
+        return s, FakeRobot.instance, (tm["x"] + math.cos(tm["normal_yaw"]), tm["y"] + math.sin(tm["normal_yaw"]))
+
+    def test_controller_runs_whole_stack_and_reaches_a_tag(self):
+        s, _, S = self._run_controller(120)
         self.assertLess(math.hypot(s.x - S[0], s.y - S[1]), 0.35, (s.x, s.y))
+
+    def test_controller_with_a_fault_schedule_presses_estop_and_the_wheels_stay_stopped(self):
+        """`faults:` in the config reaches the real controller (adapters/fault_wrap.maybe_wrap + attach): the E-STOP at 3 s stops the rover for good."""
+        s, robot, S = self._run_controller(25, faults=[{"kind": "estop", "t": 3.0}])
+        self.assertGreater(math.hypot(s.x - S[0], s.y - S[1]), 0.8, "the rover must not have reached the stand-off")
+        self.assertEqual([v for v in robot.vel.values() if abs(v) > 1e-6], [], robot.vel)
 
 
 if __name__ == "__main__":

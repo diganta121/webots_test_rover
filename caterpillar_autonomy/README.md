@@ -25,6 +25,7 @@ v8 (2026-12-06, plan **PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md):
 * **GUI_SPLIT.md** / **TELEMETRY.md**: run the rover with `--telemetry --no-dashboard` and `python ground_station.py --rover host:8770` on the laptop; protocol, channels, measurements, the shared token.
 * **ROS_BRIDGE.md**: the ROS 2 bridge (`ros_bridge/`): telemetry stream to odom / scan / map / camera / TF topics, frame mapping, WSL2 setup.
 * **WEBOTS_ROS.md**: headless Webots streams the telemetry (`tools/webots_run.py`, `tools/webots_launch.py`, `adapters/webots_env.py`): design and measurements; the user text is the "Webots" section of ROS_BRIDGE.md.
+* **SELFFIX_WEBOTS.md**: faults injected into headless Webots (`adapters/fault_wrap.py`, `tools/webots_selffix.py`, `faults:` / `selffix:` in robot.yaml), competition vs debug mode per fault, findings.
 * **AI_LAN.md**: the VLM hint server on the laptop (port 8771) and the rover-side remote backend.
 
 Older plans and results: PLAN_v5.md, PLAN_v6.md, PLAN_v7.md (+ V7_PROGRESS.md, V7_RESULTS.md, V7_AGENT_BRIEF.md, PROMPT_v7_AUTONOMOUS.md), PLAN_AI.md / AI_RESULTS.md,

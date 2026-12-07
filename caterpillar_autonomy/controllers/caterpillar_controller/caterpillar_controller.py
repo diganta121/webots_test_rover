@@ -19,6 +19,7 @@ try:
 except ImportError:
     from controller import Robot  # noqa: E402
 
+from adapters.fault_wrap import maybe_wrap  # noqa: E402
 from adapters.webots_env import max_sim_seconds, overrides_from_env  # noqa: E402
 from adapters.webots_io import WebotsIO  # noqa: E402
 from autonomy.app import App  # noqa: E402
@@ -33,8 +34,10 @@ def main():
     ov = overrides_from_env()                                              # dashboard / telemetry / JSON overrides from the environment
     max_s = max_sim_seconds()
     cfg = load_config(profile="webots", stage=STAGE, overrides=ov)
-    io = WebotsIO(robot, cfg)
+    io = maybe_wrap(WebotsIO(robot, cfg), cfg)                            # cfg['faults'] == [] (default): the plain adapter, untouched
     app = App(cfg, io, profile="webots", stage=STAGE, overrides=ov, log_dir=os.environ.get("CATERPILLAR_LOG_DIR") or None)   # tools: own log folder
+    if hasattr(io, "attach"):
+        io.attach(app.command, lambda *a, **k: app.core.log(*a, **k))      # fault injection (SELFFIX_WEBOTS.md): E-STOP + the run log
     app.start_dashboard()
     app.start_telemetry()                                                  # no-op unless telemetry.enabled (CATERPILLAR_TELEMETRY=1)
     if AUTOSTART:

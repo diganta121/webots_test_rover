@@ -97,6 +97,13 @@ def replace_markers(text, cfg, style="flat", pole_height=0.2):
     return text.rstrip() + "\n" + "".join(nodes)
 
 
+def rock_node(o, h=0.18):
+    """A rock: a cylinder with a bounding object, so the LiDAR and the depth camera see it and the rover cannot drive through it.
+    `o` = {x, y, r, uid} (tools/webots_selffix.py puts a blocker rock on a stand-off with it)."""
+    return (f'Solid {{\n  translation {o["x"]:.3f} {o["y"]:.3f} {h / 2}\n  children [ Shape {{ appearance PBRAppearance {{ baseColor 0.45 0.43 0.40 roughness 1 metalness 0 }} '
+            f'geometry Cylinder {{ height {h} radius {o["r"]} }} }} ]\n  name "rock_{o["uid"]}"\n  boundingObject Cylinder {{ height {h} radius {o["r"]} }}\n}}')
+
+
 def build(src, cfg, pole_height=0.2, markers="flat"):
     w = cfg["_world"]
     W, H = w.W, w.H
@@ -121,9 +128,7 @@ def build(src, cfg, pole_height=0.2, markers="flat"):
                      f'geometry Box {{ size {sx:.3f} {sy:.3f} 0.002 }} }} ]\n  name "zone_{name}"\n}}')
     for o in w.obstacles_internal():
         if o["kind"] == "rock":
-            h = 0.18
-            extra.append(f'Solid {{\n  translation {o["x"]:.3f} {o["y"]:.3f} {h / 2}\n  children [ Shape {{ appearance PBRAppearance {{ baseColor 0.45 0.43 0.40 roughness 1 metalness 0 }} '
-                         f'geometry Cylinder {{ height {h} radius {o["r"]} }} }} ]\n  name "rock_{o["uid"]}"\n  boundingObject Cylinder {{ height {h} radius {o["r"]} }}\n}}')
+            extra.append(rock_node(o))
         else:
             extra.append(f'Solid {{\n  translation {o["x"]:.3f} {o["y"]:.3f} 0.0025\n  children [ Shape {{ appearance PBRAppearance {{ baseColor 0.22 0.13 0.07 roughness 1 metalness 0 }} '
                          f'geometry Cylinder {{ height 0.003 radius {o["r"]} }} }} ]\n  name "crater_{o["uid"]}"\n}}')

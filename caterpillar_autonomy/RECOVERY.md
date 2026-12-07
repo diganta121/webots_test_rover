@@ -27,3 +27,5 @@ recovered either (only GOTO faults and the watchdog / tilt waits).
 
 Untested on the rover: everything here was exercised on the kinematic simulator only (`tests/test_recovery.py`). Real LiDAR dropouts,
 the recovery turns under load (`search.turn_pwm`) and reversing without rear LiDAR (`mission.excavate.allow_retrace_reverse`) need a rover run.
+
+Fault injection and the Webots proof of every row above (except stall / not_found / manual): `SELFFIX_WEBOTS.md`; kinematic-sim tests of the same faults through the I/O: `tests/test_fault_wrap.py`.
