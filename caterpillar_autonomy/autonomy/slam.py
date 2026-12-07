@@ -345,6 +345,7 @@ class Slam:
         self.last = dict(score=0.0, accepted=False, sig=None, n_pts=0)
         self.rebuilding = False
         self.rebuilt = None
+        self.sync = bool((cfg.get("runtime") or {}).get("deterministic", False))      # tests: no wall-clock dependence (runtime.deterministic)
         self.stats = dict(matches=0, accepted=0, rejected=0, loops=0, keyframes=0, optimisations=0)
 
     # ------------------------------------------------------------------ preparation
@@ -444,7 +445,7 @@ class Slam:
         cands = [j for j in range(0, k - c["loop_min_gap"]) if j not in linked and
                  math.hypot(*(self.nodes[j]["pose"][:2] - nk["pose"][:2])) < c["loop_radius_m"]]
         best = None
-        t_end = time.perf_counter() + float(c.get("loop_budget_ms", 60.0)) / 1000.0
+        t_end = self._loop_deadline()
         lim = float(c.get("loop_max_sigma_m", 0.5))
         for j in cands[-6:]:
             if time.perf_counter() > t_end:                 # the rest get their chance at the next keyframe
@@ -497,6 +498,12 @@ class Slam:
             n["applied"] = n["pose"].copy()
         return T
 
+    def _loop_deadline(self):
+        """perf_counter() value after which the loop-closure search stops trying candidates (inf in deterministic mode: the wall clock must not decide)."""
+        if self.sync:
+            return float("inf")
+        return time.perf_counter() + float(self.c.get("loop_budget_ms", 60.0)) / 1000.0
+
     # ------------------------------------------------------------------ map rebuild (background)
     def rebuild_async(self, make_grid):
         if self.rebuilding or not self.nodes:
@@ -516,7 +523,10 @@ class Slam:
                 self.log(f"map rebuild failed: {e!r}", "ERROR", "slam")
             finally:
                 self.rebuilding = False
-        threading.Thread(target=work, daemon=True, name="slam-rebuild").start()
+        if self.sync:                      # deterministic: the rebuilt grid is swapped in at the same tick on every run
+            work()
+        else:
+            threading.Thread(target=work, daemon=True, name="slam-rebuild").start()
 
     def take_rebuilt(self):
         g, self.rebuilt = self.rebuilt, None

@@ -160,6 +160,9 @@ class AutonomyCore:
         vmode = rt.get("vision_worker", "auto")
         if vmode == "auto":
             vmode = "thread" if cfg["profile"] == "hardware" else "inline"
+        self.deterministic = bool(rt.get("deterministic", False))
+        if self.deterministic:               # tests: the result must not depend on the CPU load (REGR-E, V8_REGR_NOTES.md)
+            vmode = "inline"
         self.vworker = VisionWorker(self._vision_job, vmode) if self.f["camera"] else None
         # V7 RGB-D VIO (autonomy/vio.py): gray image registered to the depth (frame.aux rs_gray) + depth + gyro -> robot motion.
         # Thread on hardware, inline in simulators. Results carry capture times; the odometry uses them as a speed while fresh.
@@ -607,7 +610,7 @@ class AutonomyCore:
         parts = dict(orient=(t1 - t0) * 1000.0, tags=(t2 - t1) * 1000.0)
         for k, val in self.detector.prof.items():
             parts["det_" + k] = val
-        budget = float(v.get("budget_ms", 0.0) or 0.0)
+        budget = 0.0 if self.deterministic else float(v.get("budget_ms", 0.0) or 0.0)
         if budget > 0.0:
             if self._job_ms > budget and not self._vo_thin:
                 self._vo_thin = True

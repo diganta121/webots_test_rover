@@ -40,6 +40,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `RECOVERY.md` | `autonomy.mode: competition | debug`; recovery ladder per fault; budget. | 29 |
 | `MAPPING.md` | Learning the garage map, STVL voxel layer, 3D mesh + `/mesh` viewer, the depth-only loop-closure fix. | 53 |
 | `TERRAIN.md` | 3D terrain layer: depth -> elevation map -> traversability -> safety points / planner mask -> mesh; every `terrain:` key, how to switch it on, hard limits vs the risk, measured vs placeholder, what is not wired yet. | 210 |
+| `V8_REGR_NOTES.md` | Open regression items REGR-B / D / E (what is known, smallest test, proposed fix, what blocks); `runtime.deterministic` for repeatable sim runs. | 50 |
 | `ARM.md` | 4-DOF arm: kinematics / IK config, Arm tab, excavation, current overload handling. | 54 |
 | `IMU_FUSION.md` | D435i + BNO055 / BNO085 fusion (`imu.source: fused`), sim numbers, VIO measurement. | 90 |
 | `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements, shared token. | 68 / 58 |

@@ -585,6 +585,8 @@ explore:
 runtime:
   control_hz: 20               # control loop rate (rover: 50; 20 / 50 / 100 / 200 live in the dashboard; the camera / detector / serial readers run on their own threads)
   vision_worker: auto          # auto (thread on the rover, inline in the simulator) | thread | inline
+  deterministic: false         # TESTS: same inputs, same result whatever the CPU load: vision inline, no vision time budget, loop-closure search without a wall-clock budget,
+                               # map rebuild after a loop closure synchronous (otherwise the swap tick depends on a thread). Slower ticks, never use on the rover
   status_hz: 10                # how often the dashboard status dict is rebuilt (the control loop itself runs at control_hz)
   windows_timer: true          # Windows: 1 ms timer resolution + high priority for the control loop (guarded; never blocks start-up)
   spin_last_ms: 2.0            # the last part of every wait is a busy-wait (exact period)
