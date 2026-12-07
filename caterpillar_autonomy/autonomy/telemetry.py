@@ -22,8 +22,12 @@ from . import auth
 
 PROTOCOL = 1
 MAX_FRAME = 64 * 1024 * 1024
-CH_ORDER = ("rpc", "event", "hello", "cfg", "state", "app", "viz", "scan", "grid", "camera", "depth")      # send priority, high first
-ALL_CHANNELS = ("hello", "cfg", "state", "app", "viz", "event", "scan", "grid", "camera", "depth", "rpc")
+# Map-layer channels (v9 VIZ): OPT-IN. A client gets them only when its `subscribe` names them, and the streamer builds one only while at least
+# one connected client asked for it, so they cost nothing when nobody does (TELEMETRY.md "Map layers").
+LAYER_CHANNELS = ("path", "obstacles", "stvl", "terrain")
+CH_ORDER = ("rpc", "event", "hello", "cfg", "state", "app", "viz", "scan", "grid", "camera", "depth") + LAYER_CHANNELS      # send priority, high first
+ALL_CHANNELS = ("hello", "cfg", "state", "app", "viz", "event", "scan", "grid", "camera", "depth", "rpc") + LAYER_CHANNELS
+DEFAULT_CHANNELS = tuple(c for c in ALL_CHANNELS if c not in LAYER_CHANNELS)             # what a client that never subscribes receives
 
 
 def _default(o):
@@ -95,7 +99,7 @@ class _Client:
         tc = server.tc
         self.q = {ch: deque(maxlen=int(tc["event_queue_len"]) if ch == "event" else (64 if ch == "rpc" else int(tc["queue_len"])))
                   for ch in ALL_CHANNELS}
-        self.subs = set(ALL_CHANNELS)
+        self.subs = set(DEFAULT_CHANNELS)
         self.alive = True
         self.authed = not server.token                         # with a token set, nothing is sent until the first frame {cmd: auth, token}
         self.dropped = {ch: 0 for ch in ALL_CHANNELS}
@@ -274,7 +278,7 @@ class TelemetryServer:
             elif cmd == "toggle":
                 self._post("/api/cmd", dict(name="feature", arg=dict(name=msg["name"], on=bool(msg["on"]))))
             elif cmd == "subscribe":
-                chs = set(msg.get("channels") or ALL_CHANNELS)
+                chs = set(msg.get("channels") or DEFAULT_CHANNELS)
                 client.subs = (chs & set(ALL_CHANNELS)) | {"hello", "rpc"}
             elif cmd == "rpc":
                 if client.rpc_busy >= 8:
@@ -406,6 +410,7 @@ class TelemetryServer:
         if d is not None and d.depth is not None and self._due("depth", now, tc["depth_hz"]) and self._last.get("depth", (0, None))[1] is not d:
             self._last["depth"] = (now, d)
             self._safe("depth", lambda: self._depth(d))
+        self._layers(now)
 
     def _safe(self, ch, fn):
         try:
@@ -472,6 +477,77 @@ class TelemetryServer:
         a = np.nan_to_num(np.asarray(d.depth, np.float32)[::s, ::s], nan=0.0)
         mm = np.clip(a * 1000.0, 0, 65535).astype(np.uint16)
         return pack_bin(self._hdr("depth", w=mm.shape[1], h=mm.shape[0], scale=0.001), zlib.compress(mm.tobytes(), 1))
+
+    # ------------------------------------------------------------------ map layers (opt-in channels, v9 VIZ)
+    def _wanted(self, ch):
+        """True while at least one connected, authenticated client subscribed to `ch`."""
+        return any(ch in c.subs and c.authed for c in list(self.clients))
+
+    def _layers(self, now):
+        """path / obstacles / stvl / terrain: each is built only when someone subscribed, at most at telemetry.<ch>_hz, and only when its source
+        changed (key). A source that does not exist (stvl.enabled false, terrain.enabled false) has key None: nothing is built or sent."""
+        for ch, key_fn, build in (("path", self._path_key, self._path), ("obstacles", self._obstacles_key, self._obstacles),
+                                  ("stvl", self._stvl_key, self._stvl), ("terrain", self._terrain_key, self._terrain)):
+            if not self._wanted(ch) or not self._due(ch, now, self.tc[ch + "_hz"]):
+                continue
+            key = key_fn()
+            prev = self._last.get(ch, (0, None))[1]
+            self._last[ch] = (now, key)
+            if key is not None and key != prev:
+                self._safe(ch, build)
+
+    def _path_key(self):
+        nav = self.app.core.nav
+        path = getattr(getattr(nav, "follower", None), "path", None) or []
+        ends = tuple(round(float(v), 2) for p in (path[:1] + path[-1:]) for v in p[:2])
+        return (len(path), ends, nav.target)
+
+    def _path(self):
+        """The planned path (world x, y list) and the target id: what the navigator's follower is following right now."""
+        nav = self.app.core.nav
+        path = [[float(p[0]), float(p[1])] for p in (getattr(getattr(nav, "follower", None), "path", None) or [])]
+        return pack_json(self._hdr("path", path=path, target=nav.target))
+
+    def _obstacles_key(self):
+        return tuple((o["kind"], round(float(o["x"]), 2), round(float(o["y"]), 2), round(float(o["r"]), 2)) for o in self.app.core.obstacles.confirmed())
+
+    def _obstacles(self):
+        """The confirmed obstacle landmarks (rocks, craters, people) in the world frame: kind, x, y, radius, source, hits."""
+        obs = [dict(kind=o["kind"], x=o["x"], y=o["y"], r=o["r"], src=o["src"], hits=o["hits"], label=o.get("label", ""), dyn=bool(o.get("dyn")))
+               for o in self.app.core.obstacles.confirmed()]
+        return pack_json(self._hdr("obstacles", obstacles=obs))
+
+    def _stvl_key(self):
+        s = self.app.core.stvl
+        return None if s is None else s.rev
+
+    def _stvl(self):
+        """Voxel centres + age (t_now - last mark, s) of the spatio-temporal voxel layer. Payload = zlib( float32 [x, y, z, age] x n ), at most
+        telemetry.stvl_max_points voxels (every k-th over the cap; the header says how many there really are)."""
+        s = self.app.core.stvl
+        t_now = self._t()
+        snap = s.snapshot(t_now, int(self.tc["stvl_max_points"]))
+        if snap is None:                                                # the control thread swapped the arrays while we read them
+            return None
+        body = np.concatenate([snap["xyz"], snap["age"][:, None]], 1).astype(np.float32).tobytes()
+        return pack_bin(self._hdr("stvl", n=int(len(snap["age"])), total=int(snap["total"]), res=float(s.res), decay_s=float(s.c["decay_s"]),
+                                  rev=int(s.rev), t_now=t_now), zlib.compress(body, 1))
+
+    def _terrain_key(self):
+        tr = self.app.core.terrain
+        return None if tr is None else tr.emap.rev
+
+    def _terrain(self):
+        """The elevation map: header {nx, ny, res, ox, oy, rev, z0}, payload = zlib( float16 height (m, NaN = never measured) per cell, row = y |
+        packed bits of the lethal (not traversable) cells, empty when the traversability step has not run )."""
+        tr = self.app.core.terrain
+        e = tr.emap
+        rev = e.rev
+        h = np.where(e.seen, e.h, np.nan).astype(np.float16)
+        lethal = tr.lethal_world
+        bits = np.packbits(np.asarray(lethal, bool).ravel()).tobytes() if lethal is not None and lethal.shape == h.shape else b""
+        return pack_bin(self._hdr("terrain", nx=int(e.nx), ny=int(e.ny), res=float(e.res), ox=float(e.ox), oy=float(e.oy), rev=int(rev),
+                                  z0=float(e.z0) if e.z0 is not None else 0.0, lethal=bool(bits)), zlib.compress(h.tobytes() + bits, 1))
 
     # ------------------------------------------------------------------ numbers
     def stats(self):
