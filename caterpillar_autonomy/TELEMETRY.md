@@ -56,3 +56,11 @@ ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter
   changes it is skipped and counted (`errors`), the next cycle sends a fresh one.
 * `GET /api/telemetry` (rpc or the rover's own dashboard) = per-channel messages / bytes / dropped / mean encode ms.
 * ROS 2: `ros_bridge/` is a client of this stream (ROS_BRIDGE.md); it only ever sends `subscribe` and `estop`.
+
+## Streaming from Webots (v9)
+
+The Webots controller streams like `main_sim.py --telemetry`. Switch it with environment variables (`adapters/webots_env.py`): `CATERPILLAR_TELEMETRY=1`, `CATERPILLAR_TELEMETRY_HOST`
+(default 127.0.0.1), `CATERPILLAR_TELEMETRY_PORT`, or any `telemetry.*` key through `CATERPILLAR_OVERRIDES` (JSON). `python tools/webots_run.py --telemetry` does it for a headless run and
+prints the rate of every channel. Measured over 60 s of simulated time (ROS_BRIDGE.md "Webots"): state 19.8 / s (20), viz 5.0 (5), scan 9.9 (10), camera 9.9 (10, about 143 kB/s of JPEG),
+grid 2.0 (2); the rates are per WALL second, so they do not change with the simulation speed. The channels in Webots carry `t` = the Webots simulation time (`robot.getTime()`),
+and `state.st.truth` is the supervisor position, which the real rover does not have. `depth` appears when `depth.enabled` is on (override).

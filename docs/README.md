@@ -43,6 +43,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `IMU_FUSION.md` | D435i + BNO055 / BNO085 fusion (`imu.source: fused`), sim numbers, VIO measurement. | 90 |
 | `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements, shared token. | 68 / 58 |
 | `ROS_BRIDGE.md` | ROS 2 bridge on the telemetry stream: topics, frame mapping, WSL2 setup, what is untested. | 104 |
+| `WEBOTS_ROS.md` | v9 part 2: how headless Webots streams the autonomy core's telemetry (`tools/webots_run.py`, `tools/webots_launch.py`, `adapters/webots_env.py`), design + first measurements; results in ROS_BRIDGE.md "Webots". | 47 |
 | `AI_LAN.md` | VLM hint server on the laptop (port 8771), remote backend, latency. | 47 |
 | `V8_AGENT_BRIEF.md` | Rules given to the v8 coding agents. | 25 |
 

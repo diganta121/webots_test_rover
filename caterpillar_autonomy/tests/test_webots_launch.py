@@ -163,7 +163,7 @@ class StreamStatsTest(unittest.TestCase):
 
     def test_cli_rejects_a_bad_env_pair(self):
         a = R.argparse.Namespace(overrides=None, env=["NOEQUALS"], world=None, secs=1, telemetry=False, dashboard=False, stage=None, protos=None, render=False,
-                                 keep_open=False, timeout=None, json=None, keep_files=False)
+                                 keep_open=False, timeout=None, json=None, keep_files=False, telemetry_port=None)
         with self.assertRaises(SystemExit):
             R.run(a, out=lambda *_: None)
 
@@ -217,6 +217,21 @@ class RunSetupTest(unittest.TestCase):
         self.assertEqual(r.command()[-1], r.world)
         self.assertIn("--no-rendering", r.command())
 
+    def test_a_fixed_telemetry_port_from_the_config_or_the_cli_is_used(self):
+        r = self.make(telemetry=True, rc=dict(L.run_config(), telemetry_port=8770))
+        self.assertEqual((r.telemetry_port, r.env["CATERPILLAR_TELEMETRY_PORT"]), (8770, "8770"))
+
+    def test_a_port_that_is_already_listening_is_refused_before_webots_starts(self):
+        import socket
+        with socket.socket() as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            r = self.make(telemetry=True, rc=dict(L.run_config(), telemetry_port=srv.getsockname()[1], min_available_mb=0))
+            with self.assertRaises(RuntimeError) as cm:
+                r.start(timeout=1)
+            self.assertIn("already in use", str(cm.exception))
+            self.assertIsNone(r.proc, "Webots must not have been started")
+
     def test_run_without_telemetry_or_end_time(self):
         r = self.make()
         self.assertEqual(r.env["CATERPILLAR_TELEMETRY"], "0")
@@ -249,6 +264,56 @@ class RunSetupTest(unittest.TestCase):
                 L.WebotsRun("unit", rc=rc)
         finally:
             L.shutil.which = old_which
+
+
+SIM_SECS = 60.0                      # simulated seconds of the real run (about 1 to 2.5 minutes of wall time headless)
+
+
+@unittest.skipUnless(WEBOTS_OK, "Webots, worlds/lunar_arena.wbt or Rosbot.proto not found")
+@unittest.skipIf(os.environ.get("CATERPILLAR_SKIP_WEBOTS") == "1", "CATERPILLAR_SKIP_WEBOTS=1")
+class WebotsStreamTest(unittest.TestCase):
+    """ONE real headless run of worlds/lunar_arena.wbt (60 s of simulated time, telemetry on a free loopback port) read with ros_bridge.client.
+    The numbers measured on the development laptop are written down in ROS_BRIDGE.md ("Webots")."""
+
+    @classmethod
+    def setUpClass(cls):
+        a = R.argparse.Namespace(overrides=None, env=None, world="lunar_arena", secs=SIM_SECS, telemetry=True, dashboard=False, stage=None, protos=None,
+                                 render=False, keep_open=False, timeout=None, json=None, keep_files=False, telemetry_port=None)
+        lines = []
+        cls.res = R.run(a, out=lines.append)
+        cls.report = chr(10).join(lines)
+
+    def test_run_ends_cleanly_with_no_controller_error(self):
+        r = self.res
+        self.assertEqual(r.get("ended_by"), "controller", self.report)
+        self.assertEqual(r.get("exit_code"), 0, self.report)
+        self.assertEqual(r["controller_errors"], [], self.report)
+        self.assertTrue(r["stopped"])
+        self.assertTrue(r["ok"], self.report)
+
+    def test_every_channel_arrives_at_about_its_configured_rate(self):
+        ch = self.res["channels"]
+        for name in ("state", "viz", "scan", "camera"):
+            self.assertIn(name, ch, self.report)
+            self.assertGreater(ch[name]["ratio"], 0.5, f"{name} too slow: {ch[name]}")
+            self.assertLessEqual(ch[name]["ratio"], 1.15, f"{name} faster than configured: {ch[name]}")
+        self.assertIn("grid", ch, self.report)
+        self.assertGreater(ch["grid"]["per_wall_s"], 0.2)                       # the grid is only sent when it changed: <= grid_hz
+        self.assertLessEqual(ch["grid"]["ratio"], 1.15)
+        self.assertGreater(ch["camera"]["kB_per_wall_s"], 5.0, "camera frames should carry JPEG bytes")
+        self.assertGreater(ch["scan"]["kB_per_wall_s"], 0.5)
+
+    def test_the_stream_covers_the_whole_simulated_time(self):
+        self.assertGreater(self.res["channels"]["state"]["sim_s"], 0.9 * SIM_SECS, self.report)
+
+    def test_pose_is_inside_the_arena_moves_and_follows_the_truth(self):
+        p = self.res["pose"]
+        self.assertIsNotNone(p, self.report)
+        self.assertTrue(p["inside_arena"], p)
+        self.assertGreater(p["path_m"], 1.0, f"the rover should drive in 60 s: {p}")
+        self.assertGreater(p["max_from_start_m"], 0.5, p)
+        self.assertLess(p["truth_err_max_m"], 0.6, p)                           # EKF pose vs the Webots supervisor position
+        self.assertLess(p["truth_err_mean_m"], 0.3, p)
 
 
 if __name__ == "__main__":

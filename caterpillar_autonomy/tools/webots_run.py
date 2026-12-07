@@ -2,7 +2,7 @@
 """Run a world in headless Webots with the autonomy core streaming its telemetry, and measure what arrives (PLAN_v9 part 2, WEBOTS_ROS.md).
 
     python tools/webots_run.py --world lunar_arena --secs 60 --telemetry
-    python tools/webots_run.py --secs 120 --telemetry --overrides '{"faults": [...]}' --env MY_VAR=1 --json out.json     # for the fault runner
+    python tools/webots_run.py --secs 120 --telemetry --overrides '{"telemetry": {"camera_hz": 5}}' --env MY_VAR=1 --json out.json     # for the fault runner
 
 What it does: a temp copy of the world (worlds/*.wbt is never written), Webots headless (flags in `webots_run:` of config/robot.yaml), the
 controller env (adapters/webots_env.py), waits until the telemetry port answers, reads the stream with ros_bridge.client (pure Python, the same
@@ -132,11 +132,11 @@ def run(a, out=print):
         if not sep or not k:
             raise SystemExit(f"--env expects KEY=VAL, got {kv!r}")
         env[k] = v
+    rc = dict(L.run_config(), **({"telemetry_port": a.telemetry_port} if a.telemetry_port else {}))
     wr = L.WebotsRun("run", world=a.world, secs=0 if a.keep_open else a.secs, telemetry=a.telemetry, dashboard=a.dashboard or None, overrides=ov, env=env, stage=a.stage,
-                     protos=a.protos, render=a.render)
-    rc = wr.rc
+                     protos=a.protos, render=a.render, rc=rc)
     stats, client, res = StreamStats(), None, dict(ok=False, world=os.path.basename(wr.world), secs=a.secs, telemetry=a.telemetry)
-    out(f"[webots_run] {os.path.basename(wr.exe)} {' '.join(wr.command()[1:-1])} <copy of {a.world or rc['world']}>  (run folder {wr.dir})")
+    out(f"[webots_run] {os.path.basename(wr.exe)} {' '.join(wr.command()[1:-1])} <copy of {a.world or wr.rc['world']}>  (run folder {wr.dir})")
     t_start = time.time()
     try:
         wr.start()
@@ -146,10 +146,10 @@ def run(a, out=print):
             from ros_bridge.client import TelemetryClient
             from autonomy.config import load_config
             client = TelemetryClient(wr.host, wr.telemetry_port, stats.on_message, token=auth.get_token(load_config(profile="webots").get("security"))).start()
-        limit = a.timeout or (wr.secs * float(rc["wall_per_sim_s"]) if wr.secs else None)
+        limit = a.timeout or (wr.secs * float(wr.rc["wall_per_sim_s"]) if wr.secs else None)
         if a.keep_open:
-            out("[webots_run] --keep-open: Webots keeps running; Ctrl-C stops it (only the process tree started here)")
-            limit = None
+            out("[webots_run] --keep-open: Webots keeps running until Ctrl-C" + (f" or {a.timeout:.0f} s" if a.timeout else "") + " (only the process tree started here is stopped)")
+            limit = a.timeout                                                   # None = until Ctrl-C; an explicit --timeout still applies
         deadline = None if limit is None else time.time() + limit
         code = None
         while code is None:
@@ -194,11 +194,12 @@ def main(argv=None):
     ap.add_argument("--stage", type=int, default=None)
     ap.add_argument("--overrides", default=None, help="config overrides as JSON text, or @file.json (merged last: they win)")
     ap.add_argument("--env", action="append", metavar="KEY=VAL", help="extra environment variable for Webots and the controller (repeatable)")
+    ap.add_argument("--telemetry-port", type=int, default=None, help="fixed telemetry port (default webots_run.telemetry_port: 0 = a free one; 8770 = what the ROS bridge expects)")
     ap.add_argument("--dashboard", action="store_true", help="also run the controller's web dashboard (free port)")
     ap.add_argument("--protos", default=None, help="folder with Rosbot.proto")
     ap.add_argument("--render", action="store_true", help="a real 3D view (flags_render) instead of --no-rendering")
     ap.add_argument("--timeout", type=float, default=None, help="wall seconds before giving up (default secs * webots_run.wall_per_sim_s)")
-    ap.add_argument("--keep-open", action="store_true", help="no time limit: leave Webots running (e.g. for python -m ros_bridge.node) until Ctrl-C")
+    ap.add_argument("--keep-open", action="store_true", help="no simulated-time limit: leave Webots running (e.g. for python -m ros_bridge.node) until Ctrl-C or --timeout")
     ap.add_argument("--json", default=None, help="write the result as JSON here")
     ap.add_argument("--keep-files", action="store_true", help="keep the run folder (world copy, controller logs)")
     a = ap.parse_args(argv)

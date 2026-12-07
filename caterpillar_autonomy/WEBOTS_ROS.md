@@ -1,6 +1,7 @@
-# Webots telemetry (PLAN_v9 part 2): Phase A design note (DRAFT, 2026-12-07)
+# Webots telemetry (PLAN_v9 part 2): design note (2026-12-07)
 
-Status: design only, no production code yet. Measured on this laptop (Webots R2025a, `C:/Program Files/Webots/msys64/mingw64/bin/webots.exe`,
+Status: IMPLEMENTED (phase B, branch v9/web): the user-facing text with the measured rates is the "Webots" section of `ROS_BRIDGE.md`; this note keeps the design and
+the phase A measurements (section 3 was taken with the dashboard ON, simulation at 0.5x; with it off the simulation runs at about 2.2x). Measured on this laptop (Webots R2025a, `C:/Program Files/Webots/msys64/mingw64/bin/webots.exe`,
 a launcher that starts the child `webots-bin.exe`; `webots --version` = "Webots version: R2025a"; OpenGL = NVIDIA RTX 4050, 4.6).
 
 ## 1. How tools/webots_calib_check.py launches Webots

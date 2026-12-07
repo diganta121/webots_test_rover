@@ -96,6 +96,52 @@ the launch file, the RViz config, the Trigger service, WSL <-> Windows networkin
 `robot_state_publisher`-style check. Depth CameraInfo assumes the depth picture is registered to the colour camera (the stream carries no
 separate depth intrinsics). Nothing here was run against the real rover.
 
+## Webots (headless, v9)
+
+Webots runs the whole autonomy core inside its controller, so it only has to **stream the telemetry**: nothing between the core and this bridge changes
+(no `webots_ros2` needed). Everything below was measured on Windows with Webots R2025a, headless (`--batch --mode=fast --no-rendering --minimize`), NO ROS.
+
+```powershell
+python tools/webots_run.py --world lunar_arena --secs 60 --telemetry            # run, measure, print the table below (exit 0 = clean)
+python tools/webots_run.py --keep-open --telemetry --telemetry-port 8770        # leave it running for the bridge, Ctrl-C stops (only its own process tree)
+python tools/webots_run.py --secs 120 --telemetry --overrides '{"telemetry": {"camera_hz": 5}}' --env KEY=VAL --json out.json     # what the fault runner uses
+python -m unittest tests.test_webots_launch                                      # unit tests + one real 60 s run (skips without Webots)
+```
+
+* How: `tools/webots_launch.py` (`WebotsRun`) copies the world to a temp folder (`worlds/*.wbt` is never written), starts Webots with the flags of the
+  `webots_run:` block in `config/robot.yaml`, waits until the telemetry port accepts, and stops ONLY the process tree it started. The controller is switched by
+  environment variables (`adapters/webots_env.py`): `CATERPILLAR_TELEMETRY=1`, `_TELEMETRY_HOST` (default 127.0.0.1: loopback, no firewall prompt),
+  `_TELEMETRY_PORT`, `CATERPILLAR_OVERRIDES` (JSON), `CATERPILLAR_MAX_SIM_S` (the controller ends the run and closes Webots, exit code 0). The token (`security.token_env`)
+  is inherited from the environment, never printed.
+* Needs: Webots (env `WEBOTS_EXE` or `webots_run.exe`), `Rosbot.proto` (it is not in `protos/`: found in `../webots-sim*/protos`, or `--protos`), the EXTERNPROTO downloads of
+  the world on the first run (network or Webots cache; offline first run untested), `python` on PATH with numpy / OpenCV / PyYAML (Webots starts the controller with it).
+* Webots does not forward the controller's stdout to the log (empty even with `--stdout`): the controller log is `logs/*.jsonl` of the run folder, which the runner scans for ERROR events.
+
+Measured, 60 s of simulated time on this laptop (i5-13450HX, RTX 4050), `python tools/webots_run.py --world lunar_arena --secs 60 --telemetry`:
+
+| channel | n (60 s run) | per wall s | per sim s | configured Hz | measured / configured | payload kB per wall s |
+|---|---|---|---|---|---|---|
+| state | 511 | 19.83 | 8.93 | 20 | 0.99 | JSON, not counted |
+| viz | 128 | 4.96 | 2.23 | 5 | 0.99 | JSON, not counted |
+| scan | 256 | 9.92 | 4.47 | 10 | 0.99 | 9.7 |
+| camera (JPEG) | 256 | 9.92 | 4.47 | 10 | 0.99 | 143 |
+| grid | 52 | 1.98 | 0.89 | 2 | 0.99 | 8.7 |
+| app | 14 | 0.51 | 0.23 | 2 | 0.25 (only sent when it changed) | JSON |
+| event | 28 | 1.16 | 0.52 | - | - | JSON |
+| depth | 0 | - | - | 5 | - | depth is off in this run (`--overrides '{"depth": {"enabled": true}}'` turns it on) |
+
+* The streamer is paced by WALL time (`telemetry.*_hz` are per wall second), so every channel is at 0.99 of its configured rate whatever the simulation speed. Per SIMULATED second
+  the rates are lower when Webots runs faster than real time (here 2.2x real time: 60 s in about 27 s of wall time after a 4.5 s start-up; the first proof, with the dashboard on, ran at about
+  0.5x). Start-up until the port answers: 4.5 to 11 s.
+* Pose (state.st.pose = the EKF) against the supervisor truth (state.st.truth): 511 samples, start (1.46, 3.78) to (7.89, 2.53), 8.8 m driven, always inside the 9 x 5 m arena,
+  mean error 0.078 m, max 0.191 m.
+* The test (`WebotsStreamTest`) asserts: clean end and exit 0, no ERROR event in the controller log, state / viz / scan / camera between 0.5 and 1.15 of the configured rate, the stream covers
+  more than 90 % of the simulated time, the pose stays inside the arena, moves more than 1 m, and stays within 0.6 m (max) / 0.3 m (mean) of the truth. It took 41 s.
+
+**ROS node against Webots (not run: ROS 2 was not installed here when this was written, PLAN_v9 part 1 sets it up).** Start Webots with a fixed port, then the node on the same machine:
+`python tools/webots_run.py --keep-open --telemetry --telemetry-port 8770` and, in the ROS environment, `python -m ros_bridge.node --ros-args -p host:=127.0.0.1 -p port:=8770`. The
+bridge only needs the stream, so everything in "Topics" above applies unchanged; `ros_bridge.client` (the pure-Python half) is what the test above already exercises.
+
 ## SECURITY
 
 When the rover has a token (`CATERPILLAR_TOKEN`, or the name in `security.token_env`), export the same variable where the bridge runs

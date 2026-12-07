@@ -216,6 +216,9 @@ class WebotsRun:
         Raises RuntimeError with the tail of the Webots log when Webots exits first or the time runs out; the run is stopped then."""
         rc = self.rc
         wait_for_memory(rc["min_available_mb"], rc["memory_wait_s"], log=self.log)
+        for what, port in (("telemetry", self.telemetry_port), ("dashboard", self.dashboard_port)):
+            if port and tcp_ready(self.host, port):                    # else the wait below would succeed on SOMEONE ELSE'S server (a rover, main_sim.py, another run)
+                raise RuntimeError(f"{what} port {self.host}:{port} is already in use by another program: pick another one or use 0 (a free port)")
         timeout = float(rc["ready_timeout_s"] if timeout is None else timeout)
         if ready is None:
             port = self.telemetry_port or self.dashboard_port
