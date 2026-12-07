@@ -53,8 +53,34 @@ class CamFocalTests(IsolatedTest):
                 self.assertAlmostEqual(got, true_h, delta=0.02 * true_h, msg=s["msg"])
                 self.assertAlmostEqual(sa.core.cam.hfov, got, places=3)               # applied live to THE model
                 self.assertLess(max(s["data"]["residual_pct"]), 3.0)
+                # the tag size was Skipped: the focal length is only as good as vision.tag_size_m, and the step says so (tools/calib_sweep.py: a
+                # tag size 5 % off gave a focal length 5 % off, with correct tag ranges and 5-16 % floor / VO distance errors)
+                self.assertFalse(s["data"]["tag_size_measured"])
+                self.assertIn("NOT measured", s["msg"])
             finally:
                 sa.stop()
+
+    def test_a_typed_tag_size_is_reported_as_measured(self):
+        sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0)}).start()
+        try:
+            sa.wait_sim(1.0)
+            size = sa.cfg["vision"]["tag_size_m"]
+
+            def answers(text, opts):
+                m = re.search(r"Distance (\d) of 3", text)
+                if m:
+                    d = {1: 2.0, 2: 3.0, 3: 4.0}[int(m.group(1))]
+                    _place(sa, 1, d)
+                    sa.wait_sim(0.4)
+                    return str(d)
+                if "Measure the PRINTED tag" in text:
+                    return str(size)
+                return "Skip" if "Optional 4th" in text else opts[0]
+            s, stt = self._run(sa, "cam_focal", answers)
+            self.assertTrue(s["data"]["tag_size_measured"], s["msg"])
+            self.assertNotIn("NOT measured", s["msg"])
+        finally:
+            sa.stop()
 
     def test_camera_step_offers_the_focal_fix_not_only_the_tag_size(self):
         sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0, camera_true={"hfov_rad": 0.80})}).start()

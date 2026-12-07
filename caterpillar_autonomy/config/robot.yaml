@@ -911,7 +911,8 @@ sim:
   floor_texture: false         # textured floor in the rendered camera image (needed for visual odometry)
   imu_mount_deg: [0, 0, 0]     # simulated IMU mounting rotation (z, y, x degrees) to test the mount calibration
   turn_sign: 1                 # -1 = the simulated rover turns the OPPOSITE way to the command (swapped sides): tests the turn guards
-  camera_true: {}              # the camera the simulator RENDERS when it differs from the config: {hfov_rad, z_m, pitch_deg, x_m, y_m, tag_size_m} (tests the calibrations)
+  camera_true: {}              # the camera the simulator RENDERS when it differs from the config: {hfov_rad, z_m, pitch_deg, x_m, y_m, yaw_deg, tag_size_m, cx_shift_px, cy_shift_px} (tests the calibrations)
+  depth_true: {}               # the depth camera mount the simulator RENDERS when it differs from depth.*: {z_m, pitch_deg, x_m, y_m} (tools/calib_sweep.py)
   camera_delay_s: 0.0          # frames reach the core this much late (stamped with their ARRIVAL time): tests the 'latency' tuner
   gyro_units: rad              # 'deg' = the simulated firmware sends the gyro in deg/s (tests imu.gyro_scale)
   imu_yaw_scale: 1.0           # simulated IMU heading / gyro that reads this much of the real rotation (0.5 = half): tests the turn check

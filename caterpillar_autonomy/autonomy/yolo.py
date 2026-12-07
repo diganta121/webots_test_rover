@@ -77,7 +77,9 @@ class GroundProjector:
         if down < 1e-3:
             return None
         t = cz_ / down
-        return fwd * t + cx_, -xc * t + cy_
+        f, l = fwd * t, -xc * t                                       # floor point in the CAMERA's heading ...
+        yo = math.radians(self.cfg["camera"].get("yaw_deg", 0.0))     # ... turned by the camera yaw on the robot (as vision.to_obs does for the tags)
+        return math.cos(yo) * f - math.sin(yo) * l + cx_, math.sin(yo) * f + math.cos(yo) * l + cy_
 
     def calibrate_pitch(self, v_px, true_forward_m):
         """Pitch (deg, + = down) that makes pixel row v_px land true_forward_m ahead of the robot origin."""
@@ -95,7 +97,7 @@ class GroundProjector:
         u = (x1 + x2) / 2
         edge = self.ground_point(u, self.cam.height - 1)
         xc, _ = self.cam.normalize(u, self.cam.cy)
-        bearing = math.atan2(-xc, 1.0)
+        bearing = math.atan2(-xc, 1.0) + math.radians(self.cfg["camera"].get("yaw_deg", 0.0))
         w_rng = self.cam.fx * 2.0 * r0 / max(x2 - x1, 1.0)                  # range at which 2 r0 looks this wide
         rng = w_rng if edge is None else min(w_rng, math.hypot(*edge))
         rng = max(rng, self.cfg["camera"]["x_m"] + r0)

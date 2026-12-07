@@ -57,8 +57,21 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [x] Write `docs/BRANCHES.md` (branch map and merge record) and `docs/README.md` (documentation index); rewrite `.CLAUDE/CLAUDE.md`, `README.md`, this file and the log for the merged stack.
 
 - [ ] **v9 P9 CALIB cross-check (owner request 2026-12-07):** check every calibration / self-test works as intended, deliberately mis-set the camera (position / height / pitch / yaw / focal length) and review how well each calibration recovers the truth, in the kinematic sim (`tools/sim_calib_check.py`) and Webots (`tools/webots_calib_check.py`, `tools/calib_lab.py`); write `CALIB_CROSSCHECK.md` (table: injected error, recovered value, error, pass/fail, what to do on the real rover). Agent CALIB, branch `v9/calib`.
+  - Progress (v9/calib): sim truth checks re-run (14 / 15 PASS, imu_mount 9.7 deg known); new `tools/calib_sweep.py` (+ `calib_sweep.yaml`, `tests/test_calib_sweep.py`): 41 mis-set-camera cases, results in `calib_lab_out/sweep_baseline.{md,json}`; `CALIB_CROSSCHECK.md` written (results, trust table, rover procedure, findings, migration plan). Fixed (test first): YOLO ground projector ignored `camera.yaw_deg`; `cam_focal` now says when the tag size was not measured. Webots re-run done (webots_calib_check 4 PASS, all-steps unchanged, calib_lab clean + lens_tilt as documented): CALIB_CROSSCHECK.md section 2.
 
 ## Not Started
+
+### 🟡 Calibration cross-check findings (v9 P9, `CALIB_CROSSCHECK.md` section 6)
+- [ ] **F3** `cam_mount` cannot separate camera pitch / height / forward offset (sim +-0.3 deg / 8 mm; a 10 deg tilted camera: +1.3 deg, +4 cm, -4 cm). Let `depth_floor` / the tape supply z and pitch, make `cam_mount` warn when it disagrees (> 1.5 cm, > 0.7 deg), optionally fit with z fixed. `depth_floor` is exact in the sim (0 mm, 0.01 deg).
+- [ ] **F4** `cam_mount` measures `camera.x_m` / `y_m` (4 mm in the sim) but only reports them: propose them (with Discard) so a 5 cm forward error is not left in.
+- [ ] **F5** `vo_scale` proposes `camera.z_m` for every ratio error, including pitch errors (3 deg pitch -> "z = 1.19 m"); its +-5 % band is below the simulated VO's own 20 % offset. Refuse z beyond +-30 %, name the pitch when `cam_mount` / `depth_floor` exist.
+- [ ] **F6** `cam_intrinsics` principal-point warning is a literal 3 % of the image size (19 px): a 10 px cy shift (1.5 %) gave 80 % floor-distance error at 5 m. Move to `calibration.*` in robot.yaml and tighten (or check cy against the pitch).
+- [ ] **F7** `depth.yaw_deg` is read by the depth cloud but no step writes it; `cam_yaw` / `cam_mount` write `camera.yaw_deg` only (same mount on a RealSense).
+- [ ] **Adopt-depth-mount helper:** after `depth_floor`, offer `camera.z_m` / `camera.pitch_deg` = `depth.z_m` / `depth.pitch_deg` (RealSense colour stream) as a proposal with Discard.
+- [ ] Rover day: run the sweep's procedure (`CALIB_CROSSCHECK.md` section 5) and compare tape / `depth_floor` / `cam_mount` numbers; the sweep numbers are simulator best cases.
+
+### 🟢 Migrate the calibration tools to a separate repository (planned, NOT started; owner decision 2026-12-07)
+- [ ] Move `tools/calibrate_camera.py`, `sim_calib_check.py`, `calib_sweep.py` (+ yaml), `calib_lab.py`, `webots_calib_check.py`, `webots_launch.py`, `autonomy/extrinsics.py`, the calibration docs and tests into a new repo behind one coupling module; file list, stack interface, config keys and a package layout are in `CALIB_CROSSCHECK.md` ("Migrating the calibration tools"). First step: make `tests/apprun.py` + `tests/harness.py` importable as a small testkit. Do not delete the originals until the new repo's tests pass.
 
 ### 🔴 Must do before relying on `main`
 - [ ] Merge `v7-realsense-3d` (+ the v8 workstreams) into `main` via a PR after the full suite.

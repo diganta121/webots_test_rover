@@ -1428,8 +1428,9 @@ class SelfTest:
         cfg = self.app.cfg
         W = core.cam.width
         size_cfg = float(cfg["vision"]["tag_size_m"])
-        size = self._number(f"Measure the PRINTED tag with a ruler: the edge of its BLACK square, in metres. The config says {size_cfg:.4f} m. "
-                            f"Type the measured size and press Submit, or Skip to keep {size_cfg:.4f}.", size_cfg)
+        typed = self._number(f"Measure the PRINTED tag with a ruler: the edge of its BLACK square, in metres. The config says {size_cfg:.4f} m. "
+                             f"Type the measured size and press Submit, or Skip to keep {size_cfg:.4f}.", None)
+        size, size_measured = (size_cfg if typed is None else typed), typed is not None
         if not (0.03 < size < 1.5):
             return FAIL, f"tag size {size} m is not plausible", {}
         pts = []
@@ -1468,7 +1469,12 @@ class SelfTest:
         res = [abs(float(p) - float(m)) / float(m) * 100.0 for p, m in zip(pred, side)]
         hfov = 2.0 * math.atan2(W / 2.0, fx)
         info = dict(points=pts, fx_px=round(fx, 1), hfov_deg=round(math.degrees(hfov), 2), offset_cm=None if offset is None else round(offset * 100, 1),
-                    residual_pct=[round(r, 2) for r in res], tag_size_m=size, image_width=W)
+                    residual_pct=[round(r, 2) for r in res], tag_size_m=size, image_width=W, tag_size_measured=size_measured)
+        if not size_measured:
+            # the fit is side_px = fx * size / d: a tag size that is x % off gives a focal length x % off. Tag RANGES then still come out right, but the
+            # field of view (bearings, floor distances, visual odometry) does not (tools/calib_sweep.py: tag size +-5 % -> floor distance errors 5-16 %)
+            warn.append(f"the printed tag size was NOT measured: the focal length is only as good as vision.tag_size_m ({size_cfg:.4f} m); a tag size that is "
+                        "x % off gives a focal length x % off (tag ranges stay right, bearings, floor distances and visual odometry do not)")
         fx_now = core.cam.fx
         if size and abs(size / size_cfg - 1.0) > 0.02:
             self.fix("vision.tag_size_m", round(size, 4))

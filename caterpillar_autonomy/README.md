@@ -12,6 +12,7 @@ Docs (full index with sizes: `../docs/README.md`):
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module (section 20: everything new in v8).
 * **CALIBRATION.md**: every calibration in order, what it needs, how to check it, measured accuracy.
 * **CALIB_REVIEW.md**: every self-test step (what it measures, accuracy, self-check, time, gaps); self-detection masks and the depth marker check.
+* **CALIB_CROSSCHECK.md**: v9 cross-check of every calibration with a deliberately mis-set camera (`tools/calib_sweep.py`): what is recovered, to what accuracy, what to trust, the rover procedure, findings.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 

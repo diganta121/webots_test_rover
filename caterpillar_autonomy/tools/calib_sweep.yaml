@@ -1,0 +1,87 @@
+# Levels, tolerances and geometry of tools/calib_sweep.py (the calibration sweep: inject a known camera error, run the self-test steps,
+# compare what they recovered with the truth). Everything the tool uses lives here or on its command line; nothing is hardcoded in the .py.
+#
+# Convention: the SIMULATOR renders the TRUE camera (`truth`); the stack's config is told `truth + error` (that is the "temporarily wrong
+# setting" the owner asked about). An error is always config minus truth. The self-test steps then try to bring the config back to the truth.
+
+# What the simulator renders (the Webots profile's camera: robot.yaml camera.* of the webots profile). Yaw / pitch + = CCW / DOWN.
+truth:
+  hfov_rad: 1.04
+  x_m: 0.0
+  y_m: 0.011
+  z_m: 0.199
+  pitch_deg: 0.0
+  yaw_deg: 0.0
+
+# Simulator run settings
+sim:
+  stage: 5                     # the stage the self-test steps run in (needs the camera + depth switches the steps check)
+  speed: 30.0                  # simulation seconds per wall second
+  depth_min_range_m: 0.2
+  teleport_settle_s: 0.8       # simulated seconds to wait after the rover is placed before a step starts
+  step_timeout_s: 240          # wall-clock limit per self-test step
+
+# Where the rover stands for each step (world frame, metres / degrees). The calib_pattern board is placed in front of this pose.
+placement:
+  pattern_pose: {x: 4.5, y: 2.5, yaw_deg: 0.0}
+  focal_tag: 1                 # arena tag the focal-length step looks at
+  focal_distances_m: [2.0, 3.0, 4.0]
+  yaw_tag: 1
+  yaw_distance_m: 2.5
+
+# ---------------------------------------------------------------- single-factor levels (config minus truth)
+single:
+  z_m: [-0.08, -0.03, 0.03, 0.08]          # camera height
+  x_m: [-0.05, 0.05]                       # camera forward offset
+  pitch_deg: [-8.0, -3.0, 3.0, 8.0]
+  yaw_deg: [-3.0, 3.0]
+  focal_pct: [-15.0, -5.0, 5.0, 15.0]      # error of the focal length (pixels) in %, hfov follows: hfov = 2 atan(W / 2 fx)
+  tag_size_pct: [-10.0, -5.0, 5.0, 10.0]   # the printed tag was only guessed (config vision.tag_size_m wrong, the step is told to keep it)
+  principal_point_px: [-10.0, 10.0]        # the TRUE principal point is shifted in x (cx); the config assumes the image centre
+  principal_point_y_px: [-10.0, 10.0]      # ... and in y (cy)
+
+# ---------------------------------------------------------------- combined errors (several at once: what a rover with a tape-measured mount and a guessed focal looks like)
+combined:
+  - {name: tape_measured_mount, z_m: 0.02, x_m: 0.02, pitch_deg: 3.0, yaw_deg: 1.5, focal_pct: 5.0}
+  - {name: guessed_focal_and_pitch, z_m: -0.03, pitch_deg: -8.0, focal_pct: 15.0}
+  - {name: everything_high, z_m: 0.08, x_m: 0.05, pitch_deg: 8.0, yaw_deg: 3.0, focal_pct: 15.0}
+  - {name: everything_low, z_m: -0.08, x_m: -0.05, pitch_deg: -8.0, yaw_deg: -3.0, focal_pct: -15.0}
+  - {name: focal_plus_unmeasured_tag, focal_pct: 10.0, tag_size_pct: -5.0}
+  - {name: pitch_with_principal_point, pitch_deg: 3.0, principal_point_px: 10.0}
+
+# A truth that is NOT the profile default: a real camera yaw / pitch, uncalibrated in the config (finding hunt: which consumers ignore camera.yaw_deg)
+truth_cases:
+  - {name: real_yaw_3deg_config_zero, truth: {yaw_deg: 3.0}}
+  - {name: real_pitch_10deg_config_zero, truth: {pitch_deg: 10.0}}
+
+# ---------------------------------------------------------------- visual odometry scale check (vo_scale step), floor texture on
+vo:
+  truth: {z_m: 0.30, pitch_deg: 12.0}      # the VO check needs a camera that sees floor (the profile's level camera sees little of it)
+  start_distance_m: 4.0
+  z_m: [-0.08, -0.03, 0.03, 0.08]
+  pitch_deg: [-8.0, -3.0, 3.0, 8.0]
+
+# ---------------------------------------------------------------- a tag-position / floor-projection check, before and after the steps
+downstream:
+  tag_id: 1
+  tag_views: [[2.0, 0.0], [4.0, 0.0], [3.0, 0.5]]      # (distance m straight in front of the tag, sideways offset m)
+  floor_points: [[1.5, 0.0], [3.0, 0.0], [5.0, 0.0], [3.0, 0.8]]   # floor points (forward m, left m) projected with the YOLO ground projector
+  frames: 15
+  tour:
+    enabled: true
+    stage: 4
+    tags: [1, 2]               # mission tour: drive to the stand-off of each of these tags in turn; start start_distance_m in front of the first
+    seeds: [0, 1]              # simulator seeds (wheel gain / slip / noise); the table shows the mean
+    start_distance_m: 3.5
+    secs: 400
+    warmup_s: 3                # pose error is averaged after this (sim seconds)
+
+# ---------------------------------------------------------------- verdict: a recovered value is "recovered" within these (residual = recovered - truth)
+tolerance:
+  focal_pct: 3.0
+  pitch_deg: 0.7
+  z_m: 0.01
+  yaw_deg: 0.7
+  x_m: 0.02
+  tag_size_pct: 3.0
+  partial_gain: 0.5            # "partly": the error shrank by at least this share without reaching the tolerance
