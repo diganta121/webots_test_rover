@@ -5,6 +5,7 @@ Needs rclpy (ROS 2 Humble on Ubuntu 22.04, e.g. WSL2): `ros2 run`-less start fro
     cd caterpillar_autonomy && python3 -m ros_bridge.node --ros-args -p host:=<rover host> -p port:=8770
 There is NO cmd_vel: manual driving stays on the RC transmitter (TELEMETRY.md). rclpy is imported only here, inside main().
 """
+import array
 import os
 import sys
 
@@ -23,6 +24,27 @@ def load_rc(path=None):
         return dict(RC_DEFAULTS, **((yaml.safe_load(f) or {}).get("ros_bridge") or {}))
 
 
+def _is_float_field(cur):
+    """True when the message field currently holds a float / a float array (rclpy: float64 and float32 fields)."""
+    if isinstance(cur, float):
+        return True
+    if isinstance(cur, array.array):
+        return cur.typecode in "fd"
+    return getattr(getattr(cur, "dtype", None), "kind", None) == "f"
+
+
+def coerce(cur, v):
+    """rclpy's setters reject an int for a float field (and ints inside a float array: `orientation_covariance=[k, 0, 0, ...]` raised
+    AssertionError on the first IMU message). `cur` is the field's current value (it tells the type), `v` the new one."""
+    if isinstance(v, bool) or not _is_float_field(cur):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [float(x) for x in v]
+    if isinstance(v, int):
+        return float(v)
+    return v
+
+
 def fill(msg, d):
     """Copy a dict (as built by ros_bridge.convert) into a ROS message object, recursively. Lists of dicts are not used except
     TFMessage.transforms, which node code builds itself."""
@@ -30,7 +52,7 @@ def fill(msg, d):
         if isinstance(v, dict):
             fill(getattr(msg, k), v)
         else:
-            setattr(msg, k, v)
+            setattr(msg, k, coerce(getattr(msg, k), v))
     return msg
 
 
@@ -74,14 +96,21 @@ def main(argv=None):
             return self.pubs[topic]
 
         def on_message(self, h, payload):
+            try:                                                  # an exception here would end the client thread = no data for ever
+                self._publish(h, payload)
+            except Exception as e:                                # noqa: BLE001
+                self.bridge.errors += 1
+                self.bridge.last_error = f"{h.get('ch')}: publish {type(e).__name__}: {e}"
+            if self.bridge.errors and self.bridge.last_error:
+                self.get_logger().warning(self.bridge.last_error, throttle_duration_sec=5.0)
+
+        def _publish(self, h, payload):
             for o in self.bridge.handle(h, payload, self.client.hello):
                 if o.kind == "topic":
                     self.pub(o.topic, o.type).publish(fill(types[o.type](), o.msg))
                 else:
                     tfs = [fill(TransformStamped(), t) for t in o.msg]
                     (self.static_tf if o.kind == "static_tf" else self.tf).sendTransform(tfs)
-            if self.bridge.errors and self.bridge.last_error:
-                self.get_logger().warning(self.bridge.last_error, throttle_duration_sec=5.0)
 
         def on_estop(self, _req, res):
             try:

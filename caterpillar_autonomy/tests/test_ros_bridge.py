@@ -1,5 +1,6 @@
 """ROS 2 bridge: pure conversion functions with known inputs, the router, and an end-to-end run against a live TelemetryServer
 (headless sim App). No rclpy needed. python -m unittest tests.test_ros_bridge -v"""
+import array
 import math
 import os
 import sys
@@ -205,6 +206,21 @@ class ImuAndStampTests(unittest.TestCase):
         self.assertLess(m["angular_velocity_covariance"][8], 1.0)
         self.assertIsNone(cv.state_to_imu(dict(imu=None), STAMP))
 
+    def test_nose_up_pitch_and_left_up_roll_of_the_rover_tilt_the_ros_body_the_same_way(self):
+        """Rover: pitch > 0 = nose up, roll > 0 = left side up (autonomy/imu.py). ROS: rotation about +y is nose DOWN, so the pitch must be
+        negated; a wrong sign here tilts a robot model the wrong way in RViz. Checked on the body axes in the world frame."""
+        def axes(roll, pitch):
+            m = cv.state_to_imu(dict(imu=dict(world=0.0, roll=roll, pitch=pitch)), STAMP)
+            q = m["orientation"]
+            qq = (q["x"], q["y"], q["z"], q["w"])
+            return cv.quat_rotate(qq, (1, 0, 0)), cv.quat_rotate(qq, (0, 1, 0))
+        fwd, _ = axes(0.0, 10.0)
+        self.assertGreater(fwd[2], 0.15)                                 # nose up: the forward axis points above the horizon (sin 10 deg = 0.17)
+        _, left = axes(10.0, 0.0)
+        self.assertGreater(left[2], 0.15)                                # left side up: the left axis points above the horizon
+        fwd, _ = axes(0.0, -10.0)
+        self.assertLess(fwd[2], -0.15)
+
     def test_stamper_keeps_the_rover_spacing_and_never_goes_negative(self):
         st = cv.Stamper(clock=lambda: 1000.0)
         a, b = st(50.0), st(50.25)
@@ -246,6 +262,56 @@ class BridgeRouterTests(unittest.TestCase):
             sec = yaml.safe_load(f)["ros_bridge"]
         self.assertEqual(sorted(set(RC_DEFAULTS) - set(sec)), [])
         self.assertEqual(Bridge(dict(topic_prefix="x")).topic("scan"), "/x/scan")
+
+
+class NodeFillTests(unittest.TestCase):
+    """node.fill / node.coerce run without rclpy: they only need objects that look like message fields. rclpy rejects an int for a
+    float field, which broke the very first IMU message on a real ROS install (orientation_covariance=[k, 0, 0, ...])."""
+
+    class Inner:
+        def __init__(self):
+            self.v = 0.0
+
+    class Msg:
+        def __init__(self):
+            self.x = 0.0
+            self.count = 0
+            self.name = ""
+            self.cov = np.zeros(9)
+            self.ranges = array.array("f")
+            self.data = array.array("B")
+            self.inner = NodeFillTests.Inner()
+
+    def test_ints_become_floats_in_a_float_array_and_a_float_field(self):
+        from ros_bridge.node import fill
+        m = self.Msg()
+        fill(m, dict(x=3, cov=[1e-2, 0, 0, 0, 1e-2, 0, 0, 0, 1e6], ranges=[1, 2.5, float("inf")]))
+        self.assertIsInstance(m.x, float)
+        self.assertEqual(m.x, 3.0)
+        self.assertTrue(all(type(v) is float for v in m.cov))
+        self.assertTrue(all(type(v) is float for v in m.ranges))
+
+    def test_integer_fields_strings_and_byte_arrays_stay_as_they_are(self):
+        from ros_bridge.node import fill
+        m = self.Msg()
+        fill(m, dict(count=7, name="odom", data=b""))
+        self.assertIs(type(m.count), int)
+        self.assertEqual((m.count, m.name, bytes(m.data)), (7, "odom", b""))
+
+    def test_nested_dicts_are_filled_recursively_with_the_same_coercion(self):
+        from ros_bridge.node import fill
+        m = self.Msg()
+        fill(m, dict(inner=dict(v=2)))
+        self.assertIs(type(m.inner.v), float)
+
+    def test_the_imu_message_from_the_converter_survives_a_float_only_message(self):
+        """Every list the converter makes for the IMU goes through coerce into float arrays."""
+        from ros_bridge.node import coerce
+        imu = cv.state_to_imu(dict(imu=dict(world=0.5, roll=1.0, pitch=2.0, wz=0.1, a_f=0.2, a_l=0.3)), STAMP)
+        self.assertIsNotNone(imu)
+        for key in ("orientation_covariance", "angular_velocity_covariance", "linear_acceleration_covariance"):
+            out = coerce(np.zeros(9), imu[key])
+            self.assertTrue(all(type(v) is float for v in out), key)
 
 
 class EndToEndTests(IsolatedTest):

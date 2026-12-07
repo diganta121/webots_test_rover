@@ -129,7 +129,9 @@ def state_to_imu(st, stamp, rc=None):
     if not im or im.get("world") is None:
         return None
     k, big = float(_rc(rc, "imu_var_known")), float(_rc(rc, "imu_var_unknown"))
-    q = quat_from_rpy(math.radians(im.get("roll") or 0.0), math.radians(im.get("pitch") or 0.0), float(im["world"]))
+    # rover: pitch > 0 = nose UP, roll > 0 = left side up (autonomy/imu.py attitude()). REP-103: a rotation about +y is positive nose DOWN,
+    # about +x positive left side up. So roll passes through and pitch changes sign.
+    q = quat_from_rpy(math.radians(im.get("roll") or 0.0), -math.radians(im.get("pitch") or 0.0), float(im["world"]))
     return dict(header=header(stamp, _rc(rc, "base_frame")), orientation=dict(zip("xyzw", q)), orientation_covariance=[k, 0, 0, 0, k, 0, 0, 0, k],
                 angular_velocity=dict(x=0.0, y=0.0, z=float(im.get("wz") or 0.0)),
                 angular_velocity_covariance=[big, 0, 0, 0, big, 0, 0, 0, k],
