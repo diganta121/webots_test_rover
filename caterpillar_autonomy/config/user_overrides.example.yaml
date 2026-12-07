@@ -1,0 +1,56 @@
+# EXAMPLE of config/user_overrides.yaml. Copy to user_overrides.yaml (the dashboard writes that file) and edit.
+# Every key below is one the dashboard / self-tests wrote in the friend's live file; the values here are the NEUTRAL ones: the robot.yaml defaults
+# (checked 2026-12-07), not the friend's rover. Where a value is personal to one rover, the comment says what it is and how it is found.
+# Delete a line to go back to robot.yaml. One block per profile: hardware = the real rover, webots = Webots / simulator runs.
+hardware:
+  stage: 1                       # 0 nothing moves, 1 camera, 2 + IMU, 3 + encoders, 4 + pose filter, 5 + LiDAR + SLAM, 6 + mechanism (the friend ran 6)
+  approach:
+    k_w: 1.4                     # heading gain of the approach; the friend's rover liked 1.2 (a tuner / self-test writes it)
+    kd_w: 0.0                    # yaw-rate damping; the friend used 0.2
+  camera:
+    source: webcam               # webcam | realsense (the friend's last session used realsense on the newer code)
+    z_m: 0.35                    # camera height above the floor (m): MEASURE it (the friend: 0.366)
+  depth:
+    enabled: false               # RealSense depth: switch on after the "Depth floor calibration" self-test
+  features:
+    encoders: false              # off until the "Encoders" self-test passed
+    imu: false                   # the friend's rover has the BNO055 on: true there
+    lidar: false
+    mechanism: false             # off until the mechanism ESP32 servo angles are set and LIMITS_CONFIRMED is true
+  hardware:
+    camera_index: 0
+    invert_left: false           # wheel directions: set by the "Turn direction and size" self-test
+    invert_right: false
+    invert_turn: false
+    lidar_baud: 921600
+    lidar_port: auto
+    motor_port: auto             # auto = find the board by its HELLO handshake; or COMx
+    swap_sides: false            # true if the left / right motor outputs are swapped on this rover (the friend's was)
+  imu:
+    gyro_scale: 1.0              # multiplies the gyro to rad/s; 0.017453 (= pi / 180) if the board sends deg/s (the friend's did): the self-test checks
+    mount_matrix: null           # 3x3 sensor -> robot rotation from the "IMU mount" self-test; null = the board is mounted level and aligned
+    yaw_drift_deg_per_min: 1.5   # measured with the rover standing still (the friend: 0.3)
+  safety:
+    accel_mps2: 0.6              # speed ramp limit; lower = gentler (the friend: 0.4)
+  search:
+    turn_pwm: null               # PWM of a search turn on the floor of this rover; null = the mixer default (the friend: 80, measured)
+    turn_rate_rad_s: 0.5         # measured turn rate at that PWM (the friend: 0.424)
+  slam:
+    enabled: true
+  vision:
+    tag_size_m: 0.4              # printed tag edge in metres: MEASURE it with a ruler (the friend's file has 0.2683, probably a field-of-view compensation)
+  vo:
+    enabled: false               # ground visual odometry
+    use_for_odometry: false      # false = measure and log only
+  yolo:
+    conf: 0.45
+    enabled: false               # needs: pip install ultralytics and the weights in models/
+    model: models/rocks_craters.pt
+webots:
+  camera:
+    backend: auto
+    fps: 30
+    height: 480                  # the friend used 1280 x 720
+    width: 640
+  runtime:
+    control_hz: 20               # the friend used 50
