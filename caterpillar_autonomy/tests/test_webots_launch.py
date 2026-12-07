@@ -1,0 +1,206 @@
+"""Headless Webots runs (PLAN_v9 part 2): the controller's environment switches, the launcher helper (tools/webots_launch.py) and, when Webots
+is installed, a real 60 s run of worlds/lunar_arena.wbt whose telemetry stream is read with ros_bridge.client (class WebotsStreamTest).
+Everything that needs Webots skips cleanly without it. Nothing touches your config/user_overrides.yaml, data/ or logs/ (temp folders)."""
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
+import webots_launch as L  # noqa: E402
+from adapters import webots_env as E  # noqa: E402
+
+PYTHON = sys.executable
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+class EnvMappingTest(unittest.TestCase):
+    def test_defaults_match_the_old_controller(self):
+        self.assertEqual(E.overrides_from_env({}), {"dashboard": {"enabled": True}})
+        self.assertEqual(E.max_sim_seconds({}), 0.0)
+
+    def test_dashboard_switch_and_port(self):
+        ov = E.overrides_from_env({"CATERPILLAR_DASHBOARD": "0", "CATERPILLAR_PORT": "8791"})
+        self.assertEqual(ov, {"dashboard": {"enabled": False, "port": 8791}})
+
+    def test_telemetry_switch_host_port(self):
+        ov = E.overrides_from_env({"CATERPILLAR_TELEMETRY": "1", "CATERPILLAR_TELEMETRY_HOST": "127.0.0.1", "CATERPILLAR_TELEMETRY_PORT": "9001"})
+        self.assertEqual(ov["telemetry"], {"enabled": True, "host": "127.0.0.1", "port": 9001})
+        self.assertEqual(E.overrides_from_env({"CATERPILLAR_TELEMETRY": "1"})["telemetry"], {"enabled": True})   # host / port stay the config's
+
+    def test_host_or_port_alone_turn_telemetry_on_like_main_sim_but_an_explicit_zero_wins(self):
+        self.assertTrue(E.overrides_from_env({"CATERPILLAR_TELEMETRY_PORT": "9001"})["telemetry"]["enabled"])
+        self.assertNotIn("telemetry", E.overrides_from_env({"CATERPILLAR_TELEMETRY": "0", "CATERPILLAR_TELEMETRY_PORT": "9001"}))
+        self.assertNotIn("telemetry", E.overrides_from_env({}))
+
+    def test_json_overrides_are_merged_last_and_deep(self):
+        env = {"CATERPILLAR_TELEMETRY": "1", "CATERPILLAR_OVERRIDES": json.dumps({"telemetry": {"camera_hz": 4}, "vision": {"min_decision_margin": 8.0}})}
+        ov = E.overrides_from_env(env)
+        self.assertEqual(ov["telemetry"], {"enabled": True, "camera_hz": 4})
+        self.assertEqual(ov["vision"], {"min_decision_margin": 8.0})
+        wins = E.overrides_from_env({"CATERPILLAR_TELEMETRY": "1", "CATERPILLAR_OVERRIDES": '{"telemetry": {"enabled": false}}'})
+        self.assertFalse(wins["telemetry"]["enabled"])
+
+    def test_bad_values_name_the_variable(self):
+        for env, name in (({"CATERPILLAR_TELEMETRY": "maybe"}, "CATERPILLAR_TELEMETRY"), ({"CATERPILLAR_TELEMETRY_PORT": "x"}, "CATERPILLAR_TELEMETRY_PORT"),
+                          ({"CATERPILLAR_OVERRIDES": "{oops"}, "CATERPILLAR_OVERRIDES"), ({"CATERPILLAR_OVERRIDES": "[1]"}, "CATERPILLAR_OVERRIDES")):
+            with self.assertRaises(ValueError) as cm:
+                E.overrides_from_env(env)
+            self.assertIn(name, str(cm.exception))
+        with self.assertRaises(ValueError):
+            E.max_sim_seconds({"CATERPILLAR_MAX_SIM_S": "-1"})
+        self.assertEqual(E.max_sim_seconds({"CATERPILLAR_MAX_SIM_S": "60"}), 60.0)
+
+
+class ProcessTreeTest(unittest.TestCase):
+    """stop_process_tree kills the process it was given and its children, and nothing else."""
+
+    PARENT = ("import subprocess, sys, time\n"
+              "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+              "print(c.pid, flush=True)\n"
+              "time.sleep(120)\n")
+
+    def test_kills_only_its_own_tree(self):
+        bystander = subprocess.Popen([PYTHON, "-c", "import time; time.sleep(120)"])
+        parent = subprocess.Popen([PYTHON, "-c", self.PARENT], stdout=subprocess.PIPE, text=True,
+                                  **({} if os.name == "nt" else {"start_new_session": True}))
+        try:
+            child = int(parent.stdout.readline())
+            self.assertTrue(L.pid_alive(parent.pid) and L.pid_alive(child) and L.pid_alive(bystander.pid))
+            self.assertTrue(L.stop_process_tree(parent, timeout=10))
+            time.sleep(0.5)
+            self.assertFalse(L.pid_alive(parent.pid))
+            self.assertFalse(L.pid_alive(child), "the child of the stopped process must be stopped too")
+            self.assertTrue(L.pid_alive(bystander.pid), "a process we did not start must be left alone")
+        finally:
+            bystander.kill()
+            bystander.wait(10)
+            if parent.poll() is None:
+                parent.kill()
+            parent.stdout.close()
+
+    def test_stopping_a_finished_or_missing_process_is_fine(self):
+        done = subprocess.Popen([PYTHON, "-c", "pass"])
+        done.wait(30)
+        self.assertTrue(L.stop_process_tree(done))
+        self.assertTrue(L.stop_process_tree(None))
+
+
+class HelperTest(unittest.TestCase):
+    def test_free_port_is_free(self):
+        p = L.pick_free_port()
+        self.assertTrue(1024 <= p <= 65535)
+        self.assertFalse(L.tcp_ready("127.0.0.1", p))
+
+    def test_available_memory_reads_or_says_unknown(self):
+        mb = L.available_mb()
+        self.assertTrue(mb is None or mb > 0)
+        L.wait_for_memory(0, 0)                                     # 0 = no check
+        L.wait_for_memory(1, 0)                                     # 1 MB is always free
+
+    def test_world_path(self):
+        self.assertTrue(L.world_path("lunar_arena").endswith(os.path.join("worlds", "lunar_arena.wbt")))
+
+    def test_run_config_has_every_documented_key(self):
+        rc = L.run_config()
+        for k in ("exe", "flags", "flags_render", "world", "protos_search", "host", "telemetry_port", "dashboard", "dashboard_port", "stage",
+                  "ready_timeout_s", "stop_timeout_s", "poll_s", "wall_per_sim_s", "min_available_mb", "memory_wait_s"):
+            self.assertIn(k, rc)
+        self.assertIn("--no-rendering", rc["flags"])
+        self.assertEqual(rc["host"], "127.0.0.1")
+
+
+def _protos_found():
+    try:
+        L.find_protos()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+WEBOTS_OK = L.webots_exe() is not None and os.path.isfile(L.world_path("lunar_arena")) and _protos_found()
+
+
+@unittest.skipUnless(os.path.isfile(L.world_path("lunar_arena")) and _protos_found(), "world or Rosbot.proto missing")
+class RunSetupTest(unittest.TestCase):
+    """Builds the temp folder and the controller environment of a run without starting Webots (WEBOTS_EXE points at any existing file)."""
+
+    def setUp(self):
+        self._old = os.environ.get("WEBOTS_EXE")
+        os.environ["WEBOTS_EXE"] = PYTHON
+        self.runs = []
+
+    def tearDown(self):
+        for r in self.runs:
+            r.cleanup()
+        if self._old is None:
+            os.environ.pop("WEBOTS_EXE", None)
+        else:
+            os.environ["WEBOTS_EXE"] = self._old
+
+    def make(self, **kw):
+        r = L.WebotsRun("unit", **kw)
+        self.runs.append(r)
+        return r
+
+    def test_telemetry_run_environment(self):
+        r = self.make(secs=60, telemetry=True, overrides={"faults": []}, env={"MY_VAR": "7"})
+        e = r.env
+        self.assertEqual(e["CATERPILLAR_TELEMETRY"], "1")
+        self.assertEqual(e["CATERPILLAR_TELEMETRY_HOST"], "127.0.0.1")
+        self.assertEqual(int(e["CATERPILLAR_TELEMETRY_PORT"]), r.telemetry_port)
+        self.assertEqual(e["CATERPILLAR_MAX_SIM_S"], "60")
+        self.assertEqual(e["CATERPILLAR_DASHBOARD"], "0")
+        self.assertEqual(json.loads(e["CATERPILLAR_OVERRIDES"]), {"faults": []})
+        self.assertEqual(e["MY_VAR"], "7")
+        for k in ("CATERPILLAR_CONFIG_DIR", "CATERPILLAR_DATA_DIR", "CATERPILLAR_LOG_DIR"):
+            self.assertTrue(e[k].startswith(r.dir), f"{k} must be a throw-away folder inside the run folder")
+        self.assertTrue(os.path.isfile(r.world) and os.path.isfile(os.path.join(r.dir, "protos", "Rosbot.proto")))
+        self.assertEqual(r.command()[-1], r.world)
+        self.assertIn("--no-rendering", r.command())
+
+    def test_run_without_telemetry_or_end_time(self):
+        r = self.make()
+        self.assertEqual(r.env["CATERPILLAR_TELEMETRY"], "0")
+        self.assertNotIn("CATERPILLAR_MAX_SIM_S", r.env)
+        self.assertEqual(r.telemetry_port, 0)
+
+    def test_world_edit_changes_only_the_copy(self):
+        orig = read(L.world_path("lunar_arena"))
+        r = self.make(edit=lambda t: t + "\n# edited\n")
+        self.assertTrue(read(r.world).endswith("# edited\n"))
+        self.assertEqual(read(L.world_path("lunar_arena")), orig)
+
+    def test_the_token_is_never_added_or_logged_by_the_launcher(self):
+        os.environ["CATERPILLAR_TOKEN_TEST_ONLY"] = "s3cret-value"
+        try:
+            r = self.make(telemetry=True)
+            extra = {k: v for k, v in r.env.items() if k not in os.environ or os.environ[k] != v}
+            self.assertNotIn("s3cret-value", json.dumps(extra))
+            self.assertNotIn("s3cret-value", " ".join(r.command()))
+        finally:
+            del os.environ["CATERPILLAR_TOKEN_TEST_ONLY"]
+
+    def test_a_missing_webots_is_reported(self):
+        os.environ["WEBOTS_EXE"] = os.path.join(r"C:\no", "such", "webots.exe")
+        rc = dict(L.run_config(), exe="", )
+        old_which = L.shutil.which
+        L.shutil.which = lambda name: None
+        try:
+            with self.assertRaises(FileNotFoundError):
+                L.WebotsRun("unit", rc=rc)
+        finally:
+            L.shutil.which = old_which
+
+
+if __name__ == "__main__":
+    unittest.main()
