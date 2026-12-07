@@ -69,6 +69,38 @@ class HoldIsNotStuck(IsolatedTest):
         self.assertAlmostEqual(grid.extra, float(self.cfg["lidar"]["avoid_extra_step_m"]))
 
 
+def _pivot_without_rotation(n, held, secs):
+    """Feed _pivot_watch a pivot command (v 0, w 0.5) with the IMU measuring no rotation for `secs`."""
+    dt, t = 0.05, 0.0
+    for _ in range(int(secs / dt)):
+        t += dt
+        c = nv.make_ctx(t=t, dt=dt, ds=0.0, dth=0.0, wz=0.0, imu=True, measured=True, blocked=False, held=held)
+        n._pivot_watch(c, 0.0, 0.5)
+
+
+class HoldIsNotAPivotStall(IsolatedTest):
+    """Same root cause in the pivot-stall check (search.pivot_stall_s): Webots tilt_early (competition), 2026-12-07: during the tilt hold the
+    navigator in AVOID asked for a pivot, safety zeroed it, and at 12.61 s 'pivot stalled: no rotation for 2.5 s with turn power applied' used up
+    the spot's turn budget ('spin limit: 720 deg'), so the rover could only creep on 0.05 m/s arcs until it had moved 0.8 m (15 s lost)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = load_config(profile="webots", overrides=test_overrides())
+        self.S = float(self.cfg["search"]["pivot_stall_s"])
+
+    def test_a_held_pivot_is_not_a_stall(self):
+        n = _avoiding_nav(self.cfg)
+        _pivot_without_rotation(n, held=True, secs=2.0 * self.S)
+        self.assertFalse(n.guard.exceeded, "a pivot zeroed by the safety supervisor counted as a stalled pivot (turn budget used up)")
+        self.assertEqual(n.pivot_stall_t, 0.0)
+
+    def test_a_real_stalled_pivot_still_uses_up_the_turn_budget(self):
+        # control: wheels commanded, no rotation measured = stuck in the sand, as before
+        n = _avoiding_nav(self.cfg)
+        _pivot_without_rotation(n, held=False, secs=1.2 * self.S)
+        self.assertTrue(n.guard.exceeded)
+
+
 def _selffix_run(fault, secs=70.0, dt=0.05):
     """The selffix tour (config/robot.yaml selffix.overrides: tag 2, depth on, dim-render tag gate) in DEBUG mode on the layout arena, from the
     arena start pose, with one fault injected through FaultWrap. Returns (core, sim)."""

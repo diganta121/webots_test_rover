@@ -351,7 +351,9 @@ class Navigator:
         else:
             self._pv_sign = 0
         stall_s = float(self.s.get("pivot_stall_s", 0.0) or 0.0)
-        if not (pivot and c.imu and stall_s > 0.0) or c.blocked:
+        # c.held: the safety supervisor zeroed the command (tilt, link lost, ...): no turn power reached the wheels, so no rotation is no
+        # stall. Before: a tilt hold in AVOID used up the spot's turn budget and the rover crept on arcs for 15 s (tests/test_avoid_hold.py)
+        if not (pivot and c.imu and stall_s > 0.0) or c.blocked or c.held:
             self.pivot_stall_t = 0.0
             return v, w
         if abs(c.wz) < max(0.2 * abs(w), 0.03):

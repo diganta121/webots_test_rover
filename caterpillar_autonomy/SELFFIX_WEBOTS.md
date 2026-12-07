@@ -61,6 +61,22 @@ stayed STOPPED as it must. The two other runs are a finding (below), not a loose
    Webots after the fix (`--only link_loss_early tilt_early`, both modes): 4/4 DONE, debug runs DONE 43.5 s (link) and 44.5 s (tilt) after the fault
    (before: FAULT at 24.83 s); competition link_loss_early 45.3 s with no `no_path` rung (before: 63.7 s, one rung). tilt_early competition was slower
    (54.8 / 57.1 s against 37.6 s): a second false stall during the same hold, see "Pivot stall during a hold" below.
+
+   **Pivot stall during a hold (same root cause, second place, fixed).** In AVOID the follower asks for a pivot when the path turns more than
+   `approach.turn_only_deg`. Held by safety, the IMU measures no rotation, and `Navigator._pivot_watch` (`search.pivot_stall_s` 2.5 s) logged
+   `pivot stalled: no rotation for 2.5 s with turn power applied` at 12.61 s (tilt_early, Webots), which marks the spot's turn budget as used
+   (`spin limit: 720 deg`): arcs only (0.05 m/s, w 0.1 rad/s) until the rover has moved `search.spot_reset_m` 0.8 m. In arc mode the stall
+   check logged again every 2.56 s (27.65 ... 40.45 s, see the open item below) while the rover crept from (3.03, 2.25) to (3.60, 2.35) at
+   0.03 m/s (arc speed x the IMU slip scale 0.6) for 15 s. Fix: `_pivot_watch` ignores held cycles (`ctx.held`) like `ctx.blocked`; a pivot with the wheels commanded and no rotation still uses
+   up the budget. Tests: `tests/test_avoid_hold.py` HoldIsNotAPivotStall (2; the held case failed before). Webots after both fixes (both
+   scenarios, both modes, 4/4 DONE, no `pivot stalled` / `spin limit` / `no_path` events): fault to DONE link_loss_early competition 29.7 s /
+   debug 28.9 s, tilt_early competition 40.4 s (3 s level wait + 0.3 m back-out) / debug 30.2 s; no-fault baseline 25.8 s from the same moment.
+
+   **Open (not fixed, pre-existing):** (1) once the spin guard is in arc mode, `_pivot_watch` still compares the measured yaw rate with the RAW
+   pivot command (up to 1 rad/s) instead of the 0.1 rad/s arc that is actually sent, so a slowly turning arc is reported as `pivot stalled` every
+   `pivot_stall_s` (a misleading WARN; the guard's 0.8 m reset is not affected). (2) In AVOID a tripped guard means 0.8 m at arc speed
+   (0.05 m/s, less after the IMU slip scale) through what may be a clear path: about 15-25 s after any genuine pivot stall. Both need their own
+   test and fix.
 2. **Debug mode does not fault for every fault kind.** It faults (and stays faulted) for LiDAR silence, IMU silence, a wrong-way turn and a blocked stand-off. For a
    motor-link loss and for a tilt stop the old behaviour was never a mission FAULT: the safety supervisor holds the wheels and the mission continues the moment the
    condition clears (`link_loss` / `tilt` debug: resumed 3.1 s / 4.2 s after the injection, competition waits `link_stable_s` 2 s / `tilt_level_s` 3 s and backs out
