@@ -47,6 +47,18 @@ def deep_merge(base, over):
     return out
 
 
+def headless_overrides(ov, path=None):
+    """main_real.py / main_sim.py --headless-rover: the overrides of robot.yaml's `headless_rover:` block (telemetry on, dashboard and its rendering
+    off, the lowest-cost stream rates) UNDER the overrides the command line already made (`ov`): an explicit flag always wins. The block is
+    plain data in robot.yaml, nothing is hardcoded here. It never changes telemetry.host: the LAN stays closed unless --telemetry-host says so."""
+    path = path or os.path.join(ROOT, "config", "robot.yaml")
+    with open(path, "r", encoding="utf-8") as f:
+        block = (yaml.safe_load(f) or {}).get("headless_rover") or {}
+    if (block.get("telemetry") or {}).get("host") is not None:
+        raise ValueError("headless_rover.telemetry.host must not be set: use --telemetry-host")
+    return deep_merge(block, ov)
+
+
 def _sanitize_user(user, base, path=""):
     """Drop entries of user_overrides.yaml whose TYPE does not fit robot.yaml (a text where a number belongs, a list for a single value,
     a value for a whole section, NaN). Invariant 6: what the dashboard saved must never stop the rover from starting; before this a

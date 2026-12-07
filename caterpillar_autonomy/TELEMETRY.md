@@ -21,12 +21,14 @@ is rendered by a separate ground-station program on the receiving computer. The 
 | `grid` | B | on grid.rev change, <= 2 Hz | header {nx, ny, res, ox, oy, rev}, payload zlib(uint8 occupancy 0..255) + optional terrain / lethal layers |
 | `camera` | B | <= telemetry.camera_hz (default 10) | header {w, h, enc: "jpeg"}, payload JPEG (encoded on the streamer thread, quality telemetry.jpeg_q) |
 | `depth` | B | <= telemetry.depth_hz (default 5) | header {w, h, fx, fy, cx, cy, scale}, payload zlib(uint16 mm), downsampled by telemetry.depth_stride |
+| `world` | J | `telemetry.world_hz` (2) | v9: `{layout, flips, extras}`: the Setup layout (WorldMap.L, only when it changed, else null) and the map data only the rover knows (route, learned obstacles / markers, breadcrumbs, SLAM path, search spots, coverage bits) in the internal frame, from `autonomy/worldview.py`; the ground station builds /api/world from it + its own grid / scan / pose (a rover without it: rpc). Announced by `world_hz` in `hello.rates`. |
 | `imu` | J | batched 10 Hz | list of (t, gyro, acc, q) |
 | `tags` | J | per vision result | detections (id, range, bearing, corners) |
 | `terrain` | B | on map rev, <= 1 Hz | elevation grid float16 + known mask (when terrain.enabled) |
 
 ## Commands (client -> rover), JSON frames with `cmd`
-`estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`.
+`estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`, `hint {task, img_t, seen, bearing_deg, conf, ms, free, near, obstacle, text}` (v9: a VLM answer computed by the ground station; accepted only when `ai.backend` is `ground_station` and age-checked with `img_t`, AI_LAN.md).
+**`subscribe`:** no subscribe or `channels: []` means ALL channels (ros_bridge and the ground station rely on it), `["hello"]` means nothing (hello and rpc are always delivered); since v9 the rover encodes a channel only while at least one connected, authenticated client subscribed to it.
 Commands go through the same `App` methods as the HTTP dashboard (same validation, same safety: the SafetySupervisor stays last).
 ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter).
 
@@ -64,3 +66,13 @@ The Webots controller streams like `main_sim.py --telemetry`. Switch it with env
 prints the rate of every channel. Measured over 60 s of simulated time (ROS_BRIDGE.md "Webots"): state 19.8 / s (20), viz 5.0 (5), scan 9.9 (10), camera 9.9 (10, about 143 kB/s of JPEG),
 grid 2.0 (2); the rates are per WALL second, so they do not change with the simulation speed. The channels in Webots carry `t` = the Webots simulation time (`robot.getTime()`),
 and `state.st.truth` is the supervisor position, which the real rover does not have. `depth` appears when `depth.enabled` is on (override).
+## Time alignment (v9 GUI split)
+Every picture and every overlay datum carries the rover time it was captured, so the ground station can put them together without guessing.
+* `camera` header `img_t` = capture time of the JPEG's frame (`core.last_frame_ref`, one (time, image) tuple read once); `ts` stays the time it was streamed.
+  `depth` header `ts` = the depth frame's capture time.
+* `state.tags[*].t_img` = capture time of the frame the tag was found in (pixel `px` / `corners` belong to THAT frame); `viz.dets[*].t_img` = the frame
+  each YOLO model processed (models run at their own pace, so boxes of different models can differ).
+* The ground station keeps the last `telemetry.frame_ring` (8) camera frames by `img_t`, draws the tags on the frame closest to their `t_img` (else the
+  newest) and prints the offset next to a tag or box when it is larger than `telemetry.overlay_tol_s` (0.25 s), e.g. `ID1 1.2m +3deg (-100ms)`.
+  A rover without these fields (older) is drawn as before: newest frame, no offsets.
+* Times are the rover's own clock; nothing here needs the two computers' clocks to agree (`state.wall` is only used to print the latency on one machine).

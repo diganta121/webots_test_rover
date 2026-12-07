@@ -609,6 +609,7 @@ log:
   max_events: 5000             # event log ring buffer (dashboard Log tab); everything is also written to logs/*.jsonl
   write_debug: false           # also write DEBUG events to the file
   series_len: 6000             # graph history samples (10 per second = 10 minutes)
+  series_on_rover: true        # keep the graph history on the rover (its own dashboard needs it); false = only the ground station keeps it from the state stream (--headless-rover)
 
 record:                        # record every control tick for replay (dashboard Tools tab > Record, main_real.py --record)
   dir: recordings              # one folder per recording (meta.json + ticks.pkl); replay: main_replay.py / tools/replay.py
@@ -689,6 +690,9 @@ dashboard:
   jpeg_quality: 70
   video_fps: 8
   overlay_hz: 6                # the camera view (boxes, labels, overlay) is drawn + JPEG-encoded at most this often, shared by all browser tabs
+  render: lazy                 # lazy = draw the camera / map / lidar / depth pictures and /api/world only when a browser asks (an idle dashboard costs nothing)
+                               # off = never: those requests answer 503 "rendered on the ground station" (main_real.py --headless-rover sets it; the data, log and commands still work)
+  render_cache_hz: 6           # map.png / lidar.png / depth.jpg are drawn at most this often and shared by all tabs (0 = every request draws its own; the camera uses overlay_hz)
 
 # ---------------------------------------------------------------- telemetry stream (autonomy/telemetry.py, TELEMETRY.md, ground_station.py)
 # The rover streams its data over TCP; a separate ground station (python ground_station.py) renders the dashboard locally. Off = zero cost.
@@ -699,6 +703,7 @@ telemetry:
   state_hz: 20                 # status dict (+ narrative)
   app_hz: 2                    # settings / self-test / tuner / connections part of the state (only sent when it changed)
   viz_hz: 5                    # pose, trail, planned path, detections (what the map / camera pictures need)
+  world_hz: 2                  # the map data only the rover knows (learned obstacles / markers, route, breadcrumbs, coverage; the ground station builds /api/world from it)
   scan_hz: 10                  # LiDAR scan
   grid_hz: 2                   # occupancy grid (only when it changed)
   camera_hz: 10                # camera JPEG (encoded on the streamer thread)
@@ -709,6 +714,27 @@ telemetry:
   queue_len: 4                 # per client and channel: newest N messages kept, older ones dropped
   event_queue_len: 400
   send_timeout_s: 5.0          # a client that accepts nothing for this long is disconnected
+  frame_ring: 8                # ground station: the last N camera frames are kept by capture time (img_t) so the tags are drawn on the frame they were found in
+  overlay_tol_s: 0.25          # ground station: a tag / box whose frame differs from the shown picture by more than this gets its time offset printed next to it
+
+# main_real.py / main_sim.py --headless-rover: the rover only senses, thinks and streams; every picture is drawn by ground_station.py. These values are
+# applied under the command-line flags (an explicit flag wins), never touch telemetry.host (LAN: --telemetry-host) and are measured in GUI_SPLIT.md.
+headless_rover:
+  dashboard: {enabled: false, render: "off"}
+  log: {series_on_rover: false}   # the ground station keeps the graph history from the state stream
+  telemetry:
+    enabled: true
+    state_hz: 10               # status dict
+    app_hz: 1
+    viz_hz: 5
+    world_hz: 1
+    scan_hz: 5
+    grid_hz: 1
+    camera_hz: 5               # the camera JPEG is the biggest encoder (1.7 ms at 1280x720 + 30 kB/s per 10 Hz)
+    depth_hz: 2
+    jpeg_q: 60
+    camera_max_w: 424
+    depth_stride: 3
 
 # ---------------------------------------------------------------- ROS 2 bridge (ros_bridge/, ROS_BRIDGE.md)
 # A separate process (WSL2 / Linux with ROS 2 Humble) that reads the telemetry stream and publishes ROS topics. The rover never
@@ -998,7 +1024,7 @@ tagdepth:
 # Advisory only: it never drives past the safety supervisor and never feeds the pose filter. Off by default.
 ai:
   enabled: false
-  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | remote (VLM hint server on the LAN, ai.server) | mock
+  backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | remote (VLM hint server on the LAN, ai.server) | ground_station (the model runs inside ground_station.py, which sends hints back over the telemetry socket: ai.ground_station) | mock
   url: "http://127.0.0.1:11434"
   timeout_s: 20.0
   max_side: 640                # the image is shrunk to this before it is sent
@@ -1014,6 +1040,8 @@ ai:
   max_age_s: 4.0               # older answers are ignored
   known_tag_gate_deg: 12.0     # ignore a "marker" within this of a tag the decoder reads as another id (the model cannot read ids)
   hint_gate_deg: 40.0          # when the map says where the target is (pose + layout), ignore "markers" further than this from that bearing
+  ground_station:              # ai.backend: ground_station. The rover asks nothing; ground_station.py asks the model and sends {cmd: hint} back (token-gated, advisory, age judged with the frame time)
+    backend: "ollama:qwen2.5vl:3b"   # GROUND STATION side: the model it runs (same spec as ai.backend: ollama:<model> | florence:base | remote | mock); remote = tools/vlm_server.py
   server:                      # VLM hint server (tools/vlm_server.py, AI_LAN.md): runs the model on the laptop, the rover / Jetson asks over the LAN
     host: "127.0.0.1"          # SERVER side bind address. 127.0.0.1 = this computer only; "0.0.0.0" = LAN (set the token first, see security:)
     token_env: CATERPILLAR_TOKEN   # NAME of the environment variable with the shared token, read by the server AND the remote client (value never here)

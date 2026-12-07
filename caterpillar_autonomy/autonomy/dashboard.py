@@ -36,25 +36,60 @@ def det_label(d):
 BOX_COLORS = {"rock": (200, 170, 120), "crater": (40, 140, 255), "obstacle": (60, 60, 240), "unknown": (60, 60, 240), "label": (90, 200, 90)}
 
 
+def _cached(app, key, hz, make):
+    """`make()` at most `hz` times a second, shared by every browser tab / request (hz <= 0: always fresh). One lock per picture, so a slow
+    map does not hold up the camera. The vision and control threads never call this: only an HTTP request (or an rpc) does."""
+    if hz <= 0:
+        return make()
+    locks = app.__dict__.setdefault("_render_locks", {})
+    lock = locks.setdefault(key, threading.Lock())
+    with lock:
+        cache = app.__dict__.setdefault("_render_cache", {})
+        now = time.monotonic()
+        c = cache.get(key)
+        if c is not None and now - c[0] < 1.0 / hz:
+            return c[1]
+        v = make()
+        cache[key] = (now, v)
+        return v
+
+
+def render_cache_hz(app):
+    return float(app.cfg["dashboard"].get("render_cache_hz", 0.0))
+
+
+# The pictures and the map data the rover draws only when somebody asks. With dashboard.render: off they answer 503 (a ground station draws them itself).
+RENDERED = ("/frame.jpg", "/video", "/lidar.png", "/map.png", "/depth.jpg", "/api/world")
+
+
+def render_refused(app, path):
+    """(code, body, content type) when this rover renders nothing (dashboard.render: off) and `path` is one of RENDERED, else None."""
+    if path in RENDERED and str(app.cfg["dashboard"].get("render", "lazy")) == "off":
+        return 503, dict(error="rendered on the ground station: dashboard.render is off on this rover (run python ground_station.py)", render="off"), "application/json"
+    return None
+
+
 def camera_jpeg(app):
     """The rendered + encoded camera view. Drawing and JPEG encoding happen at most `dashboard.overlay_hz` times a second and are shared by
     every browser tab: the dashboard can be slow, the vision and control threads never wait for it (they do not call this)."""
     hz = max(float(app.cfg["dashboard"].get("overlay_hz", 6.0)), 0.5)
-    lock = app.__dict__.setdefault("_cam_lock", threading.Lock())
-    with lock:
-        c = app.__dict__.get("_cam_cache")
-        now = time.monotonic()
-        if c is not None and now - c[0] < 1.0 / hz:
-            return c[1]
+
+    def make():
         ok, buf = cv2.imencode(".jpg", render_camera(app), [cv2.IMWRITE_JPEG_QUALITY, app.cfg["dashboard"]["jpeg_quality"]])
-        data = buf.tobytes()
-        app.__dict__["_cam_cache"] = (now, data)
-        return data
+        return buf.tobytes()
+    return _cached(app, "camera", hz, make)
 
 
 def render_camera(app):
     core = app.core
     img = core.last_image
+    frame_t = skew = None
+    pick = getattr(core, "frame_for_overlay", None)            # the ground station: the frame the tags were found in (its ring of frames); the rover: the one image
+    if pick is not None:
+        r = pick()
+        if r is not None:
+            img, frame_t, skew = r
+    tol = float((app.cfg.get("telemetry") or {}).get("overlay_tol_s", 0.25))
     if img is None:
         out = np.full((360, 480, 3), 30, np.uint8)
         cv2.putText(out, "no camera image", (110, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 180, 180), 2)
@@ -77,14 +112,17 @@ def render_camera(app):
         col = (0, 255, 0) if t["id"] == tgt else (0, 200, 255)
         cv2.circle(out, (u, v), 14, col, 2)
         ag = t.get("agree", 1)
-        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg" + (f" x{ag}" if ag > 1 else ""), (max(u - 40, 2), max(v - 22, 14)),
+        late = f" ({skew * 1000:+.0f}ms)" if skew is not None and abs(skew) > tol else ""       # this frame is not the one the tag was found in
+        cv2.putText(out, f"ID{t['id']} {t['range']}m {t['bearing']:+.0f}deg" + (f" x{ag}" if ag > 1 else "") + late, (max(u - 40, 2), max(v - 22, 14)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 2)
     if core.yolo is not None and core.t_prev is not None:
         for d in core.yolo.recent_dets(core.t_prev):                 # YOLO boxes of every model: rocks grey-blue, craters orange, obstacles red, labels green
             x1, y1, x2, y2 = (int(v * k) for v in d.box)
             col = BOX_COLORS.get(d.kind, (200, 200, 200))
             cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
-            cv2.putText(out, det_label(d), (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+            dt_img = getattr(d, "t_img", None)
+            late = f" ({dt_img - frame_t:+.1f}s)" if frame_t is not None and dt_img is not None and abs(dt_img - frame_t) > tol else ""
+            cv2.putText(out, det_label(d) + late, (x1, max(y1 - 4, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
     if getattr(app, "cam_overlay", False):
         from .overlay import draw_overlay
         draw_overlay(out, core.cam, app.cfg["camera"], core.status.get("tags", []), k, tgt)
@@ -279,14 +317,16 @@ def api_get(app, path, query=""):
             out["cameras"] = io.probe_cameras()
         return 200, out, "application/json"
     if path == "/depth.jpg":
-        from .depth import colorize
-        d = app.core.last_depth
-        img = colorize(d.depth, app.cfg["depth"]["max_range_m"]) if d is not None else np.full((120, 160, 3), 30, np.uint8)
-        if d is None:
-            cv2.putText(img, "no depth", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
-        img = cv2.resize(img, (480, int(480 * img.shape[0] / img.shape[1])), interpolation=cv2.INTER_NEAREST)
-        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
-        return 200, buf.tobytes(), "image/jpeg"
+        def depth_jpg():
+            from .depth import colorize
+            d = app.core.last_depth
+            img = colorize(d.depth, app.cfg["depth"]["max_range_m"]) if d is not None else np.full((120, 160, 3), 30, np.uint8)
+            if d is None:
+                cv2.putText(img, "no depth", (40, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
+            img = cv2.resize(img, (480, int(480 * img.shape[0] / img.shape[1])), interpolation=cv2.INTER_NEAREST)
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            return buf.tobytes()
+        return 200, _cached(app, "depth", render_cache_hz(app), depth_jpg), "image/jpeg"
     if path in ("/api/mesh.ply", "/api/mesh/status"):            # v8 MAP: 3D mesh export (autonomy/terrain/mesh_service.py)
         kind = q.get("kind", ["map"])[0]
         svc = getattr(app, "_mesh_service", None)
@@ -326,9 +366,9 @@ def api_get(app, path, query=""):
     if path == "/api/filters":
         return 200, app.filters_state(), "application/json"
     if path == "/lidar.png":
-        return 200, _png_bytes(render_lidar(app)), "image/png"
+        return 200, _cached(app, "lidar", render_cache_hz(app), lambda: _png_bytes(render_lidar(app))), "image/png"
     if path == "/map.png":
-        return 200, _png_bytes(render_map(app)), "image/png"
+        return 200, _cached(app, "map", render_cache_hz(app), lambda: _png_bytes(render_map(app))), "image/png"
     if path == "/frame_raw.png":                       # the last camera image as the vision worker got it (full size, no drawing): calibration checks
         img = app.core.last_image
         if img is None:
@@ -463,6 +503,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self._blocked(path):
                 return
+            refused = render_refused(app, path)
+            if refused is not None:
+                return self._send(*refused)
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")

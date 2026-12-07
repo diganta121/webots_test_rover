@@ -23,7 +23,7 @@ v8 (2026-12-06, plan **PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md):
 * **MAPPING.md**: learning the garage map (`world.kind: learned`), STVL voxel layer, 3D mesh export and the `/mesh` viewer.
 * **ARM.md**: 4-DOF arm: kinematics / IK config, Arm tab, excavation sequence, current-based overload handling.
 * **IMU_FUSION.md**: two IMUs (D435i + BNO055 / BNO085): `imu.source fused`, how to choose, simulator numbers, the VIO measurement.
-* **GUI_SPLIT.md** / **TELEMETRY.md**: run the rover with `--telemetry --no-dashboard` and `python ground_station.py --rover host:8770` on the laptop; protocol, channels, measurements, the shared token.
+* **GUI_SPLIT.md** / **TELEMETRY.md**: run the rover with `--telemetry --no-dashboard` and `python ground_station.py --rover host:8770` on the laptop; protocol, channels, measurements, the shared token. v9: `--headless-rover` (rover renders nothing), `ai.backend: ground_station` (VLM on the ground station), measured in GUI_SPLIT.md (`tools/bench_gui_split.py`).
 * **ROS_BRIDGE.md**: the ROS 2 bridge (`ros_bridge/`): telemetry stream to odom / scan / map / camera / TF topics, frame mapping, WSL2 setup.
 * **WEBOTS_ROS.md**: headless Webots streams the telemetry (`tools/webots_run.py`, `tools/webots_launch.py`, `adapters/webots_env.py`): design and measurements; the user text is the "Webots" section of ROS_BRIDGE.md.
 * **SELFFIX_WEBOTS.md**: faults injected into headless Webots (`adapters/fault_wrap.py`, `tools/webots_selffix.py`, `faults:` / `selffix:` in robot.yaml), competition vs debug mode per fault, findings.

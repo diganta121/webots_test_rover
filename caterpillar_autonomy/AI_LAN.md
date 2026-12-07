@@ -18,6 +18,18 @@ unchanged: only its backend differs.
 3. Check from the Jetson: `curl http://<laptop-ip>:8771/health`.
 UNTESTED: no Jetson and no second machine were used; only loopback.
 
+## Run the model inside the ground station (v9, `ai.backend: ground_station`)
+The rover asks nothing: no frame copy, no JPEG/base64, no HTTP on its advisor thread. `python ground_station.py --rover <host>:8770` starts an advisor
+(`ground_station/advisor.py`) that is idle unless the rover's config says `ai.enabled: true` and `ai.backend: "ground_station"`. Then:
+1. The rover publishes in its state which questions it would ask now (`ai.want`: marker while searching, hazard while the mission runs, narrate) and streams the camera.
+2. The ground station asks its model (`ai.ground_station.backend`, same spec as `ai.backend`; `remote` = this laptop's `tools/vlm_server.py`) about the newest frame at the
+   rover's own `every_s` pace and sends `{"cmd": "hint", task, img_t, seen, bearing_deg, conf, ms, free, near, obstacle, text}` over the telemetry socket it already has.
+3. The rover (`TelemetryServer.on_command` -> `core.ai_inject`) takes it ONLY when the client is authenticated (the token gate comes first: a `hint` before auth closes the
+   connection) AND `ai.backend == "ground_station"` (otherwise counted `ignored`). The age is judged with `img_t`, the frame's capture time in ROVER time, against `ai.max_age_s`
+   (older = `stale`, dropped; from the future or malformed = `bad`), so no clocks have to agree. A good hint becomes an `Advice` and goes through `_ai_poll` exactly like a local
+   answer (bearing moved to now with the odometry history). Advisory only: the safety supervisor is untouched. Counts: `GET /api/telemetry` -> `hints`.
+Not verified: a real model on a real link (tests use a mock model and loopback); a hint's end-to-end age is camera frame + model latency (1.5 to 3 s on this laptop) + link.
+
 ## Behaviour
 * Server: one request in flight per client address (second gets 429), one model call at a time (queue wait over `queue_timeout_s` gives 503),
   body capped (`max_body_mb`), failures are `{ok:false,error}` answers. Hints: marker `{seen,conf,xfrac,bearing_deg,box}`, hazard

@@ -44,7 +44,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `V8_REGR_NOTES.md` | Open regression items REGR-B / D / E (what is known, smallest test, proposed fix, what blocks); `runtime.deterministic` for repeatable sim runs. | 50 |
 | `ARM.md` | 4-DOF arm: kinematics / IK config, Arm tab, excavation, current overload handling. | 54 |
 | `IMU_FUSION.md` | D435i + BNO055 / BNO085 fusion (`imu.source: fused`), sim numbers, VIO measurement. | 90 |
-| `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements, shared token. | 68 / 58 |
+| `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements (v8 and v9 second step: `--headless-rover`, `world` channel, time alignment, VLM on the ground station), shared token. | 188 / 71 |
 | `ROS_BRIDGE.md` | ROS 2 bridge on the telemetry stream: topics, frame mapping, WSL2 setup, what is untested. | 104 |
 | `WEBOTS_ROS.md` | v9 part 2: how headless Webots streams the autonomy core's telemetry (`tools/webots_run.py`, `tools/webots_launch.py`, `adapters/webots_env.py`), design + first measurements; results in ROS_BRIDGE.md "Webots". | 47 |
 | `SELFFIX_WEBOTS.md` | v9 part 4: faults injected into headless Webots (`adapters/fault_wrap.py`, `tools/webots_selffix.py`), competition vs debug, table + raw log excerpts + findings (`SELFFIX_WEBOTS.json`). | 393 |

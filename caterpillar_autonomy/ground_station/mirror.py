@@ -14,9 +14,12 @@ import cv2
 import numpy as np
 
 from autonomy import auth
+from autonomy.app import flatten_status
 from autonomy.lidar_proc import OccupancyGrid
+from autonomy.logger import SeriesBuffer
 from autonomy.telemetry import PROTOCOL, ALL_CHANNELS, pack_json, read_frame
 from autonomy.vision import CameraModel
+from autonomy.world import WorldMap
 
 
 class _Yolo:
@@ -50,13 +53,18 @@ class Mirror:
         self._send_lock = threading.Lock()
         self._rpc_id = 0
         self._pending = {}
+        self.series = SeriesBuffer(6000)                       # the graphs' history, built here from the state stream (flatten_status), not asked from the rover
+        self._series_t = -1e9
+        self.frames = deque(maxlen=8)                          # (capture time, image) of the last camera frames: the overlay is drawn on the frame its tags belong to
+        self.wm = None                                         # WorldMap rebuilt from the `world` channel (None = the rover has none: /api/world by rpc)
+        self.world_extras = {}
         self._json_cache = (None, b"")
         self._stop = False
         self.core = SimpleNamespace(
             last_image=None, last_scan=None, last_depth=None, trail=[], t_prev=None, status=self.st, grid=None, yolo=_Yolo(),
             ekf=SimpleNamespace(initialised=False, x=np.zeros(3), pos_std=0.0),
             nav=SimpleNamespace(target=None, tr=SimpleNamespace(valid=False, S=None, tag=None), follower=SimpleNamespace(path=[])),
-            cam=CameraModel(640, 480, 500.0, 500.0, 320.0, 240.0))
+            cam=CameraModel(640, 480, 500.0, 500.0, 320.0, 240.0), frame_for_overlay=self._frame_for_overlay)
         self.app = _MirrorApp(self)
 
     # ------------------------------------------------------------------ connection
@@ -123,9 +131,15 @@ class Mirror:
 
     def _set_cfg(self, cfg, cam):
         self.cfg = cfg
+        n = max(int((cfg.get("telemetry") or {}).get("frame_ring", 8)), 1)
+        if n != self.frames.maxlen:
+            self.frames = deque(self.frames, maxlen=n)
         c = self.core.cam
         c.width, c.height, c.fx, c.fy, c.cx, c.cy = cam["w"], cam["h"], cam["fx"], cam["fy"], cam["cx"], cam["cy"]
         c.dist, c.note = np.asarray(cam["dist"], float), cam.get("note", "")
+        n_series = int((cfg.get("log") or {}).get("series_len", 6000))
+        if n_series != self.series.maxlen:
+            self.series = SeriesBuffer(n_series)
         c.rev += 1
         try:
             self.core.grid = OccupancyGrid(cfg)
@@ -136,6 +150,7 @@ class Mirror:
         if h.get("protocol") != PROTOCOL:
             raise ValueError(f"telemetry protocol {h.get('protocol')} != {PROTOCOL}")
         self.hello = h
+        self.wm = None                                          # the rover sends the layout again right after hello
         self._set_cfg(h["cfg"], h["camera"])
 
     def _on_cfg(self, h, _):
@@ -150,11 +165,23 @@ class Mirror:
             self.core.status = st
             self.core.t_prev = h.get("t")
             self.t_state = time.monotonic()
+            self._add_series(st)
             self.wall = h.get("wall")
             if h.get("wall"):
                 self.lat_ms.append((time.time() - h["wall"]) * 1000.0)
             self.seq += 1
             self.cond.notify_all()
+
+    def _add_series(self, st):
+        """One sample of every graph signal per 0.1 s of rover time (the rover did this itself at 10 Hz before)."""
+        t = st.get("t")
+        if t is None or t - self._series_t < 0.1:
+            return
+        self._series_t = t
+        try:
+            self.series.add(t, flatten_status(st, self.appd.get("health")))
+        except Exception:
+            pass
 
     def _on_app(self, h, _):
         with self.cond:
@@ -172,6 +199,16 @@ class Mirror:
                                 follower=SimpleNamespace(path=[tuple(p) for p in h["path"]]))
         c.yolo.dets = [SimpleNamespace(**d) for d in h["dets"]]
 
+    def _on_world(self, h, _):
+        """The Setup layout (only when it changed) + the rover-only map extras (autonomy/worldview.py)."""
+        lay = h.get("layout")
+        if lay is not None:
+            lay["markers"] = {int(k): v for k, v in lay["markers"].items()}
+            self.wm = WorldMap(lay, *h["flips"])
+        elif self.wm is not None:
+            self.wm.flip_h, self.wm.flip_v = bool(h["flips"][0]), bool(h["flips"][1])
+        self.world_extras = h["extras"]
+
     def _on_scan(self, h, payload):
         xy = np.frombuffer(payload, np.float32).reshape(-1, 2)
         self.core.last_scan = SimpleNamespace(xy=xy, t=h.get("ts", 0.0))
@@ -183,6 +220,21 @@ class Mirror:
         if img.shape[1] != h["w"]:                              # back to the camera's own size: tag pixels, boxes and the overlay then fit
             img = cv2.resize(img, (h["w"], h["h"]), interpolation=cv2.INTER_LINEAR)
         self.core.last_image = img
+        t = h.get("img_t")                                      # an older rover has no img_t: the time it streamed the frame is the best there is
+        self.frames.append((float(t if t is not None else h.get("ts", 0.0)), img))
+
+    def _frame_for_overlay(self, tags=None):
+        """(image, its capture time, skew) for the camera view: the frame the newest tags were found in (closest capture time in the ring),
+        else the newest frame. skew = frame time - tag time (0 when there is no tag): the overlay prints it when it is larger than telemetry.overlay_tol_s."""
+        frames = list(self.frames)
+        if not frames:
+            return None
+        ts = [t["t_img"] for t in (self.core.status.get("tags") if tags is None else tags) or [] if t.get("t_img") is not None]
+        if not ts:
+            return frames[-1][1], frames[-1][0], 0.0
+        tref = max(ts)
+        t, img = min(frames, key=lambda f: abs(f[0] - tref))
+        return img, t, t - tref
 
     def _on_depth(self, h, payload):
         mm = np.frombuffer(zlib.decompress(payload), np.uint16).reshape(h["h"], h["w"])
@@ -253,7 +305,10 @@ class Mirror:
             self._pending.pop(rid, None)
 
     def stats(self):
-        return dict(connected=self.connected, reconnects=self.reconnects, rx=dict(msgs=dict(self.rx_msgs), bytes=dict(self.rx_bytes)))
+        out = dict(connected=self.connected, reconnects=self.reconnects, rx=dict(msgs=dict(self.rx_msgs), bytes=dict(self.rx_bytes)))
+        if getattr(self, "advisor", None) is not None:
+            out["advisor"] = self.advisor.status()
+        return out
 
 
 class _MirrorApp:
@@ -275,5 +330,14 @@ class _MirrorApp:
     def cam_overlay(self):
         return bool(self.m.appd.get("overlay"))
 
+    @property
+    def series(self):
+        return self.m.series
+
     def snapshot(self):
         return self.m.snapshot()
+
+    def world_json(self):
+        """/api/world built here from the mirrored grid / scan / pose and the rover's `world` extras: the rover is not asked."""
+        from autonomy.worldview import world_view
+        return world_view(self.m.wm, self.m.core, self.m.world_extras)

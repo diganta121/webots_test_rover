@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 from autonomy import auth
 from autonomy import dashboard as D
 
-LOCAL = ("/api/state", "/map.png", "/lidar.png", "/frame.jpg", "/frame_raw.png", "/depth.jpg")      # answered from the mirror (api_get)
+LOCAL = ("/api/state", "/map.png", "/lidar.png", "/frame.jpg", "/frame_raw.png", "/depth.jpg", "/api/series/names", "/api/series", "/api/series.csv")      # answered from the mirror (api_get)
 
 
 def _pct(vals):
@@ -53,7 +53,7 @@ class Handler(D.Handler):
                     buf = D.camera_jpeg(m.app)
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(buf)).encode() + b"\r\n\r\n" + buf + b"\r\n")
                     time.sleep(period)
-            if path in LOCAL:
+            if path in LOCAL or (path == "/api/world" and m.wm is not None):
                 r = D.api_get(m.app, path, u.query)
             else:
                 code, body, ctype = m.rpc("GET", path, u.query)
