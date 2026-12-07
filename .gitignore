@@ -21,3 +21,9 @@ caterpillar_autonomy/logs/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Personal live state of one rover (NOT APPLIED YET: both are still tracked, so these lines change nothing until `git rm --cached` is run, which
+# waits for the owner and the friend to agree). Start from caterpillar_autonomy/config/user_overrides.example.yaml.
+caterpillar_autonomy/config/user_overrides.yaml
+caterpillar_autonomy/data/*
+!caterpillar_autonomy/data/.keep

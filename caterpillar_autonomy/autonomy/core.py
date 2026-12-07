@@ -160,6 +160,9 @@ class AutonomyCore:
         vmode = rt.get("vision_worker", "auto")
         if vmode == "auto":
             vmode = "thread" if cfg["profile"] == "hardware" else "inline"
+        self.deterministic = bool(rt.get("deterministic", False))
+        if self.deterministic:               # tests: the result must not depend on the CPU load (REGR-E, V8_REGR_NOTES.md)
+            vmode = "inline"
         self.vworker = VisionWorker(self._vision_job, vmode) if self.f["camera"] else None
         # V7 RGB-D VIO (autonomy/vio.py): gray image registered to the depth (frame.aux rs_gray) + depth + gyro -> robot motion.
         # Thread on hardware, inline in simulators. Results carry capture times; the odometry uses them as a speed while fresh.
@@ -607,7 +610,7 @@ class AutonomyCore:
         parts = dict(orient=(t1 - t0) * 1000.0, tags=(t2 - t1) * 1000.0)
         for k, val in self.detector.prof.items():
             parts["det_" + k] = val
-        budget = float(v.get("budget_ms", 0.0) or 0.0)
+        budget = 0.0 if self.deterministic else float(v.get("budget_ms", 0.0) or 0.0)
         if budget > 0.0:
             if self._job_ms > budget and not self._vo_thin:
                 self._vo_thin = True
@@ -964,6 +967,10 @@ class AutonomyCore:
                 if self.near_mem.blind:
                     self._event_once("depth_blind", "depth camera: the lower image is suddenly empty (something closer than "
                                      f"depth.min_range_m {self.cfg['depth']['min_range_m']:g} m?): stop points in front", "WARN", "depth", 5.0)
+                if len(self.near_mem.blind_new) and dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
+                    # REGR-F: the stop row is transient; as grid evidence it survives the back-off, so A* does not replan across the unseen corner
+                    self.grid.mark_occupied(Pose2D(*self.ekf.x), self.near_mem.blind_new, float(dc.get("blind_grid_logodds", 3.0)))
+                    self._event("depth camera: blind stop row written into the map (depth.blind_to_grid)", "INFO", "depth")
             self.safety.set_extra("crater", t, res.craters)
             self.safety.set_extra("edge", t, res.edges)             # platform drop-off (acrylic walls: the LiDAR may not see the edge)
         if len(res.edges):

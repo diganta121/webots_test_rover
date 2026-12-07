@@ -13,6 +13,10 @@ in the robot frame of NOW, every control step, as a safety extra:
     depth.memory_radius_m from the rover are dropped.
   * "blind" check (depth.blind_stop): the lower centre of the image suddenly almost all invalid while the floor was visible a moment
     ago = something is closer than the minimum range: a short row of stop points right in front of the camera.
+    The row is transient (it lives while the camera is blind), so after a back-off nothing remembered it and A* replanned across the
+    unmapped corner (REGR-F, found 2026-12-07). With depth.blind_to_grid the FIRST blind frame of an episode also hands the row out
+    (`blind_new`, robot frame) and the core writes it into the occupancy grid as hits. Kept as grid evidence, not as `pts`: the memory
+    here is safety only (stop points) and would hold the rover at a spot A* still routes through.
 Safety only: it adds stop points, it never removes any and never drives (the supervisor stays the last word).
 """
 import math
@@ -28,6 +32,7 @@ class NearMemory:
         self.blind = False
         self.valid_ref = None                 # running valid fraction of the lower centre band (what "normal" looks like)
         self.blind_pts = np.zeros((0, 2))
+        self.blind_new = np.zeros((0, 2))     # robot-frame stop row of the FIRST blind frame of an episode (depth.blind_to_grid), else empty
 
     @property
     def c(self):
@@ -79,14 +84,19 @@ class NearMemory:
         if obstacles is not None and len(obstacles):
             self.pts = np.vstack([self.pts, self._to_odo(np.asarray(obstacles, float)[:, :2], odo_cap)])
             self.ts = np.concatenate([self.ts, np.full(len(obstacles), float(t))])
+        was_blind = self.blind
         self.blind = bool(c.get("blind_stop", True)) and self._blind_check(fr)
+        self.blind_new = np.zeros((0, 2))
         if self.blind:
             # just past the pivot circle (safety vetoes pivots with points inside it): driving forward stops, turning on the spot and
             # backing out stay possible. Whatever blinds the camera can be anywhere closer than min_range_m.
             rb = self.cfg["robot"]
             d0 = 0.5 * math.hypot(rb["length_m"], rb["width_m"]) + 0.5 * self.cfg["safety"]["margin_m"] + 0.01
             ys = np.linspace(-0.15, 0.15, 7) + c["y_m"]
-            self.blind_pts = self._to_odo(np.stack([np.full(len(ys), d0), ys], 1), odo_cap)
+            row = np.stack([np.full(len(ys), d0), ys], 1)
+            self.blind_pts = self._to_odo(row, odo_cap)
+            if not was_blind and bool(c.get("blind_to_grid", True)):
+                self.blind_new = row
         else:
             self.blind_pts = np.zeros((0, 2))
 

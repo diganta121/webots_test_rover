@@ -204,6 +204,23 @@ class OccupancyGrid:
         self.scans += 1
         self._dirty()
 
+    def mark_occupied(self, pose, pts_robot, logodds):
+        """Raise the cells of robot-frame points to at least `logodds` (a ceiling write, not an accumulation: writing the same row twice changes
+        nothing). Used for evidence that is a GUESS, not a measured range: the depth camera's blind stop row (depth.blind_grid_logodds).
+        Free-space rays still lower it like any stale hit. Returns the number of cells touched."""
+        if len(pts_robot) == 0:
+            return 0
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        wx = pose.x + c * pts_robot[:, 0] - s * pts_robot[:, 1]
+        wy = pose.y + s * pts_robot[:, 0] + c * pts_robot[:, 1]
+        ix, iy = ((wx - self.ox) / self.res).astype(int), ((wy - self.oy) / self.res).astype(int)
+        ok = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+        if not ok.any():
+            return 0
+        self.L[iy[ok], ix[ok]] = np.maximum(self.L[iy[ok], ix[ok]], float(logodds))
+        self._dirty()
+        return int(ok.sum())
+
     def near_points(self, pose, radius, min_L=1.5, max_pts=600):
         """Robot-frame (forward, left) points of the MAPPED obstacle cells (learned evidence >= min_L, no prior / blind layers) within
         `radius` of `pose` = (x, y, yaw), thinned evenly to at most max_pts. The learned map as a safety source (world.kind learned): it

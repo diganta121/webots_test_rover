@@ -1,7 +1,10 @@
-numpy
-opencv-python
-pyyaml
-pyserial
+# Major versions are constrained (lower bound = the oldest API the code uses, upper bound = the next major, untested). Python 3.10 (the Jetson
+# floor) resolves numpy to <= 2.2 by itself. Checked 2026-12-07 on Python 3.13: numpy 2.5.4, opencv-python 5.0.0, pyyaml 6.0.3, pyserial 3.5, matplotlib 3.11.2.
+numpy>=1.24,<3
+opencv-python>=4.7,<6        # >= 4.7: cv2.aruco.DetectorParameters() (selftest.py); the tag detector falls back to OpenCV when pupil-apriltags is missing
+pyyaml>=6,<7
+pyserial>=3,<4
+matplotlib>=3.7,<4           # tools/plot_run.py (run plots, the dashboard "Full plot (PNG)") imports it at module level; tests/test_runlog.py needs it
 # optional, faster/more accurate tag decoding (falls back to OpenCV's AprilTag support if missing):
 # pupil-apriltags
 # optional, YOLO detection: pothole -> crater and COCO objects (weights are in models/, see models/README.md), plus your own rock / crater model
