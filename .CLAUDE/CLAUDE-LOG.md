@@ -1,5 +1,15 @@
 # Claude Log
 
+## 2026-12-07 — ROS 2 Jazzy wrapper, GUI and Ubuntu setup written
+- **Owner instruction:** "ros2 jazzy 24.04 lts, make the gui wrapper and code to set it up in ubuntu, take what is useful from ROS_LAB, write all the code; I will test and verify when I open Ubuntu." Plan (files + scope) explained and approved before any write.
+- **Decision recorded:** Ubuntu 24.04 + ROS 2 Jazzy replaces the 2026-12-04 choice (22.04 + Humble). Consequence noted in `docs/ROS_GUI_PLAN.md`: JetPack 6 (Ubuntu 22.04) has no Jazzy; laptop and Jetson must match. Jetson OS still open.
+- **Added (all new, `caterpillar_autonomy/ros/`):** `messages.py` (wire format, JSON in `std_msgs/String`, no custom msg package), `guard.py` (latching E-STOP, hands-free lock, link-loss, declaration records), `bridge.py` (glue to `App`, declaration log, link-rate), `wrapper_node.py` (Jetson side), `gui.py` + `gui_model.py` (laptop Tk GUI), `rosutil.py`, `image_throttle.py` (from ROS_LAB), `preflight.py`, `setup/install_ubuntu.sh`, `README.md`. `config/robot.yaml` gained a `ros:` block (no hard-coded parameters). `.gitignore` gained `caterpillar_autonomy/.venv-ros/`.
+- **Tests:** `tests/test_ros_{messages,guard,gui_model,preflight,bridge}.py`: 96 tests pass on Windows (Python 3.13) without ROS; the bridge test drives a real `App` on the kinematic simulator. `tests.test_hostinfo` (3.10 syntax check) passes. `bash -n` and `--dry-run` of the install script ran in Git Bash.
+- **Not verified (needs Ubuntu 24.04):** `wrapper_node.py`, `gui.py`, `image_throttle.py`, the live part of `preflight.py`, the install script on a real system. Checklist: `ros/README.md` section 6.
+- **Untouched:** `autonomy/`, adapters, firmware (motor protocol), `webots-sim*`, `components/`, `CLAUDE-COMMON.md`. The full stack test suite was not re-run (no core code changed; only `robot.yaml` gained a section nothing else reads).
+- **Taken from ROS_LAB (read-only submodule):** the GUI shape and latching E-STOP idea from `acrux_gui.py`, `image_throttle.py`, `lab_preflight.py` as a model, `setup/install.sh`/`INSTALL.md` for the setup flow. Not taken: Nav2, SSH/VNC helpers.
+- **Left out on purpose:** pose/parameter/teleport commands (rules: nothing of that kind during an autonomous period), mechanism buttons, LaserScan topic.
+
 ## 2026-12-04 (5) — Ubuntu 22.04 + Humble chosen
 - **Owner decision:** use Ubuntu 22.04 with ROS 2 Humble for now. Closes the version question left open in entry (4). Updated `docs/ROS_GUI_PLAN.md` (status line, open question 1) and `TODO.md`. Jetson/JetPack match still unverified; revisit only if the Jetson needs another distro. Docs only; no code changed.
 

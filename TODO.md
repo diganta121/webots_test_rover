@@ -3,10 +3,12 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## In Progress
-- [ ] **ROS 2 wrapper GUI, route A (chosen 2026-12-04):** wrap and update `caterpillar_autonomy/`; plan and phases in `docs/ROS_GUI_PLAN.md`. Phase 0 first: get `rules-2026` + `calib-lab` merged, and answer the open questions there. GUI laptop OS: **dual boot Ubuntu (decided 2026-12-04)**, **Ubuntu 22.04 + ROS 2 Humble (decided 2026-12-04)**; Jetson/JetPack and onboard-laptop questions still open.
-- [ ] Dual boot Ubuntu 22.04 on the dev laptop (owner), install ROS 2 Humble per `reference/ROS_LAB/setup/INSTALL.md`, then run the stack's tests on Ubuntu (`python -m unittest discover -s tests`) to find any Windows-only assumptions. Route B (from scratch) is a possible later learning track only.
+- [ ] **ROS 2 wrapper GUI, route A (chosen 2026-12-04):** wrap and update `caterpillar_autonomy/`; plan and phases in `docs/ROS_GUI_PLAN.md`. Phase 0 first: get `rules-2026` + `calib-lab` merged, and answer the open questions there. GUI laptop OS: **dual boot Ubuntu (decided 2026-12-04)**; **distro changed 2026-12-07 to Ubuntu 24.04 + ROS 2 Jazzy** (was 22.04 + Humble). **Phases 1-2 code written 2026-12-07** in `caterpillar_autonomy/ros/` (pure logic tested on Windows; node, GUI, install script **not yet run**).
+- [ ] **Owner on Ubuntu 24.04:** dual boot, run `bash ros/setup/install_ubuntu.sh --dry-run` then `--role both`, work through the first-run checklist in `caterpillar_autonomy/ros/README.md` section 6, report what breaks. Also run the stack's own tests on Ubuntu (`python3 -m unittest discover -s tests`) to find Windows-only assumptions.
+- [ ] **Decide the Jetson OS:** JetPack 6 = Ubuntu 22.04 has no Jazzy. Options in `ros/README.md` section 4 (24.04 image, Docker `ros:jazzy`, or Humble on both). Open question 3 in the plan.
 
 ## Done
+- [x] ROS 2 Jazzy wrapper + GUI code (phases 1-2 of `docs/ROS_GUI_PLAN.md`): `ros/` package, `ros:` config block, 5 test files (96 tests, pass on Windows without ROS), `ros/setup/install_ubuntu.sh` (dry-run checked only) — 2026-12-07 (commit in the next log entry).
 - [x] CAC 2027 rules + build gap analysis (`docs/CAC2027_BUILD_ANALYSIS.md`, rules PDF, arena image) — a412098, 2026-12-04.
 - [x] Add `KL-Mithunvel/ROS_LAB` as a reference git submodule (`reference/ROS_LAB`) and write `docs/ROS_GUI_PLAN.md` — 2026-12-04 (commit in the next log entry).
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.

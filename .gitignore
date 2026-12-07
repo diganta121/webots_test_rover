@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 venv/
 caterpillar_autonomy/.venv/
+caterpillar_autonomy/.venv-ros/
 
 # Secrets — never committed (see CLAUDE-COMMON.md → Secrets & Credentials)
 .env
