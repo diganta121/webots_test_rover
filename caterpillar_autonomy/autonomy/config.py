@@ -167,6 +167,8 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     if dropped:                                            # shown as config warnings (dashboard problems list + console), never fatal
         print("[config] user_overrides.yaml entries IGNORED (wrong type): " + "; ".join(dropped))
     raw = deep_merge(raw, user)
+    if stage is not None:                                  # an explicit stage (main_real.py --stage N) beats the stage the dashboard saved:
+        raw["stage"] = int(stage)                          # before, `--stage 0` silently ran stage 6 when user_overrides.yaml said stage: 6
     raw["_config_warnings"] = ["user_overrides.yaml entry ignored: " + d for d in dropped]
     if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
