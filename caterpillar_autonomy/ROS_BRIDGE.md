@@ -63,7 +63,9 @@ Defender Firewall (private networks only). The WSL network sees Windows as a dif
 `ip route show default | awk '{print $3}'` inside WSL; with mirrored networking (`.wslconfig`: `[wsl2]` / `networkingMode=mirrored`) use
 `127.0.0.1`.
 
-WSL2 setup (owner admin action, once; WSL2 did not start on this laptop when this was written because Virtual Machine Platform was off):
+Windows-native ROS 2 (no admin, works today): see ROS_SETUP.md (`. .\scripts\ros2.ps1`, `python -m ros_bridge.node`, `rviz2 -d ros_bridge\rviz\caterpillar.rviz`).
+
+WSL2 setup (owner admin action, once; WSL2 did not start on this laptop when this was written because Virtual Machine Platform was off; the exact steps are in ROS_SETUP.md):
 
 1. Admin PowerShell: `dism /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart`, same for
    `Microsoft-Windows-Subsystem-Linux`, reboot, `wsl --install -d Ubuntu-22.04`.
@@ -91,10 +93,23 @@ points ahead / left / behind, laser-frame mount, camera pitch and optical axes, 
 scaling, 16UC1 depth, IMU, time stamps), the router, and an end-to-end run against a live `TelemetryServer` on the headless simulator
 (odom, tf, scan, map with prior walls, camera, static TF, and an e-stop that reaches the core).
 
-**Not tested (needs WSL2 + ROS 2 Humble):** rclpy node start-up, the dict -> message copy in `node.fill`, QoS compatibility with RViz,
-the launch file, the RViz config, the Trigger service, WSL <-> Windows networking and firewall, and the roll / pitch sign against a real
-`robot_state_publisher`-style check. Depth CameraInfo assumes the depth picture is registered to the colour camera (the stream carries no
-separate depth intrinsics). Nothing here was run against the real rover.
+**Tested on real ROS 2 Humble (2026-12-07, Windows, RoboStack + pixi, see ROS_SETUP.md; the simulator `main_sim.py --telemetry --no-dashboard --depth` as source):**
+rclpy node start-up and the dict -> message copy (it found two bugs, fixed: ints in float fields made the first IMU message raise inside the client thread,
+and the IMU pitch had the wrong sign), all topics present (`odom`, `tf`, `tf_static`, `imu`, `scan`, `map`, camera + depth image and info), rates (odom / tf / imu
+19.8 Hz, scan 4.3, map 2.0, camera 8.4, depth 4.9), QoS (`ros2 topic info -v`: map RELIABLE + TRANSIENT_LOCAL, scan BEST_EFFORT, and RViz received both), the
+Trigger service (`ros2 service call /caterpillar/estop std_srvs/srv/Trigger` returned success), `ros2 launch ros_bridge/launch/bridge.launch.py rviz:=true`
+(needed a fix: it started `python3`), and RViz with `rviz/caterpillar.rviz` (map, scan, odometry trail, TF, camera and depth images render; two config bugs
+fixed: a display class that does not exist in Humble, and the odometry covariance ellipsoid covering the view). Screenshot: `docs/img/rviz_bridge.png`.
+Roll / pitch sign: the rover's pitch is nose UP positive and ROS rotation about +y is nose DOWN positive, so the bridge now negates the pitch (roll
+already matched); covered by a unit test on the rotated body axes, **not** compared against a physical IMU or a tilted terrain run.
+Depth image: 16UC1 in millimetres, size and encoding verified on the topic.
+
+**Still not tested:** WSL2 and the WSL <-> Windows networking / firewall (ROS_SETUP.md has the owner steps and `scripts/setup_ros_wsl.sh`, which was
+not run); any consumer other than RViz (Nav2, robot_localization, rosbag2); a tilted start in the simulator against the IMU topic. **Known limitation,
+depth CameraInfo:** the telemetry `depth` header carries only `w`, `h` and `scale` (TELEMETRY.md lists fx..cy but `autonomy/telemetry.py` does not send
+them), so the bridge scales the colour camera model to the depth size. That is only right when depth is registered to the colour image with the same
+aspect (RealSense align). In the simulator the depth image is 80 x 60 and the colour image 520 x 292, so the simulated depth CameraInfo is wrong; the
+depth intrinsics need adding to the `depth` header before a point cloud (`depth_image_proc`) is built from it. Nothing here was run against the real rover.
 
 ## SECURITY
 
