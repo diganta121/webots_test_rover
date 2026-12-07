@@ -19,9 +19,13 @@ Without `--no-dashboard` both the old dashboard (8765) and the stream work at th
 * Ground station: draws `/map.png`, `/lidar.png`, `/frame.jpg`, `/video`, `/depth.jpg` itself (the dashboard's own `render_*` code on a mirrored
   core, potential field recomputed from the streamed grid). `/api/state` comes from the mirror; state is pushed by SSE (`/api/stream`, the page
   falls back to polling if the stream is missing).
-* Forwarded to the rover on demand (`rpc`, executed by the same `api_get` / `api_post`): world, fsm, filters, series, log, traffic, runs, ports,
-  and every POST (settings, commands, self-test, tuner). Those are computed on the rover only when a browser asks. Not yet moved: `/api/run*`
-  (needs matplotlib and the rover's log files).
+* Forwarded to the rover on demand (`rpc`, executed by the same `api_get` / `api_post`): fsm, filters, log, traffic, runs, ports,
+  and every POST (settings, commands, self-test, tuner). Those are computed on the rover only when a browser asks. Not moved: `/api/run*`
+  (needs matplotlib and the rover's log files), the mesh export, the Behaviour tab's `/api/fsm`.
+* **Since v9 (second step, see "After" below):** `/api/world` is built on the ground station from the new `world` channel (`autonomy/worldview.py`),
+  `/api/series*` from a buffer the ground station fills from the state stream, the camera overlay is drawn on the frame its tags were found in
+  (`img_t` / `t_img`, a ring of 8 frames), the rover encodes only channels somebody subscribed to, `dashboard.render: off` + `main_*.py --headless-rover`
+  make the rover render nothing, and the model of the VLM advisor can run inside the ground station (`ai.backend: ground_station`, AI_LAN.md).
 
 ## Measurements (headless kinematic simulator, stage 5, 20 Hz control loop, 30 s per run, two runs per mode, Windows laptop, everything on one machine)
 `tools/gui_bench.py --mode none|inproc|split --hz 20 --seconds 30`. The "browser" polls/streams state, /map.png + /lidar.png every 500 ms,
@@ -102,6 +106,65 @@ Streamer cost per message (wall ms, 640x480 sim): state 0.24, app 1.2-1.6, cfg 1
 Micro-benchmark of the real camera sizes (synthetic image): 1280x720 resize to 520 px + JPEG q70 = 1.7 ms (so ~17 ms/s at 10 Hz); depth 848x480
 stride 2 + zlib level 1 = 5.9 ms (~29 ms/s at 5 Hz, noise-like data is the worst case); `colorize` 848x480 = 4.6 ms.
 Not measured: Jetson, Webots, a real RealSense, Wi-Fi.
+
+## After the second split step (v9, measured 2026-12-07)
+
+Same benchmark, same machine, same session: the code BEFORE the step (commit 63e4200, a separate worktree) against the code after it, 3 repeats of 30 s
+(`tools/bench_gui_split.py --all --modes abcdefgh --repeats 3`; modes a to g as above, **h** = `--headless-rover` preset + ground station + a browser that also
+polls the graphs). 16 logical cores, one benchmark process at a time, but the laptop is shared with other work, so the tick time drifts between runs
+(a, the same code both times: 16.1 ms and 16.1 ms here, 21 to 28 ms in the earlier, busier table above).
+**The headline is CPU and bytes, not tick time** (tick time is noise-limited, see above): CPU of the view-only work, of the streamer, rover process CPU, kB/s.
+
+| mode | tick mean ms before / after | rover CPU s/s before / after | view-only CPU in the rover ms/s before / after | streamer thread CPU ms/s | streamer encode wall ms/s | stream kB/s |
+|---|---|---|---|---|---|---|
+| a nothing | 16.1 / 16.1 | 0.82 / 0.80 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| b dashboard, no browser | 16.1 / 15.2 | 0.75 / 0.76 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| c dashboard + browser (rover draws) | 15.5 / 15.7 | 0.94 / 1.03 | 231 / 235 | 0 / 0 | 0 / 0 | 0 / 0 |
+| d telemetry, client subscribed to all | 15.9 / 15.8 | 0.79 / 0.72 | 0 / 0 | 34 / 25 | 27 / 20 | 270 / 273 |
+| e telemetry, client subscribed to nothing | 15.9 / 16.7 | 0.83 / 0.73 | 0 / 0 | 27 / **2** | 27 / **0** | 0 / 0 |
+| f dashboard + telemetry, nobody connected | 16.0 / 17.3 | 0.75 / 0.71 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| g ground station + browser on it | 15.6 / 18.3 | 0.77 / 0.80 | 27 / **0** | 32 / 26 | 26 / 20 | 330 / **278** |
+| h headless preset + ground station + browser with graphs | n/a / 19.1 | n/a / 0.81 | n/a / 0 | n/a / **16** | n/a / **11** | n/a / **138** |
+
+Reading it:
+* **e: a client that wants nothing costs nothing now** (streamer 27 to 2 ms/s). **g: the rover no longer builds `/api/world` for the ground station's browser**
+  (27 to 0 ms/s of view-only CPU, and the 21 ms `app.lock` hold per call is gone), and the ~57 kB/s of rpc traffic is gone. **h: the headless preset halves the
+  stream** (138 vs 278 kB/s: state 10 Hz, camera 5 Hz q60 at 424 px, depth 2 Hz, grid / app / world 1 Hz) and the streamer CPU (16 vs 26 ms/s).
+  The graphs (`/api/series`) cost the rover nothing (rpc count unchanged, test) because the ground station keeps them.
+* **An open browser on the rover's own dashboard (c) still costs about 0.2 of a core (rover CPU 1.03 vs 0.80)**: that is unchanged by design (`dashboard.render: lazy`
+  is today's behaviour); the saving is to NOT use it: g / h have the rover at baseline CPU (0.80 / 0.81 vs a 0.80) while the same browser is open.
+  The shared render cache (`dashboard.render_cache_hz`) only helps with several tabs.
+* Rover CPU s/s moves by +-0.1 between runs (a: 0.80, d 0.72), so only the view-only / streamer columns (summed `thread_time` of the named functions and threads) are
+  precise to a few ms/s.
+* **Tick time: still no difference at 16 cores** (a to g within 16 to 18 ms; the 2 ms rise in g / h is drift, a and b ran at 16 in the same minutes).
+* Bytes per channel with the preset (h, kB/s): state 69, app 19, scan 14, camera 14, grid 4, viz 2.7, world 1.0, rpc 5.5 (the graphs / log polling).
+  Default (d): state 143, camera 61, app 31, scan 22, grid 8.6, world 2.2, viz 3.3.
+
+**Stress variant** (`--pin 1`: the whole rover process, with its simulator, confined to ONE core; the browser, the ground station and the client run on the other
+cores). This is a crude stand-in for a weaker CPU. It is NOT a Jetson measurement: no Jetson was used and I make no Jetson claim.
+
+| mode (rover on 1 core) | tick mean / p95 / max ms | rover CPU s/s | browser request latency p50 / p95 ms: /api/state, /api/world |
+|---|---|---|---|
+| a nothing (before-code run) | 20.6 / 61 / 124 | 0.39 | - |
+| c dashboard + browser (before-code run) | 27.0 / 92 / 192 | 0.58 | 19 / 59, 44 / 132 |
+| g ground station + browser (before-code run) | 20.9 / 61 / 135 | 0.43 | 17 / 26, 40 / 83 |
+| a nothing (after-code run, busier machine) | 61.7 / 189 / 306 | 0.46 | - |
+| c dashboard + browser | 127.8 / 389 / 789 | 0.65 | 50 / 172, 144 / 440 |
+| g ground station + browser | 63.2 / 177 / 309 | 0.51 | 9 / 37, 38 / 52 |
+| h headless + ground station + browser with graphs | 66.7 / 188 / 301 | 0.50 | 8 / 36, 37 / 52 |
+
+With one core the tick gain DOES appear, in both runs, **inside each run**: the browser on the rover's own dashboard makes the tick 31 % (first run) and 107 % (second,
+busier run) longer than the baseline, with a p95 of 389 ms and a worst tick of 789 ms against a 50 ms period, and its pages answer in 50 to 440 ms; the same browser on the
+ground station leaves the tick at the baseline (20.9 vs 20.6; 63 vs 62) and its pages in 9 to 52 ms. The two runs must not be compared with each other (a: 20.6 vs 61.7 ms:
+the machine was much busier during the second). Two repeats per row only.
+
+UI latency on the ground station (16 cores, mode g, browser request time, p50 / p95 ms): `/api/state` 17 / 31, `/frame.jpg` 23 / 45, `/api/world` 31 / 50 (before: 40 / 60,
+the rover did it); mode c (the rover's own dashboard): 15 / 31, 22 / 44, 33 / 62. With free cores both are fast; the ground station's latency does not depend on the rover's load.
+Not measured: Wi-Fi, a real phone browser, a Jetson, a real RealSense stream, Webots.
+
+**What moved, in one list:** `/api/world` (S2), `/api/series*` (S7), the overlay time alignment (S5, S6), the VLM model (S8, opt-in); **what is cheaper on the rover:**
+no encoding for channels nobody wants (S1), `render: off` and the headless preset (S3, S4), a render cache shared by tabs (S3). **Unchanged:** the camera JPEG encode (1.0 to 1.7 ms
+per frame; raw video is too big), the status dict the core builds at 10 Hz (14 ms/s, it feeds the run log), `/api/run*`, `/api/fsm`, the mesh export.
 
 ## SECURITY
 

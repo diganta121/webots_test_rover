@@ -41,7 +41,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `MAPPING.md` | Learning the garage map, STVL voxel layer, 3D mesh + `/mesh` viewer, the depth-only loop-closure fix. | 53 |
 | `ARM.md` | 4-DOF arm: kinematics / IK config, Arm tab, excavation, current overload handling. | 54 |
 | `IMU_FUSION.md` | D435i + BNO055 / BNO085 fusion (`imu.source: fused`), sim numbers, VIO measurement. | 90 |
-| `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements, shared token. | 68 / 58 |
+| `GUI_SPLIT.md`, `TELEMETRY.md` | Telemetry stream + separate ground station: how to run, protocol, measurements (v8 and v9 second step: `--headless-rover`, `world` channel, time alignment, VLM on the ground station), shared token. | 188 / 71 |
 | `ROS_BRIDGE.md` | ROS 2 bridge on the telemetry stream: topics, frame mapping, WSL2 setup, what is untested. | 104 |
 | `AI_LAN.md` | VLM hint server on the laptop (port 8771), remote backend, latency. | 47 |
 | `V8_AGENT_BRIEF.md` | Rules given to the v8 coding agents. | 25 |
