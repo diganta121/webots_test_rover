@@ -1378,7 +1378,7 @@ class AutonomyCore:
         views = tuple(self.markers_mem.items[self.nav.target]["views"]) if learned is not None else ()
         wz = self.motion.wz if self.motion.valid else (self.imu.delta / dt if f["imu"] else 0.0)
         c = nv.make_ctx(t=t, dt=dt, obs=active_obs, ds=ds, dth=dth, pose=pose_trusted, hint_pose=hint, marker=marker,
-                        blocked=self.safety.info.get("blocked", False), grid=self.grid,
+                        blocked=self.safety.info.get("blocked", False), held=bool(self.safety.info.get("held", False)), grid=self.grid,
                         map_ok=bool(f["ekf"] and pose_trusted is not None and (marker is not None or self.nav.kind == "point")
                                     and self.cfg["mission"].get("use_map", True)),
                         avoid_ok=bool((self.range_src or self.md is not None) and pose_trusted is not None and self.grid is not None),

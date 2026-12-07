@@ -25,6 +25,12 @@ recovered either (only GOTO faults and the watchdog / tilt waits).
 
 **Skipped targets** (and the excavate / dump steps that depend on them) are appended to the end of the plan once. A second skip faults.
 
+**Hold is not stuck** (2026-12-07, `tests/test_avoid_hold.py`): while the safety supervisor zeroes the command (E-STOP, manual, link lost,
+a hold such as tilt or a watchdog, a stale LiDAR) it sets `safety.info["held"]`; the core passes it to the navigator as `ctx.held` and the AVOID
+deadlock breaker (`lidar.avoid_stuck_s`) restarts its window instead of counting the standstill as "no progress". Before, a 3-4 s hold in a
+narrow gap grew the inflation by `lidar.avoid_extra_step_m`, the gap closed, A* found no path and the mission faulted (debug) or needed a
+`no_path` rung (competition). Root cause and numbers: `SELFFIX_WEBOTS.md` finding 1.
+
 Untested on the rover: everything here was exercised on the kinematic simulator only (`tests/test_recovery.py`). Real LiDAR dropouts,
 the recovery turns under load (`search.turn_pwm`) and reversing without rear LiDAR (`mission.excavate.allow_retrace_reverse`) need a rover run.
 

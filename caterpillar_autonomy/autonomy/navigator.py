@@ -73,7 +73,7 @@ class SpinGuard:
 
 def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
-             blocked=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
+             blocked=False, held=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
              retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None)
     d.update(kw)
     return SimpleNamespace(**d)
@@ -689,10 +689,16 @@ class Navigator:
         self.avoid_t += c.dt
         self.replan_t += c.dt
         lc = self.cfg["lidar"]
-        # deadlock breaker: not moving for a while -> treat obstacles as bigger (path bends away) and replan now
-        self.prog_ds += abs(c.ds)
-        self.prog_dth += c.dth                                   # signed: IMU jitter cancels, a real turn does not
-        self.stuck_t += c.dt
+        # deadlock breaker: not moving for a while -> treat obstacles as bigger (path bends away) and replan now.
+        # c.held: the safety supervisor zeroed the last command (link lost, tilt, E-STOP, ...): standing still is not a deadlock, so the
+        # window starts again. Before: a 3-4 s hold between a rock and a crater grew the inflation, closed the gap, no path, FAULT
+        # (SELFFIX_WEBOTS.md finding 1, tests/test_avoid_hold.py)
+        if c.held:
+            self.stuck_t, self.prog_ds, self.prog_dth = 0.0, 0.0, 0.0
+        else:
+            self.prog_ds += abs(c.ds)
+            self.prog_dth += c.dth                               # signed: IMU jitter cancels, a real turn does not
+            self.stuck_t += c.dt
         if self.stuck_t > lc["avoid_stuck_s"]:
             if self.prog_ds < 0.03 and abs(self.prog_dth) < 0.15:
                 self.replan_t = 9.9

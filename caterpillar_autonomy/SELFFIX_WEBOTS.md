@@ -43,6 +43,24 @@ stayed STOPPED as it must. The two other runs are a finding (below), not a loose
    after a stop? a depth-blind stop row like REGR-F?); this is a rover-code issue to look at (`navigator.py` / `core.py` planning near a standstill), not something the
    fault injector causes: `link_loss` only zeroes the wheel command and clears `link_ok`. Evidence: `SELFFIX_WEBOTS.json` runs `link_loss_early / debug` and `tilt_early / debug`
    (`excerpt`, `final_reason`).
+
+   **ROOT CAUSE (2026-12-07, fixed, class: rover-code bug; the table below is the run BEFORE the fix).** The AVOID deadlock breaker
+   (`Navigator._avoid`, `lidar.avoid_stuck_s` 3 s) counted the safety hold as "no progress while avoiding". Reproduced on the kinematic
+   simulator (same arena, tour, depth and tag-gate overrides; the kinsim rover is slower, so the stop has to land at t = 15.5 s instead of 10 s
+   to put it in the same gap at (3.1, 2.3)): link lost 15.5-18.5 s; the 3 s stuck window 15.85-18.85 s saw 0.016 m of travel, so at 18.85 s it
+   raised `grid.extra` 0 -> 0.08 m (`lidar.avoid_extra_step_m`), the lethal radius went 0.30 -> 0.40 m and the gap between the rock (3.0, 2.8)
+   and the crater (4.0, 2.1) closed: A* had found a 12-waypoint path every second up to 18.0 s and found none from 18.85 s on. With no path
+   the navigator commands 0, which the breaker again reads as no progress (the next step would have been 0.16 m), and `lidar.avoid_timeout_s`
+   (12 s) later `NO_PATH` -> FAULT at 30.85 s, rover still at (3.13, 2.28). Same for a 4 s tilt stop (t = 14.5 / 15.0 / 15.5 s all FAULT at
+   31.9 s). Not the planner's start cell (its clearance was 0.35-0.45 m, outside the 0.30 m margin), not the depth blind row, near memory or a
+   prior map (no new grid cells near the start: the per-layer dump showed only the layout rock and crater), not FaultWrap. Competition mode hid it
+   (the `no_path` ladder or the tilt back-out resets `extra`). Fix: `SafetySupervisor` sets `info["held"]` whenever it zeroes the command
+   (E-STOP, manual, link lost, a hold, a stale LiDAR); the core passes it as `ctx.held`; `_avoid` restarts the stuck window on a held cycle.
+   A real standstill with the wheels commanded still grows the inflation as before. Tests: `tests/test_avoid_hold.py` (5; 4 failed before the
+   fix). Kinematic sweep after the fix: link loss at 10 / 14.5 / 15 / 15.5 / 16 / 17 s and tilt at 10 / 14.5 / 15 / 15.5 / 16 s all DONE.
+   Webots after the fix (`--only link_loss_early tilt_early`, both modes): 4/4 DONE, debug runs DONE 43.5 s (link) and 44.5 s (tilt) after the fault
+   (before: FAULT at 24.83 s); competition link_loss_early 45.3 s with no `no_path` rung (before: 63.7 s, one rung). tilt_early competition was slower
+   (54.8 / 57.1 s against 37.6 s): a second false stall during the same hold, see "Pivot stall during a hold" below.
 2. **Debug mode does not fault for every fault kind.** It faults (and stays faulted) for LiDAR silence, IMU silence, a wrong-way turn and a blocked stand-off. For a
    motor-link loss and for a tilt stop the old behaviour was never a mission FAULT: the safety supervisor holds the wheels and the mission continues the moment the
    condition clears (`link_loss` / `tilt` debug: resumed 3.1 s / 4.2 s after the injection, competition waits `link_stable_s` 2 s / `tilt_level_s` 3 s and backs out
