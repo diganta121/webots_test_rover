@@ -687,6 +687,26 @@ ros_bridge:
   reconnect_s: 1.0             # wait before reconnecting to the telemetry stream
   channels: [hello, cfg, state, scan, grid, camera, depth]   # what the bridge subscribes to (events / viz / app are not needed)
 
+# ---------------------------------------------------------------- headless Webots runs (tools/webots_run.py, tools/webots_launch.py, WEBOTS_ROS.md)
+# Read by the tools only; the rover never imports them. The controller itself is switched by environment variables (adapters/webots_env.py).
+webots_run:
+  exe: C:/Program Files/Webots/msys64/mingw64/bin/webots.exe   # the launcher (it starts webots-bin.exe); the environment variable WEBOTS_EXE wins, then this, then `webots` on PATH
+  flags: [--batch, --mode=fast, --no-rendering, --minimize, --stdout, --stderr]   # headless (R2025a); measured about 0.5x real time on this laptop
+  flags_render: [--batch, --mode=fast, --minimize, --stdout, --stderr]            # used when WEBOTS_RENDER is set (a real 3D view, slower)
+  world: lunar_arena           # worlds/<name>.wbt of this folder (a copy is run: the original is never written)
+  protos_search: [protos, "../webots-sim*/protos"]   # where Rosbot.proto is looked for, relative to this folder (it is not in this repo's protos/)
+  host: 127.0.0.1              # telemetry / dashboard host the tools connect to AND the controller binds to (loopback: no firewall prompt, no exposure)
+  telemetry_port: 0            # 0 = pick a free port for every run (so a rover or simulator on 8770 is never hit)
+  dashboard: false             # the controller's web dashboard during a scripted run (costs CPU; the calibration check turns it on itself)
+  dashboard_port: 0            # 0 = pick a free port
+  stage: 6                     # CATERPILLAR_STAGE: every simulated device on
+  ready_timeout_s: 120         # wait this long for the telemetry port / dashboard to answer (measured start-up: about 11 s)
+  stop_timeout_s: 10           # after killing the process tree, wait this long for Webots to be gone
+  poll_s: 0.5                  # how often start-up and end-of-run are polled
+  wall_per_sim_s: 4.0          # end-of-run timeout = ready_timeout_s + secs * this (the measured headless speed is 2 wall s per simulated s)
+  min_available_mb: 1500       # a run waits (up to memory_wait_s) until this much memory is free; 0 = do not check
+  memory_wait_s: 300
+
 # ---------------------------------------------------------------- mechanism
 mechanism:
   enabled_in_stage: 6

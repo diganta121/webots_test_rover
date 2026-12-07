@@ -4,6 +4,8 @@ Starts EVERYTHING the world offers (camera, LiDAR, IMU, encoders, simulated mech
     http://127.0.0.1:8765      (printed again in the Webots console)
 Keyboard in the 3D view:  S = start mission,  X = emergency stop,  C = clear stop,  R = retry.
 Change the stage with the dashboard, or set STAGE below / the CATERPILLAR_STAGE environment variable.
+Headless / scripted runs (tools/webots_run.py): CATERPILLAR_TELEMETRY=1 (+ _TELEMETRY_HOST / _TELEMETRY_PORT) streams the telemetry, CATERPILLAR_MAX_SIM_S
+ends the run by itself; every switch is listed in adapters/webots_env.py.
 Use worlds/lunar_arena.wbt (made by tools/make_world.py) for the rulebook arena with rocks, craters and supervisor truth.
 """
 import os
@@ -17,30 +19,24 @@ try:
 except ImportError:
     from controller import Robot  # noqa: E402
 
+from adapters.webots_env import max_sim_seconds, overrides_from_env  # noqa: E402
 from adapters.webots_io import WebotsIO  # noqa: E402
 from autonomy.app import App  # noqa: E402
 from autonomy.config import load_config  # noqa: E402
 
 STAGE = int(os.environ.get("CATERPILLAR_STAGE", "6"))
 AUTOSTART = os.environ.get("CATERPILLAR_AUTOSTART", "1") == "1"
-DASHBOARD = os.environ.get("CATERPILLAR_DASHBOARD", "1") == "1"
-PORT = int(os.environ.get("CATERPILLAR_PORT", "0") or 0)                 # tools/webots_calib_check.py uses its own dashboard port
-EXTRA = os.environ.get("CATERPILLAR_OVERRIDES")                          # JSON config overrides (tools/webots_calib_check.py)
 
 
 def main():
     robot = Robot()
-    import json
-    from autonomy.config import deep_merge
-    ov = {"dashboard": {"enabled": DASHBOARD}}
-    if PORT:
-        ov["dashboard"]["port"] = PORT
-    if EXTRA:
-        ov = deep_merge(ov, json.loads(EXTRA))
+    ov = overrides_from_env()                                              # dashboard / telemetry / JSON overrides from the environment
+    max_s = max_sim_seconds()
     cfg = load_config(profile="webots", stage=STAGE, overrides=ov)
     io = WebotsIO(robot, cfg)
     app = App(cfg, io, profile="webots", stage=STAGE, overrides=ov, log_dir=os.environ.get("CATERPILLAR_LOG_DIR") or None)   # tools: own log folder
     app.start_dashboard()
+    app.start_telemetry()                                                  # no-op unless telemetry.enabled (CATERPILLAR_TELEMETRY=1)
     if AUTOSTART:
         app.command("start")
     ts = io.ts
@@ -60,7 +56,12 @@ def main():
         io.estop = app.core.estop
         if n % step_every == 0:
             app.tick()
+        if max_s and robot.getTime() >= max_s:
+            print(f"[webots] CATERPILLAR_MAX_SIM_S reached ({max_s:g} s of simulated time): ending the run", flush=True)
+            break
     app.shutdown()
+    if max_s and hasattr(robot, "simulationQuit"):
+        robot.simulationQuit(0)                                            # a Supervisor can close Webots itself: a scripted run then ends cleanly
 
 
 main()

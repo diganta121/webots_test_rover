@@ -8,17 +8,14 @@ self-test steps are driven through the dashboard HTTP API, and the recovered val
 
 Never touches your worlds/*.wbt (a copy goes to a temp folder), your config/user_overrides.yaml or data/ (temp folders through
 CATERPILLAR_CONFIG_DIR / CATERPILLAR_DATA_DIR), and uses its own dashboard port (CATERPILLAR_PORT).
-Webots: C:/Program Files/Webots/msys64/mingw64/bin/webots.exe --batch --mode=fast --no-rendering --stdout --stderr <world>.
-The Rosbot proto is not in this repo: it is looked for in ../protos, ../webots-sim*/protos (or --protos).
+Webots: started by tools/webots_launch.py (settings: `webots_run:` in config/robot.yaml, executable: env WEBOTS_EXE or webots_run.exe; headless flags there).
+The Rosbot proto is not in this repo: it is looked for in webots_run.protos_search (../webots-sim*/protos), or --protos.
 """
 import argparse
-import glob
 import json
 import math
 import os
 import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -26,62 +23,28 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-WEBOTS = os.environ.get("WEBOTS_EXE", "C:/Program Files/Webots/msys64/mingw64/bin/webots.exe")
+from autonomy.config import load_config  # noqa: E402
+from webots_launch import WebotsRun  # noqa: E402   (tools/ is on sys.path when this file runs as a script)
 
 
-def find_protos(arg=None):
-    cands = [arg] if arg else [os.path.join(ROOT, "protos")] + sorted(glob.glob(os.path.join(os.path.dirname(ROOT), "webots-sim*", "protos")), reverse=True)
-    for c in cands:
-        if c and os.path.exists(os.path.join(c, "Rosbot.proto")):
-            return c
-    raise SystemExit("Rosbot.proto not found: pass --protos <folder>")
-
-
-class Webots:
-    """One headless Webots run with a modified world copy. The temp folder holds worlds/, protos/ and a tiny controller that runs the real one."""
+class Webots(WebotsRun):
+    """One headless Webots run with a modified world copy; the launching, the temp folder and stopping the process tree are tools/webots_launch.py.
+    This subclass adds the dashboard HTTP API the self-test steps are driven through."""
 
     def __init__(self, tag, edit=None, overrides=None, port=8791, protos=None, stage=6, flat_tags=False):
-        self.dir = tempfile.mkdtemp(prefix=f"wbcal_{tag}_")
-        self.port, self.proc = port, None
-        os.makedirs(os.path.join(self.dir, "worlds"))
-        shutil.copytree(find_protos(protos), os.path.join(self.dir, "protos"))
-        shutil.copytree(os.path.join(ROOT, "aprilTags"), os.path.join(self.dir, "aprilTags"))             # the world's tag textures are ../aprilTags/marker N.png
-        text = open(os.path.join(ROOT, "worlds", "lunar_arena.wbt"), encoding="utf-8").read()      # read only: the original is never written
+        text = None
         if flat_tags:                                                   # flat printed tags instead of the recessed AdvertisingBoard (make_world.py)
             from make_world import replace_markers
-            from autonomy.config import load_config
+            text = open(os.path.join(ROOT, "worlds", "lunar_arena.wbt"), encoding="utf-8").read()
             text = replace_markers(text, load_config(profile="webots", overrides=overrides), "flat")
-        if edit:
-            text = edit(text)
-        self.world = os.path.join(self.dir, "worlds", "test.wbt")
-        open(self.world, "w", encoding="utf-8").write(text)
-        cd = os.path.join(self.dir, "controllers", "caterpillar_controller")
-        os.makedirs(cd)
-        with open(os.path.join(cd, "caterpillar_controller.py"), "w") as fh:
-            fh.write("import os, sys\nPROJ = %r\nsrc = open(PROJ + '/controllers/caterpillar_controller/caterpillar_controller.py').read()\n"
-                     "src = src.replace('os.path.abspath(os.path.join(os.path.dirname(__file__), \"..\", \"..\"))', repr(PROJ))\n"
-                     "exec(compile(src, 'ctrl', 'exec'))\n" % ROOT)
-        self.env = dict(os.environ, CATERPILLAR_CONFIG_DIR=tempfile.mkdtemp(prefix="wbcal_cfg_"), CATERPILLAR_DATA_DIR=tempfile.mkdtemp(prefix="wbcal_data_"),
-                        CATERPILLAR_AUTOSTART="0", CATERPILLAR_PORT=str(port), CATERPILLAR_STAGE=str(stage),
-                        CATERPILLAR_OVERRIDES=json.dumps(dict({"vision": {"min_decision_margin": 8.0}}, **(overrides or {}))))   # the headless render is dim (tag margin ~24 vs the gate 25)
+        super().__init__(f"cal_{tag}", world_text=text, edit=edit, dashboard=True, port=port, stage=stage, protos=protos, autostart=False,
+                         overrides=dict({"vision": {"min_decision_margin": 8.0}}, **(overrides or {})))   # the headless render is dim (tag margin ~24 vs the gate 25)
 
     def start(self, timeout=120):
-        flags = ["--batch", "--mode=fast", "--stdout", "--stderr"] + ([] if os.environ.get("WEBOTS_RENDER") else ["--no-rendering"]) + (["--minimize"] if os.environ.get("WEBOTS_RENDER") else [])
-        self.proc = subprocess.Popen([WEBOTS] + flags + [self.world], env=self.env,
-                                     stdout=open(os.path.join(self.dir, "webots.log"), "w"), stderr=subprocess.STDOUT)
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            try:
-                self.state()
-                return self
-            except Exception:
-                time.sleep(1.0)
-        raise RuntimeError("Webots did not come up: " + open(os.path.join(self.dir, "webots.log")).read()[-600:])
-
-    def stop(self):
-        if self.proc is not None:
-            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)       # only the process tree this tool started
-            self.proc = None
+        def answers():
+            self.state()
+            return True
+        return super().start(ready=answers, timeout=timeout)
 
     # ---- dashboard API
     def get(self, path):
