@@ -713,6 +713,42 @@ webots_run:
   min_available_mb: 1500       # a run waits (up to memory_wait_s) until this much memory is free; 0 = do not check
   memory_wait_s: 300
 
+selffix:                       # tools/webots_selffix.py -> SELFFIX_WEBOTS.md: the faults of `faults:` injected into headless Webots, competition vs debug (PLAN_v9 part 4)
+  sim_s: 240                   # simulated seconds per run at most (CATERPILLAR_MAX_SIM_S ends the controller and Webots cleanly)
+  wall_s: 600                  # wall seconds per run at most (then ONLY our Webots tree is stopped)
+  settle_s: 20                 # a run is ended early once the mission has been in a final state (DONE / FAULT / STOPPED) this long and every fault window ended this long ago
+  poll_s: 2.0                  # how often the run log is read while Webots runs
+  other_webots_wait_s: 900     # another Webots (another agent's run) is already running: wait this long for it to end before we start
+  overrides:                   # added to every run
+    mission: {mode: tour, tour: [2]}      # drive to tag 2's stand-off (7.5 m across the arena, ~40 s) and stop: bounded, and the fault times below fall inside the drive
+    vision: {min_decision_margin: 8.0}    # the headless render is dim (tag margin ~24 vs the gate 25), as in tools/webots_calib_check.py
+    depth: {enabled: true}                # a dead LiDAR can only be dropped when the depth camera can guard (recovery.py _degrade)
+  detect:                      # regex on the run log event text: when did the rover notice? (first match at or after the fault starts)
+    lidar_silence: "watchdog: LiDAR"
+    imu_silence: "watchdog: IMU"
+    link_loss: "link lost"
+    tilt: "tilt too large"
+    camera_blackout: "camera stalled"
+    turn_overshoot: "turn sign mismatch|turn went too far|turn guard"
+    blocked_standoff: "no path|NO_PATH|recovery: no_path"
+    estop: "EMERGENCY STOP"
+  scenarios:                   # name, faults (adapters/fault_wrap.py), expected final mission state per mode (DONE | FAULT | STOPPED); modes default both; overrides = extra config for this scenario only
+    - {name: baseline, modes: [competition], faults: [], expect: {competition: DONE}}
+    - {name: lidar_silence, faults: [{kind: lidar_silence, t: 10, dur: 8}], expect: {competition: DONE, debug: FAULT}}
+    - {name: imu_silence, faults: [{kind: imu_silence, t: 10, dur: 8}], expect: {competition: DONE, debug: FAULT}}
+    # link loss / tilt only HOLD the rover in debug mode (safety), they never fault the mission: debug is expected to carry on at once
+    - {name: link_loss, faults: [{kind: link_loss, t: 22, dur: 3}], expect: {competition: DONE, debug: DONE}}
+    - {name: tilt, faults: [{kind: tilt, t: 22, dur: 4, deg: 35}], expect: {competition: DONE, debug: DONE}}
+    # the same two earlier in the drive, where the rover stops between two layout rocks (see SELFFIX_WEBOTS.md findings)
+    - {name: link_loss_early, faults: [{kind: link_loss, t: 10, dur: 3}], expect: {competition: DONE, debug: DONE}}
+    - {name: tilt_early, faults: [{kind: tilt, t: 10, dur: 4, deg: 35}], expect: {competition: DONE, debug: DONE}}
+    - {name: camera_blackout, faults: [{kind: camera_blackout, t: 10, dur: 6}], expect: {competition: DONE, debug: DONE}}
+    # a wrong-way turn only matters when the rover has a pivot to do: tag 1 needs one right at the start
+    - {name: wrong_way_turn, overrides: {mission: {tour: [1]}}, faults: [{kind: turn_overshoot, t: 0.0, dur: 5, factor: -1.0}], expect: {competition: DONE, debug: FAULT}}
+    - {name: blocked_standoff, faults: [{kind: blocked_standoff, tag: 2, r_m: 0.25}], expect: {competition: DONE, debug: FAULT}}
+    - {name: estop, faults: [{kind: estop, t: 10}], expect: {competition: STOPPED, debug: STOPPED}}
+    - {name: estop_then_clear, modes: [competition], faults: [{kind: estop, t: 10, clear_after: 5}], expect: {competition: STOPPED}}   # an operator Clear must not restart the mission
+
 # ---------------------------------------------------------------- mechanism
 mechanism:
   enabled_in_stage: 6
