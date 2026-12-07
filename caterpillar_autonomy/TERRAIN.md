@@ -21,7 +21,7 @@ It is a layer ON TOP of the 2-D stack, never a replacement. It only ADDS evidenc
 Not wired into the running core (code and tests exist, nothing calls them in a mission):
 
 * `TerrainPlanner` (`planner.py`: A* with a soft terrain cost and a per-step heading-vs-slope check). The core calls plain `lidar_proc.astar` on the
-  grid, so only the lethal mask steers today; the soft cost, the heading check and the "why" text do not. (Design note for hooking it in: TODO "terrain.steer".)
+  grid, so only the lethal mask steers today; the soft cost, the heading check and the "why" text do not. (Design note for hooking it in behind `terrain.steer: false`: section 9.)
 * `SafeMemory` (`safe_memory.py`: ground the wheels already crossed is cheaper, ground where slip / stall / tilt / bump happened costs more). Nothing
   in the core instantiates it. Consequently `Traversability.update(..., driven=None)` in the runtime: the rover's start spot, which the camera
   never saw, can be "unknown".
@@ -208,3 +208,42 @@ D435i, the cost of one terrain step on the Jetson (`status.terrain.ms` shows it;
 Terrain never bypasses the safety supervisor and never lowers a stop; `terrain.enabled: false` costs nothing; any exception in the step is caught
 by the core (the rover stops, invariant 2); no hard-coded numbers (the limits above are config); tests are isolated (no `data/`, no
 `user_overrides.yaml`).
+
+## 9. Design note (no code yet): terrain planner output -> navigator behind `terrain.steer: false`
+
+Status 2026-12-07: designed, not implemented. Today the terrain layer steers only through the lethal mask in the occupancy grid (section 1). The
+soft cost (risk), the per-step slope heading check and the "why" text of `TerrainPlanner.plan` never reach a route.
+
+**Where A* is called.** Only the navigator plans: `Navigator._plan_avoid` (`navigator.py` ~619: `astar(c.grid, pose, S_w)`, the avoid / approach path to the
+stand-off) and the recovery spot in the search (~1095: `astar(c.grid, pose, (x, y))`). Both then call `self.follower.set_path(path)`; the pure-pursuit
+follower (`follower.step(pose, v, c.grid)`) only checks the grid. (`line_free` at ~529 is a straight-line grid check, not a plan.)
+
+**What the navigator needs.** A way to plan with the terrain layers without importing the terrain package: the navigator gets its inputs from the
+per-tick context `c` (`make_ctx`, `navigator.py` 74; built in `core.py` ~1377). Add one optional field, `plan`, default `None`: a callable
+`plan(start, goal) -> (path or None, why)`.
+
+**Smallest hook (about 25 lines).**
+1. `config/robot.yaml`: `terrain.steer: false  # route with TerrainPlanner (soft cost, slope-vs-heading check) instead of plain A*; needs terrain.enabled`.
+2. `core.py`: when `self.terrain is not None and terrain.steer`, build a `TerrainPlanner(cfg, self._event)` once and pass `plan=self._terrain_plan` into
+   `make_ctx`; `_terrain_plan(start, goal)` calls `planner.plan(self.grid, self.terrain.trav, safe=None, start, goal)` and returns
+   `(path or None, why)` (the planner returns `[]` for "none", astar returns `None`: convert, the navigator tests `is None`).
+   `trav` is the GLOBAL `Traversability`, already updated at `terrain.trav_hz`; `TerrainPlanner.layers` resamples it onto the grid when the shapes differ.
+3. `navigator.py`: one helper `_route(c, a, b)`: `c.plan(a, b)` when `c.plan` is set, else `astar(c.grid, a, b)`; use it at the two call sites. On a
+   `None` result keep the existing no-path clock; log `why` once ("blocked by step / drop cells") with `_event_once`-style rate limiting.
+4. Default off means the `plan` field is `None` and both call sites run the exact old code: no behaviour change by default (invariant: terrain
+   lethal stays a superset of the old inflation, so even `steer: true` never plans through a cell the old planner refused: `layers["block"]` is ORed in).
+
+**Not part of the hook.** The safety supervisor stays the last step (a plan is a request, never a command); `SafeMemory` stays out (needs the
+slip / stall / tilt feed first: `safe=None`); no change to the follower (it does not need to know slopes; the planner already prunes with `seg_ok`).
+
+**Tests (write first).**
+* `tests/test_terrain_planner.py` already compares `astar` with the planner when the terrain layers are empty (bit for bit): keep it.
+* New `tests/test_terrain_steer.py`: (a) `steer: false` with terrain on: `c.plan is None` and the route equals plain `astar` (patch `astar` and count calls);
+  (b) a unit scenario on a synthetic elevation map (`terrain/synth.py`) with a ridge whose slope is between the side limit and the head-on limit: plain A*
+  runs along the contour, the steered route crosses it head-on (`TerrainPlanner.plan` vs `astar`, the planner test file has such a ridge);
+  (c) kinematic simulator with `sim.terrain` (hill with a side slope): the mission reaches the goal with `steer: true` and the max roll stays under
+  `imu.tilt_warn_deg`, with `steer: false` it may exceed it (judge with several seeds); (d) NO_PATH text contains "step" / "drop" when terrain blocks.
+* `tests.test_terrain_runtime`, `tests.test_sim_terrain`, `tests.test_navigator*` unchanged and green.
+
+**Open questions.** Plan cost: `status.terrain.ms` is the terrain step, the planner adds `TerrainPlanner.last["ms"]` per plan (measure on the Jetson
+before enabling on the rover). Because risk only bends soft costs, `terrain.risk` starts to matter the moment `steer` is on: re-check the default 0.3.
