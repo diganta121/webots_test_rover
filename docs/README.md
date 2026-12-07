@@ -23,7 +23,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | `USAGE.md` | How to use every part, step by step (section 13 tests, 17 v6, 18–19 the 2026 rules and arena edge, 20 everything new in v8). | 770+ |
 | `CALIBRATION.md` | Every calibration in order, how to check it, measured accuracy. | 277 |
 | `CALIB_REVIEW.md` | v8 review of every self-test step: what it measures, accuracy, self-check, time, gaps; self-detection masks; depth marker check. | 71 |
-| `CALIB_CROSSCHECK.md` | v9 calibration cross-check: inventory + gap list, truth checks re-run, the mis-set-camera sweep (height, pitch, yaw, focal length, tag size, principal point), what to trust, rover procedure, findings, plan to move the calibration tools to another repository. | 324 |
+| `CALIB_CROSSCHECK.md` | v9 calibration cross-check: inventory + gap list, truth checks re-run, the mis-set-camera sweep (height, pitch, yaw, focal length, tag size, principal point), what to trust, rover procedure, findings, plan to move the calibration tools to another repository. | 338 |
 | `FLOW.md` | Program flow, threads, one control tick, decision diagrams (mission / navigator / search / safety). | 419 |
 | `CLAUDE.md` | **Developer handover**: architecture, frames and units, invariants, "where to change things", testing, history, v7 / v8 module maps. Binding for code work. | 211 |
 | `JETSON.md` | Jetson Orin Nano notes (untested on a Jetson). | 66 |

@@ -20,7 +20,7 @@ and what did not. **Nothing here was measured on the real rover**; the last sect
      things on the floor care a lot**: 0.27 deg of pitch at a camera height of 0.2 m is about 10 % at 5 m.
    * **The depth camera's floor plane (`depth_floor`) gets height and pitch exactly in the simulator** (0 mm, 0.01 deg). Using its answer as the camera
      height / pitch took the 5 m floor-distance error from +9 % to under 1 %. It is the best measurement of the camera tilt the stack has, provided the depth
-     and colour cameras share the mount (RealSense: yes, to a few mm / a fraction of a degree, NOT yet verified).
+     and colour cameras share the mount (the RealSense has both in one module; the offset between them is assumed small and was NOT verified).
    * **Weak or blind:** the forward offset `camera.x_m` is measured but never written (stays wrong by the full 5 cm); a shifted principal point (the lens
      centre not in the image centre) in x turns into a fake camera yaw (10 px = 1 deg) and in y into a fake height (10 px = 3 cm) and 80 % floor-distance error at
      5 m, and only the chessboard step can see it, with a warning threshold (3 % of the width = 19 px) that is too loose for this; **`vo_scale` cannot tell height
