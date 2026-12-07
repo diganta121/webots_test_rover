@@ -4,6 +4,7 @@ Everything here is a **Self-test** step (header button) or an **Auto-tune** expe
 **Save fixes** / **Save** to keep them (written to `config/user_overrides.yaml`, block of your profile). The accuracy numbers come
 from `tools/sim_calib_check.py` (kinematic simulator) and `tools/webots_calib_check.py` (headless Webots): see "Measured accuracy"
 at the end, which says what ran where.
+The v9 cross-check with deliberately wrong camera settings (height, pitch, yaw, focal length, tag size, principal point) is `CALIB_CROSSCHECK.md`: read its "what to do on the real rover" before the camera steps.
 
 ## Quick order (rover, about 45 minutes)
 
