@@ -26,7 +26,6 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | [caterpillar_autonomy/PLAN_v9.md](../caterpillar_autonomy/PLAN_v9.md) | v9 plan (2026-12-07): ROS 2 on this machine, Webots bridge, RViz + STVL, self-fix proof in Webots, GUI split, rover readiness; one section per part. |
 | [caterpillar_autonomy/WEBOTS_ROS.md](../caterpillar_autonomy/WEBOTS_ROS.md) | v9 part 2: headless Webots streams telemetry (`tools/webots_run.py`); design + measurements |
 | [caterpillar_autonomy/PLAN_v8.md](../caterpillar_autonomy/PLAN_v8.md) | v8 plan: owner's list, decisions D1–D3, workstreams, status (the v8 docs are listed in docs/README.md) | Continuing the v8 work |
-| [caterpillar_autonomy/ROVER_DAY.md](../caterpillar_autonomy/ROVER_DAY.md) | First rover run of the v8 code, in order | Before touching the rover |
 | [caterpillar_autonomy/TERRAIN.md](../caterpillar_autonomy/TERRAIN.md) | 3D terrain layer: how it works, every `terrain:` key, hard limits vs risk, what is measured / placeholder / not wired | Using or changing the terrain layer |
 | [caterpillar_autonomy/ROVER_DAY.md](../caterpillar_autonomy/ROVER_DAY.md) | First rover run, in order (Run / Expect / If not per step; preflight + `--mode`) | Before touching the rover |
 | [caterpillar_autonomy/tools/rover_preflight.py](../caterpillar_autonomy/tools/rover_preflight.py) | Read-only GO / NO-GO before the rover starts (`HELLO,1` identify only; tests `tests/test_rover_preflight.py`) | Before every rover session |
