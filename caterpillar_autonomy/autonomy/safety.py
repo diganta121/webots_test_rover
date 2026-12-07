@@ -25,7 +25,9 @@ class SafetySupervisor:
         self.hold = ""                # non-empty = stop and say why (e.g. tilt)
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
         self.scan = None
-        self.info = {"limit": "", "clearance": None, "blocked": False}
+        # held = this cycle's command was zeroed whatever it asked for (E-STOP, manual, link lost, a hold such as tilt, a stale LiDAR):
+        # the navigator must not read the standstill that follows as "no progress" (core.py passes it on as ctx.held)
+        self.info = {"limit": "", "clearance": None, "blocked": False, "held": False}
 
     @property
     def use_lidar(self):
@@ -60,12 +62,12 @@ class SafetySupervisor:
 
     def _zero(self, why):
         self.v_prev = self.w_prev = 0.0
-        self.info.update(limit=why, blocked=False)
+        self.info.update(limit=why, blocked=False, held=True)
         return DriveCommand(v=0.0, w=0.0, reason=why)
 
     def filter(self, t, dt, cmd, frame):
         info = self.info
-        info.update(limit="", clearance=None, blocked=False, pre_v=0.0, pre_w=0.0)
+        info.update(limit="", clearance=None, blocked=False, held=False, pre_v=0.0, pre_w=0.0)
         if frame.estop:
             return self._zero("estop")
         if frame.manual:
