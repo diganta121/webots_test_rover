@@ -539,6 +539,12 @@ autonomy:                      # recovery.py: what happens when something falls 
   rescan_deg: 360.0            # pose / target lost: rotate in place up to this much looking for a tag
   pose_skip_after: 2
   reverse_speed_mps: 0.1
+faults: []                     # fault injection for the self-fix proof (adapters/fault_wrap.py, SELFFIX_WEBOTS.md). [] = the I/O is not touched at all.
+                               # Times are SIMULATED seconds. One entry per fault, e.g.
+                               #   - {kind: lidar_silence, t: 25, dur: 6}      also imu_silence, link_loss, camera_blackout (+ depth: false)
+                               #   - {kind: tilt, t: 25, dur: 4, deg: 35}      turn_overshoot: {t, factor: 3.0 (negative = wrong way), dur optional}
+                               #   - {kind: estop, t: 25}                      must never clear by itself (clear_after: s = an operator pressing Clear)
+                               #   - {kind: blocked_standoff, tag: 1, r_m: 0.25}   rock on that tag's stand-off (kinematic sim; Webots: tools/webots_selffix.py)
 pattern:                       # dashboard Tools > pattern test (autonomy/pattern.py): closed loop on measured yaw / distance
   hold_abort_s: 10.0           # the safety supervisor held the motors this long in one stretch -> abort (the segment clock pauses meanwhile)
   early_deg: 3.0               # a turn ends this many degrees early (the rover coasts on)

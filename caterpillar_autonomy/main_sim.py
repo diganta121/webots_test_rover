@@ -14,6 +14,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from adapters.fault_wrap import maybe_wrap  # noqa: E402
 from autonomy.app import App  # noqa: E402
 from autonomy.config import load_config  # noqa: E402
 from autonomy.sim.kinsim import SimIO  # noqa: E402
@@ -59,8 +60,10 @@ def main():
     if a.no_dashboard:
         ov.setdefault("dashboard", {})["enabled"] = False
     cfg = load_config(profile="webots", stage=a.stage, overrides=ov)
-    io = SimIO(cfg, seed=a.seed)
+    io = maybe_wrap(SimIO(cfg, seed=a.seed), cfg)                      # cfg['faults'] == [] (default): the plain simulator, untouched
     app = App(cfg, io, profile="webots", overrides=ov)
+    if hasattr(io, "attach"):
+        io.attach(app.command, lambda *a_, **k: app.core.log(*a_, **k))
     app.start_dashboard()
     app.start_telemetry()
     if a.record:
