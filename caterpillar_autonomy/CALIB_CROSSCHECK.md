@@ -97,7 +97,8 @@ The self-test page has 32 steps and the Tools tab 8 auto-tune experiments (`auto
 6. Auto-tune experiments except `cmd_model` and `latency`: only the motion budget is tested, nothing compares the proposed value with a truth.
 7. `vo_check` (older VO scale drive): nothing at all; `vo_scale` now has the sweep (its result is bad, see findings).
 8. `cam_mount` on a real printed board and a real lens: only the ideal-lens Webots lab and the synthetic unit test.
-9. Combined effects of an uncalibrated lens plus the board steps on a real camera (the lab world `lens_tilt` is the nearest thing).
+9. The Webots "every step once" run (`webots_calib_check.py --all-steps`) lists 26 of the 32 steps: `selfmask`, `imu_compare`, `cam_mount`, `filter_cal`, `depth_tag`, `encoders` are not in its list.
+10. Combined effects of an uncalibrated lens plus the board steps on a real camera (the lab world `lens_tilt` is the nearest thing).
 
 ## 2. The existing truth checks, re-run on the current code
 
@@ -117,7 +118,20 @@ The self-test page has 32 steps and the Tools tab 8 auto-tune experiments (`auto
 | cmd_model v_gain / w_gain | simulated wheels | 1.0 / 0.88 | 0.945 / 0.88 | PASS (10 %) |
 | latency | camera frames 100 ms late | 0.10 | 0.10 | PASS |
 
-**Webots** (`tools/webots_calib_check.py`, `--all-steps`, `tools/calib_lab.py`): WEBOTS_SECTION
+**Webots** (`tools/webots_calib_check.py`, `--all-steps`, `tools/calib_lab.py`): all re-run on the current code, headless, one at a time (full output: `calib_lab_out/webots_run_v9.md`). Webots was busy with another agent for about 20 minutes first.
+
+| check | result now | last documented | verdict |
+|---|---|---|---|
+| `cam_focal` (camera fieldOfView 0.80, config 1.04) | 0.8108 (1.35 % off, tolerance 2 %) | 1.32 % | PASS |
+| `camera` (tag scale) after it | range 1.76 m vs tape 1.76 m | same | PASS |
+| `cam_yaw` (camera rotated 4 deg) | 4.03 deg | 4.03 | PASS |
+| `turn_check` (left 90, right 90, normal rover) | +86.1 / -86.2 deg, no wrong-direction fix | 85.8 | PASS |
+| every step once (26 of 32 in the script's list) | links, imu, gyro_scale, imu_drift, camera, turn_check, mechanism pass; rc and lidar_rate warn; `cam_focal` fails only because the all-steps run answers every prompt with Skip ("need the tag at 2-3 measured distances"); the rest skipped (no motor board, no chessboard, features off) | same | unchanged |
+| `calib_lab` clean world: `cam_intrinsics` / `cam_mount` | PASS fx 559 (0.1 %), rms 0.16 px / PASS pitch 0.04, yaw -0.06 deg, z 0.198 m; tags 0.4-0.5 cm | run 3 | PASS |
+| `calib_lab` lens_tilt world (distorted lens, camera pitched 6 deg, yawed 3 deg) | `cam_intrinsics` WARN (principal point 5 % off centre, cy 224); `cam_mount` pitch 5.38 (6), yaw 2.46 (3), z 0.188 (0.199), **x -3.7 cm (0)**; tags 9.4 cm with the config, 2.6 cm with the measured mount, **1.3 cm with the measured mount + chessboard** | run 3 | as documented |
+
+The lens_tilt row is the Webots twin of finding F3: even with a good fit (2.6 px) `cam_mount` is 0.6 deg / 1.1 cm / 3.7 cm off in pitch / height / forward, and the pair
+chessboard + board is what brings the tag positions down to 1.3 cm. `calib_lab`'s clean world confirms the simulator's `cam_mount` bias (0.27 deg) is the simulator's: Webots gets 0.04-0.06 deg.
 
 ## 3. The mis-set camera test: results
 
