@@ -1,5 +1,13 @@
 # Claude Log
 
+## 2026-12-07 (2) — CAC 2027 arena for Gazebo
+- **Owner instruction:** make a digital arena like the CAC 2027 document, for Gazebo simulation. Plan explained and approved; defaults confirmed: arena only (no rover), low perimeter frame (switchable), the drawing's layout by default and `--seed` for random layouts, craters 40-50 cm wide and 15 cm deep (`CALIBRATE`).
+- **Added:** `caterpillar_autonomy/gazebo/` (`arena_2027.yaml`, `README.md`, `launch/arena.launch.py`, generated `worlds/cac2027_arena.sdf` + `.layout.json`, `media/terrain.dae`, `terrain_zones.png`, `tag36h11_{0,1,2}.png`), `tools/make_gazebo_world.py`, `tests/test_gazebo_world.py` (28 tests, pass on Windows without Gazebo), `--with-gazebo` in `ros/setup/install_ubuntu.sh` (dry-run checked).
+- **Design:** the yaml is in the layout frame (y down); output is the Gazebo / stack internal frame (y up, origin bottom-left). Zones are painted into the terrain texture so craters are not covered. Craters are real depressions in a Collada mesh (Z_UP) over a safety slab. Tag boards are rotated so texture-up is world-up; tag PNGs verified to decode as tag36h11 with OpenCV. The generator refuses layouts that break the rules in the document (nothing in the start zone, size ranges, 3+ rocks and craters, tags 25 cm / 60 cm / start zone only).
+- **Drawing vs `config/arena.yaml`:** same rock/crater positions; crater widths changed from 44-60 cm there to 40-50 cm (the document). Tag positions follow the 2027 rules (start zone only), not the 2026-style ones in `arena.yaml`.
+- **Not verified (needs Ubuntu + Gazebo Harmonic):** `gz sdf --check`, that the Collada texture and PBR tag textures render, tag not mirrored, mesh collision behaviour and real-time factor. Checklist in `gazebo/README.md` section 5.
+- **Not done:** rover model and ros_gz bridge; excavation/berm physics (Gazebo has no sand simulation).
+
 ## 2026-12-07 — ROS 2 Jazzy wrapper, GUI and Ubuntu setup written
 - **Owner instruction:** "ros2 jazzy 24.04 lts, make the gui wrapper and code to set it up in ubuntu, take what is useful from ROS_LAB, write all the code; I will test and verify when I open Ubuntu." Plan (files + scope) explained and approved before any write.
 - **Decision recorded:** Ubuntu 24.04 + ROS 2 Jazzy replaces the 2026-12-04 choice (22.04 + Humble). Consequence noted in `docs/ROS_GUI_PLAN.md`: JetPack 6 (Ubuntu 22.04) has no Jazzy; laptop and Jetson must match. Jetson OS still open.

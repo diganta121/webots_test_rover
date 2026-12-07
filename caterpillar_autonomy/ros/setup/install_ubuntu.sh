@@ -10,13 +10,14 @@
 # fails, the manual steps are in ros/README.md, and the failing line tells you which. Re-runnable (skips what is already done).
 #
 # Options: --distro jazzy|humble (default jazzy)  --role laptop|jetson|both (default laptop)  --domain-id N (default: ros.domain_id from
-#          config/robot.yaml)  --no-bashrc  -y (no questions)  --dry-run  --help
+#          config/robot.yaml)  --with-gazebo (ros-<distro>-ros-gz: Gazebo Harmonic on Jazzy, for gazebo/)  --no-bashrc  -y  --dry-run  --help
 set -euo pipefail
 
 DISTRO="jazzy"
 ROLE="laptop"
 DOMAIN_ID=""
 EDIT_BASHRC=1
+WITH_GAZEBO=0
 ASSUME_YES=0
 DRY=0
 
@@ -28,6 +29,7 @@ while [ $# -gt 0 ]; do
     --role) ROLE="${2:?--role needs a value}"; shift 2 ;;
     --domain-id) DOMAIN_ID="${2:?--domain-id needs a value}"; shift 2 ;;
     --no-bashrc) EDIT_BASHRC=0; shift ;;
+    --with-gazebo) WITH_GAZEBO=1; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -126,6 +128,11 @@ if [ "$ROLE" = "jetson" ]; then ROS_META="ros-$DISTRO-ros-base"; else ROS_META="
 run $SUDO apt-get install -y "$ROS_META" python3-colcon-common-extensions python3-rosdep python3-argcomplete
 if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then run $SUDO rosdep init; fi
 run rosdep update
+if [ "$WITH_GAZEBO" -eq 1 ]; then
+  # Jazzy pairs with Gazebo Harmonic (gz-sim 8); the CAC 2027 arena in gazebo/ is written for it. Humble's ros-gz is Gazebo Fortress: not supported.
+  if [ "$DISTRO" != "jazzy" ]; then echo "NOTE: gazebo/ targets Gazebo Harmonic; $DISTRO's ros-gz uses an older Gazebo" >&2; fi
+  run $SUDO apt-get install -y "ros-$DISTRO-ros-gz"
+fi
 
 # ------------------------------------------------------------------ 4. python environment (the stack on the rover side)
 say "4/6 python environment"
@@ -174,6 +181,7 @@ cat <<EOF
    cd $STACK_DIR
    python3 -m unittest tests.test_ros_messages tests.test_ros_guard tests.test_ros_gui_model tests.test_ros_preflight   # pure logic
    python3 -m ros.preflight --role $([ "$ROLE" = jetson ] && echo jetson || echo laptop) --no-live                      # static checks
+   # the arena in Gazebo (needs --with-gazebo):  gz sdf --check gazebo/worlds/cac2027_arena.sdf && gz sim -r gazebo/worlds/cac2027_arena.sdf
    # simulation end to end on one machine (two terminals):
    #   $( [ "$ROLE" = laptop ] && echo "python3" || echo ".venv-ros/bin/python" ) -m ros.wrapper_node --source sim
    #   python3 -m ros.gui
