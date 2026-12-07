@@ -1,2 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep LF in files that run or are parsed on Linux (Ubuntu / ROS 2 / Gazebo); CRLF breaks `bash script.sh` with "\r: command not found".
+*.sh text eol=lf
+caterpillar_autonomy/ros/** text eol=lf
+caterpillar_autonomy/gazebo/** text eol=lf
+caterpillar_autonomy/tools/make_gazebo_world.py text eol=lf
+*.png binary
