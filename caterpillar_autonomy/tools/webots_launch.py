@@ -167,7 +167,10 @@ class WebotsRun:
         self.log_dir = os.path.join(self.dir, "logs")                           # the controller's RunLogger .jsonl files
         self.stdout_path = os.path.join(self.dir, "webots.log")
         src = world_path(world or rc["world"], rc)
-        text = world_text if world_text is not None else open(src, encoding="utf-8").read()       # read only: the original is never written
+        text = world_text
+        if text is None:
+            with open(src, encoding="utf-8") as fh:                              # read only: the original is never written
+                text = fh.read()
         if edit:
             text = edit(text)
         os.makedirs(os.path.join(self.dir, "worlds"))

@@ -13,6 +13,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
 import webots_launch as L  # noqa: E402
+import webots_run as R  # noqa: E402
 from adapters import webots_env as E  # noqa: E402
 
 PYTHON = sys.executable
@@ -117,6 +118,54 @@ class HelperTest(unittest.TestCase):
             self.assertIn(k, rc)
         self.assertIn("--no-rendering", rc["flags"])
         self.assertEqual(rc["host"], "127.0.0.1")
+
+
+class StreamStatsTest(unittest.TestCase):
+    """The measuring half of tools/webots_run.py on synthetic messages (no Webots)."""
+
+    def feed(self, st, ch, n, dt_wall, dt_sim, payload=None, state=None):
+        import time as _t
+        for i in range(n):
+            st.on_message(dict(ch=ch, t=i * dt_sim, seq=i, **(state(i) if state else {})), payload)
+            _t.sleep(dt_wall)
+
+    def test_rates_per_wall_and_sim_second_against_the_configured_rate(self):
+        st = R.StreamStats()
+        st.on_message(dict(ch="hello", t=0.0, rates={"scan_hz": 10, "state_hz": 20}, cfg={"sim": {"arena": {"w": 9, "h": 5, "cx": 4.5, "cy": 2.5}}}), None)
+        self.feed(st, "scan", 11, 0.02, 0.1, payload=b"x" * 100)
+        c = st.summary()["channels"]["scan"]
+        self.assertEqual(c["n"], 11)
+        self.assertEqual(c["bytes"], 1100)
+        self.assertAlmostEqual(c["per_sim_s"], 10.0, places=1)          # 10 intervals over 1.0 simulated second
+        self.assertGreater(c["per_wall_s"], 5)                         # sleeps only make it slower than 50/s
+        self.assertEqual(c["cfg_hz"], 10)
+        self.assertAlmostEqual(c["ratio"], c["per_wall_s"] / 10, places=1)
+
+    def test_pose_track_arena_and_truth_error(self):
+        st = R.StreamStats()
+        st.on_message(dict(ch="hello", t=0.0, rates={}, cfg={"sim": {"arena": {"w": 9, "h": 5, "cx": 4.5, "cy": 2.5}}}), None)
+        st_ = lambda i: dict(st=dict(pose=dict(x=0.8 + 0.1 * i, y=4.2, yaw=0.0), truth=[0.8 + 0.1 * i + 0.03, 4.2, 0.0]))    # noqa: E731
+        self.feed(st, "state", 10, 0.0, 0.1, state=st_)
+        p = st.summary()["pose"]
+        self.assertTrue(p["inside_arena"])
+        self.assertAlmostEqual(p["path_m"], 0.9, places=2)
+        self.assertAlmostEqual(p["max_from_start_m"], 0.9, places=2)
+        self.assertAlmostEqual(p["truth_err_max_m"], 0.03, places=3)
+        out = []
+        R.print_table(st.summary(), out.append)
+        self.assertTrue(any("truth: mean error" in line for line in out))
+
+    def test_pose_outside_the_arena_is_flagged_and_no_pose_is_none(self):
+        st = R.StreamStats()
+        self.assertIsNone(st.summary()["pose"])
+        st.on_message(dict(ch="state", t=0.0, st=dict(pose=dict(x=9.5, y=1.0, yaw=0.0))), None)
+        self.assertFalse(st.summary()["pose"]["inside_arena"])
+
+    def test_cli_rejects_a_bad_env_pair(self):
+        a = R.argparse.Namespace(overrides=None, env=["NOEQUALS"], world=None, secs=1, telemetry=False, dashboard=False, stage=None, protos=None, render=False,
+                                 keep_open=False, timeout=None, json=None, keep_files=False)
+        with self.assertRaises(SystemExit):
+            R.run(a, out=lambda *_: None)
 
 
 def _protos_found():
