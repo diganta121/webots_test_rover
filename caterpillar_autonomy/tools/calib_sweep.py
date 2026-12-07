@@ -143,7 +143,7 @@ def profile_info():
 
 
 # ---------------------------------------------------------------------------------------------------------------- sim plumbing
-def make_app(Y, case, start, stage=None, extra=None, floor_texture=False, vo=False, speed=None):
+def make_app(Y, case, start, stage=None, extra=None, floor_texture=False, vo=False, speed=None, seed=0):
     W, cfg0 = profile_info()
     t, b = believed(Y, case, W)
     e = case["err"]
@@ -160,7 +160,7 @@ def make_app(Y, case, start, stage=None, extra=None, floor_texture=False, vo=Fal
         ov["vo"] = {"enabled": True}
     for k, v in (extra or {}).items():
         ov.setdefault(k, {}).update(v)
-    sa = SimApp(stage=stage or Y["sim"]["stage"], speed=speed or Y["sim"]["speed"], start=start, overrides=ov).start()
+    sa = SimApp(stage=stage or Y["sim"]["stage"], speed=speed or Y["sim"]["speed"], start=start, overrides=ov, seed=seed).start()
     return sa, t, b
 
 
@@ -241,9 +241,13 @@ def tag_position_errors(sa, Y):
     return out
 
 
-def floor_errors(sa, Y, truth_mount):
-    """Floor points seen by the TRUE camera (pixel), back-projected with the stack's current camera model and mount (what YOLO does)."""
-    gp = GroundProjector(sa.app.cfg, sa.core.cam)
+def floor_errors(sa, Y, truth_mount, mount_from_depth=False):
+    """Floor points seen by the TRUE camera (pixel), back-projected with the stack's current camera model and mount (what YOLO does).
+    mount_from_depth: the same, but with camera.z_m / pitch_deg replaced by what depth_floor found (depth.z_m / depth.pitch_deg)."""
+    cfg = sa.app.cfg
+    if mount_from_depth:
+        cfg = {**cfg, "camera": {**cfg["camera"], "z_m": cfg["depth"]["z_m"], "pitch_deg": cfg["depth"]["pitch_deg"]}}
+    gp = GroundProjector(cfg, sa.core.cam)
     out = []
     for f, l in Y["downstream"]["floor_points"]:
         px = ground_to_pixel(sa.sim.cam, truth_mount, f, l)
@@ -379,6 +383,7 @@ def run_case(Y, case, with_tour=True):
             v["verdict"] = verdict(v["injected"], v["recovered_err"], tol[tk])
         row["recovered"] = r
         row["downstream_after"] = downstream(sa, Y, tm)
+        row["floor_after_depth_mount"] = floor_errors(sa, Y, tm, mount_from_depth=True)
     finally:
         sa.stop()
     if with_tour and D["tour"]["enabled"]:
@@ -390,11 +395,11 @@ def run_case(Y, case, with_tour=True):
     return row
 
 
-def run_vo_case(Y, case):
+def run_vo_case(Y, case, seed=0):
     """vo_scale in the kinematic simulator with a textured floor: does the step notice a wrong camera height / pitch and what does it propose?"""
     V = Y["vo"]
     start = front_of_cfg(Y["placement"]["focal_tag"], V["start_distance_m"])
-    sa, t, b = make_app(Y, case, start, stage=3, floor_texture=True, vo=True)
+    sa, t, b = make_app(Y, case, start, stage=3, floor_texture=True, vo=True, seed=seed)
     inj = injected(t, b, case["err"], 640)
     row = dict(case=case["name"], group="vo", injected={k: round(v, 4) for k, v in inj.items()}, truth=t, believed=b)
     try:
@@ -431,7 +436,7 @@ def render_md(rows, Y):
                 continue                                           # nothing injected and nothing spurious: not worth a row
             L.append(f"| {r['case']} | {k} | {short(v['injected'], 3)} | {short(v['recovered_err'], 3)} | {v['verdict']} | {st} |")
     L += ["", "## Downstream: tag position in the robot frame (cm, worst of the views) and floor projection (worst range error %), before -> after", "",
-          "| case | tag err before | tag err after | floor range err before | floor range err after | mission pose err (mean m) before -> after | stand-off err (mean m) before -> after |", "|---|---|---|---|---|---|---|"]
+          "| case | tag err before | tag err after | floor range err before | floor range err after | floor err with the depth_floor mount | mission pose err (mean m) before -> after | stand-off err (mean m) before -> after |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         if "downstream_before" not in r:
             continue
@@ -441,7 +446,7 @@ def render_md(rows, Y):
             return max(v, key=abs) if v else None
         b, a = r["downstream_before"], r["downstream_after"]
         tr = r.get("tour")
-        L.append(f"| {r['case']} | {short(w(b, 'tags', 'err_cm'), 1)} | {short(w(a, 'tags', 'err_cm'), 1)} | {short(w(b, 'floor', 'range_err_pct'), 1)} | {short(w(a, 'floor', 'range_err_pct'), 1)} | "
+        L.append(f"| {r['case']} | {short(w(b, 'tags', 'err_cm'), 1)} | {short(w(a, 'tags', 'err_cm'), 1)} | {short(w(b, 'floor', 'range_err_pct'), 1)} | {short(w(a, 'floor', 'range_err_pct'), 1)} | {short(w({'floor': r.get('floor_after_depth_mount', [])}, 'floor', 'range_err_pct'), 1)} | "
                  + (f"{tr['before']['pose_err_mean_m']} -> {tr['after']['pose_err_mean_m']} (ideal {tr['ideal']['pose_err_mean_m']}) | {tr['before']['standoff_err_mean_m']} -> {tr['after']['standoff_err_mean_m']} (ideal {tr['ideal']['standoff_err_mean_m']}) |" if tr else "- | - |"))
     vo = [r for r in rows if r["group"] == "vo" and "steps" in r]
     if vo:
