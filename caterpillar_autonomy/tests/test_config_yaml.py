@@ -71,6 +71,11 @@ class HardwareProfileLandsTests(unittest.TestCase):
         self.assertEqual(self.hw["rplidar"]["motor"], "dtr+cmd")      # the A2M12 adapter needs DTR low AND the PWM command (measured)
         self.assertEqual(self.hw["imu"]["source"], "fused")
 
+    def test_the_loosened_safety_margin_is_for_the_rover_only(self):
+        """The margin also sets how far A* keeps routes from obstacles: the simulator profile keeps 0.12, the rover uses 0.08."""
+        self.assertEqual(self.hw["safety"]["margin_m"], 0.08)
+        self.assertEqual(self.sim["safety"]["margin_m"], 0.12)
+
     def test_the_stvl_clearing_keys_the_ghost_fix_reads_are_present(self):
         self.assertIn("free_stride", self.hw["stvl"]["clear"])
 

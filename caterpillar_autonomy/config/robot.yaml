@@ -585,7 +585,7 @@ pattern:                       # dashboard Tools > pattern test (autonomy/patter
 safety:
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05
-  margin_m: 0.08               # was 0.12 (owner 2026-12-09: loosened a bit): forward corridor half-width 0.04 m narrower, pivot veto radius 0.02 m smaller
+  margin_m: 0.12               # base value (simulator / tests). The ROVER uses 0.08: profiles.hardware.safety. NOTE: the A* planner inflates every obstacle by this margin too
   scan_pivot_override: true    # the FIRST full turn of a mission (search.scan_first) ignores the pivot-clearance veto (returns inside the turning circle). Nothing else is
                                # bypassed: e-stop, manual (CH5), dead link, stale LiDAR, tilt and the forward corridor still stop it
   camera_stall_s: 3.0          # driving this long while every tag in view keeps its range = stuck (pushing a rock / wall): fault. 0 = off
@@ -1224,5 +1224,5 @@ profiles:
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
     # grid_max_ray_m stays 4 m: beyond it a beam does not clear free space (the map is only as good as the clearing). mirror=true: A2 angles run clockwise.
     rplidar: {baud: 256000, mode: standard, motor: dtr+cmd, motor_pwm: 600, spinup_s: 1.0}   # A2M12 (measured on the rover): 256000 baud, DTR low AND SET_MOTOR_PWM. Express unverified.
-    safety: {cmd_delay_s: 0.25}
+    safety: {cmd_delay_s: 0.25, margin_m: 0.08}   # margin_m 0.08 (owner 2026-12-09: loosened from 0.12): forward corridor 0.04 m narrower per side, pivot veto radius 0.02 m smaller, AND planned routes pass ~4 cm closer to every obstacle. Every clearance is computed from robot.length_m / width_m (0.8 x 0.7: UNMEASURED placeholders): measure the rover, and raise this toward 0.12 if it scrapes
     depth: {z_m: 0.67, crater_max_range_m: 1.5}   # z_m 0.67 = floor height MEASURED from a RealSense frame 2026-12-09 (plane fit 0.672 m, rms 8 mm); CALIBRATE with the self-test 'Depth floor calibration'. crater cap: D435i: beyond ~1.5 m glass / glossy floor / range noise put points 8-30 cm BELOW a flat floor (measured 2026-12-09); the rover (0.15 m/s) needs far less look-ahead
