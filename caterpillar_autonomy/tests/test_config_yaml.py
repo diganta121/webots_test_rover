@@ -46,5 +46,34 @@ class DuplicateKeyTests(unittest.TestCase):
             yaml.load("a:\n  search: {x: 1}\n  search: {y: 2}\n", _StrictLoader)
 
 
+class HardwareProfileLandsTests(unittest.TestCase):
+    """A value written in the wrong mapping (a platforms.* overlay, a second `search:` key) looks set but never reaches the rover. These are
+    the rover values decided on 2026-12-09 / 12-10; the simulator profile must keep its own."""
+
+    def setUp(self):
+        from autonomy.config import load_config
+        self.hw = load_config(profile="hardware")
+        self.sim = load_config(profile="webots")
+
+    def test_measured_tag_size_and_depth_height_reach_the_hardware_profile_only(self):
+        self.assertEqual(self.hw["vision"]["tag_size_m"], 0.18)
+        self.assertEqual(self.hw["depth"]["z_m"], 0.67)
+        self.assertEqual(self.hw["depth"]["crater_max_range_m"], 1.5)
+        self.assertNotEqual(self.sim["vision"]["tag_size_m"], 0.18)
+
+    def test_the_first_360_scan_is_on_for_the_rover_and_off_in_the_simulator(self):
+        self.assertTrue(self.hw["search"]["scan_first"])
+        self.assertFalse(self.sim["search"]["scan_first"])
+
+    def test_the_a2m12_and_fused_imu_are_the_hardware_defaults(self):
+        self.assertEqual(self.hw["lidar"]["kind"], "rplidar")
+        self.assertEqual(self.hw["rplidar"]["baud"], 256000)
+        self.assertEqual(self.hw["rplidar"]["motor"], "dtr+cmd")      # the A2M12 adapter needs DTR low AND the PWM command (measured)
+        self.assertEqual(self.hw["imu"]["source"], "fused")
+
+    def test_the_stvl_clearing_keys_the_ghost_fix_reads_are_present(self):
+        self.assertIn("free_stride", self.hw["stvl"]["clear"])
+
+
 if __name__ == "__main__":
     unittest.main()

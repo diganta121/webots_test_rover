@@ -404,7 +404,6 @@ stvl:
   max_range_m: 4.0             # depth points farther than this are not marked or used for clearing
   clear: {enabled: true, rays: 300, margin_m: 0.10, every: 1, free_stride: 2}   # frustum clearing: rays per frame (valid points and the no-return
                                # pixels, each set has its own budget), margin short of each hit, every N frames, pixel step of the no-return rays
-  clear: {enabled: true, rays: 300, margin_m: 0.10, every: 1}     # frustum clearing: at most `rays` rays per depth frame, every N frames
   lidar: {enabled: true, z_m: 0.20}      # the LiDAR ring is marked / clears at this height above the floor (CALIBRATE: the LiDAR mount height)
   safety: {enabled: true, radius_m: 2.0, max_pts: 600}            # band cells within radius_m of the rover = safety stop points (extra "stvl")
   planner: true                # the layer is part of the occupancy grid's occupied set (A*, potential field)
@@ -1151,7 +1150,7 @@ platform:
 platforms:
   jetson:                      # Orin Nano 8 GB: 6 ARM cores, 1024-core Ampere GPU shared with the CPU memory (JETSON.md)
     yolo: {imgsz: 416, imgsz_cpu: 320, engine: tensorrt, half: true, torch_threads: 2}
-    vision: {nthreads: 3, tag_size_m: 0.18}   # the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
+    vision: {nthreads: 3}
     camera: {backend: v4l2}
     runtime: {windows_timer: false, control_hz: 50}
   linux:
@@ -1184,7 +1183,7 @@ profiles:
       v_max_mps: 0.15
       w_max_rad_s: 0.5
     camera: {width: 1280, height: 720, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35, fps: 30, fourcc: MJPG}
-    vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30}
+    vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {downscale: 2}
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
