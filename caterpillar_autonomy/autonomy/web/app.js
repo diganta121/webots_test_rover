@@ -525,7 +525,7 @@ async function arenaReset(level) {
 
 // ================================================================ SELF TEST
 // All the logic (status, order, dependencies, blocking, proposals, "what to do" text, report) is computed in autonomy/selftest.py; this only draws it.
-let stSel = null, stLastPrompt = '';
+let stSel = undefined, stCur = null, stLastPrompt = '';   // stSel: the step whose panel is open under its row (null = none, undefined = not chosen yet)
 const ST_MODE = {check: ['reads only', ''], adjust: ['proposes settings', 'acc'], move: ['moves the rover', 'warn']};
 const fmtv = v => v == null ? '-' : (typeof v === 'number' ? +v.toFixed(4) : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
 function stDeps(x, byId) {
@@ -546,41 +546,57 @@ function stPlot(cv, series) {
   });
 }
 function stDetail(t, x, byId) {
-  if (!x) return '<div class="small">Click a step.</div>';
+  const d = x.detail || {};
   const mode = ST_MODE[x.mode] || ST_MODE.check;
   const busy = t.busy;
-  let h = `<h3>${esc(x.title)}</h3><div class="row"><span class="badge ${x.status}">${x.status}</span><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini ok">in quick check</span>' : ''}${x.passive ? '<span class="chip mini">shares a capture window</span>' : ''}<span class="chip mini">about ${x.est_s} s</span>${x.ran_at ? `<span class="chip mini">last run ${x.ran_at}, took ${x.dur_s} s</span>` : ''}</div>`;
-  h += `<div class="small" style="margin:6px 0">${esc(x.desc)}</div>`;
+  const bad = x.status === 'warn' || x.status === 'fail';
+  const sec = (title, body) => body ? `<div class="stsec"><b>${title}</b><div>${body}</div></div>` : '';
+  let h = `<div class="row"><span class="badge ${x.status}">${x.status}</span><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini ok">in quick check</span>' : ''}${x.passive ? '<span class="chip mini">shares a capture window</span>' : ''}<span class="chip mini">about ${x.est_s} s</span>${x.ran_at ? `<span class="chip mini">last run ${x.ran_at}, took ${x.dur_s} s</span>` : ''}</div>`;
   if (x.deps.length) h += `<div class="row">${stDeps(x, byId)}</div>`;
-  if (x.msg) h += `<div class="${x.status === 'pass' ? 'ok2' : ''}" style="margin:8px 0;font-size:13.5px">${esc(x.msg)}</div>`;
-  if (x.todo) h += `<div class="todo"><b>What to do</b><br>${esc(x.todo)}</div>`;
+  h += sec('What it does', esc(d.does));
+  h += sec('What it needs before you start', esc(d.needs));
+  h += sec('What it measures', esc(d.measures));
+  const lim = (d.limits || []).map(l => `<li>${esc(l)}</li>`).join('');
+  const nums = (d.numbers || []).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(fmtv(v))}</td></tr>`).join('');
+  h += sec('Measured against the limits', (lim ? `<ul class="small">${lim}</ul>` : '') + (nums ? `<table>${nums}</table>` : `<span class="small">${x.ran_at ? 'no numbers from the last run' : 'not run yet'}</span>`));
+  if (x.msg) h += `<div class="${x.status === 'pass' ? 'ok2' : ''}" style="margin:8px 0;font-size:13.5px"><b>Result:</b> ${esc(x.msg)}</div>`;
+  let changes = '';
   if (x.changes && x.changes.length) {
-    h += '<table><tr><th>setting</th><th>before</th><th></th><th>after</th><th></th></tr>' + x.changes.map(c => {
+    changes = '<table><tr><th>setting</th><th>before</th><th></th><th>after</th><th></th></tr>' + x.changes.map(c => {
       const st = c.state, gone = st === 'discarded';
       return `<tr><td>${esc(c.path)}</td><td>${esc(fmtv(c.before))}</td><td class="arrow">&rarr;</td><td class="${gone ? 'gone' : ''}">${esc(fmtv(c.after))}</td><td>` +
         (st === 'applied' ? `<button class="acc" onclick="stPost('discard',null,'${c.path}')">Discard</button> <span class="small">applied live</span>` : `<span class="small">${st === 'saved' ? 'saved' : st === 'discarded' ? 'discarded' : 'only proposed (quick check changes nothing)'}</span>`) + '</td></tr>';
     }).join('') + '</table>';
   }
+  h += sec('Proposed and why', esc(d.proposes) + changes);
+  h += `<div class="${bad ? 'todo' : 'stsec small'}"><b>If it warns or fails</b><br>${esc(d.todo || x.todo || '')}</div>`;
   h += `<canvas id="stCv"></canvas>`;
-  h += `<div class="row" style="margin-top:8px"><button onclick="stPost('run','${x.id}')" ${busy ? 'disabled' : ''}>Run this step</button><button onclick="stPost('skip','${x.id}')">Skip</button>${x.feature ? `<button onclick="stPost('disable','${x.id}')">Disable ${x.feature}</button>` : ''}</div>`;
-  if (x.data && Object.keys(x.data).length) h += `<details style="margin-top:8px"><summary class="small">measured details</summary><pre class="small" style="white-space:pre-wrap">${esc(JSON.stringify(x.data, null, 1)).slice(0, 3000)}</pre></details>`;
+  h += `<div class="row" style="margin-top:8px"><button onclick="stPost('run','${x.id}')" ${busy ? 'disabled' : ''}>Run this step</button><button onclick="stPost('skip','${x.id}')">Skip</button>${x.feature ? `<button onclick="stPost('disable','${x.id}')">Disable ${x.feature}</button>` : ''}<button onclick="stClick('${x.id}')">Close</button></div>`;
+  if (x.data && Object.keys(x.data).length) h += `<details style="margin-top:8px"><summary class="small">all measured values</summary><pre class="small" style="white-space:pre-wrap">${esc(JSON.stringify(x.data, null, 1)).slice(0, 3000)}</pre></details>`;
   return h;
+}
+// A row click opens its panel under that row; a second click on the same row closes it. The panel follows the step that starts running.
+function stClick(id) {
+  stSel = stSel === id ? null : id;
+  renderST(S.selftest);
+  if (stSel) { const el = $('stInline'); if (el) el.scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
 }
 function renderST(t) {
   if (!t) return;
   const byId = {}; t.steps.forEach(x => byId[x.id] = x);
   const cnt = k => t.steps.filter(x => x.status === k).length;
   $('stSum').textContent = `${cnt('pass')} pass, ${cnt('warn')} warn, ${cnt('fail')} fail, ${cnt('blocked')} blocked, ${cnt('pending')} to do` + (t.busy ? (t.mode === 'quick' ? ' - quick check running' : ' - running') : '');
-  if (stSel == null || !byId[stSel]) stSel = t.current || (t.steps.find(x => x.status === 'fail' || x.status === 'warn') || t.steps[0]).id;
-  if (t.current && t.busy && t.mode !== 'step') stSel = t.current;
+  if (t.current && t.current !== stCur) { stCur = t.current; stSel = t.current; }          // a step started: its panel opens
+  if (stSel && !byId[stSel]) stSel = null;
   $('steps').innerHTML = t.steps.map(x => {
     const mode = ST_MODE[x.mode] || ST_MODE.check;
-    return `<div class="strow ${x.id === stSel ? 'sel' : ''} ${x.status}" onclick="stSel='${x.id}';renderST(S.selftest)"><span class="badge ${x.status}">${x.status}</span>
+    const open = x.id === stSel;
+    const row = `<div class="strow ${open ? 'sel' : ''} ${x.status}" onclick="stClick('${x.id}')"><span class="badge ${x.status}">${x.status}</span>
       <div><div class="t">${esc(x.title)}</div><div class="m">${esc((x.msg || x.desc).slice(0, 150))}</div>
       <div class="chips"><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini">quick</span>' : ''}${stDeps(x, byId)}${x.changes.some(c => c.state === 'applied') ? '<span class="chip mini warn">unsaved change</span>' : ''}</div></div></div>`;
+    return row + (open ? `<div class="stdetail stinline" id="stInline">${stDetail(t, x, byId)}</div>` : '');
   }).join('');
-  $('stDetail').innerHTML = stDetail(t, byId[stSel], byId);
-  const cv = $('stCv'); if (cv) stPlot(cv, (t.series || {})[stSel]);
+  const cv = $('stCv'); if (cv && stSel) stPlot(cv, (t.series || {})[stSel]);
   const q = t.quick_result;
   $('stQuick').innerHTML = q ? `<div class="${q.status === 'pass' ? 'ok2' : 'todo'}" style="padding:8px;border-radius:8px;margin:6px 0;background:${q.status === 'pass' ? '#12372a' : '#3d3010'}"><b>Quick check ${q.when}: ${q.status.toUpperCase()}</b> - ${esc(q.msg)}. ${q.steps.filter(s => s.status !== 'pass').map(s => `<br>${esc(s.id)}: ${esc(s.msg)}`).join('')}</div>` : '';
   if (t.busy) $('stHelp').innerHTML = `Running. About ${Math.round(t.est_total_s)} s of rover time left for the steps still to do. <div class="stbar"><i style="width:${Math.round(100 * (1 - t.est_total_s / Math.max(1, t.steps.reduce((a, x) => a + x.est_s, 0))))}%"></i></div>`;

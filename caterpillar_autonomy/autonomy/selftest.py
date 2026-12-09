@@ -16,6 +16,7 @@ from .depth import DepthProcessor
 from .imu import MountCalibrator
 from .mathutil import wrap
 from .selfmask import SelfMask
+from .selftest_detail import detail_for
 from .slam import detect_circles
 from .turnguard import guarded_turn, stop_lead
 from .types import DriveCommand
@@ -58,6 +59,9 @@ META = {
     "turn_cal": dict(deps=["turn_check"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor, rover on its normal surface."),
     "watchdog": dict(deps=["motors"], mode="move", quick=False, passive=False, est_s=5, todo="The motor firmware must stop within its timeout when commands stop: check the ESP32 watchdog."),
     "mechanism": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=3, todo="Connect the mechanism ESP32 (stage 6) and set its servo limits."),
+    # the two steps below had no META entry (default mode / no 'what to do' text): added with the detail panel (v10 GUI)
+    "encoders": dict(deps=["links"], mode="move", quick=False, passive=False, est_s=40, todo="Wheels raised and power cut-off in reach. A wrong sign is fixed by encoders.invert; no ENC lines means motor_esp32_v2 is not flashed or the encoders feature is off."),
+    "imu_compare": dict(deps=["imu"], mode="adjust", quick=False, passive=False, est_s=35, todo="Both IMUs must stream (imu.source bno055 or realsense). Keep still 20 s, then turn the rover smoothly about 90 degrees by hand."),
 }
 
 
@@ -174,7 +178,9 @@ class SelfTest:
     def snapshot(self):
         run = [x["id"] for x in self.steps if x["status"] in (RUNNING, WAITING)]
         cur = self._cur if self._cur in run else (run[0] if run else self._cur)
-        return dict(steps=self.steps, prompt=self.prompt, fixes=self.fixes, busy=bool(self.worker and self.worker.is_alive()),
+        # every step carries its detail (what it does / needs / measures, the live limits, what to do): the panel under the clicked row
+        steps = [dict(x, detail=detail_for(x, self.app.cfg, META.get(x["id"], {}).get("todo", ""))) for x in self.steps]
+        return dict(steps=steps, prompt=self.prompt, fixes=self.fixes, busy=bool(self.worker and self.worker.is_alive()),
                     current=cur, running=run, rebuild_needed=self.rebuild_needed, mode=self.mode, quick_result=self.quick_result,
                     series={k: {n: list(v)[-120:] for n, v in d.items()} for k, d in self.series.items() if k in run or k == cur or k == self._last_done()},
                     est_total_s=sum(x["est_s"] for x in self.steps if x["status"] in (PENDING, RUNNING, WAITING)))

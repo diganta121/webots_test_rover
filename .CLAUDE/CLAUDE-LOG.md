@@ -1,5 +1,11 @@
 # Claude Log
 
+## 2026-12-10 (2) — GUI: self-test detail under the clicked row
+- `autonomy/selftest_detail.py`: static detail for all 32 steps (does / needs / measures / proposes) + live limits read from `calibration:` + the numbers of the last run; every step in `/api/state` `selftest.steps[].detail`.
+- `selftest.META`: added the missing entries for `encoders` (mode move, deps links) and `imu_compare` (todo text; both used to have the defaults).
+- Self-test page: one column, a row click opens its panel directly under that row, a second click closes it, a step that starts opens its panel; the shared right-hand pane is gone.
+- Tests: `tests/test_selftest_detail.py` (10 OK), `tests/test_selftest_v8` + `tests/test_encoders_hw` (29 OK). Not checked in a browser.
+
 ## 2026-12-10 — GUI: Arena card (clear map / reset everything) on the home page
 - `App.arena_reset({level: map|all})` + `AutonomyCore.clear_arena_memory` + `TerrainRuntime.clear`: clears grid, learned obstacles, STVL voxels, terrain, coverage, crumbs, sightings, trail; `all` also marker memory, the saved pose files and the pose filter (start pose). Refused while the mission runs or the self-test runs; never moves the rover, never touches layout / config / user_overrides.yaml.
 - `dashboard.api_post` returns `{ok, result}` for `arena_reset`; `index.html` Arena card + `app.js arenaReset`.

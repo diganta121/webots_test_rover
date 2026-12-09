@@ -147,6 +147,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | tag multi-pass | `vision._pass_image / PASS_NAMES / merge_detections`, `TagDetector._detect_multi`, `vision.passes / pass_mode / pass_nthreads` |
 | zone readout / "pose doubtful" | `zones.ZoneMap / PoseCheck`, `config plausibility.*`, `core._zone_update` |
 | Arena card (clear map / reset everything, home page) | `App.arena_reset` (refusals, files, pose), `AutonomyCore.clear_arena_memory`, `TerrainRuntime.clear`, `tests/test_arena_reset.py` |
+| self-test step detail (text under the clicked row: does / needs / measures / limits / proposes / what to do) | `selftest_detail.INFO` (static text, one entry per step; add one when you add a step), `live_limits` (reads `calibration:`), `detail_for`; attached in `SelfTest.snapshot`; panel `stDetail` / `stClick` in `web/app.js`; `tests/test_selftest_detail.py` |
 
 ## Testing
 
