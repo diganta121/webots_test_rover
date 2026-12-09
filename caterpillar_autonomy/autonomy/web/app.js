@@ -505,6 +505,24 @@ function renderLog() {
   const el = $('log'); el.innerHTML = rows.slice(-2000).map(e => `<div class="lv-${e.level}">${evLine(e).replace(/</g, '&lt;')}</div>`).join(''); if ($('logScroll').checked) el.scrollTop = el.scrollHeight;
 }
 
+// ================================================================ ARENA CARD (home page)
+// The server decides and does the clearing (app.arena_reset); it refuses, and changes nothing, while the mission runs. This only asks and shows
+// what was cleared (counts from the result).
+async function arenaReset(level) {
+  const ask = level === 'all'
+    ? 'Reset everything: forget the map, the learned obstacles, the remembered tags and the saved pose (the pose goes back to the start pose). The layout (setup edits) stays.'
+    : 'Clear the map and the learned obstacles. The layout stays.';
+  if (!confirm(ask + '\n\nThe rover does not move. Continue?')) return;
+  const r = await post('/api/cmd', {name: 'arena_reset', arg: {level}});
+  const res = r.result || {};
+  const cl = res.cleared || {};
+  const counts = Object.entries(cl).filter(([, v]) => v && v !== true).map(([k, v]) => `${v} ${k.replace(/_/g, ' ')}`);
+  const flags = Object.entries(cl).filter(([, v]) => v === true).map(([k]) => k);
+  $('arenaRes').innerHTML = r.ok
+    ? `<span class="ok2">Done (${esc(res.level)}).</span> Cleared: ${esc([...counts, ...flags].join(', ') || 'nothing learned yet')}. Files removed: ${esc((res.files || []).join(', ') || 'none')}.`
+    : `<span class="todo">${esc(res.msg || 'not done (the server did not answer)')}</span>`;
+}
+
 // ================================================================ SELF TEST
 // All the logic (status, order, dependencies, blocking, proposals, "what to do" text, report) is computed in autonomy/selftest.py; this only draws it.
 let stSel = null, stLastPrompt = '';

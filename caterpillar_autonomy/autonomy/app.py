@@ -670,10 +670,9 @@ class App:
                 self.set_param(FEATURE_PATH.get(n, f"features.{n}"), bool(arg["on"]))
                 self.rebuild()
             elif name == "reset_pose":
-                sp = self.cfg["start_pose"]
-                c.ekf.init_pose(sp["x"], sp["y"], sp["yaw"], sp["sigma_m"], sp["sigma_yaw"], c.t_prev or 0.0)
-                c.imu.offset = None
-                c._event("pose filter reset to the layout start pose", "INFO", "ekf")
+                self._reset_pose()
+            elif name == "arena_reset":
+                return self.arena_reset(arg)
             elif name == "record":
                 return self.record(bool(arg.get("on") if isinstance(arg, dict) else arg))
             elif name == "world":
@@ -957,6 +956,42 @@ class App:
         c.mission.plan_once = plan
         c.start(c.t_prev or 0.0)
         return True
+
+    def _reset_pose(self):
+        """Pose filter back to the layout start pose (the Setup / Vision 'Reset pose' button and the Arena reset)."""
+        c = self.core
+        sp = self.cfg["start_pose"]
+        c.ekf.init_pose(sp["x"], sp["y"], sp["yaw"], sp["sigma_m"], sp["sigma_yaw"], c.t_prev or 0.0)
+        c.imu.offset = None
+        c._event("pose filter reset to the layout start pose", "INFO", "ekf")
+
+    def arena_reset(self, arg):
+        """Arena card on the Dashboard. arg = {"level": "map" | "all"}.
+        Refused, with nothing changed, while the mission runs (the operator presses Stop first) or the self-test is running (it can
+        move the rover). "map": clears the learned map (AutonomyCore.clear_arena_memory) and the saved map / obstacle / trail files.
+        "all": also forgets the remembered tags and the saved pose, and puts the pose filter back to the layout start pose.
+        Never moves the rover, never touches the config files, user_overrides.yaml or the layout (setup edits)."""
+        level = arg.get("level") if isinstance(arg, dict) else arg
+        if level not in ("map", "all"):
+            return dict(ok=False, level=level, msg=f"unknown level {level!r}: use 'map' or 'all'")
+        c = self.core
+        if c.mission.running:
+            msg = "refused: the mission is running. Press Stop first, then clear."
+            c._event(msg, "WARN", "memory")
+            return dict(ok=False, level=level, msg=msg)
+        if self.selftest.worker is not None and self.selftest.worker.is_alive():
+            msg = "refused: the self-test is running (it can move the rover). Wait for it to finish or cancel it."
+            c._event(msg, "WARN", "memory")
+            return dict(ok=False, level=level, msg=msg)
+        cleared = c.clear_arena_memory(level)
+        files = c.memory.clear("map") + c.memory.clear("obstacles")
+        if level == "all":
+            files += c.memory.clear("markers") + c.memory.clear("pose")
+            self._reset_pose()
+        what = ", ".join(f"{k} {v}" if isinstance(v, int) and not isinstance(v, bool) else k for k, v in cleared.items() if v)
+        msg = f"arena cleared ({level}): {what or 'nothing learned yet'}; files removed: {', '.join(files) or 'none'}"
+        c._event(msg, "INFO", "memory", **cleared)
+        return dict(ok=True, level=level, cleared=cleared, files=files, msg=msg)
 
     def memory_action(self, a):
         m = self.core.memory

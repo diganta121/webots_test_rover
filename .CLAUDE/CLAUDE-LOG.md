@@ -1,5 +1,10 @@
 # Claude Log
 
+## 2026-12-10 — GUI: Arena card (clear map / reset everything) on the home page
+- `App.arena_reset({level: map|all})` + `AutonomyCore.clear_arena_memory` + `TerrainRuntime.clear`: clears grid, learned obstacles, STVL voxels, terrain, coverage, crumbs, sightings, trail; `all` also marker memory, the saved pose files and the pose filter (start pose). Refused while the mission runs or the self-test runs; never moves the rover, never touches layout / config / user_overrides.yaml.
+- `dashboard.api_post` returns `{ok, result}` for `arena_reset`; `index.html` Arena card + `app.js arenaReset`.
+- Tests: `tests/test_arena_reset.py` (7 tests, simulator + HTTP round trip) OK. Not verified in a browser.
+
 ## 2026-12-03 (4) — Review and merge PR #1
 - Reviewed PR #1 (415 files, +41.5k/-3.4k): no secrets (matches were rule text in docs), all Python compiles, large files are the friend's existing weights/images/data. Full test suite not re-run (earlier: 319 tests, 3 failures, 2 errors).
 - Owner had agreed the merge with the friend. Merged with a merge commit (history kept): `e64b2c8`, 2026-12-03 16:28 UTC. Branch `merge-all-branches` left on the remote.

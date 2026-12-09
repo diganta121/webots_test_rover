@@ -146,6 +146,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | potential field (clearance cost, repulsion, map picture) | `lidar.field.*`, `potential.PotentialField`, `lidar_proc.astar / _prune / PathFollower._steer_away`, `dashboard._paint_field` |
 | tag multi-pass | `vision._pass_image / PASS_NAMES / merge_detections`, `TagDetector._detect_multi`, `vision.passes / pass_mode / pass_nthreads` |
 | zone readout / "pose doubtful" | `zones.ZoneMap / PoseCheck`, `config plausibility.*`, `core._zone_update` |
+| Arena card (clear map / reset everything, home page) | `App.arena_reset` (refusals, files, pose), `AutonomyCore.clear_arena_memory`, `TerrainRuntime.clear`, `tests/test_arena_reset.py` |
 
 ## Testing
 

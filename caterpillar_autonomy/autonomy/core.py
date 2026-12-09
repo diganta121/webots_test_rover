@@ -337,6 +337,35 @@ class AutonomyCore:
                  if o["kind"] == "crater" and self.cfg["yolo"]["avoid_craters"]]
         self.grid.set_blind(discs)
 
+    def clear_arena_memory(self, level):
+        """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
+        level "map": LiDAR occupancy grid, learned obstacles (the layout's own obstacles stay), STVL voxels, terrain memory, camera
+        coverage, breadcrumbs / retrace path, the drawn trail. level "all": also the remembered tag sightings and the marker memory.
+        It never moves the rover, never touches the layout / setup edits or the config files, and does not touch the pose filter
+        (the App resets that, and deletes the saved files)."""
+        if level not in ("map", "all"):
+            raise ValueError(f"unknown arena reset level {level!r}")
+        learned = [i for i in self.obstacles.items if i["src"] != "layout"]
+        cleared = dict(learned_obstacles=len(learned), grid=self.grid is not None, voxels=0,
+                       terrain=self.terrain is not None, coverage=True, breadcrumbs=len(self.crumbs), trail=len(self.trail))
+        self.obstacles.items = [i for i in self.obstacles.items if i["src"] == "layout"]
+        if self.grid is not None:
+            self.grid = self._fresh_grid()
+            self._refresh_blind()
+        if self.stvl is not None:
+            cleared["voxels"] = int(len(self.stvl.keys))
+            self.stvl.clear_all()
+        if self.terrain is not None:
+            self.terrain.clear()
+        self.coverage.clear()
+        # sightings point into the breadcrumb list (crumb_seq), so they go with it
+        cleared["sightings"] = len(self.sightings)
+        self.crumbs, self._crumb_base, self.sightings, self.trail = [], 0, {}, []
+        if level == "all":
+            cleared["markers"] = len(self.markers_mem.items)
+            self.markers_mem.clear()
+        return cleared
+
     def _event(self, msg, level="INFO", cat="core", **data):
         self.events.append(msg)
         self.events = self.events[-60:]

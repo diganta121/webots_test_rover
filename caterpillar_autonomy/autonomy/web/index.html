@@ -126,6 +126,10 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
 <section class="tab on" id="tab-dash">
 <div class="narr" id="narr"><span id="narrTxt">...</span><small id="narrKey"></small></div>
 <details style="margin:6px 12px 0"><summary class="small" style="cursor:pointer">What happened (last 20 changes)</summary><div class="hist" id="narrHist"></div></details>
+<div class="card arena" style="margin:10px 12px 0"><h2>Arena <span class="small">clear what the rover has learned; the layout (setup edits) stays</span></h2>
+  <div class="row"><button onclick="arenaReset('map')">Clear map and obstacles</button><button class="stop" onclick="arenaReset('all')">Reset everything</button></div>
+  <div class="small">Clear map: LiDAR map, learned obstacles, 3D voxels, terrain, coverage and the trail. Reset everything: also the remembered tags, the saved pose (the pose goes back to the start pose) and the saved files. Refused while the mission runs (press Stop first). Nothing moves.</div>
+  <div class="small" id="arenaRes" style="margin-top:6px"></div></div>
 <div class="grid" style="margin-top:10px">
   <div class="card"><h2>Camera <span><label class="small"><input type="checkbox" id="ovl"> check overlay</label> <span id="camNote" class="chip"></span></span></h2><img id="vid" alt="camera"><div class="small" id="camInfo"></div></div>
   <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>

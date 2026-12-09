@@ -389,6 +389,8 @@ def api_post(app, path, body):
             app.selftest.cancel()
             app.tuner.cancel()
             app.pattern.cancel()
+        if body["name"] == "arena_reset":                      # returns what was cleared (the Arena card shows it)
+            return 200, {"ok": bool(ok.get("ok")), "result": ok}
         return 200, {"ok": ok}
     if path == "/api/filters":
         return 200, app.filters_action(body)
