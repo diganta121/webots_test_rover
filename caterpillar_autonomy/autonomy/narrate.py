@@ -6,7 +6,7 @@ the situation does), so the history shows "what happened" instead of one line pe
 """
 import math
 
-SEARCH_NAMES = {"SEARCH_AIM": "aiming", "SEARCH_DWELL": "looking", "SEARCH_SWEEP": "sweeping", "SEARCH_TURN": "turning",
+SEARCH_NAMES = {"SEARCH_SCAN": "scanning", "SEARCH_AIM": "aiming", "SEARCH_DWELL": "looking", "SEARCH_SWEEP": "sweeping", "SEARCH_TURN": "turning",
                 "RETRACE": "retrace", "RECOVER_MOVE": "moving", "GOTO_SPOT": "moving"}
 
 
@@ -110,13 +110,16 @@ def narrate(n):
         return pre + "Arrived.", "arrived"
     if mode == "AVOID":
         return pre + "Driving around an obstacle (planned path).", "avoid"
-    if mode in ("SEARCH_DWELL", "SEARCH_SWEEP", "SEARCH_TURN", "SEARCH_AIM", "RETRACE", "RECOVER_MOVE", "GOTO_SPOT"):
+    if mode in ("SEARCH_SCAN", "SEARCH_DWELL", "SEARCH_SWEEP", "SEARCH_TURN", "SEARCH_AIM", "RETRACE", "RECOVER_MOVE", "GOTO_SPOT"):
         sp, cap = sr.get("spin_deg", 0), sr.get("spin_cap", 720)
         nxt = _plan_text(sr)
         rec = f" Recovery {sr.get('recoveries', 0)}/{sr.get('max_recoveries') or 'unlimited'}." if sr.get("recoveries") else ""
         d = sr.get("dir")
         way = "CCW" if (d or 1) > 0 else "CW"
         s = f"Searching for {_tag(n)}: "
+        if mode == "SEARCH_SCAN":
+            return (f"First look-around: turning {way} one full circle to see every marker, {sp:.0f} of {cap:.0f} deg used at this spot; "
+                    f"then going for {_tag(n)}." + rec), "search:scan" + way
         if mode == "RETRACE":
             return s + "the tag was lost, driving back along our own path to where it was last seen." + rec, "search:retrace"
         if mode == "SEARCH_AIM":

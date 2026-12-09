@@ -14,7 +14,7 @@ import re
 ACTIVITY = {
     "VISUAL": "approach", "BLIND": "approach", "ALIGN": "approach", "MAP": "drive to map target",
     "AVOID": "avoid", "NO_PATH": "avoid",
-    "RETRACE": "search", "SEARCH_AIM": "search", "SEARCH_DWELL": "search", "SEARCH_SWEEP": "search", "SEARCH_TURN": "search",
+    "RETRACE": "search", "SEARCH_SCAN": "search", "SEARCH_AIM": "search", "SEARCH_DWELL": "search", "SEARCH_SWEEP": "search", "SEARCH_TURN": "search",
     "MOVE_TURN": "search", "RECOVER_MOVE": "search", "GOTO_SPOT": "search",
     "ARRIVED": "arrived", "NOT_FOUND": "fault", "TURN_FAULT": "fault", "IDLE": "idle", "START": "idle",
 }

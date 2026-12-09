@@ -47,6 +47,24 @@ class SafetySupervisor:
     def set_scan(self, scan):
         self.scan = scan
 
+    def scene_problem(self, t, need_front_m=0.0):
+        """'' when a test that drives forward need_front_m and pivots may start here, else why not, in plain words. The same tests the filter applies
+        (pivot-clearance circle, forward corridor), looked at BEFORE the first command: a pattern test that starts inside a veto only limps (found
+        on the rover 2026-12-09: every turn 'pivot blocked', every leg 'obstacle ahead': it went straight and jerky)."""
+        if not (self.use_lidar and self.lc["required"]):
+            return ""
+        pts = self._points(t)
+        rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + 0.5 * self.sc["margin_m"]
+        if circle_clearance(pts, rad):
+            near = float(np.min(np.hypot(pts[:, 0], pts[:, 1])))
+            return (f"something is {near:.2f} m from the rover centre, inside its {rad:.2f} m turning circle: a pivot would be vetoed. "
+                    f"Clear the area (or calibrate the LiDAR self-mask if that is the rover's own body)")
+        hw = self.rb["width_m"] / 2.0 + self.sc["margin_m"]
+        clear = corridor_clearance(pts, 1, hw, 6.0, self.lc["stop_min_points"], start=self.rb["length_m"] / 2.0)
+        if clear < need_front_m:
+            return f"only {clear:.2f} m is free ahead; the test needs {need_front_m:.2f} m"
+        return ""
+
     def set_extra(self, name, t, pts):
         self.extra[name] = (t, pts)
 
@@ -111,7 +129,10 @@ class SafetySupervisor:
             elif abs(w) > 1e-3:
                 rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + 0.5 * self.sc["margin_m"]
                 if circle_clearance(pts, rad):
-                    w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+                    if cmd.pivot_clear:
+                        info["limit"] = "pivot clearance ignored (first full turn)"     # e-stop / manual / link / stale LiDAR / tilt still stop it
+                    else:
+                        w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)
         # trapezoid: separate (steep) rates for speeding up and slowing down
@@ -120,4 +141,5 @@ class SafetySupervisor:
         self.v_prev, self.w_prev = v, w
         pwm = cmd.pwm_override if (abs(v) < 1e-3 and abs(w) > 1e-3) else None      # raw pivot PWM only for pure turns
         return DriveCommand(v=v, w=w, mech_action=cmd.mech_action, mech_seq=cmd.mech_seq, reason=info["limit"] or cmd.reason,
-                            pwm_override=pwm, retrace=cmd.retrace, arm_servo=cmd.arm_servo, arm_speed_dps=cmd.arm_speed_dps)
+                            pwm_override=pwm, retrace=cmd.retrace, arm_servo=cmd.arm_servo, arm_speed_dps=cmd.arm_speed_dps,
+                            pivot_clear=cmd.pivot_clear)

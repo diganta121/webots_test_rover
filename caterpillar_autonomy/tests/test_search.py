@@ -107,5 +107,63 @@ class PointTargetTests(unittest.TestCase):
         self.assertLess(r["arrivals"][0]["pos_err"], 0.3)
 
 
+class ScanFirstTests(unittest.TestCase):
+    """search.scan_first: the first tag of a mission starts with ONE FULL TURN on the spot, even when that tag is in view at once."""
+
+    @staticmethod
+    def scan_run(overrides, obstacle_ahead_m=None, secs=90, stop_when=None, stage=1):
+        start = front_of_cfg(1, 3.0)                                  # facing tag 1, 3 m away: it is in the first frame
+        st = dict(turned=0.0, last=None, order=[], limits=set())
+
+        def setup(cfg, io, core):
+            if obstacle_ahead_m is not None:                          # a small post inside the rover's turning circle
+                io.sim.obstacles = [dict(x=start["x"] + obstacle_ahead_m * math.cos(start["yaw"]),
+                                         y=start["y"] + obstacle_ahead_m * math.sin(start["yaw"]), r=0.04)]
+
+        def hook(i, t, cfg, io, core, cmd):
+            yaw = io.sim.yaw
+            if core.nav.mode == "SEARCH_SCAN" and st["last"] is not None:
+                st["turned"] += abs(math.atan2(math.sin(yaw - st["last"]), math.cos(yaw - st["last"])))
+            st["last"] = yaw
+            if not st["order"] or st["order"][-1] != core.nav.mode:
+                st["order"].append(core.nav.mode)
+            st["limits"].add(core.safety.info.get("limit", ""))
+        ov = {"mission": {"tour": [1]}, "search": {"scan_first": True}}
+        for k, v in overrides.items():
+            ov.setdefault(k, {}).update(v)
+        r = run_mission(stage, seed=2, secs=secs, start=start, overrides=ov, hook=hook, setup=setup, stop_when=stop_when)
+        return r, st
+
+    def test_a_visible_start_tag_does_not_cut_the_first_full_turn_short(self):
+        r, st = self.scan_run({})
+        self.assertEqual(r["state"], "DONE", r["reason"])
+        self.assertIn("SEARCH_SCAN", st["order"])
+        self.assertGreater(math.degrees(st["turned"]), 340.0)                     # a full circle, although the tag was in view all along
+        self.assertLess(st["order"].index("SEARCH_SCAN"), st["order"].index("VISUAL"))   # and only THEN the approach
+
+    def test_the_hardware_profile_turns_it_on_and_the_simulator_profile_does_not(self):
+        """A duplicate `search:` key in profiles.hardware once dropped scan_first silently (YAML keeps the last one)."""
+        from autonomy.config import load_config
+        self.assertTrue(load_config(profile="hardware")["search"]["scan_first"])
+        self.assertFalse(load_config(profile="webots")["search"]["scan_first"])
+
+    def test_off_by_default_so_other_runs_are_unchanged(self):
+        modes = set()
+        r = run_mission(1, seed=2, secs=60, start=front_of_cfg(1, 3.0), overrides={"mission": {"tour": [1]}},
+                        hook=lambda i, t, cfg, io, core, cmd: modes.add(core.nav.mode))
+        self.assertEqual(r["state"], "DONE", r["reason"])
+        self.assertNotIn("SEARCH_SCAN", modes)
+
+    def test_the_first_turn_ignores_the_pivot_veto_but_a_normal_pivot_does_not(self):
+        sf = {"safety": {"margin_m": 0.6}}                                      # turning circle 0.15 + 0.3 m: the post at 0.35 m is inside it
+        r, st = self.scan_run(sf, obstacle_ahead_m=0.35, secs=40, stage=5)      # stage 5: the LiDAR is in the safety corridor
+        self.assertGreater(math.degrees(st["turned"]), 340.0)                      # turned anyway
+        self.assertIn("pivot clearance ignored (first full turn)", st["limits"])
+        sf["safety"]["scan_pivot_override"] = False                              # the override off: the veto holds the scan
+        r, st = self.scan_run(sf, obstacle_ahead_m=0.35, secs=25, stage=5)
+        self.assertLess(math.degrees(st["turned"]), 90.0)
+        self.assertIn("pivot blocked", st["limits"])
+
+
 if __name__ == "__main__":
     unittest.main()

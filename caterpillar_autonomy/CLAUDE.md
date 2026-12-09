@@ -69,6 +69,8 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 
 **v8 CAL additions (CALIB_REVIEW.md; module map)**: `selfmask.py` (`SelfMask`: LiDAR per-bin / depth per-cell masks of the rover's own parts, file `<memory dir without arena>/self_mask.npz`; `filter_scan(scan, cfg, mask)` removes LiDAR self returns, `AutonomyCore._mask_depth` zeroes masked depth pixels (and applies `tagdepth.depth_scale`) once before every depth user; `watch()` = live "new part fixed to the rover" problem), `tagdepth.py` (tag range from the pose solution vs median depth in the tag quad: `sample_from_obs`, `solve`, `fov_from_rotation`, `TagDepthWatch` live in `core._vision`; `TagObs.cam_xyz`), `calreport.py` (ledger `calibration_log.json`, CALIBRATE placeholders, report), `core.live_warn` / `live_problems()` (health panel). Self-test framework (`selftest.py`): `META` (deps, mode, quick, passive, batch, est_s, todo), `_run` (guided order, blocked steps, passive groups in parallel threads, quick check = `readonly`), `fix()` records before / after, `discard()`, thresholds in `calibration:` of robot.yaml. Simulator: `sim.self_parts` (robot-frame cylinders seen by the sim LiDAR and depth, never collide), `sim.depth_tag_boards` (flat tag boards in the sim depth image). Invariants: the mask is applied inside the core (safety still last); a missing / corrupt mask file = no mask; `ask()` never blocks in the quick check or a passive batch.
 
+**2026-12-10 ports onto the v9 line**: `depth.floor_fit` (`DepthProcessor._update_floor` / `fit_floor` with tilt + height priors; median of the last `window` accepted fits; `res.floor_fit`; `core._depth` warns once a minute; hardware crater range cap 1.5 m in `profiles.hardware.depth`). `search.scan_first` (ON in `profiles.hardware.search`): `Mission._enter_step` passes `scan_first` to `Navigator.begin` for the FIRST tag step of a run; the navigator enters `SEARCH_SCAN` (`_start_scan` / `_scan`): one full `search.scan_first_deg` pivot a sighting does not cut short, then `_new_search`. Node + edges in `fsm_spec.py`.
+
 ## Frames and units (most bugs come from here)
 
 * Internal: x right, **y up**, yaw CCW radians, metres. Robot frame: x forward, y left. Webots == internal (after
@@ -89,6 +91,8 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 
 1. **Safety outranks everything**: `SafetySupervisor.filter` is the last thing before `io.apply`. Manual (CH5), e-stop,
    dead link, stale LiDAR (when required) and tilt-stop always produce zero. Do not add a path that drives around it.
+   The ONE owner-authorised exception (2026-12-09): `DriveCommand.pivot_clear`, set only by the navigator's first full turn of a mission
+   (`SEARCH_SCAN`, config `safety.scan_pivot_override`), skips the pivot-clearance veto and nothing else.
    The self-test / tuner raw PWM (`app.raw_pwm`) bypasses the mixer, not the e-stop (the dashboard e-stop cancels them).
 2. **Any exception in the core stops the rover** (`core.step` catches, faults the mission, zeroes). Keep it that way.
 3. The motor firmware protocol is the owner's: `HELLO,1 / DRIVE,seq,l,r / STOP,seq / PING`, CH5 > 1500 = manual.

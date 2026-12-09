@@ -26,7 +26,8 @@ def cfg_(**ov):
 
 class DepthTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1})
+        # the mount is pinned here: the base z_m in robot.yaml is the REAL rover's and is edited for it (0.199 -> 0.67)
+        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "z_m": 0.199, "pitch_deg": 0.0})
         self.sim = KinSim(self.cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
         self.sim.obstacles = [dict(x=4.0, y=1.8, r=0.15)]
         self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.10)]
@@ -60,10 +61,85 @@ class DepthTests(unittest.TestCase):
         good = self.dp.process(img).floor_residual
         import copy
         wrong = copy.deepcopy(dict(self.cfg))
-        wrong["depth"] = dict(self.cfg["depth"], z_m=self.cfg["depth"]["z_m"] + 0.03)   # processor believes a wrong height
+        wrong["depth"] = dict(self.cfg["depth"], z_m=self.cfg["depth"]["z_m"] + 0.03,   # processor believes a wrong height
+                              floor_fit=dict(self.cfg["depth"]["floor_fit"], enabled=False))   # (the live fit would correct it)
         bad = DepthProcessor(wrong).process(img).floor_residual
         self.assertLess(abs(good), 0.01)
         self.assertGreater(abs(bad - good), 0.015)
+
+
+class LiveFloorFitTests(unittest.TestCase):
+    """Found on the rover: depth.pitch_deg 0.0 for a mount tilted 4.5 deg showed 100s of craters on a flat floor."""
+
+    TILT_ERROR_DEG = 4.5
+
+    def setUp(self):
+        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "pitch_deg": 8.0})
+        self.sim = KinSim(self.cfg, start=dict(x=3.0, y=1.5, yaw=0.0))     # renders with the TRUE mount (pitch 8 deg)
+        self.sim.obstacles, self.sim.craters = [], []
+
+    def believing(self, fit):
+        """A processor whose config has the mount tilt wrong by TILT_ERROR_DEG (what an uncalibrated rover has)."""
+        import copy
+        cfg = copy.deepcopy(dict(self.cfg))
+        cfg["depth"] = dict(self.cfg["depth"], pitch_deg=8.0 + self.TILT_ERROR_DEG, floor_fit=dict(self.cfg["depth"]["floor_fit"], enabled=fit))
+        return DepthProcessor(cfg)
+
+    def test_a_tilt_error_without_the_fit_shows_craters_on_flat_floor(self):
+        r = self.believing(False).process(self.sim.render_depth())
+        self.assertGreater(len(r.craters), 20)                              # the bug: the reason the fit exists
+
+    def test_the_live_fit_removes_them(self):
+        dp = self.believing(True)
+        r = dp.process(self.sim.render_depth())
+        self.assertEqual(len(r.craters), 0)
+        self.assertAlmostEqual(r.floor_fit["dpitch_deg"], -self.TILT_ERROR_DEG, delta=0.7)    # and reports how wrong the config was
+
+    def test_a_real_pit_is_still_found_with_the_fit_on(self):
+        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.10)]
+        r = self.believing(True).process(self.sim.render_depth())
+        self.assertGreater(len(r.craters), 3)
+
+    def test_a_rock_is_still_found_with_the_fit_on(self):
+        self.sim.obstacles = [dict(x=4.0, y=1.8, r=0.15)]
+        r = self.believing(True).process(self.sim.render_depth())
+        d = np.hypot(r.obstacles[:, 0] - 1.0, r.obstacles[:, 1] - 0.3)
+        self.assertLess(d.min(), 0.2)
+
+    def test_a_wall_filling_the_image_is_not_taken_for_the_floor(self):
+        class Wall:                                                       # a vertical plane 1.5 m ahead in every pixel
+            depth = np.full((120, 160), 1.5, dtype=np.float32)
+            fx = fy = 120.0
+            cx, cy = 80.0, 60.0
+        dp = self.believing(True)
+        r = dp.process(Wall())
+        self.assertIsNone(r.floor_fit)                                    # rejected: the configured plane stays
+
+    def test_a_table_top_just_below_the_camera_is_not_taken_for_the_floor(self):
+        """Found in the workshop: the biggest level plane in the lower rows was a table top 6 cm below the camera, not the floor."""
+        H, W, fy, cy = 120, 160, 120.0, 60.0
+        rows = np.arange(H, dtype=np.float32)[:, None]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            depth = np.where(rows > cy + 1, 0.06 / ((rows - cy) / fy), 0.0).astype(np.float32).repeat(W, 1)     # level plane 6 cm below
+        depth[depth > 3.0] = 0.0
+        fr = type("F", (), dict(depth=depth, fx=fy, fy=fy, cx=W / 2.0, cy=cy))()
+        dp = DepthProcessor(self.cfg)
+        self.assertAlmostEqual(dp.fit_floor(fr, 0.5, (0.2, 3.0))["z_m"], 0.06, delta=0.02)        # without the prior it IS what gets fitted
+        self.assertIsNone(dp.fit_floor(fr, 0.5, (0.2, 3.0), prior_pitch_deg=0.0, max_angle_deg=8.0, prior_z_m=self.cfg["depth"]["z_m"], max_z_dev_m=0.10))
+        self.assertIsNone(dp.process(fr).floor_fit)                                                     # and the live fit keeps the configured plane
+
+    def test_one_bad_frame_does_not_move_the_floor(self):
+        dp = self.believing(True)
+        img = self.sim.render_depth()
+        for _ in range(7):
+            dp.process(img)
+        before = dp.process(img).floor_fit["pitch_deg"]
+        bad = self.sim.render_depth()
+        bad.depth = bad.depth + np.random.default_rng(1).normal(0, 0.3, bad.depth.shape).astype(np.float32)   # a garbage frame
+        for _ in range(3):
+            dp.process(bad)
+        after = dp.process(img).floor_fit["pitch_deg"]
+        self.assertAlmostEqual(before, after, delta=0.5)
 
 
 class YoloTests(unittest.TestCase):
