@@ -523,6 +523,47 @@ async function arenaReset(level) {
     : `<span class="todo">${esc(res.msg || 'not done (the server did not answer)')}</span>`;
 }
 
+// ================================================================ FULL SELF-TEST (no hands)
+// The server decides which steps run and what they propose (selftest.run_full / full_report); this asks, shows the results page and
+// applies the proposals with one confirmed button (selftest.apply_proposals, the same path as Save fixes).
+function stFullRun(boxId) {
+  const small = !!($(boxId) && $(boxId).checked);
+  if (small && !confirm('Small motions are ALLOWED: the rover may pivot about 20-35 degrees by itself (depth-tag check).\n\nWheels on the floor, nothing within 1.5 m, power cut-off in reach. Start?')) return;
+  post('/api/selftest', {action: 'full', allow_small: small});
+  openST();
+}
+async function stFullApply() {
+  const f = S.selftest && S.selftest.full;
+  if (!f || !f.proposals || !f.proposals.length) return;
+  const list = f.proposals.map(p => `${p.path}: ${fmtv(p.before)} -> ${fmtv(p.after)}`).join('\n');
+  if (!confirm(`Apply all ${f.proposals.length} proposed setting(s)? They are written to the config (as Save fixes does):
+
+${list}`)) return;
+  const r = await post('/api/selftest', {action: 'apply_proposals'});
+  const res = r.result || {};
+  $('stFull').insertAdjacentHTML('afterbegin', `<div class="${r.ok ? 'ok2' : 'todo'}" style="margin:6px 0">${esc(res.msg || 'not applied')}</div>`);
+}
+function renderFull(t) {
+  const el = $('stFull'), home = $('fullHome');
+  if (!el) return;
+  if (t.mode === 'full' && t.busy) {
+    el.innerHTML = '<div class="small" style="margin:6px 0">Full self-test running without hands: the steps that need you are listed as skipped; nothing is applied until you press Apply.</div>';
+    if (home) home.textContent = 'Full self-test running...';
+    return;
+  }
+  const f = t.full;
+  if (!f) { el.innerHTML = ''; if (home) home.textContent = 'Not run yet. Steps that need your hands are listed as "skipped: needs you" with the reason.'; return; }
+  if (home) home.innerHTML = `<b>Last full self-test ${esc(f.when)}: ${esc(f.overall)}</b> - ${esc(f.msg)}${f.allow_small ? ' (small motions were allowed)' : ' (nothing moved)'} <button onclick="openST()">Results</button>`;
+  const cls = v => v.startsWith('SKIPPED') ? 'skipped' : v.toLowerCase();
+  el.innerHTML = `<div class="stsec" style="margin:8px 0"><h3 style="margin:0 0 4px">Results: ${esc(f.overall)}</h3><div class="small">${esc(f.msg)}${f.allow_small ? ' Small motions were allowed.' : ' Nothing moved.'}</div>
+    <table class="tbl" style="margin-top:6px"><tr><th>result</th><th>step</th><th>measured / reason</th></tr>` +
+    f.rows.map(r => `<tr><td><span class="badge ${cls(r.verdict)}">${esc(r.verdict)}</span></td><td>${esc(r.title)}</td><td>${esc(r.msg)}${r.why ? `<br><span class="small">${esc(r.why)}</span>` : ''}</td></tr>`).join('') +
+    `</table><h4 style="margin:10px 0 4px">Proposed changes (${f.proposals.length})</h4>` +
+    (f.proposals.length
+      ? `<table class="tbl"><tr><th>setting</th><th>now</th><th>proposed</th><th>from step</th></tr>` + f.proposals.map(p => `<tr><td>${esc(p.path)}</td><td>${esc(fmtv(p.before))}</td><td>${esc(fmtv(p.after))}</td><td>${esc(p.title)}</td></tr>`).join('') +
+        `</table><div class="row" style="margin-top:6px"><button class="go" ${t.busy ? 'disabled' : ''} onclick="stFullApply()">Apply all proposals</button><span class="small">asks once, then writes them like Save fixes</span></div>`
+      : '<div class="small">None: nothing needs changing.</div>') + '</div>';
+}
 // ================================================================ SELF TEST
 // All the logic (status, order, dependencies, blocking, proposals, "what to do" text, report) is computed in autonomy/selftest.py; this only draws it.
 let stSel = undefined, stCur = null, stLastPrompt = '';   // stSel: the step whose panel is open under its row (null = none, undefined = not chosen yet)
@@ -597,6 +638,7 @@ function renderST(t) {
     return row + (open ? `<div class="stdetail stinline" id="stInline">${stDetail(t, x, byId)}</div>` : '');
   }).join('');
   const cv = $('stCv'); if (cv && stSel) stPlot(cv, (t.series || {})[stSel]);
+  renderFull(t);
   const q = t.quick_result;
   $('stQuick').innerHTML = q ? `<div class="${q.status === 'pass' ? 'ok2' : 'todo'}" style="padding:8px;border-radius:8px;margin:6px 0;background:${q.status === 'pass' ? '#12372a' : '#3d3010'}"><b>Quick check ${q.when}: ${q.status.toUpperCase()}</b> - ${esc(q.msg)}. ${q.steps.filter(s => s.status !== 'pass').map(s => `<br>${esc(s.id)}: ${esc(s.msg)}`).join('')}</div>` : '';
   if (t.busy) $('stHelp').innerHTML = `Running. About ${Math.round(t.est_total_s)} s of rover time left for the steps still to do. <div class="stbar"><i style="width:${Math.round(100 * (1 - t.est_total_s / Math.max(1, t.steps.reduce((a, x) => a + x.est_s, 0))))}%"></i></div>`;

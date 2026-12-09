@@ -131,6 +131,9 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="row"><button onclick="arenaReset('map')">Clear map and obstacles</button><button class="stop" onclick="arenaReset('all')">Reset everything</button></div>
   <div class="small">Clear map: LiDAR map, learned obstacles, 3D voxels, terrain, coverage and the trail. Reset everything: also the remembered tags, the saved pose (the pose goes back to the start pose) and the saved files. Refused while the mission runs (press Stop first). Nothing moves.</div>
   <div class="small" id="arenaRes" style="margin-top:6px"></div></div>
+<div class="card" style="margin:10px 12px 0"><h2>Quick full self-test (no hands) <span class="small">every check that needs no hands, in order; the results page lists what to apply</span></h2>
+  <div class="row"><button class="go" onclick="stFullRun('fullSmallH')">Quick full self-test (no hands)</button><label class="small"><input type="checkbox" id="fullSmallH"> allow small motions (pivots of 20-35 degrees; off = nothing moves)</label><button onclick="openST()">Self-test page</button></div>
+  <div class="small" id="fullHome">Not run yet. Steps that need your hands are listed as "skipped: needs you" with the reason.</div></div>
 <div class="grid" style="margin-top:10px">
   <div class="card"><h2>Camera <span><label class="small"><input type="checkbox" id="ovl"> check overlay</label> <span id="camNote" class="chip"></span></span></h2><img id="vid" alt="camera"><div class="small" id="camInfo"></div></div>
   <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>
@@ -360,6 +363,8 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <button onclick="stPost('quick')" title="Under 2 minutes, asks nothing, moves nothing, changes nothing: re-checks that the calibration still holds">Quick check</button>
     <button onclick="stReport()">Report</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
   <div class="small" id="stHelp" style="margin:6px 0">Steps are listed in the order to do them. A step proposes settings: they apply live, you see before and after, <b>Discard</b> takes one back, <b>Save fixes</b> keeps them.</div>
+  <div class="row"><button class="go" onclick="stFullRun('fullSmallM')" title="Every check that needs no hands, in order. Nothing moves unless the box below is ticked. Steps that need hands are listed as skipped with the reason.">Quick full self-test (no hands)</button><label class="small"><input type="checkbox" id="fullSmallM"> allow small motions (pivots of 20-35 degrees; off = nothing moves)</label></div>
+  <div id="stFull"></div>
   <div id="stQuick"></div>
   <div id="prompt"></div>
   <div class="stgrid"><div id="steps"></div></div>

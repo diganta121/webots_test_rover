@@ -1,5 +1,11 @@
 # Claude Log
 
+## 2026-12-10 (3) — GUI: quick full self-test without hands
+- `SelfTest.run_full(allow_small)`: the quick check's read-only mode plus every step in `selftest.UNATTENDED` (no hands); the others are listed as `skipped: needs you` with their 'what to do' text. Proposals are recorded, nothing applied. Results page (`full_report`: PASS / WARN / FAIL per step, proposals, overall) and one confirmed button `apply_proposals` (same `set_param` path as Save fixes, recorded in the ledger; `selfmask.mask` is not applied from here).
+- Small motions: off by default; `_default_answer` takes a pivot answer (`MOTION_ANSWERS`) only when the box is ticked. Found while testing: the quick check used to take the depth-tag pivot (`Pivot` was the first answer), so it turned the rover; it now takes `Skip`. The self-mask step does not pivot in a read-only run at all.
+- Home page card and a button on the self-test page; `/api/selftest` actions `full` and `apply_proposals`.
+- Tests: `tests/test_selftest_full.py` (13 OK, incl. HTTP round trip and a zero-motion check on an open floor and at a tag). Also OK: `test_selftest_v8` (9), `test_selftest_detail` (10), `test_encoders_hw` (20), `test_dashboard_v5` (11), `test_arena_reset` (7), `test_telemetry` (15). Not checked in a browser; the rover was not touched.
+
 ## 2026-12-10 (2) — GUI: self-test detail under the clicked row
 - `autonomy/selftest_detail.py`: static detail for all 32 steps (does / needs / measures / proposes) + live limits read from `calibration:` + the numbers of the last run; every step in `/api/state` `selftest.steps[].detail`.
 - `selftest.META`: added the missing entries for `encoders` (mode move, deps links) and `imu_compare` (todo text; both used to have the defaults).

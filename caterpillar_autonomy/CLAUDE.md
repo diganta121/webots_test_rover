@@ -148,6 +148,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | zone readout / "pose doubtful" | `zones.ZoneMap / PoseCheck`, `config plausibility.*`, `core._zone_update` |
 | Arena card (clear map / reset everything, home page) | `App.arena_reset` (refusals, files, pose), `AutonomyCore.clear_arena_memory`, `TerrainRuntime.clear`, `tests/test_arena_reset.py` |
 | self-test step detail (text under the clicked row: does / needs / measures / limits / proposes / what to do) | `selftest_detail.INFO` (static text, one entry per step; add one when you add a step), `live_limits` (reads `calibration:`), `detail_for`; attached in `SelfTest.snapshot`; panel `stDetail` / `stClick` in `web/app.js`; `tests/test_selftest_detail.py` |
+| full self-test without hands (quick check + the unattended steps, box for small motions, results page, Apply all proposals) | `selftest.UNATTENDED / MOTION_ANSWERS`, `SelfTest.run_full / _run(full=True) / _default_answer / full_report / apply_proposals`, `dashboard.api_post` action `full` / `apply_proposals`; UI `renderFull`, `stFullRun`, `stFullApply`; `tests/test_selftest_full.py` |
 
 ## Testing
 
