@@ -4,7 +4,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## v10 HW (branch `v10/hw`, 2026-12-10)
 - [x] **T1 RPLIDAR A2M12**: protocol defects fixed (0xF0 motor opcode, probe never writes to text boards, port closed on failed start, bad packets counted), hardware default `kind: rplidar` 256000 baud, device health in `lidar.rplidar`. Tests `tests/test_rplidar.py`. Rover check pending (mirror, yaw_deg, express unverified).
-- [ ] **T2 IMU fused on the hardware profile** (RealSense + BNO055, health per IMU).
+- [x] **T2 IMU fused on the hardware profile** (RealSense + BNO055): `imu.source: fused` default on hardware, health lines + driver + problems per IMU, both-silent hold via the watchdog. Tests `tests/test_imu_fused_health.py`. Rover check pending (timestamps, D435i mount, gyro units).
 - [ ] **T3 temporary obstacles clear from the map** (STVL, simulator proof, ms per tick).
 
 ## v9 (2026-12-07, owner goal: 6 hours): ROS on this machine, Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness

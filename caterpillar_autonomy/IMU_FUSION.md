@@ -88,3 +88,21 @@ The pose FILTER error, which tags and LiDAR keep correcting, did **not** improve
 final error depends on when the mission ended). Nothing blocked the VIO in the simulator, so nothing was changed in `autonomy/vio.py`.
 Decision: `vio.use_for_odometry` stays **off**. It is a better dead-reckoner than the IMU, but at stage 4+ the filter does not gain from it here;
 it may matter when tags are not visible for long (stage 1-3, a hidden-tag search) or on sand with slip the simulator does not model. This needs the rover (sand, sunlight, the real D435i IR image).
+
+## Hardware default and health (v10, branch v10/hw)
+
+* `profiles.hardware.imu.source` is `fused`: the D435i IMU and the BNO055 on the sensor ESP32 both drive the yaw rate. The webots and
+  simulator profiles keep `bno055`. Set `source: bno055` (or `realsense`) to go back to one IMU.
+* Routing lives in `adapters/hardware.py: HardwareIO._route_imu(f)` (called by `read_frame`), so it can be tested without a device.
+* Health, in the status dict (`health()["imu"]`): `driver` = the IMU that drives the heading right now (the fuser's base); `lines` = one
+  line per IMU, `{bno055: {...}, realsense: {...}}`, each `alive`, `age_s` (since its last sample, None = never) and `why` (`stale`,
+  `not finite`, `saturated`, `frozen`, `no samples yet`, or `silent for N s` outside fused mode). In fused mode the lines are the fuser's own
+  view (`imu_fusion` in the frame aux has the bias, sigma and time of the last sample per IMU).
+* Problems list: one line per silent IMU in fused mode (`IMU fused: bno055 not streaming (stale): the other IMU carries the heading`); when
+  both are silent `IMU fused: no IMU is streaming (...): no heading, the rover holds until one streams again`. The fuser's own events
+  (`IMU fusion: ... dropped`, `... is back`) are in the problems list as well.
+* Both silent: no IMU sample (the 0.2 s hold runs out), the heartbeat `imu` goes stale and the watchdog holds the rover (`Watchdog`,
+  critical). A silent IMU that comes back is used again by itself.
+* Tests: `tests/test_imu_fused_health.py` (both alive, each one silent, both silent with the watchdog check, revival, never started,
+  the health dict in fused and non-fused modes). Not verified on the rover: the timestamps of both IMUs on the host clock (IMU_FUSION.md
+  "Time stamps"), the D435i mount (`depth.*`), the gyro units of the BNO055 on the rover.
