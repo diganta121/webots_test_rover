@@ -56,3 +56,26 @@ Action: ask the friend to `git push origin calib-lab rules-2026` (or send a bund
 
 - New branches are cut from `cac-autonomy-v4` (friend's rule, `CONTEXT.md`). After this merge, the equivalent base is `main`.
 - `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are the friend's personal settings and pose memory ("never commit or reset them"), yet they are tracked on `ai-vlm`. See `TODO.md`.
+
+## Inventory 2026-12-10 (integration onto the v9 line)
+
+The line of work that continued after the 2026-12-03 merge is `v7-realsense-3d` -> `v9/int` (about 175 commits on top of the merged `main`). Today it was consolidated on
+**`integration/2026-12-10`** (worktree `C:/Users/dutta/projects/webots_test_int`). `main` is **not** touched: it moves by a pull request from this branch, never by a direct push.
+
+What `integration/2026-12-10` contains: `v9/int` + `v9/viz` (the 2026-12-07 wave: ROS bridge, GUI split, rover preflight, fault injection, calibration cross-check), the owner's
+`origin/klm-work` (ROS 2 wrapper, operator GUI, Gazebo arena; see `caterpillar_autonomy/ROS_ROUTES.md`), `v10/port` (depth floor fit, first-360 scan, reverse guard, pattern
+preflight) and the cleanup commits (personal state untracked, duplicate-key test). 37 local branches are ancestors of it (every `v7/*`, `v8/*`, `v9/*`, `ai-vlm`, `calib-lab`,
+`rules-2026`, `cac-*`): they are history now and can be deleted by the owner whenever wanted. **Nothing was deleted today.**
+
+| Branch / worktree | State | Note |
+|---|---|---|
+| `integration/2026-12-10` | the base from now on | worktree `webots_test_int` |
+| `main`, `origin/main` | 1 commit (docs) not in integration, 126+ behind | update by PR from integration |
+| `wip/main-2026-12-09` (worktree `webots_test`) | NOT merged on purpose | today's work on the old base: its encoder part duplicates v7's `motor_esp32_v2` encoder support and is kept for reference only |
+| `v10/gui`, `v10/hw` | agent branches in progress (Haiku agents) | merged into integration when reviewed |
+| `v7/*`, `v8/*`, `v9/*` (about 40 worktrees under `C:/Users/dutta/projects/v7wt/`) | merged, idle | `git worktree remove` + `git branch -d` when you no longer need the folders (each is a full checkout) |
+| `origin/klm-work` | merged | owner's branch, ROS 2 route A |
+| `rules-2026`, `calib-lab`, `ai-vlm`, `cac-*` | ancestors of integration | the friend's branches the 2026-12-03 notes said were missing: they are present and merged |
+
+Personal runtime state (`config/user_overrides.yaml`, `data/*`) is no longer tracked (`.gitignore` already listed it). If your checkout has local edits of those files, copy
+them away before you merge integration into it. Start a new machine from `config/user_overrides.example.yaml`.
