@@ -204,6 +204,7 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     feats["depth"] = bool(raw["depth"]["enabled"])
     feats["yolo"] = bool(raw["yolo"]["enabled"])
     feats["vo"] = bool(raw["vo"]["enabled"])
+    feats["stvl"] = bool((raw.get("stvl") or {}).get("enabled"))      # shown as a switch in the dashboard; the core still needs depth or LiDAR to build it
     feats.update(raw.get("features") or {})
     raw["features"] = feats
     y = raw["yolo"]

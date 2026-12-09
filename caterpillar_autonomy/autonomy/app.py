@@ -155,8 +155,8 @@ TOGGLES = [
     ("lidar.map_mode", "Map for planning: POTENTIAL FIELD (off = the old binary inflated map)", "both"),
     ("plausibility.lidar_walls", "Pose check: compare LiDAR with the arena walls", "both"),
 ]
-FEATURES = ["camera", "imu", "encoders", "ekf", "lidar", "mechanism", "slam", "depth", "yolo", "vo"]
-FEATURE_PATH = {"slam": "slam.enabled", "depth": "depth.enabled", "yolo": "yolo.enabled", "vo": "vo.enabled"}
+FEATURES = ["camera", "imu", "encoders", "ekf", "lidar", "mechanism", "slam", "depth", "yolo", "vo", "stvl"]
+FEATURE_PATH = {"slam": "slam.enabled", "depth": "depth.enabled", "yolo": "yolo.enabled", "vo": "vo.enabled", "stvl": "stvl.enabled"}
 STAGE_NAMES = ["0 bench only (no motion)", "1 camera", "2 + IMU", "3 + encoders", "4 + pose filter", "5 + LiDAR + SLAM", "6 + mechanism & cycles"]
 
 
