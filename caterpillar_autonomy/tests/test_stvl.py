@@ -125,6 +125,39 @@ class DepthFrameTests(unittest.TestCase):
         self.assertAlmostEqual(float(near[0, 1]), -1.0, delta=0.06)
 
 
+class SnapshotTests(unittest.TestCase):
+    """snapshot(): what the telemetry `stvl` channel sends (voxel centres + age)."""
+
+    def test_centres_and_ages_and_an_empty_layer(self):
+        s = _stvl(min_pts=1)
+        self.assertEqual(len(s.snapshot(5.0, 100)["age"]), 0)
+        s.mark(np.array([[1.02, 2.02, 0.12]]), 1.0)
+        s.mark(np.array([[-0.5, 0.3, 0.52]]), 4.0)
+        snap = s.snapshot(6.0, 100)
+        self.assertEqual((snap["xyz"].dtype, snap["age"].dtype, snap["total"]), (np.float32, np.float32, 2))
+        order = np.argsort(snap["age"])
+        self.assertTrue(np.allclose(snap["age"][order], [2.0, 5.0]))                       # marked at 4 and 1, now 6
+        res = s.res
+        self.assertTrue(np.allclose(snap["xyz"][order[1]], (np.floor(np.array([1.02, 2.02, 0.12]) / res) + 0.5) * res, atol=1e-6))
+        self.assertTrue((s.snapshot(0.0, 100)["age"] >= 0).all())                          # a clock behind the mark never gives a negative age
+
+    def test_over_the_cap_every_kth_voxel_is_kept_and_the_total_is_reported(self):
+        s = _stvl(min_pts=1)
+        pts = np.stack([np.arange(100) * 0.05 + 0.01, np.zeros(100) + 0.01, np.full(100, 0.1)], 1)
+        s.mark(pts, 1.0)
+        snap = s.snapshot(2.0, 10)
+        self.assertEqual((len(snap["age"]), snap["total"]), (10, 100))
+        self.assertEqual(snap["xyz"][:, 0].min(), s.snapshot(2.0, 1000)["xyz"][:, 0].min())      # the thinning reaches both ends
+        self.assertEqual(snap["xyz"][:, 0].max(), s.snapshot(2.0, 1000)["xyz"][:, 0].max())
+        self.assertEqual(len(s.snapshot(2.0, 0)["age"]), 100)                                    # cap 0 = no cap
+
+    def test_mismatched_arrays_mid_update_give_none_not_garbage(self):
+        s = _stvl(min_pts=1)
+        s.mark(np.array([[1.0, 1.0, 0.1], [2.0, 1.0, 0.1]]), 1.0)
+        s.t = s.t[:1]
+        self.assertIsNone(s.snapshot(2.0, 10))
+
+
 class CoreWiringTests(tests.IsolatedTest):
     def test_default_core_has_no_stvl(self):
         from autonomy.config import load_config

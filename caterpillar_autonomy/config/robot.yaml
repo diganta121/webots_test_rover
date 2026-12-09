@@ -711,6 +711,12 @@ telemetry:
   jpeg_q: 70
   camera_max_w: 520            # the picture is shrunk to this width before the JPEG (the ground station scales it back)
   depth_stride: 2              # keep every n-th depth pixel in each direction
+  # Map layers: OPT-IN channels (a client gets them only when its subscribe names them; nothing is built while nobody asked). TELEMETRY.md "Map layers".
+  path_hz: 2                   # planned path (only sent when it changed)
+  obstacles_hz: 1              # confirmed rocks / craters / people (only sent when they changed)
+  stvl_hz: 2                   # spatio-temporal voxel layer: voxel centres + age (needs stvl.enabled; sent when the layer changed)
+  stvl_max_points: 20000       # at most this many voxels per stvl message (every k-th over the cap; the header says the real total)
+  terrain_hz: 0.5              # elevation grid (needs terrain.enabled; sent when the map changed)
   queue_len: 4                 # per client and channel: newest N messages kept, older ones dropped
   event_queue_len: 400
   send_timeout_s: 5.0          # a client that accepts nothing for this long is disconnected
@@ -757,7 +763,18 @@ ros_bridge:
   odom_var_floor: 1.0e-4       # smallest pose variance in the Odometry covariance (m^2 / rad^2)
   yaw_std_rad: 0.1             # CALIBRATE: yaw standard deviation reported in the Odometry covariance (the stream only has position std)
   reconnect_s: 1.0             # wait before reconnecting to the telemetry stream
-  channels: [hello, cfg, state, scan, grid, camera, depth]   # what the bridge subscribes to (events / viz / app are not needed)
+  channels: [hello, cfg, state, scan, grid, camera, depth, path, obstacles, stvl, terrain]   # what the bridge subscribes to (events / viz / app are not needed);
+                               # path / obstacles / stvl / terrain are opt-in telemetry channels: the rover builds them only while a client asks, and
+                               # sends nothing when stvl.enabled / terrain.enabled are off. Remove one here to stop asking for it.
+  diagnostics_hz: 2.0          # /diagnostics and the status text marker are published at most this often (the state arrives at telemetry.state_hz)
+  status_text_z_m: 0.9         # height of the status text above the floor (m), it follows the rover
+  status_text_h_m: 0.18        # text height (m)
+  terrain_stride: 2            # terrain mesh: use every n-th elevation cell in each direction (more if needed to stay under terrain_max_triangles)
+  terrain_max_triangles: 30000 # cap of one terrain Marker (each triangle = 3 points + 3 colours in the message)
+  terrain_h_min_m: -0.15       # height (m) shown blue .. green .. yellow at terrain_h_max_m (cells the traversability step calls lethal are red)
+  terrain_h_max_m: 0.45
+  obstacle_height_m: 0.30      # drawn height of a rock cylinder (people are 3 x this); the radius is the landmark's own
+  crater_height_m: 0.02        # drawn height of a crater disc
 
 # ---------------------------------------------------------------- headless Webots runs (tools/webots_run.py, tools/webots_launch.py, WEBOTS_ROS.md)
 # Read by the tools only; the rover never imports them. The controller itself is switched by environment variables (adapters/webots_env.py).

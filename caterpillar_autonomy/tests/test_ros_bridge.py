@@ -236,7 +236,7 @@ class BridgeRouterTests(unittest.TestCase):
         out = b.handle(HELLO, None)
         self.assertEqual([(o.topic, o.kind) for o in out], [("/tf_static", "static_tf")])
         out = b.handle(dict(ch="state", t=2.0, st=dict(pose=dict(x=1, y=2, yaw=0, std=0.1), imu=dict(world=0.0, roll=0, pitch=0, wz=0, a_f=0, a_l=0))), None)
-        self.assertEqual([o.topic for o in out], ["/caterpillar/odom", "/tf", "/caterpillar/imu"])
+        self.assertEqual([o.topic for o in out], ["/caterpillar/odom", "/tf", "/caterpillar/imu", "/diagnostics", "/caterpillar/status_text"])
         xy = np.array([(1, 0)], np.float32)
         out = b.handle(dict(ch="scan", ts=2.0), xy.tobytes())
         self.assertEqual(out[0].topic, "/caterpillar/scan")
@@ -304,6 +304,31 @@ class NodeFillTests(unittest.TestCase):
         fill(m, dict(inner=dict(v=2)))
         self.assertIs(type(m.inner.v), float)
 
+    def test_an_int_becomes_a_length_one_bytes_for_a_ros_byte_field_only(self):
+        from ros_bridge.node import coerce
+        self.assertEqual(coerce(b"\x00", 2), b"\x02")                 # DiagnosticStatus.level
+        self.assertEqual(coerce(b"\x00", True), True)
+        self.assertEqual(coerce(array.array("B"), b"ab"), b"ab")       # uint8[] data is not a byte scalar
+
+    def test_lists_of_dicts_are_built_with_the_item_class_of_their_field(self):
+        from ros_bridge.node import fill
+
+        class Item:
+            def __init__(self):
+                self.x = 0.0
+                self.sub = NodeFillTests.Inner()
+
+        class Holder:
+            def __init__(self):
+                self.items = []
+        h = Holder()
+        fill(h, dict(items=[dict(x=1, sub=dict(v=2)), dict(x=3.5)]), {"items": Item})
+        self.assertEqual([type(i) for i in h.items], [Item, Item])
+        self.assertEqual((h.items[0].x, h.items[1].x, h.items[0].sub.v), (1.0, 3.5, 2.0))
+        self.assertIs(type(h.items[0].x), float)
+        fill(h, dict(items=[]), {"items": Item})                       # an empty list needs no class
+        self.assertEqual(h.items, [])
+
     def test_the_imu_message_from_the_converter_survives_a_float_only_message(self):
         """Every list the converter makes for the IMU goes through coerce into float arrays."""
         from ros_bridge.node import coerce
@@ -312,6 +337,156 @@ class NodeFillTests(unittest.TestCase):
         for key in ("orientation_covariance", "angular_velocity_covariance", "linear_acceleration_covariance"):
             out = coerce(np.zeros(9), imu[key])
             self.assertTrue(all(type(v) is float for v in out), key)
+
+
+class MapLayerTests(unittest.TestCase):
+    """v9 VIZ: stvl PointCloud2, terrain Marker TRIANGLE_LIST, obstacle MarkerArray, nav_msgs/Path, diagnostics, status text (hand-built messages)."""
+
+    @staticmethod
+    def stvl_msg(rows):
+        a = np.array(rows, np.float32).reshape(-1, 4)
+        return dict(ch="stvl", t=5.0, n=len(a), total=len(a)), zlib.compress(a.tobytes())
+
+    def test_stvl_cloud_has_xyz_and_the_age_as_intensity_in_the_world_frame(self):
+        h, p = self.stvl_msg([(1.0, 2.0, 0.1, 3.5), (-0.5, 0.25, 0.9, 0.0)])
+        pc = cv.stvl_to_pointcloud2(h, p, STAMP)
+        self.assertEqual((pc["header"]["frame_id"], pc["height"], pc["width"], pc["point_step"], pc["row_step"]), ("odom", 1, 2, 16, 32))
+        self.assertEqual([(f["name"], f["offset"], f["datatype"]) for f in pc["fields"]], [("x", 0, 7), ("y", 4, 7), ("z", 8, 7), ("intensity", 12, 7)])
+        pts = np.frombuffer(pc["data"], np.float32).reshape(-1, 4)
+        self.assertEqual(pts.tolist(), [[1.0, 2.0, 0.10000000149011612, 3.5], [-0.5, 0.25, 0.8999999761581421, 0.0]])
+        self.assertTrue(pc["is_dense"])
+        self.assertFalse(pc["is_bigendian"])
+
+    def test_an_empty_stvl_message_is_an_empty_cloud_and_a_wrong_payload_size_is_refused(self):
+        h, p = self.stvl_msg([])
+        pc = cv.stvl_to_pointcloud2(h, p, STAMP)
+        self.assertEqual((pc["width"], pc["row_step"], pc["data"]), (0, 0, b""))
+        with self.assertRaises(ValueError):
+            cv.stvl_to_pointcloud2(dict(n=3), zlib.compress(np.zeros(8, np.float32).tobytes()), STAMP)
+
+    @staticmethod
+    def terrain_msg(z, lethal=None, res=0.5, ox=1.0, oy=2.0):
+        z = np.asarray(z, np.float32)
+        bits = np.packbits(np.asarray(lethal, bool).ravel()).tobytes() if lethal is not None else b""
+        return dict(ch="terrain", t=5.0, nx=z.shape[1], ny=z.shape[0], res=res, ox=ox, oy=oy), zlib.compress(z.astype(np.float16).tobytes() + bits)
+
+    RC1 = dict(terrain_stride=1)
+
+    def test_terrain_mesh_is_two_counter_clockwise_triangles_per_block_at_the_cell_positions(self):
+        z = [[0.0, 0.1, 0.2], [0.0, 0.1, 0.2], [0.0, 0.1, 0.2]]
+        m = cv.terrain_to_marker(*self.terrain_msg(z), STAMP, self.RC1)
+        self.assertEqual((m["type"], m["header"]["frame_id"], m["ns"], m["action"]), (11, "odom", "terrain", 0))
+        pts = m["points"]
+        self.assertEqual((len(pts), len(m["colors"])), (4 * 2 * 3, 24))                    # 2 x 2 blocks, 2 triangles, 3 vertices
+        xs, ys = sorted({p["x"] for p in pts}), sorted({p["y"] for p in pts})
+        self.assertEqual((xs, ys), ([1.25, 1.75, 2.25], [2.25, 2.75, 3.25]))                # origin + (i + 0.5) res
+        for k in range(0, len(pts), 3):                                                    # signed area > 0 = counter clockwise seen from +z
+            a, b, c = pts[k], pts[k + 1], pts[k + 2]
+            self.assertGreater((b["x"] - a["x"]) * (c["y"] - a["y"]) - (b["y"] - a["y"]) * (c["x"] - a["x"]), 0.0)
+        self.assertAlmostEqual(max(p["z"] for p in pts), 0.2, places=3)
+
+    def test_unmeasured_cells_make_no_triangles_and_lethal_cells_are_red(self):
+        nan = float("nan")
+        z = [[0.0, 0.0, 0.0], [0.0, nan, 0.0], [0.0, 0.0, 0.0]]                            # the centre cell was never measured: every block touches it
+        self.assertEqual(cv.terrain_to_marker(*self.terrain_msg(z), STAMP, self.RC1)["points"], [])
+        z = np.zeros((2, 3))
+        lethal = [[False, False, True], [False, False, True]]
+        m = cv.terrain_to_marker(*self.terrain_msg(z, lethal), STAMP, self.RC1)
+        self.assertEqual(len(m["points"]), 12)
+        red = [c for c, p in zip(m["colors"], m["points"]) if abs(p["x"] - 2.25) < 1e-6]
+        other = [c for c, p in zip(m["colors"], m["points"]) if abs(p["x"] - 1.25) < 1e-6]
+        self.assertTrue(red and all((c["r"], c["g"], c["b"]) == cv.LETHAL_RGB for c in red))
+        self.assertTrue(other and all((c["r"], c["g"], c["b"]) != cv.LETHAL_RGB for c in other))
+
+    def test_the_triangle_cap_thins_the_grid_and_stride_keeps_the_cell_positions(self):
+        z = np.zeros((40, 40))
+        m = cv.terrain_to_marker(*self.terrain_msg(z, res=0.1, ox=0.0, oy=0.0), STAMP, dict(terrain_stride=1, terrain_max_triangles=200))
+        self.assertLessEqual(len(m["points"]) // 3, 200)
+        self.assertGreater(len(m["points"]), 0)
+        self.assertTrue(all(abs(p["x"] / 0.1 - 0.5 - round(p["x"] / 0.1 - 0.5)) < 1e-6 for p in m["points"]))     # still on cell centres
+
+    def test_height_colours_run_blue_green_yellow_and_clip(self):
+        c = cv.height_colours([-9.0, 0.15, 9.0], -0.15, 0.45)
+        self.assertEqual(c[0].tolist(), [0.10, 0.30, 0.90])
+        self.assertEqual(c[2].tolist(), [0.95, 0.80, 0.20])
+        self.assertAlmostEqual(c[1][1], 0.8, places=6)                                     # the middle stop is green
+
+    def test_obstacles_clear_the_old_ones_first_and_size_each_by_its_radius_and_kind(self):
+        h = dict(obstacles=[dict(kind="rock", x=1.0, y=2.0, r=0.15), dict(kind="crater", x=3.0, y=1.0, r=0.4), dict(kind="person", x=0.0, y=0.0, r=0.3, dyn=True)])
+        ms = cv.obstacles_to_markers(h, STAMP)["markers"]
+        self.assertEqual([m["action"] for m in ms], [3, 0, 0, 0])
+        rock, crater, person = ms[1:]
+        self.assertEqual((rock["scale"]["x"], rock["scale"]["y"]), (0.3, 0.3))
+        self.assertAlmostEqual(rock["pose"]["position"]["z"], RC_DEFAULTS["obstacle_height_m"] / 2)
+        self.assertEqual(crater["scale"]["z"], RC_DEFAULTS["crater_height_m"])
+        self.assertGreater(person["scale"]["z"], rock["scale"]["z"])
+        self.assertEqual(len({m["id"] for m in ms}), 4)
+        self.assertEqual(len(cv.obstacles_to_markers(dict(obstacles=[]), STAMP)["markers"]), 1)    # nothing left: only the DELETEALL
+
+    def test_path_poses_face_the_next_point_and_the_last_keeps_the_heading(self):
+        p = cv.path_to_nav_path(dict(path=[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]), STAMP)
+        self.assertEqual(p["header"]["frame_id"], "odom")
+        yaws = [yaw_of(q["pose"]["orientation"]) for q in p["poses"]]
+        self.assertAlmostEqual(yaws[0], 0.0)
+        self.assertAlmostEqual(yaws[1], math.pi / 2)
+        self.assertAlmostEqual(yaws[2], math.pi / 2)
+        self.assertEqual([(q["pose"]["position"]["x"], q["pose"]["position"]["y"]) for q in p["poses"]], [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)])
+        self.assertEqual(cv.path_to_nav_path(dict(path=[]), STAMP)["poses"], [])
+
+    def test_diagnostics_levels_follow_estop_fault_manual_link_and_the_safety_limit(self):
+        def lv(st):
+            return [s["level"] for s in cv.state_to_diagnostics(st, STAMP)["status"]]
+        self.assertEqual(lv(dict(mission="GOTO", safety=dict(limit="", clearance=1.2))), [0, 0])
+        self.assertEqual(lv(dict(mission="GOTO", safety=dict(limit="obstacle 0.4 m"))), [0, 1])
+        self.assertEqual(lv(dict(mission="FAULT", reason="no tag")), [2, 0])
+        self.assertEqual(lv(dict(mission="GOTO", estop=True)), [2, 0])
+        self.assertEqual(lv(dict(mission="GOTO", manual=True)), [1, 0])
+        self.assertEqual(lv(dict(mission="GOTO", link=False)), [1, 0])
+        d = cv.state_to_diagnostics(dict(mission="DONE", stvl=dict(voxels=1234, decay_s=20.0), terrain=dict(cells=99)), STAMP)
+        self.assertEqual([s["name"] for s in d["status"]], ["caterpillar/mission", "caterpillar/safety", "caterpillar/map_layers"])
+        self.assertIn(dict(key="stvl_voxels", value="1234"), d["status"][2]["values"])
+        self.assertEqual(d["header"]["frame_id"], "odom")
+
+    def test_status_text_floats_over_the_rover_and_needs_a_pose(self):
+        self.assertIsNone(cv.state_to_status_text(dict(mission="IDLE"), STAMP))
+        m = cv.state_to_status_text(dict(mission="GOTO", nav="APPROACH", reason="far", pose=dict(x=2.0, y=3.0, yaw=0.0)), STAMP)
+        self.assertEqual((m["type"], m["pose"]["position"]["x"], m["pose"]["position"]["y"]), (9, 2.0, 3.0))
+        self.assertEqual(m["pose"]["position"]["z"], RC_DEFAULTS["status_text_z_m"])
+        self.assertEqual(m["text"], "GOTO | APPROACH\nfar")
+
+    def test_router_sends_each_layer_to_its_topic_and_limits_the_diagnostics_rate(self):
+        b = Bridge(dict(terrain_stride=1))
+        b.hello = HELLO
+        h, p = self.stvl_msg([(0.0, 0.0, 0.1, 1.0)])
+        self.assertEqual([(o.topic, o.type) for o in b.handle(h, p)], [("/caterpillar/stvl", "sensor_msgs/PointCloud2")])
+        h, p = self.terrain_msg(np.zeros((2, 2)))
+        self.assertEqual([(o.topic, o.type) for o in b.handle(h, p)], [("/caterpillar/terrain_mesh", "visualization_msgs/Marker")])
+        o = b.handle(dict(ch="obstacles", t=1.0, obstacles=[]), None)
+        self.assertEqual([(x.topic, x.type) for x in o], [("/caterpillar/obstacles", "visualization_msgs/MarkerArray")])
+        o = b.handle(dict(ch="path", t=1.0, path=[[0, 0], [1, 1]]), None)
+        self.assertEqual([(x.topic, x.type) for x in o], [("/caterpillar/path", "nav_msgs/Path")])
+        topics = lambda t: [x.topic for x in b.handle(dict(ch="state", t=t, st=dict(mission="GOTO", pose=dict(x=0.0, y=0.0, yaw=0.0))), None)]     # noqa: E731
+        self.assertIn("/diagnostics", topics(10.0))
+        self.assertNotIn("/diagnostics", topics(10.1))                                      # 2 Hz default: 0.5 s apart
+        self.assertIn("/caterpillar/status_text", topics(10.6))
+        self.assertEqual(b.errors, 0, b.last_error)
+
+    def test_a_bad_layer_message_is_counted_not_raised(self):
+        b = Bridge()
+        self.assertEqual(b.handle(dict(ch="stvl", t=1.0, n=5), zlib.compress(b"\x00" * 4)), [])
+        self.assertEqual(b.errors, 1)
+
+    def test_defaults_and_robot_yaml_agree_on_the_layer_keys(self):
+        import yaml
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "robot.yaml"), encoding="utf-8") as f:
+            cfg = yaml.safe_load(f)
+        rc = cfg["ros_bridge"]
+        for k in ("diagnostics_hz", "status_text_z_m", "status_text_h_m", "terrain_stride", "terrain_max_triangles", "terrain_h_min_m", "terrain_h_max_m",
+                  "obstacle_height_m", "crater_height_m"):
+            self.assertEqual(rc[k], RC_DEFAULTS[k], k)
+        self.assertEqual(rc["channels"], RC_DEFAULTS["channels"])
+        for k in ("path_hz", "obstacles_hz", "stvl_hz", "stvl_max_points", "terrain_hz"):
+            self.assertIn(k, cfg["telemetry"], k)
 
 
 class EndToEndTests(IsolatedTest):

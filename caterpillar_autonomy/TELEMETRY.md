@@ -24,11 +24,16 @@ is rendered by a separate ground-station program on the receiving computer. The 
 | `world` | J | `telemetry.world_hz` (2) | v9: `{layout, flips, extras}`: the Setup layout (WorldMap.L, only when it changed, else null) and the map data only the rover knows (route, learned obstacles / markers, breadcrumbs, SLAM path, search spots, coverage bits) in the internal frame, from `autonomy/worldview.py`; the ground station builds /api/world from it + its own grid / scan / pose (a rover without it: rpc). Announced by `world_hz` in `hello.rates`. |
 | `imu` | J | batched 10 Hz | list of (t, gyro, acc, q) |
 | `tags` | J | per vision result | detections (id, range, bearing, corners) |
-| `terrain` | B | on map rev, <= 1 Hz | elevation grid float16 + known mask (when terrain.enabled) |
+| `terrain` | B | on map rev, <= telemetry.terrain_hz (0.5) | **opt-in**, see "Map layers (v9)": float16 elevation grid + lethal mask (needs terrain.enabled) |
+| `stvl` | B | when the layer changed, <= telemetry.stvl_hz (2) | **opt-in**: voxel centres + age (needs stvl.enabled) |
+| `path` | J | when it changed, <= telemetry.path_hz (2) | **opt-in**: the planned path |
+| `obstacles` | J | when they changed, <= telemetry.obstacles_hz (1) | **opt-in**: confirmed rocks / craters / people |
 
 ## Commands (client -> rover), JSON frames with `cmd`
 `estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`, `hint {task, img_t, seen, bearing_deg, conf, ms, free, near, obstacle, text}` (v9: a VLM answer computed by the ground station; accepted only when `ai.backend` is `ground_station` and age-checked with `img_t`, AI_LAN.md).
 **`subscribe`:** no subscribe or `channels: []` means ALL channels (ros_bridge and the ground station rely on it), `["hello"]` means nothing (hello and rpc are always delivered); since v9 the rover encodes a channel only while at least one connected, authenticated client subscribed to it.
+`estop` (always honoured, from any client), `start`, `stop`, `retry`, `param {path, value}`, `toggle {name, on}`, `subscribe {channels}`
+(a client that never sends `subscribe`, or sends an empty list, gets every channel EXCEPT the opt-in map layers `path`, `obstacles`, `stvl`, `terrain`).
 Commands go through the same `App` methods as the HTTP dashboard (same validation, same safety: the SafetySupervisor stays last).
 ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter).
 
@@ -43,7 +48,7 @@ ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter
   prior_version. The ground station rebuilds a real `OccupancyGrid` from it and computes the potential field itself.
 * `camera`: JPEG of the picture shrunk to `telemetry.camera_max_w`; the header carries the camera's own w/h, the ground station scales it
   back so tag pixels, boxes and the overlay fit. `depth`: zlib(uint16 mm), every `depth_stride`-th pixel, header scale = 0.001.
-* NOT implemented yet (reserved): `imu` (the imu block is in `state`), `tags` (in `state`), `terrain`.
+* NOT implemented yet (reserved): `imu` (the imu block is in `state`), `tags` (in `state`). `terrain` is implemented since v9 (Map layers below).
 * `rpc` (client -> rover `{cmd: "rpc", id, method: GET|POST, path, query, body}`; answer = binary frame `{ch: "rpc", id, code, ctype}` + body):
   the rover runs the very same `dashboard.api_get` / `api_post` the HTTP dashboard runs, so every /api/* answer is identical. A thread
   per request (at most 8 in flight per client), the reader thread stays free for `estop`.
@@ -58,6 +63,35 @@ ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter
   changes it is skipped and counted (`errors`), the next cycle sends a fresh one.
 * `GET /api/telemetry` (rpc or the rover's own dashboard) = per-channel messages / bytes / dropped / mean encode ms.
 * ROS 2: `ros_bridge/` is a client of this stream (ROS_BRIDGE.md); it only ever sends `subscribe` and `estop`.
+
+## Map layers (v9 VIZ): `stvl`, `terrain`, `path`, `obstacles`
+
+Four **opt-in** channels for 3-D viewers (the ROS bridge feeds RViz with them, ROS_BRIDGE.md "Map layers"). The rule that makes them free: a client
+receives one only when its `subscribe` frame names it (`{"cmd": "subscribe", "channels": ["state", "stvl"]}`), and the streamer builds a channel only
+while at least one connected, authenticated client asked for it (`TelemetryServer._wanted`). A source that does not exist (`stvl.enabled` / `terrain.enabled` false)
+sends nothing even when asked. Each channel is also sent only when its source CHANGED (a revision number, or the content for the two JSON ones), at most at
+`telemetry.<channel>_hz`. Every message has the usual `ch`, `t` (rover time of the data), `seq`; binary ones carry a header and a zlib payload.
+
+| ch | header (besides ch, t, seq) | payload | keys (config/robot.yaml `telemetry:`) |
+|---|---|---|---|
+| `stvl` | `n` voxels sent, `total` voxels in the layer, `res` (voxel edge, m), `decay_s` (stvl.decay_s), `rev`, `t_now` (rover time the ages refer to) | zlib( float32 `[x, y, z, age]` x n ), x y z = voxel CENTRE in the world frame (m), age = `t_now` minus the time it was last marked (s, 0 .. decay_s) | `stvl_hz: 2`, `stvl_max_points: 20000` (over the cap every k-th voxel is kept, the keys are sorted so the thinning is even; `total` says how many there really are) |
+| `terrain` | `nx`, `ny`, `res`, `ox`, `oy` (cell (i, j) centre = origin + (i + 0.5) res), `rev`, `z0`, `lethal` (bool: mask present) | zlib( float16 height per cell, row = y, NaN = never measured, then packed bits of the lethal (not traversable) cells ) | `terrain_hz: 0.5` |
+| `path` | `path` [[x, y], ...] world metres (the follower's path, empty when none), `target` (the navigator's target id) | none (JSON frame) | `path_hz: 2` |
+| `obstacles` | `obstacles` [{kind, x, y, r, src, hits, label, dyn}] = `ObstacleMap.confirmed()` | none (JSON frame) | `obstacles_hz: 1` |
+
+Cost to the rover: no work while nobody subscribed (`test_a_client_that_never_subscribed_gets_no_layer_and_nothing_is_built_for_it` checks `encode_ms` stays empty for them).
+The `stvl` snapshot reads the voxel arrays without a lock (like the other channels); if the control thread swapped them mid-read the message is skipped and tried again next cycle.
+
+**Measured** (kinematic simulator, simulated garage tour of `tools/garage_stream.py`, one client from `tools/layers_probe.py`, this laptop, 2026-12-07; sizes = frame body as sent):
+
+| channel | rate | message size | notes |
+|---|---|---|---|
+| `stvl`, `stvl.decay_s: 20` | 1.99 / s | mean 18.7 kB, max 26.6 kB | 3000 to 6300 voxels over the tour (raw 16 B per voxel, about 3.5 x smaller after zlib) |
+| `stvl`, persistent (`decay_s: 0`) | 1.99 / s | mean 43.8 kB, max 69.7 kB | the layer grows 2.9 k to 16.1 k voxels in 98 s of the tour; about 4.3 B per voxel sent, so the 20000-voxel cap is about 86 kB per message, 170 kB/s at 2 Hz |
+| `terrain` (200 x 120 cells, 0.05 m) | 0.51 / s while the map changed | mean 17.3 kB, max 18.4 kB | 1.7 kB for the blank map at the start |
+| `path` | 0.8 / s while driving | 131 B mean, 204 B max | |
+| `obstacles` | once, then only on change | 63 B empty (garage has no rocks) | about 100 B per landmark |
+| for comparison: `state` | 19.9 / s | 8.4 kB | JSON, about 167 kB/s, the biggest channel today |
 
 ## Streaming from Webots (v9)
 

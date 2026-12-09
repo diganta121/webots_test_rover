@@ -8,6 +8,9 @@ import threading
 import time
 import unittest
 import urllib.request
+import zlib
+
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
@@ -176,6 +179,95 @@ class RoverSideTests(IsolatedTest):
         self.assertTrue(self.app.core.estop)
         self.assertEqual(self.srv.errors, 1)
         s.close()
+
+
+class _LayerBase(IsolatedTest):
+    """A simulated App with the telemetry server, and `collect` = one client that subscribes to some channels and reads."""
+    OV = {}
+    STAGE = 5
+
+    def setUp(self):
+        super().setUp()
+        self.sa = SimApp(stage=self.STAGE, overrides=self.OV).start()
+        self.app = self.sa.app
+        self.app.start_telemetry()
+        self.srv = self.app.telemetry
+
+    def tearDown(self):
+        self.srv.stop()
+        self.sa.stop()
+        super().tearDown()
+
+    def collect(self, channels, want, secs=20.0):
+        """Connect, subscribe to `channels` (None = no subscribe frame), read until every channel in `want` has come or `secs` passed."""
+        s = socket.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+        if channels is not None:
+            s.sendall(pack_json(dict(cmd="subscribe", channels=channels)))
+        s.settimeout(1.0)
+        got = {}
+        end = time.time() + secs
+        try:
+            while time.time() < end and not set(want) <= set(got):
+                try:
+                    h, p = read_frame(s)
+                except socket.timeout:
+                    continue
+                got.setdefault(h["ch"], (h, p))
+        finally:
+            s.close()
+        return got
+
+
+class LayerChannelTests(_LayerBase):
+    """v9 VIZ: path / obstacles / stvl / terrain are OPT-IN channels: built only while a client subscribed, sent only when their source changed."""
+    OV = dict(TEL, stvl={"enabled": True, "decay_s": 20.0}, telemetry={"enabled": True, "host": "127.0.0.1", "port": 0, "stvl_max_points": 40})
+
+    def test_a_client_that_never_subscribed_gets_no_layer_and_nothing_is_built_for_it(self):
+        self.app.command("start")
+        got = self.collect(None, {"nothing"}, secs=4.0)
+        self.assertIn("state", got)
+        self.assertEqual({"path", "obstacles", "stvl", "terrain"} & set(got), set())
+        self.assertEqual({"path", "obstacles", "stvl", "terrain"} & set(self.srv.encode_ms), set())
+
+    def test_a_subscribed_client_gets_stvl_voxels_with_their_age_capped_to_the_configured_count(self):
+        self.app.command("start")
+        got = self.collect(["state", "stvl", "path", "obstacles"], {"stvl", "path", "obstacles"})
+        self.assertTrue({"stvl", "path", "obstacles"} <= set(got), sorted(got))
+        h, p = got["stvl"]
+        a = np.frombuffer(zlib.decompress(p), np.float32).reshape(-1, 4)
+        self.assertEqual(len(a), h["n"])
+        self.assertLessEqual(h["n"], 40)                                    # telemetry.stvl_max_points
+        self.assertGreater(h["total"], 0)
+        self.assertEqual(h["decay_s"], 20.0)
+        self.assertTrue((a[:, 3] >= 0).all() and (a[:, 3] <= 20.0 + 1e-3).all())
+        self.assertEqual(got["path"][0]["target"], self.app.core.nav.target)
+        self.assertIsInstance(got["obstacles"][0]["obstacles"], list)
+        self.assertEqual(self.srv.errors, 0, self.srv.last_error)
+
+    def test_stvl_and_terrain_off_in_the_core_send_nothing_even_when_subscribed(self):
+        cfg_has = (self.app.core.terrain is not None)
+        self.assertFalse(cfg_has)                                           # stage 5 test config: terrain.enabled false
+        got = self.collect(["terrain"], {"terrain"}, secs=3.0)
+        self.assertNotIn("terrain", got)
+        self.assertEqual(self.srv.errors, 0, self.srv.last_error)
+
+
+class TerrainChannelTests(_LayerBase):
+    STAGE = 6
+    OV = dict(TEL, depth={"enabled": True}, terrain={"enabled": True})
+
+    def test_terrain_arrives_as_float16_heights_with_nan_where_nothing_was_measured_and_a_lethal_mask(self):
+        self.app.command("start")
+        got = self.collect(["state", "terrain"], {"terrain"})
+        self.assertIn("terrain", got)
+        h, p = got["terrain"]
+        raw = zlib.decompress(p)
+        n = h["nx"] * h["ny"]
+        z = np.frombuffer(raw[:n * 2], np.float16).reshape(h["ny"], h["nx"])
+        self.assertEqual((h["nx"], h["ny"], h["res"]), (self.app.core.terrain.emap.nx, self.app.core.terrain.emap.ny, self.app.core.terrain.emap.res))
+        self.assertTrue(np.isnan(z).any(), "most of the arena was never measured")
+        self.assertEqual(len(raw), n * 2 + ((n + 7) // 8 if h["lethal"] else 0))
+        self.assertEqual(self.srv.errors, 0, self.srv.last_error)
 
 
 class GroundStationTests(IsolatedTest):

@@ -296,5 +296,24 @@ class Stvl:
         ix, iy, iz = unpack(self.keys)
         return (np.stack([ix, iy, iz], 1) + 0.5) * self.res
 
+    def snapshot(self, t_now, max_points):
+        """For viewers (telemetry `stvl` channel): world voxel centres (n, 3) float32 and the AGE of each voxel (t_now - mark time, s, float32),
+        n <= max_points, plus the total voxel count. Over the cap every k-th voxel is kept (keys are sorted, so the thinning is spatially even
+        and the same set is kept while the layer does not change). Returns None when the key / time arrays changed length mid-read (the layer is
+        updated by the control thread; the caller tries again next cycle)."""
+        keys, tm = self.keys, self.t
+        if len(keys) != len(tm):
+            return None
+        total = len(keys)
+        if total > int(max_points) > 0:
+            sel = np.linspace(0, total - 1, int(max_points)).astype(np.int64)
+            keys, tm = keys[sel], tm[sel]
+        if len(keys) == 0:
+            return dict(xyz=np.zeros((0, 3), np.float32), age=np.zeros(0, np.float32), total=total)
+        ix, iy, iz = unpack(keys)
+        xyz = ((np.stack([ix, iy, iz], 1) + 0.5) * self.res).astype(np.float32)
+        age = np.maximum(float(t_now) - tm, 0.0).astype(np.float32)
+        return dict(xyz=xyz, age=age, total=total)
+
     def status(self):
         return dict(self.stats, voxels=len(self.keys), res_m=self.res, decay_s=float(self.c["decay_s"]))

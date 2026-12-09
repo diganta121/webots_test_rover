@@ -276,3 +276,161 @@ def static_transforms(hello, stamp, rc=None):
         out.append(transform(stamp, base, name + "_link", (float(c.get("x_m", 0.0)), float(c.get("y_m", 0.0)), float(c.get("z_m", 0.0))), q))
         out.append(transform(stamp, name + "_link", _rc(rc, name + "_optical_frame"), (0.0, 0.0, 0.0), OPTICAL_Q))
     return out
+
+
+# ---------------------------------------------------------------- map layers (v9 VIZ): stvl, terrain, obstacles, path, status
+POINTFIELD_FLOAT32 = 7                    # sensor_msgs/PointField.FLOAT32
+MARKER_CYLINDER, MARKER_TEXT_VIEW_FACING, MARKER_TRIANGLE_LIST = 3, 9, 11
+MARKER_ADD, MARKER_DELETEALL = 0, 3
+DIAG_OK, DIAG_WARN, DIAG_ERROR = 0, 1, 2   # diagnostic_msgs/DiagnosticStatus.level (a `byte`: node.coerce turns the int into bytes)
+
+
+def rgba(r, g, b, a=1.0):
+    return dict(r=float(r), g=float(g), b=float(b), a=float(a))
+
+
+def _marker(stamp, frame, ns, mid, mtype, action=MARKER_ADD, xyz=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0), color=None, **extra):
+    """visualization_msgs/Marker as a dict (identity orientation; lifetime 0 = until replaced)."""
+    return dict(header=header(stamp, frame), ns=ns, id=int(mid), type=int(mtype), action=int(action),
+                pose=dict(position=dict(x=float(xyz[0]), y=float(xyz[1]), z=float(xyz[2])), orientation=dict(x=0.0, y=0.0, z=0.0, w=1.0)),
+                scale=dict(x=float(scale[0]), y=float(scale[1]), z=float(scale[2])), color=color or rgba(1.0, 1.0, 1.0),
+                lifetime=dict(sec=0, nanosec=0), frame_locked=False, **extra)
+
+
+def stvl_to_pointcloud2(h, payload, stamp, rc=None):
+    """sensor_msgs/PointCloud2 from a `stvl` message: float32 x, y, z (world frame, metres) and `intensity` = the voxel's AGE in seconds
+    (time since it was last marked; 0 = marked just now, stvl.decay_s = about to expire). Payload = zlib( float32 [x, y, z, age] x n )."""
+    raw = zlib.decompress(payload) if payload else b""
+    n = int(h["n"])
+    if len(raw) != n * 16:
+        raise ValueError(f"stvl payload {len(raw)} bytes != {n} points x 16")
+    fields = [dict(name=name, offset=4 * i, datatype=POINTFIELD_FLOAT32, count=1) for i, name in enumerate(("x", "y", "z", "intensity"))]
+    return dict(header=header(stamp, _rc(rc, "world_frame")), height=1, width=n, fields=fields, is_bigendian=False, point_step=16,
+                row_step=16 * n, data=raw, is_dense=True)
+
+
+_HEIGHT_STOPS = ((0.0, (0.10, 0.30, 0.90)), (0.5, (0.20, 0.80, 0.30)), (1.0, (0.95, 0.80, 0.20)))      # low blue -> mid green -> high yellow
+LETHAL_RGB = (0.90, 0.10, 0.10)
+
+
+def height_colours(z, z_min, z_max):
+    """(N, 3) float colours for heights z (m): blue at z_min, green half way, yellow at z_max (clipped)."""
+    t = np.clip((np.asarray(z, np.float64) - z_min) / max(z_max - z_min, 1e-6), 0.0, 1.0)
+    out = np.zeros((len(t), 3))
+    for (t0, c0), (t1, c1) in zip(_HEIGHT_STOPS[:-1], _HEIGHT_STOPS[1:]):
+        m = (t >= t0) & (t <= t1)
+        f = ((t[m] - t0) / (t1 - t0))[:, None]
+        out[m] = np.array(c0) * (1 - f) + np.array(c1) * f
+    return out
+
+
+def terrain_to_marker(h, payload, stamp, rc=None):
+    """visualization_msgs/Marker TRIANGLE_LIST of the elevation map: two triangles for each 2 x 2 block of measured cells, vertex z = the cell's
+    height, per-vertex colour = height ramp (red where the traversability step called the cell lethal). Payload = zlib( float16 height, NaN =
+    never measured | packed lethal bits ). The grid is thinned by `terrain_stride` and, if still over `terrain_max_triangles`, by more, so one
+    message stays bounded. World frame, x / y of cell (i, j) = origin + (i + 0.5) res."""
+    nx, ny = int(h["nx"]), int(h["ny"])
+    raw = zlib.decompress(payload)
+    n = nx * ny
+    z = np.frombuffer(raw[:n * 2], np.float16).astype(np.float32).reshape(ny, nx)
+    bits = raw[n * 2:]
+    lethal = (np.unpackbits(np.frombuffer(bits, np.uint8))[:n].astype(bool).reshape(ny, nx) if len(bits) >= (n + 7) // 8 else np.zeros((ny, nx), bool))
+    s = max(int(_rc(rc, "terrain_stride")), 1)
+    cap = max(int(_rc(rc, "terrain_max_triangles")), 2)
+    while 2 * max((ny // s) - 1, 0) * max((nx // s) - 1, 0) > cap:
+        s += 1
+    zs, ls = z[::s, ::s], lethal[::s, ::s]
+    gy, gx = zs.shape
+    ok = np.isfinite(zs)
+    quad = ok[:-1, :-1] & ok[:-1, 1:] & ok[1:, :-1] & ok[1:, 1:] if gy > 1 and gx > 1 else np.zeros((0, 0), bool)
+    pts, cols = [], []
+    if quad.any():
+        j, i = np.nonzero(quad)                                                 # j = row (y), i = column (x) of the block's lower-left cell
+        order = ((0, 0), (0, 1), (1, 0), (0, 1), (1, 1), (1, 0))                # (row, column) offsets: two CCW triangles seen from +z
+        jj = np.stack([j + dj for dj, _ in order], 1).ravel()
+        ii = np.stack([i + di for _, di in order], 1).ravel()
+        vz = zs[jj, ii]
+        vx = float(h["ox"]) + (ii * s + 0.5) * float(h["res"])
+        vy = float(h["oy"]) + (jj * s + 0.5) * float(h["res"])
+        col = height_colours(vz, float(_rc(rc, "terrain_h_min_m")), float(_rc(rc, "terrain_h_max_m")))
+        col[ls[jj, ii]] = LETHAL_RGB
+        pts = [dict(x=float(a), y=float(b), z=float(c)) for a, b, c in zip(vx, vy, vz)]
+        cols = [dict(r=float(c[0]), g=float(c[1]), b=float(c[2]), a=1.0) for c in col]
+    return _marker(stamp, _rc(rc, "world_frame"), "terrain", 0, MARKER_TRIANGLE_LIST, points=pts, colors=cols)
+
+
+def obstacles_to_markers(h, stamp, rc=None):
+    """visualization_msgs/MarkerArray of the confirmed obstacle landmarks: a cylinder of the landmark's radius (rocks and others orange,
+    craters a flat blue disc, moving things red), a DELETEALL first so a landmark that disappeared leaves the display."""
+    frame = _rc(rc, "world_frame")
+    out = [_marker(stamp, frame, "obstacles", 0, MARKER_CYLINDER, action=MARKER_DELETEALL)]
+    for i, o in enumerate(h.get("obstacles") or []):
+        r = max(float(o.get("r", 0.1)), 0.02)
+        if o.get("dyn"):
+            height, color = float(_rc(rc, "obstacle_height_m")) * 3.0, rgba(0.9, 0.15, 0.15, 0.8)
+        elif o.get("kind") == "crater":
+            height, color = float(_rc(rc, "crater_height_m")), rgba(0.15, 0.25, 0.85, 0.7)
+        else:
+            height, color = float(_rc(rc, "obstacle_height_m")), rgba(0.95, 0.5, 0.1, 0.85)
+        out.append(_marker(stamp, frame, "obstacles", i + 1, MARKER_CYLINDER, xyz=(float(o["x"]), float(o["y"]), height / 2.0),
+                           scale=(2 * r, 2 * r, height), color=color))
+    return dict(markers=out)
+
+
+def path_to_nav_path(h, stamp, rc=None):
+    """nav_msgs/Path from a `path` message ([[x, y], ...] world metres): each pose faces the next point (the last keeps the previous heading)."""
+    pts = [(float(p[0]), float(p[1])) for p in (h.get("path") or [])]
+    frame = _rc(rc, "world_frame")
+    poses = []
+    yaw = 0.0
+    for k, (x, y) in enumerate(pts):
+        if k + 1 < len(pts):
+            yaw = math.atan2(pts[k + 1][1] - y, pts[k + 1][0] - x)
+        poses.append(dict(header=header(stamp, frame), pose=dict(position=dict(x=x, y=y, z=0.0), orientation=dict(zip("xyzw", quat_from_yaw(yaw))))))
+    return dict(header=header(stamp, frame), poses=poses)
+
+
+def state_to_diagnostics(st, stamp, rc=None):
+    """diagnostic_msgs/DiagnosticArray from the state channel: `caterpillar/mission` (ERROR on FAULT or e-stop, WARN while an RC / link problem
+    holds the rover), `caterpillar/safety` (WARN while the supervisor limits the speed) and, when present, `caterpillar/map_layers` (stvl voxels,
+    terrain cells). Levels are ints; node.coerce makes the `byte` field."""
+    st = st or {}
+    sf = st.get("safety") or {}
+    mission = st.get("mission") or "?"
+    lvl, msg = DIAG_OK, f"{mission}"
+    if st.get("estop"):
+        lvl, msg = DIAG_ERROR, "E-STOP latched"
+    elif mission == "FAULT":
+        lvl, msg = DIAG_ERROR, f"FAULT: {st.get('reason') or ''}".strip()
+    elif st.get("manual"):
+        lvl, msg = DIAG_WARN, "manual (RC) control"
+    elif st.get("link") is False:
+        lvl, msg = DIAG_WARN, "motor link down"
+
+    def kv(**d):
+        return [dict(key=k, value=str(v)) for k, v in d.items() if v is not None]
+
+    status = [dict(level=lvl, name="caterpillar/mission", message=msg, hardware_id="caterpillar",
+                   values=kv(mission=mission, reason=st.get("reason"), nav=st.get("nav"), step=st.get("step"), steps=st.get("steps"), stage=st.get("stage"),
+                             estop=st.get("estop"), manual=st.get("manual"), link=st.get("link"), fps=st.get("fps"), control_dt_ms=st.get("control_dt_ms")))]
+    limit = sf.get("limit") or ""
+    status.append(dict(level=DIAG_WARN if limit else DIAG_OK, name="caterpillar/safety", message=limit or "no limit active", hardware_id="caterpillar",
+                       values=kv(limit=limit, clearance=sf.get("clearance"), blocked=sf.get("blocked"), scale=sf.get("scale"))))
+    sv, tr = st.get("stvl"), st.get("terrain")
+    if sv or tr:
+        status.append(dict(level=DIAG_OK, name="caterpillar/map_layers", message="stvl %s voxels, terrain %s cells" % ((sv or {}).get("voxels", "-"), (tr or {}).get("cells", "-")),
+                           hardware_id="caterpillar", values=kv(stvl_voxels=(sv or {}).get("voxels"), stvl_decay_s=(sv or {}).get("decay_s"),
+                                                                 stvl_ms=(sv or {}).get("ms_total"), terrain_cells=(tr or {}).get("cells"),
+                                                                 terrain_lethal=(tr or {}).get("lethal"))))
+    return dict(header=header(stamp, _rc(rc, "world_frame")), status=status)
+
+
+def state_to_status_text(st, stamp, rc=None):
+    """A TEXT_VIEW_FACING marker floating above the rover: mission state, navigator mode and the reason. None while there is no pose."""
+    p = state_pose(st)
+    if p is None:
+        return None
+    text = f"{st.get('mission', '?')} | {st.get('nav', '')}" + (f"\n{st['reason']}" if st.get("reason") else "") + ("\nE-STOP" if st.get("estop") else "")
+    h = float(_rc(rc, "status_text_h_m"))
+    return _marker(stamp, _rc(rc, "world_frame"), "status", 0, MARKER_TEXT_VIEW_FACING, xyz=(float(p["x"]), float(p["y"]), float(_rc(rc, "status_text_z_m"))),
+                   scale=(h, h, h), color=rgba(1.0, 1.0, 1.0, 1.0), text=text)
