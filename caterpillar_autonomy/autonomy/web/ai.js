@@ -130,3 +130,4 @@ const AI = (() => {
 
   return {open, apply, test, refresh, fillFields, formValues};
 })();
+window.AI = AI;   // a top-level `const` is not a property of window: app.js and other pages look for window.AI

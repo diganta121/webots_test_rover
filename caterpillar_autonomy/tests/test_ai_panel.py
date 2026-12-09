@@ -316,5 +316,25 @@ class WireCheckTests(IsolatedTest):
         self.assertIsNotNone(make_thumbnail(frame(), {"error": True}, "marker", 64, 70))
 
 
+class AiPageWiringTests(unittest.TestCase):
+    """Found only by opening the page (2026-12-10): ai.js declared `const AI`, which is NOT window.AI, so app.js's
+    `window.AI` guard never fired and the AI tab stayed empty. Python tests could not see it."""
+
+    WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "autonomy", "web")
+
+    def read(self, name):
+        with open(os.path.join(self.WEB, name), encoding="utf8") as f:
+            return f.read()
+
+    def test_ai_js_publishes_itself_on_window(self):
+        self.assertIn("window.AI = AI", self.read("ai.js"))
+
+    def test_the_tab_hook_does_not_depend_on_a_window_property_alone(self):
+        app = self.read("app.js")
+        hook = [ln for ln in app.splitlines() if "AI.open()" in ln]
+        self.assertTrue(hook, "no AI.open() hook in app.js")
+        self.assertIn("typeof AI", hook[0])
+
+
 if __name__ == "__main__":
     unittest.main()

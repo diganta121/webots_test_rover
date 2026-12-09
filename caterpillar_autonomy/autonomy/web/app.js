@@ -32,7 +32,7 @@ function showTab(t) {
   if (t === 'log') renderLog();
   if (t === 'runs' && !R.names) R.list();
   if (t === 'arm' && window.ARM) ARM.open();
-  if (t === 'ai' && window.AI) AI.open();
+  if (t === 'ai' && typeof AI !== 'undefined') AI.open();   // `const AI` in ai.js is a global binding but NOT window.AI
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
 
