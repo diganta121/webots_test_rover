@@ -538,6 +538,8 @@ lidar:
   avoid_timeout_s: 12.0
   avoid_backoff_after_s: 1.5   # blocked this long while avoiding -> reverse avoid_backoff_m, inflate a little, replan
   avoid_backoff_m: 0.25
+  avoid_backoff_needs_known: true   # the back-off reverses ONLY over floor that was seen free (grid log-odds < 0); unknown floor behind = hold instead of reversing blind
+  avoid_backoff_margin_m: 0.15      # ... and a little further than the back-off itself
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
 autonomy:                      # recovery.py: what happens when something falls apart
@@ -1119,7 +1121,7 @@ platform:
 platforms:
   jetson:                      # Orin Nano 8 GB: 6 ARM cores, 1024-core Ampere GPU shared with the CPU memory (JETSON.md)
     yolo: {imgsz: 416, imgsz_cpu: 320, engine: tensorrt, half: true, torch_threads: 2}
-    vision: {nthreads: 3}
+    vision: {nthreads: 3, tag_size_m: 0.18}   # the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     camera: {backend: v4l2}
     runtime: {windows_timer: false, control_hz: 50}
   linux:

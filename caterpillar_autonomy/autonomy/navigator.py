@@ -8,7 +8,7 @@ Frames: robot x forward, y left, yaw counter-clockwise positive.
 import math
 from types import SimpleNamespace
 
-from .lidar_proc import PathFollower, astar, line_free
+from .lidar_proc import PathFollower, astar, line_free, rear_known_free
 from .mathutil import Pose2D, clamp, wrap
 from .turnguard import EXTRA_DEG, SIGN_MESSAGE, WRONG_DEG, stop_lead
 
@@ -540,6 +540,8 @@ class Navigator:
             S_w = c.pose.to_world(tr.S)
             ahead_blocked = c.blocked or not line_free(c.grid, (c.pose.x, c.pose.y), S_w, skip_start=0.3, skip_end=0.3)
             self.blocked_t = self.blocked_t + c.dt if ahead_blocked else 0.0
+            if not ahead_blocked:
+                self._noreverse_t0 = None
             self.free_t = 0.0 if (ahead_blocked or self.mode == AVOID) else self.free_t + c.dt
             if self.free_t > 3.0:
                 self.nopath_t0 = None                     # 3 s of free driving toward the goal: an old planning failure no longer counts
@@ -557,7 +559,7 @@ class Navigator:
                         return 0.0, 0.0
                     self.avoid_t = 0.0
                     self._go(AVOID, f"path to the stand-off blocked for {self.blocked_t:.1f} s (lidar.avoid_trigger_s {lc['avoid_trigger_s']:g}): planned a way around")
-                elif c.blocked and self.mode != NO_PATH and self.blocked_t > lc.get("avoid_backoff_after_s", 1.5):
+                elif c.blocked and self.mode != NO_PATH and self.blocked_t > lc.get("avoid_backoff_after_s", 1.5) and self._may_reverse(c):
                     # nose inside an obstacle's safety margin: A* cannot start from here. Back off first, then plan again
                     # (before v4 the rover could stand here forever)
                     if self._blocked_cycle(c, S_w):
@@ -567,6 +569,8 @@ class Navigator:
                     self.backoff, self.backoff_t0, self.block_t = lc.get("avoid_backoff_m", 0.25), 0.0, 0.0
                     self.follower.set_path([])
                     self.log("avoid: blocked and no path from here; backing off, then replanning", "INFO", "nav")
+        if self.mode == NO_PATH:                                   # _may_reverse gave up in this cycle
+            return 0.0, 0.0
         if self.mode == AVOID:
             return self._avoid(c)
 
@@ -628,6 +632,32 @@ class Navigator:
         return self.s.get("turn_pwm") if self.hardware else None
 
     # ------------------------------------------------------------------ avoidance
+    def _may_reverse(self, c):
+        """The avoid back-off drives backwards, so the floor behind must have been SEEN free (lidar.avoid_backoff_needs_known). Otherwise
+        it does not reverse: it holds and says why once in a while (the no-path time-out then gives up in plain words)."""
+        lc = self.cfg["lidar"]
+        if not lc.get("avoid_backoff_needs_known", True):
+            return True
+        rb = self.cfg["robot"]
+        ok, unk = rear_known_free(c.grid, c.pose, rb["length_m"], rb["width_m"], float(lc.get("avoid_backoff_m", 0.25)) + float(lc.get("avoid_backoff_margin_m", 0.15)))
+        if ok:
+            self._noreverse_t0 = None
+            return True
+        if c.t - getattr(self, "_rear_warn_t", -1e9) > 10.0:
+            self._rear_warn_t = c.t
+            self.log(f"avoid: not reversing: {unk * 100:.0f} % of the floor behind is not known free (lidar.avoid_backoff_needs_known); holding", "WARN", "nav")
+        t0 = getattr(self, "_noreverse_t0", None)
+        if t0 is None:
+            self._noreverse_t0 = t0 = c.t
+        if c.t - t0 > float(lc["avoid_timeout_s"]):          # stuck for good: front blocked, rear unknown or blocked -> give up in plain words
+            self.follower.set_path([])
+            self.backoff = 0.0
+            c.grid is not None and c.grid.set_extra(0.0)
+            self._go(NO_PATH, f"blocked in front for {c.t - t0:.0f} s and the floor behind is not known free (lidar.avoid_backoff_needs_known): "
+                              f"not reversing blind, so there is no way out")
+            self.log("avoid: blocked, and reversing would be blind: giving up (NO_PATH)", "WARN", "nav")
+        return False
+
     def _plan_avoid(self, c):
         S_w = c.pose.to_world(self.tr.S)
         path = astar(c.grid, (c.pose.x, c.pose.y), S_w)
@@ -731,11 +761,13 @@ class Navigator:
                 self.backoff, self.replan_t = 0.0, 9.9
             return -0.08, 0.0
         self.block_t = self.block_t + c.dt if c.blocked else 0.0
-        if self.block_t > lc.get("avoid_backoff_after_s", 1.5):
+        if self.block_t > lc.get("avoid_backoff_after_s", 1.5) and self._may_reverse(c):
             self.block_t, self.backoff, self.backoff_t0 = 0.0, lc.get("avoid_backoff_m", 0.25), self.avoid_t
             c.grid.set_extra(min(c.grid.extra + lc["avoid_extra_step_m"], lc["avoid_extra_max_m"]))
             self.log("avoid: blocked at close range, backing off and replanning", "INFO", "nav")
             return -0.08, 0.0
+        if self.mode == NO_PATH:                                   # _may_reverse gave up in this cycle
+            return 0.0, 0.0
         if self.replan_t > 1.0:
             self.replan_t = 0.0
             if not self._plan_avoid(c):

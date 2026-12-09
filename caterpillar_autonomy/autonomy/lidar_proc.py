@@ -32,6 +32,24 @@ def filter_scan(scan, cfg, mask=None):
     return LidarScan(scan.t, pts[keep], scan.n_raw, frac[keep] if frac is not None else None, t0)
 
 
+def rear_known_free(grid, pose, length_m, width_m, dist_m, lateral_frac=0.8, step_m=0.05):
+    """True only when the floor a reversing rover would sweep (behind its tail, dist_m long, the body width wide) has been OBSERVED free.
+    A grid cell with log-odds exactly 0 was never seen by any sensor: reversing there is driving blind (found on the rover: the avoid
+    back-off reversed into unexplored floor because nothing there looked like an obstacle). Returns (ok, unknown_fraction)."""
+    if grid is None or pose is None:
+        return False, 1.0
+    hl, hw = 0.5 * length_m, 0.5 * width_m * lateral_frac
+    n_total = n_unknown = 0
+    for d in np.arange(hl, hl + dist_m + 1e-9, step_m):
+        for y in (-hw, 0.0, hw):
+            wx, wy = pose.to_world((-float(d), float(y)))
+            ix, iy = grid.world_to_cell(wx, wy)
+            n_total += 1
+            if not (0 <= ix < grid.nx and 0 <= iy < grid.ny) or not (grid.L[iy, ix] < -1e-3) or grid.L[iy, ix] > grid.thresh:
+                n_unknown += 1                      # outside the grid, never seen (0), or seen occupied: not known free
+    return n_unknown == 0, (n_unknown / n_total if n_total else 1.0)
+
+
 def corridor_clearance(pts, direction, half_width, max_dist, min_points=1, start=0.0):
     """Distance from the robot origin to the nearest returns inside a straight corridor.
     direction = +1 forward, -1 backward. Requires `min_points` returns so a single noisy beam cannot stop us."""
