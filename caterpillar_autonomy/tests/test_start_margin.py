@@ -13,7 +13,17 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from autonomy.lidar_proc import astar  # noqa: E402
-from tests.test_potential import make_grid, put  # noqa: E402
+from autonomy.config import load_config  # noqa: E402
+from autonomy.lidar_proc import OccupancyGrid  # noqa: E402
+from tests.test_potential import put  # noqa: E402
+
+
+def make_grid(mode="potential"):
+    """The grid of these tests needs the WIDE margin they are about (lethal radius ~0.30 m). The planner inflates by safety.margin_m, which the owner
+    loosened from 0.12 to 0.08 on 2026-12-09; pin the old value here so the scenario (a lane narrower than the margin) stays what it says."""
+    ov = {"sim": {"obstacles": [], "craters": []}, "lidar": dict(map_mode=mode), "slam": {"use_prior_map": False}, "safety": {"margin_m": 0.12}}
+    cfg = load_config(profile="webots", stage=5, overrides=ov)
+    return OccupancyGrid(cfg), cfg
 
 
 def wall(g, x0, y0, x1, y1, step=0.05):
