@@ -28,14 +28,19 @@ class Answer:
         return f"Answer({self.text[:60]!r}, ms={self.ms:.0f}, error={self.error!r})"
 
 
-def _jpeg_b64(img, max_side=640, quality=85):
+def jpeg_bytes(img, max_side=640, quality=85):
+    """BGR image shrunk so its longer side is at most max_side, as JPEG bytes (also used for the dashboard's AI thumbnails)."""
     import cv2
     h, w = img.shape[:2]
     k = min(1.0, float(max_side) / max(h, w))
     if k < 1.0:
         img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
-    return base64.b64encode(buf.tobytes()).decode("ascii")
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+    return buf.tobytes()
+
+
+def _jpeg_b64(img, max_side=640, quality=85):
+    return base64.b64encode(jpeg_bytes(img, max_side, quality)).decode("ascii")
 
 
 def _json_from_text(t):

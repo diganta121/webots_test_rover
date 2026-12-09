@@ -932,3 +932,8 @@ Virtual Machine Platform and Windows Subsystem for Linux, CPU virtualization on 
 `--telemetry --telemetry-host 0.0.0.0`: `python3 -m ros_bridge.node --ros-args -p host:=<rover host> -p port:=8770`, or `ros2 launch ros_bridge/launch/bridge.launch.py host:=<rover host> rviz:=true`.
 Settings: `ros_bridge:` in `robot.yaml`. Export `CATERPILLAR_TOKEN` there too if the rover has one. The `odom` frame is the arena frame (tags and SLAM can make it jump). Tested without ROS
 (`python -m unittest tests.test_ros_bridge`); the rclpy node, QoS, launch file, RViz config and WSL networking are untested.
+
+## AI tab (vision-language model: see it and point it at a server)
+Dashboard tab **AI**: the last questions (picture sent, prompt, raw answer, what happened, latency), counters, and the settings: backend,
+server address, model, timeout, on/off. **Apply** is live; **Test connection** asks the server once without changing anything. The
+two-computer setup step by step is in `AI_LAN.md` ("The AI tab and the server address"). With `ai.enabled: false` nothing is sent anywhere.

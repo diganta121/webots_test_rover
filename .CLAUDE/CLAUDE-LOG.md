@@ -1,5 +1,13 @@
 # Claude Log
 
+## 2026-12-10 — AI panel and editable server address (v10/ai)
+- **Owner brief (`briefs/ai.md`):** make the AI outputs visible, editable server address (any machine can run the model), wire check with the mock backend.
+- **Added:** dashboard AI tab (`autonomy/web/ai.js`): last questions with thumbnail, prompt, raw answer, parsed result drawn on the picture, latency, outcome (used / ignored with reason / error / too old), counters; settings form (backend, server URL, model, timeout, on/off), Apply (live, only the advisor is rebuilt, persisted per profile), Test connection (one probe, changes nothing). `autonomy/ai/control.py` (URL validation table, settings mapping, plain-words errors, probe). Config: `ai.history`, `ai.thumb_px`, `ai.thumb_quality`, `ai.test_timeout_s`.
+- **Changed:** `advisor.py` (history ring, thumbnails, `note()`), `navigator.py` (gates give reason keys via `ai_why`; behaviour unchanged), `core.py` (outcome reporting, `apply_ai_config`), `app.py` / `dashboard.py` (`/api/ai`, `/api/ai/image`), `backends.py` (`jpeg_bytes` helper).
+- **Bug found by tests and fixed:** a failed answer was counted twice in `fails`.
+- **Verified here:** `tests.test_ai` 12 OK (4 min); `tests.test_ai_panel` 22 tests (21 OK on first run, the double count fixed, history tests re-run OK); `tools/vlm_server.py --host 0.0.0.0 --backend mock` starts, /health answers, no-token WARN printed.
+- **Not verified:** a second computer, a real Ollama answer shown in the panel, the Jetson, a browser (page checked with `node --check` and the HTTP test only).
+
 ## 2026-12-10 — Integration onto the v9 line; ports, reverse guard, pattern preflight, git cleanup
 - **Owner goal (/goal):** RPLidar A2M12 + RealSense IMU fusion, fix false craters / reversing blind / not stopping, reset-arena button + calibration UI + hands-free self-test, pattern test, temporary obstacles clearing (STVL), git merge + cleanup + ROS scripts, AI panel + editable server IP. Owner later: max 2 agents at a time, Haiku for code.
 - **Finding that changed the plan:** `main` is 125 commits behind `v7-realsense-3d` and the v9 wave (`v9/int` + `v9/viz`) is newer still; most of the goal already existed there (rplidar.py, imu_fusion.py, stvl.py, selfmask.py, ENC support, LAN AI, ros_bridge, GUI split, self-test rework). Today's work on `main` (`wip/main-2026-12-09`, 7b948da) was therefore ported, not rebuilt; its encoder part duplicates v7 and was dropped.

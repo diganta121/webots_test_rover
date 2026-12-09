@@ -365,6 +365,16 @@ def api_get(app, path, query=""):
         return 200, app.fsm_state(since=int(q.get("since", ["0"])[0]), epoch=int(q.get("epoch", ["0"])[0])), "application/json"
     if path == "/api/filters":
         return 200, app.filters_state(), "application/json"
+    if path == "/api/ai":                                          # AI panel: settings, counters, history (autonomy/ai, ai_state)
+        return 200, app.ai_state(), "application/json"
+    if path == "/api/ai/image":                                    # one question's thumbnail (?id=N)
+        try:
+            img = app.ai_image(q.get("id", ["0"])[0])
+        except ValueError:
+            img = None
+        if img is None:
+            return 404, dict(error="no thumbnail for that question"), "application/json"
+        return 200, img, "image/jpeg"
     if path == "/lidar.png":
         return 200, _cached(app, "lidar", render_cache_hz(app), lambda: _png_bytes(render_lidar(app))), "image/png"
     if path == "/map.png":
@@ -394,6 +404,8 @@ def api_post(app, path, body):
         return 200, {"ok": ok}
     if path == "/api/filters":
         return 200, app.filters_action(body)
+    if path == "/api/ai":
+        return 200, app.ai_action(body)
     if path == "/api/arm":
         return 200, app.arm_action(body)
     if path == "/api/param":
@@ -468,7 +480,7 @@ def api_post(app, path, body):
 
 # Pages and scripts carry no rover data (they are the open-source UI): served without a token so the browser can load them, then the
 # page's own script (auth.js) adds the token to every data request. Everything else needs the token (see autonomy/auth.py).
-PUBLIC_PATHS = ("/", "/index.html", "/app.js", "/runs.js", "/arm.js", "/auth.js", "/mesh", "/mesh.html", "/mesh.js")
+PUBLIC_PATHS = ("/", "/index.html", "/app.js", "/runs.js", "/arm.js", "/ai.js", "/auth.js", "/mesh", "/mesh.html", "/mesh.js")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -516,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 with open(os.path.join(WEB, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
-            elif path in ("/app.js", "/runs.js", "/arm.js", "/auth.js"):
+            elif path in ("/app.js", "/runs.js", "/arm.js", "/ai.js", "/auth.js"):
                 with open(os.path.join(WEB, path[1:]), "rb") as f:
                     self._send(200, f.read(), "application/javascript; charset=utf-8")
             elif path in ("/mesh", "/mesh.html", "/mesh.js"):                    # v8: hand-written WebGL mesh viewer

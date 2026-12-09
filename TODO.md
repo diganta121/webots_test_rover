@@ -7,7 +7,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] Port: depth floor fit + crater cap, first-360 scan + pivot override, margin 0.08, tag size 0.18 (hardware profile); reverse only over seen-free floor; pattern preflight; duplicate-YAML-key test.
 - [ ] 🟡 GUI agent (`v10/gui`): reset/clear arena on the home page, inline self-test detail, hands-free quick full self-test.
 - [ ] 🟡 HW agent (`v10/hw`): RPLIDAR A2M12 as hardware default, `imu.source: fused`, STVL on + temporary obstacles clear (simulator proof).
-- [ ] 🟢 AI agent (`briefs/ai.md`): visible AI panel + editable server IP + test button.
+- [x] AI agent (`briefs/ai.md`) on `v10/ai`: visible AI panel (history, thumbnails, outcomes), editable server address with validation, live apply, Test connection; `AI_LAN.md` two-machine steps. Not verified on a second computer or a browser.
 - [ ] 🔴 Rover (owner): power-cycle the sensor board (LiDAR streams 0 scans), measure the real rover length / width and `robot.wheel_radius_m` / `track_width_m`, then the supervised scan-turn test.
 - [ ] 🟡 Decide: move the remaining rover-specific values out of the base of `robot.yaml` (v9 base is clean); `ros/` defaults to Jazzy but the owner's 2026-12-04 decision says Humble.
 - [ ] 🟡 Merge `integration/2026-12-10` into `main` by pull request (not pushed); copy local `user_overrides.yaml` / `data/` away first.
