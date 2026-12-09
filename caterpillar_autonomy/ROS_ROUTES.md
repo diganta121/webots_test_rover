@@ -1,5 +1,7 @@
 # ROS 2: which route to use when (decision 2026-12-10: keep both, split by machine)
 
+> **Just want to run it? Open `ROS_HOWTO.md`** (step by step, copy-paste, with the real expected output). This page is the overview and the reasons.
+
 The repo has two ROS 2 integrations. They do not overlap in code (`ros_bridge/` and `ros/` are different packages) and do not need each other.
 None of the ROS pieces is required to drive the rover: the web dashboard and `main_real.py` work without any ROS.
 
@@ -12,7 +14,7 @@ None of the ROS pieces is required to drive the rover: the web dashboard and `ma
 | Run | `python3 -m ros.wrapper_node` (rover) and `python3 -m ros.gui` (laptop); preflight: `python3 -m ros.preflight --distro humble` | `py -3.13 main_sim.py --telemetry --no-dashboard` (or `main_real.py --telemetry`), then `python -m ros_bridge.node`, then `rviz2 -d ros_bridge\rviz\caterpillar.rviz` |
 | Docs | `ros/README.md`, `gazebo/README.md`, `../docs/ROS_GUI_PLAN.md` | `ROS_SETUP.md`, `ROS_BRIDGE.md`, `WEBOTS_ROS.md`, `TELEMETRY.md`, `GUI_SPLIT.md` |
 | Tests (no ROS needed) | `tests.test_ros_wrapper_bridge test_ros_guard test_ros_gui_model test_ros_messages test_ros_preflight test_gazebo_world` | `tests.test_ros_bridge` (+ `test_telemetry`) |
-| Verified | pure logic only; **the node, GUI and install script have never been run** (their own README) | the bridge + RViz ran on this laptop (screenshot in `ROS_SETUP.md`); the Webots stream was measured |
+| Verified | **2026-12-10 in WSL (`cac-jazzy`, Ubuntu 24.04 + Jazzy):** 134 unit tests, wrapper on the simulator, GUI + heartbeat, 7/7 preflight, `start` / `estop` over ROS. Not yet: how the GUI looks, the install script in WSL, the real rover from WSL (usbipd), Gazebo | the bridge + RViz ran on this laptop (screenshot in `ROS_SETUP.md`); the Webots stream was measured |
 
 ## Which one do I use?
 * **On the Windows laptop, to look at the rover (RViz, layers, STVL, terrain): Route B.**
@@ -20,6 +22,7 @@ None of the ROS pieces is required to drive the rover: the web dashboard and `ma
 * The rover's own control (`main_real.py`) never depends on either; the safety supervisor stays the last step before the motors in both (the wrapper only calls `App.command`).
 
 ## Open items (not done, only the owner can do them)
-* Route A has never run on a real Ubuntu machine. First run: `install_ubuntu.sh --dry-run`, then the preflight, then the wrapper against the simulator.
+* Route A now runs in WSL (Ubuntu 24.04 + Jazzy), see `ROS_HOWTO.md`. Still open: the install script on a fresh Ubuntu, the real rover from WSL (needs usbipd-win), Gazebo, the Jetson (JetPack 6 = Ubuntu 22.04 = Humble).
+* Ubuntu 24.04's OpenCV is 4.6 and the stack SEGFAULTS with it (needs >= 4.7): `bash scripts/ros_wsl.sh fix-opencv` (no sudo) fixes it; the install script's venv route also does.
 * The `ros/README.md` and `ros/setup` default to Jazzy; the owner's 2026-12-04 decision says Humble. Pass `--distro humble` (documented above) or change the default.
-* Enable virtualization to use WSL2, or keep Route B's native Windows ROS.
+* WSL2 works on this laptop now (two distros: `Ubuntu` without ROS, `cac-jazzy` with ROS 2 Jazzy). Route B's native Windows ROS stays for RViz.
