@@ -58,15 +58,18 @@ Compile result: `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/motor_esp
 * Port: `hardware.lidar_port: auto` probes the serial ports that are not already used (the motor board is connected first and never probed).
   The probe listens for 0.3 s WITHOUT writing: a text line means a sensor / motor ESP32 and that port is skipped with nothing sent. Only a silent
   port gets one GET_INFO; a binary stream (a unit left spinning) gets a STOP first. Set the port by name (`hardware.lidar_port: COM6`) to skip the search.
-* Motor: `rplidar.motor: cmd` (SET_MOTOR_PWM 0xF0, `rplidar.motor_pwm: 600`, 0-1023). The DTR line of the A1 adapter (`motor: dtr`) does NOT
-  drive the A2M12 motor. `motor: none` only for a unit that spins by itself (C1).
+* Motor: `rplidar.motor: dtr+cmd` (the hardware default). MEASURED on the A2M12 on the rover (COM4, 2026-12-10): the unit streams scan nodes
+  ONLY when DTR is driven LOW AND the SET_MOTOR_PWM command (A5 F0 02 <pwm lo> <pwm hi> <checksum>, `rplidar.motor_pwm` 600 or 1023) was sent. Measured over 3 s each: DTR high + no PWM 0 nodes; DTR high + PWM 0 nodes; DTR low alone 0 nodes; DTR low + PWM 600 ~7900 nodes (~3950 with distance > 0); DTR low + PWM 1023 ~8000 nodes.
+  Order: DTR low, then the PWM command, then `rplidar.spinup_s` (1.0 s) before the SCAN request. Off: PWM 0, then DTR high.
+  The other modes stay: `cmd` (PWM only, A2 / A3 per the SDK), `dtr` (A1 adapter: DTR low = on), `none` (C1, spins by itself).
+  The DTR line alone does NOT drive the A2M12 motor, and the PWM command alone does not start the scan.
 * Angles run clockwise seen from above: `lidar.mirror: true`. `lidar.yaw_deg` and `lidar.x_m` / `y_m` are the mount: CALIBRATE (CALIBRATION.md, LiDAR group).
 * Ranges: `lidar.max_range_m: 12` (the A2M12 is rated 12 m; the map still clears free space to `lidar.grid_max_ray_m: 4` only).
 * Health (Connections tab, `lidar.rplidar`): port, baud, mode, motor and whether it is on, bytes received, bad bytes and bad packets (checksum
   or sync failures), points, revolutions, the GET_INFO model / firmware, GET_HEALTH status, `alive`, the last error. The scan rate is `lidar.scan_hz`.
 * A failed start closes the port again, so a retry does not hit "access denied" on Windows.
 * Express mode (`rplidar.mode: express`) is UNVERIFIED on a real unit; keep `standard` until a rover run checks it.
-* Not verified offline: the 0xF0 motor opcode and the express decoding (both from memory of the SDK), the A2M12 power budget, and the scan
+* Not verified offline: the express decoding (from memory of the SDK). The DTR + PWM start sequence is measured on the A2M12 (rover), the A2M12 power budget, and the scan
   rate on this laptop. The first rover check: Connections tab shows the scan rate near the A2M12 standard rate, `bad_bytes` stays near 0, and the
   map of a known wall matches (`mirror`).
 

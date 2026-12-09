@@ -285,12 +285,79 @@ class DeviceTests(unittest.TestCase):
         self.assertIsInstance(HardwareIO(cfg).stream, rp.RPLidarStream)
 
 
+class DtrCmdMotorTests(unittest.TestCase):
+    """motor: dtr+cmd (A2M12 measured on the rover): DTR low AND SET_MOTOR_PWM. Events are logged in order with their times."""
+
+    @staticmethod
+    def _logged_port(events, fail_pwm=False):
+        class Logged(FakeSerial):
+            @property
+            def dtr(self):
+                return self._dtr
+
+            @dtr.setter
+            def dtr(self, value):
+                self._dtr = value
+                events.append(("dtr", value, time.monotonic()))
+
+            def write(self, data):
+                events.append(("write", bytes(data), time.monotonic()))
+                if fail_pwm and bytes(data)[1:2] == bytes((rp.CMD_SET_MOTOR_PWM,)):
+                    raise OSError("pwm write failed")
+                super().write(data)
+        return Logged
+
+    def _cfg(self, spinup=0.3):
+        cfg = load_config(profile="hardware", stage=5)
+        cfg["lidar"]["kind"] = "rplidar"
+        cfg["rplidar"]["spinup_s"] = spinup
+        return cfg
+
+    def test_dtr_low_then_pwm_then_spin_up_then_scan(self):
+        events, ports = [], []
+        cls = self._logged_port(events)
+        cfg = self._cfg(spinup=0.3)
+        self.assertEqual(cfg["rplidar"]["motor"], "dtr+cmd")
+        dev = rp.RPLidarDevice(cfg, make_lidar_stream(cfg), "COMX", opener=lambda p, b: ports.append(cls(p, b)) or ports[-1]).start()
+        dev.close()
+        kinds = [(e[0], e[1]) for e in events]
+        dtr_low = kinds.index(("dtr", False))
+        pwm600 = ("write", rp.request_motor_pwm(600))
+        self.assertIn(pwm600, kinds)
+        self.assertLess(dtr_low, kinds.index(pwm600), "DTR must be low BEFORE the PWM command")
+        scan_t = next(e[2] for e in events if e[0] == "write" and e[1] == rp.build_request(rp.CMD_SCAN))
+        motor_t = events[dtr_low][2]
+        self.assertGreaterEqual(scan_t - motor_t, 0.3 - 0.02, "the SCAN request must wait the spin-up")
+        self.assertTrue(dev.health()["motor_on"] is False)
+
+    def test_close_sends_pwm_zero_then_releases_dtr(self):
+        events, ports = [], []
+        cls = self._logged_port(events)
+        cfg = self._cfg(spinup=0.0)
+        dev = rp.RPLidarDevice(cfg, make_lidar_stream(cfg), "COMX", opener=lambda p, b: ports.append(cls(p, b)) or ports[-1]).start()
+        dev.close()
+        self.assertIn(("write", rp.request_motor_pwm(0)), [(e[0], e[1]) for e in events])
+        self.assertEqual(events[-1][:2], ("dtr", True), "motor off: DTR high last")
+        self.assertTrue(ports[0].closed)
+
+    def test_failed_pwm_write_still_leaves_dtr_high_and_the_port_closed(self):
+        events, ports = [], []
+        cls = self._logged_port(events, fail_pwm=True)
+        cfg = self._cfg(spinup=0.0)
+        dev = rp.RPLidarDevice(cfg, make_lidar_stream(cfg), "COMX", opener=lambda p, b: ports.append(cls(p, b)) or ports[-1])
+        with self.assertRaises(OSError):
+            dev.start()
+        self.assertEqual(events[-1][:2], ("dtr", True), "a failed start must not leave the motor running")
+        self.assertTrue(ports[0].closed)
+        self.assertFalse(dev.alive)
+
+
 class HardwareDefaultsAndPortSearchTests(unittest.TestCase):
     def test_hardware_profile_defaults_to_the_a2m12(self):
         cfg = load_config(profile="hardware", stage=5)
         self.assertEqual(cfg["lidar"]["kind"], "rplidar")
         self.assertEqual(cfg["rplidar"]["baud"], 256000)
-        self.assertEqual(cfg["rplidar"]["motor"], "cmd")
+        self.assertEqual(cfg["rplidar"]["motor"], "dtr+cmd")
         self.assertTrue(cfg["lidar"]["mirror"])
         self.assertEqual(cfg["lidar"]["max_range_m"], 12.0)
         self.assertEqual(cfg["hardware"]["lidar_port"], "auto")

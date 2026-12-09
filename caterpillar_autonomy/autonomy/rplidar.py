@@ -292,7 +292,7 @@ class RPLidarDevice:
             self._motor(True)
             self._send(build_request(CMD_GET_HEALTH))
             self._send(build_request(CMD_GET_INFO))
-            self._read_for(0.4)                                       # health + info arrive as single responses before the scan starts
+            self._read_for(float(self.rc.get("spinup_s", 1.0)))   # spin-up: the health / info answers arrive here, then the scan request                                       # health + info arrive as single responses before the scan starts
             self._send(request_scan(str(self.rc.get("mode", "standard")).lower() == "express"))
         except Exception as e:                                        # noqa: BLE001  never leave the port open (a retry would fail on Windows)
             self.error = f"RPLidar start failed: {e!r}"
@@ -327,15 +327,22 @@ class RPLidarDevice:
             self.ser.read(n)
 
     def _motor(self, on):
+        """Motor on / off. Modes: dtr (A1 adapter: DTR low = on), cmd (SET_MOTOR_PWM only), dtr+cmd (A2M12 as measured on the rover: the
+        unit streams only when DTR is low AND the PWM command was sent), none (the unit spins by itself, C1).
+        On: DTR low first, then the PWM command. Off: PWM 0, then DTR high in a finally, so a failed PWM write cannot leave the motor running."""
         mode = str(self.rc.get("motor", "dtr")).lower()
-        if mode == "dtr":
-            self.ser.dtr = not on                                     # A1 adapter board: DTR low = motor on
-            self.motor_on = on
-        elif mode == "cmd":
-            self._send(request_motor_pwm(self.rc.get("motor_pwm", 600) if on else 0))
-            self.motor_on = on
-        else:
-            self.motor_on = None                                      # motor: none (C1: the unit spins by itself)
+        if mode == "none":
+            self.motor_on = None                                      # the motor is not ours to control
+            return
+        if on:
+            self.ser.dtr = False                                      # DTR low (dtr and dtr+cmd)
+        try:
+            if mode in ("cmd", "dtr+cmd"):
+                self._send(request_motor_pwm(int(self.rc.get("motor_pwm", 600)) if on else 0))
+        finally:
+            if not on:
+                self.ser.dtr = True
+        self.motor_on = on
 
     def health(self):
         """Dashboard Connections tab (lidar.rplidar): port state, motor, traffic and parser counters, last error."""

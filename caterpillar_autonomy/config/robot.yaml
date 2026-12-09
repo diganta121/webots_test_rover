@@ -182,8 +182,9 @@ approach:
 rplidar:                       # used when lidar.kind: rplidar (the port is hardware.lidar_port, auto = probe the free serial ports with GET_INFO)
   baud: 115200                 # A1 / A2M8: 115200, A2M12 / A3 / S1: 256000, C1: 460800
   mode: standard               # standard (SCAN, ~2-8 kHz depending on model) | express (EXPRESS_SCAN, decoder UNVERIFIED on a real unit)
-  motor: dtr                   # dtr (A1 USB adapter: DTR low = motor on) | cmd (SET_MOTOR_PWM, A2 / A3 / S1) | none (motor powered by itself, C1)
-  motor_pwm: 600               # 0-1023, only for motor: cmd
+  motor: dtr                   # dtr (A1 USB adapter: DTR low = motor on) | cmd (SET_MOTOR_PWM, A2 / A3) | dtr+cmd (A2M12 measured: DTR low AND SET_MOTOR_PWM) | none (C1)
+  motor_pwm: 600               # 0-1023, for motor: cmd and dtr+cmd
+  spinup_s: 1.0                # motor on -> SCAN request: the unit needs about 1 s to reach speed (measured on the A2M12)
   probe_passive_s: 0.3         # auto port search: listen this long WITHOUT writing first (text = an ESP32 board: skipped, nothing sent)
   probe_timeout_s: 0.6         # auto port search: wait this long for the GET_INFO answer
 bno085:                        # used when imu.source: bno085 (BNO085 on the Jetson I2C pins, autonomy/bno085.py). Game rotation vector: NO magnetometer.
@@ -1173,5 +1174,5 @@ profiles:
     lidar: {kind: rplidar, min_range_m: 0.15, max_range_m: 12.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,   # CALIBRATE yaw_deg (mount)
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
     # grid_max_ray_m stays 4 m: beyond it a beam does not clear free space (the map is only as good as the clearing). mirror=true: A2 angles run clockwise.
-    rplidar: {baud: 256000, mode: standard, motor: cmd, motor_pwm: 600}   # A2M12: 256000 baud; motor by SET_MOTOR_PWM (0xF0). Express is unverified.
+    rplidar: {baud: 256000, mode: standard, motor: dtr+cmd, motor_pwm: 600, spinup_s: 1.0}   # A2M12 (measured on the rover): 256000 baud, DTR low AND SET_MOTOR_PWM. Express unverified.
     safety: {cmd_delay_s: 0.25}
