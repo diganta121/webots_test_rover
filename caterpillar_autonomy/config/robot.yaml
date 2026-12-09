@@ -1164,6 +1164,9 @@ profiles:
       mechanism_baud: 115200
       camera_index: 0
     slam: {max_match_range_m: 3.8}
+    # IMU: fused = the D435i IMU and the BNO055 both drive the yaw rate (IMU_FUSION.md). Each one alone is the fallback when the other is silent.
+    # No magnetometer anywhere (rulebook). Set source: bno055 to go back to the sensor board alone.
+    imu: {source: fused}
     # LiDAR: RPLIDAR A2M12 on a USB adapter (HARDWARE_V2.md section 2). The Delta2C path stays: set kind: delta2c and lidar_baud 921600 (4.09 m cap).
     lidar: {kind: rplidar, min_range_m: 0.15, max_range_m: 12.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,   # CALIBRATE yaw_deg (mount)
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
