@@ -692,7 +692,9 @@ class HardwareIO:
         cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
         for p in cands:
             try:
-                if spec in (None, "", "auto") and not RPLidarDevice.probe(p, int(cfg["rplidar"]["baud"])):
+                rc = cfg["rplidar"]
+                if spec in (None, "", "auto") and not RPLidarDevice.probe(
+                        p, int(rc["baud"]), timeout=rc["probe_timeout_s"], passive_s=rc["probe_passive_s"]):
                     continue
                 dev = RPLidarDevice(cfg, self.stream, p).start()
                 self.sensor_link, self.used["sensor"] = dev, p
