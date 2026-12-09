@@ -86,6 +86,9 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [x] ROS 2 Jazzy wrapper + GUI code (phases 1-2 of `docs/ROS_GUI_PLAN.md`): `ros/` package, `ros:` config block, 5 test files (96 tests, pass on Windows without ROS), `ros/setup/install_ubuntu.sh` (dry-run checked only) — 2026-12-07 (commit in the next log entry).
 - [x] CAC 2027 rules + build gap analysis (`docs/CAC2027_BUILD_ANALYSIS.md`, rules PDF, arena image) — a412098, 2026-12-04.
 - [x] Add `KL-Mithunvel/ROS_LAB` as a reference git submodule (`reference/ROS_LAB`) and write `docs/ROS_GUI_PLAN.md` — 2026-12-04 (commit in the next log entry).
+
+- [x] Reconcile small doc drifts in `caterpillar_autonomy/` (CALIBRATION.md listed twice in README; 282/283 vs ~300 tests) — 2026-12-06.
+- [x] Add Matplotlib to the laptop requirements and verify run-log PNG generation — 2026-12-06.
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.

@@ -52,6 +52,8 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | Path | Role |
 |------|------|
 | [skill/](skill/) | Custom Claude Code slash commands for this repo — see subdirectory for individual skill files |
+| [skill/grill-me/SKILL.md](skill/grill-me/SKILL.md) | Relentless, codebase-aware interview workflow for plans and designs |
+| [../docs/GRILL-ME.md](../docs/GRILL-ME.md) | Explained workflow, decision tree, question format and completion criteria |
 
 ---
 

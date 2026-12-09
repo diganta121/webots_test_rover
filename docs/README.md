@@ -10,6 +10,20 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
 | [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist, in order (debug mode first), every step with Run / Expect / If not; uses `tools/rover_preflight.py` and `main_real.py --mode`. |
 | [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` is the current code** (contains `rules-2026` + `calib-lab` + v7 + v8; on GitHub since 2026-12-06, not yet merged into `main`). |
+
+| [`OVERVIEW.md`](OVERVIEW.md) | Short project purpose, repository areas and entry points. |
+| [`GRILL-ME.md`](GRILL-ME.md) | Interview-driven workflow for resolving plans and designs into shared understanding. |
+| [`QUICKSTART.md`](QUICKSTART.md) | Install and run the real rover, simulator, Webots or replay. |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Core modules, SensorFrame and the one-core-three-frontends design. |
+| [`RUNTIME-FLOW.md`](RUNTIME-FLOW.md) | Startup, threads, control tick, mission, navigator and safety flow. |
+| [`HARDWARE.md`](HARDWARE.md) | ESP32 roles, protocols, cameras, RealSense and real-rover bring-up. |
+| [`SIMULATION.md`](SIMULATION.md) | Kinematic simulator, Webots, recordings and replay. |
+| [`CONFIGURATION.md`](CONFIGURATION.md) | YAML precedence, tunable areas, arena setup and coordinate frames. |
+| [`CALIBRATION.md`](CALIBRATION.md) | Camera, IMU, LiDAR, depth and pose calibration sequence. |
+| [`DEVELOPMENT.md`](DEVELOPMENT.md) | Tests, module locations, invariants and contribution boundaries. |
+| [`CURRENT-STATUS.md`](CURRENT-STATUS.md) | Verified features, hardware gaps, known risks and open TODOs. |
+| [`../README.md`](../README.md) | Repository-level overview and quick commands. |
+| [`BRANCHES.md`](BRANCHES.md) | How the repo got into this state: which branches existed, what was merged, **what is still missing** (two unpushed branches). |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01, up to v6 / `calib-lab`): what was done, test status, open items. |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01): what was done, test status, open items, next steps on the rover. Some parts are about branches not in this repo — see `BRANCHES.md`. |
