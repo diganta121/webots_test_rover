@@ -38,12 +38,13 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .badge{padding:3px 8px;border-radius:6px;font-size:12px;text-align:center;background:#222b36;color:var(--mut)}
 .badge.pass,.badge.done,.badge.ok{background:#12372a;color:var(--ok)}.badge.warn,.badge.skipped{background:#3d3010;color:var(--warn)}.badge.fail,.badge.error{background:#47191b;color:var(--bad)}.badge.running,.badge.waiting{background:#143056;color:var(--acc)}
 .panel.stp{width:min(1180px,100%)}
-.stgrid{display:grid;grid-template-columns:minmax(340px,1fr) minmax(300px,1fr);gap:14px;align-items:start}@media(max-width:900px){.stgrid{grid-template-columns:1fr}}
+.stgrid{display:block}   /* one column: a step's panel opens inline under its row (v10 GUI) */
 .strow{display:grid;grid-template-columns:78px 1fr;gap:8px;padding:7px 6px;border-bottom:1px solid var(--line);cursor:pointer;border-left:3px solid transparent}
 .strow:hover{background:#151c24}.strow.sel{background:#10243a;border-left-color:var(--acc)}.strow .t{font-weight:600;font-size:13.5px}.strow .m{font-size:12px;color:var(--mut);margin-top:2px}
 .strow .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}.strow.blocked{opacity:.6}
 .badge.blocked{background:#2a2a33;color:#9aa}.badge.pending{opacity:.7}
-.stdetail{position:sticky;top:8px;background:#121820;border:1px solid var(--line);border-radius:10px;padding:12px}
+.stdetail{position:static;background:#121820;border:1px solid var(--line);border-radius:10px;padding:12px}
+.stinline{margin:2px 0 12px 8px;border-left:3px solid var(--acc);scroll-margin-top:12px}.stsec{margin:8px 0}.stsec>b{font-size:12.5px;color:var(--mut);font-weight:600}.stsec ul{margin:4px 0 4px 18px;padding:0}
 .stdetail h3{margin:0 0 4px;font-size:15px}.stdetail .todo{background:#3d3010;border:1px solid #6b5316;border-radius:8px;padding:8px;margin:8px 0;font-size:13px;color:#f3dca0}
 .stdetail .ok2{background:#12372a;border:1px solid #1f6a4d;border-radius:8px;padding:8px;margin:8px 0;font-size:13px}
 .stdetail canvas{width:100%;height:110px;background:#0d1117;border:1px solid var(--line);border-radius:8px}
@@ -126,6 +127,13 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
 <section class="tab on" id="tab-dash">
 <div class="narr" id="narr"><span id="narrTxt">...</span><small id="narrKey"></small></div>
 <details style="margin:6px 12px 0"><summary class="small" style="cursor:pointer">What happened (last 20 changes)</summary><div class="hist" id="narrHist"></div></details>
+<div class="card arena" style="margin:10px 12px 0"><h2>Arena <span class="small">clear what the rover has learned; the layout (setup edits) stays</span></h2>
+  <div class="row"><button onclick="arenaReset('map')">Clear map and obstacles</button><button class="stop" onclick="arenaReset('all')">Reset everything</button></div>
+  <div class="small">Clear map: LiDAR map, learned obstacles, 3D voxels, terrain, coverage and the trail. Reset everything: also the remembered tags, the saved pose (the pose goes back to the start pose) and the saved files. Refused while the mission runs (press Stop first). Nothing moves.</div>
+  <div class="small" id="arenaRes" style="margin-top:6px"></div></div>
+<div class="card" style="margin:10px 12px 0"><h2>Quick full self-test (no hands) <span class="small">every check that needs no hands, in order; the results page lists what to apply</span></h2>
+  <div class="row"><button class="go" onclick="stFullRun('fullSmallH')">Quick full self-test (no hands)</button><label class="small"><input type="checkbox" id="fullSmallH"> allow small motions (pivots of 20-35 degrees; off = nothing moves)</label><button onclick="openST()">Self-test page</button></div>
+  <div class="small" id="fullHome">Not run yet. Steps that need your hands are listed as "skipped: needs you" with the reason.</div></div>
 <div class="grid" style="margin-top:10px">
   <div class="card"><h2>Camera <span><label class="small"><input type="checkbox" id="ovl"> check overlay</label> <span id="camNote" class="chip"></span></span></h2><img id="vid" alt="camera"><div class="small" id="camInfo"></div></div>
   <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>
@@ -355,9 +363,11 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <button onclick="stPost('quick')" title="Under 2 minutes, asks nothing, moves nothing, changes nothing: re-checks that the calibration still holds">Quick check</button>
     <button onclick="stReport()">Report</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
   <div class="small" id="stHelp" style="margin:6px 0">Steps are listed in the order to do them. A step proposes settings: they apply live, you see before and after, <b>Discard</b> takes one back, <b>Save fixes</b> keeps them.</div>
+  <div class="row"><button class="go" onclick="stFullRun('fullSmallM')" title="Every check that needs no hands, in order. Nothing moves unless the box below is ticked. Steps that need hands are listed as skipped with the reason.">Quick full self-test (no hands)</button><label class="small"><input type="checkbox" id="fullSmallM"> allow small motions (pivots of 20-35 degrees; off = nothing moves)</label></div>
+  <div id="stFull"></div>
   <div id="stQuick"></div>
   <div id="prompt"></div>
-  <div class="stgrid"><div id="steps"></div><div id="stDetail" class="stdetail"></div></div>
+  <div class="stgrid"><div id="steps"></div></div>
   <div id="stReport" style="display:none"></div>
   <div class="row" style="margin-top:12px"><span id="fixes" style="flex:1;color:var(--mut)"></span><button class="go" id="saveBtn" onclick="stPost('save')">Save fixes</button></div>
 </div></div>

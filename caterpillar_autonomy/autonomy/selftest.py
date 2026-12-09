@@ -16,6 +16,7 @@ from .depth import DepthProcessor
 from .imu import MountCalibrator
 from .mathutil import wrap
 from .selfmask import SelfMask
+from .selftest_detail import detail_for
 from .slam import detect_circles
 from .turnguard import guarded_turn, stop_lead
 from .types import DriveCommand
@@ -58,11 +59,22 @@ META = {
     "turn_cal": dict(deps=["turn_check"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor, rover on its normal surface."),
     "watchdog": dict(deps=["motors"], mode="move", quick=False, passive=False, est_s=5, todo="The motor firmware must stop within its timeout when commands stop: check the ESP32 watchdog."),
     "mechanism": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=3, todo="Connect the mechanism ESP32 (stage 6) and set its servo limits."),
+    # the two steps below had no META entry (default mode / no 'what to do' text): added with the detail panel (v10 GUI)
+    "encoders": dict(deps=["links"], mode="move", quick=False, passive=False, est_s=40, todo="Wheels raised and power cut-off in reach. A wrong sign is fixed by encoders.invert; no ENC lines means motor_esp32_v2 is not flashed or the encoders feature is off."),
+    "imu_compare": dict(deps=["imu"], mode="adjust", quick=False, passive=False, est_s=35, todo="Both IMUs must stream (imu.source bno055 or realsense). Keep still 20 s, then turn the rover smoothly about 90 degrees by hand."),
 }
 
 
 class Cancelled(Exception):
     pass
+
+
+# Full self-test without hands (v10 GUI): a step is UNATTENDED when it can run with nobody at the rover: no placing of objects or tags, no
+# lifting of wheels, no hand turns. Quick-check steps are always included (as in the quick check). Every other step is listed as
+# "skipped: needs you" with its 'what to do' text. Answers that make the rover turn on its own (about 20-35 degrees) are only given when
+# the operator ticks "allow small motions"; otherwise the first answer that does not move the rover is taken.
+MOTION_ANSWERS = ("Capture and pivot", "Pivot")
+UNATTENDED = ("links", "bandwidth", "lidar_rate", "selfmask", "imu", "imu_board", "imu_drift", "camera", "depth_floor", "depth_tag", "mechanism")
 
 
 def circ_mean_deg(a):
@@ -132,7 +144,7 @@ class SelfTest:
             m = META.get(i, {})
             self.steps.append(dict(id=i, title=t, desc=d, feature=f, status=PENDING, msg="", data={}, deps=list(m.get("deps", [])),
                                    mode=m.get("mode", "check"), quick=bool(m.get("quick")), passive=bool(m.get("passive")),
-                                   est_s=m.get("est_s", 10), todo="", ran_at=None, dur_s=None, changes=[]))
+                                   est_s=m.get("est_s", 10), todo="", ran_at=None, dur_s=None, changes=[], needs_you=False))
         self.prompt = None
         self._answer = None
         self._ev = threading.Event()
@@ -148,6 +160,8 @@ class SelfTest:
         self.quick_result = None
         self.mode = None                 # "all" | "quick" | "step" while running
         self.auto_answer = None          # tests: callable(text, options) -> answer, answers every prompt automatically
+        self.allow_small = False         # full self-test: may the unattended steps pivot the rover by 20-35 degrees (see MOTION_ANSWERS)
+        self.full_result = None          # last full self-test report (full_report())
 
     @property
     def current(self):
@@ -174,8 +188,11 @@ class SelfTest:
     def snapshot(self):
         run = [x["id"] for x in self.steps if x["status"] in (RUNNING, WAITING)]
         cur = self._cur if self._cur in run else (run[0] if run else self._cur)
-        return dict(steps=self.steps, prompt=self.prompt, fixes=self.fixes, busy=bool(self.worker and self.worker.is_alive()),
+        # every step carries its detail (what it does / needs / measures, the live limits, what to do): the panel under the clicked row
+        steps = [dict(x, detail=detail_for(x, self.app.cfg, META.get(x["id"], {}).get("todo", ""))) for x in self.steps]
+        return dict(steps=steps, prompt=self.prompt, fixes=self.fixes, busy=bool(self.worker and self.worker.is_alive()),
                     current=cur, running=run, rebuild_needed=self.rebuild_needed, mode=self.mode, quick_result=self.quick_result,
+                    full=self.full_result, allow_small=self.allow_small,
                     series={k: {n: list(v)[-120:] for n, v in d.items()} for k, d in self.series.items() if k in run or k == cur or k == self._last_done()},
                     est_total_s=sum(x["est_s"] for x in self.steps if x["status"] in (PENDING, RUNNING, WAITING)))
 
@@ -199,6 +216,27 @@ class SelfTest:
     def run_quick(self):
         """Quick check (< 2 min): re-verify what can be measured without touching the rover or the settings; nothing is asked, nothing changes."""
         return self.run("all", quick=True)
+
+    def run_full(self, allow_small=False):
+        """Full self-test without hands: the quick check plus every UNATTENDED step, in dependency order. Nothing is applied: the proposals
+        are listed in full_report() and applied only by apply_proposals() (one confirmed button). Zero motion unless allow_small."""
+        if self.worker and self.worker.is_alive():
+            return False
+        self._cancel = False
+        self.mode = "full"
+        self.allow_small = bool(allow_small)
+        self.full_result = None
+        self.app.core.stop()                             # as run(): no mission drives the rover while the self-test runs
+        self.worker = threading.Thread(target=self._run_full, daemon=True, name="selftest")
+        self.worker.start()
+        return True
+
+    def _run_full(self):
+        try:
+            self._run("all", quick=True, full=True)
+        finally:
+            self.allow_small = False
+            self.full_result = self.full_report()
 
     def skip(self, sid):
         s = self.step(sid)
@@ -268,6 +306,63 @@ class SelfTest:
         from . import calreport
         return calreport.build(self)
 
+    VERDICT = {PASS: "PASS", WARN: "WARN", FAIL: "FAIL", BLOCKED: "BLOCKED", SKIPPED: "SKIPPED", DISABLED: "DISABLED"}
+
+    def full_report(self):
+        """Results page of the full self-test: PASS / WARN / FAIL per step (the steps that need the operator are listed with the reason from
+        their 'what to do' text), every proposed setting, and the overall verdict. Nothing here changes a setting."""
+        rows = []
+        for s in self.steps:
+            if s["needs_you"]:
+                verdict, why = "SKIPPED: needs you", META.get(s["id"], {}).get("todo", "")
+            else:
+                verdict = self.VERDICT.get(s["status"], str(s["status"]).upper())
+                why = s["todo"] if s["status"] in (WARN, FAIL) else ""
+            rows.append(dict(id=s["id"], title=s["title"], verdict=verdict, msg=s["msg"], why=why))
+        proposals = [dict(step=s["id"], title=s["title"], path=ch["path"], before=ch["before"], after=ch["after"], rebuild=bool(ch.get("rebuild")))
+                     for s in self.steps for ch in s["changes"] if ch["state"] == "proposed"]
+        ran = [s["status"] for s in self.steps if not s["needs_you"]]
+        if FAIL in ran or BLOCKED in ran:
+            overall = FAIL
+        elif WARN in ran:
+            overall = WARN
+        else:
+            overall = PASS
+        counts = collections.Counter(r["verdict"] for r in rows)
+        return dict(when=time.strftime("%H:%M:%S"), allow_small=self.allow_small, overall=overall, rows=rows, proposals=proposals,
+                    counts=dict(counts), msg=(f"{counts.get('PASS', 0)} pass, {counts.get('WARN', 0)} warn, {counts.get('FAIL', 0)} fail, "
+                                              f"{counts.get('SKIPPED: needs you', 0)} skipped (needs you); {len(proposals)} proposed change(s), "
+                                              "nothing applied yet"))
+
+    def apply_proposals(self):
+        """The one button of the full self-test. Every proposal goes through the same path as 'Save fixes' (app.set_param with persist,
+        recorded in the calibration ledger; a change that needs it triggers one rebuild). selfmask.mask is NOT applied here: it stores the
+        mask of what the rover sees at that moment, so it needs the self-detection step run on its own. Refused while a self-test runs."""
+        if self.worker and self.worker.is_alive():
+            return dict(ok=False, msg="refused: a self-test is running")
+        from . import calreport
+        applied, skipped, rebuild = {}, [], False
+        for s in self.steps:
+            for ch in s["changes"]:
+                if ch["state"] != "proposed":
+                    continue
+                if ch["path"] == "selfmask.mask":
+                    skipped.append(ch["path"])
+                    continue
+                self.app.set_param(ch["path"], ch["after"], persist=True)
+                ch["state"] = "saved"
+                applied[ch["path"]] = ch["after"]
+                rebuild = rebuild or bool(ch.get("rebuild"))
+        if applied:
+            calreport.record(self.app.cfg, applied, step="full self-test")
+        if rebuild:
+            self.app.rebuild()
+        if self.full_result is not None:
+            self.full_result = self.full_report()
+        msg = f"applied {len(applied)} setting(s)" + (f"; not applied: {', '.join(skipped)} (run its step on its own)" if skipped else "")
+        self.app.core._event(f"full self-test: {msg}", "INFO", "config")
+        return dict(ok=True, applied=applied, skipped=skipped, rebuilt=rebuild, msg=msg)
+
     # ------------------------------------------------------------------ helpers for steps
     def _blocked_by(self, s):
         bad = [d for d in s["deps"] if self.step(d)["status"] == FAIL]
@@ -331,16 +426,21 @@ class SelfTest:
         for t in ths:
             t.join()
 
-    def _run(self, sid, quick=False):
-        self.readonly = bool(quick)
+    def _run(self, sid, quick=False, full=False):
+        self.readonly = bool(quick or full)             # quick check and full self-test: proposals are recorded, nothing is applied
         try:
-            order = [s for s in self.steps if (sid == "all" or s["id"] == sid) and (not quick or s["quick"])
-                     and not (s["status"] in (SKIPPED, DISABLED) and sid == "all")]
+            for s in self.steps:                        # full self-test: the steps that need the operator are listed as skipped, not run
+                s["needs_you"] = bool(full) and not (s["quick"] or s["id"] in UNATTENDED)
+                if s["needs_you"]:
+                    s["status"], s["msg"], s["data"], s["changes"], s["todo"] = SKIPPED, "skipped: needs you. " + META[s["id"]]["todo"], {}, [], ""
+                    s["ran_at"] = None
+            order = [s for s in self.steps if (sid == "all" or s["id"] == sid) and (not (quick or full) or s["quick"] or s["id"] in UNATTENDED)
+                     and not s["needs_you"] and not (s["status"] in (SKIPPED, DISABLED) and sid == "all")]
             groups = {}                                           # passive steps share one capture window per group (guided run only)
             if sid == "all":
                 for s in order:
                     if s["passive"]:
-                        groups.setdefault("q" if quick else META[s["id"]].get("batch", "early"), []).append(s)
+                        groups.setdefault("q" if (quick or full) else META[s["id"]].get("batch", "early"), []).append(s)
             # "early" group runs where its first member is (it only needs the links), "late" where its last member is (needs the camera /
             # LiDAR / depth calibrations of the steps before it); the quick check is one group
             trigger = {id(g[-1] if k == "late" else g[0]): g for k, g in groups.items()}
@@ -349,11 +449,11 @@ class SelfTest:
                 if self._cancel:
                     break
                 if id(s) in trigger:
-                    live = [x for x in trigger[id(s)] if not self._blocked_by(x) or quick]
+                    live = [x for x in trigger[id(s)] if not self._blocked_by(x) or (quick or full)]
                     for x in trigger[id(s)]:
                         if x not in live:
                             self._block(x)
-                    if live and not quick and self.auto_answer is None:
+                    if live and not (quick or full) and self.auto_answer is None:
                         self.ask("Guided run, passive measurements (" + ", ".join(x["title"] for x in live) + "): put the rover STILL on flat open floor with "
                                  "nothing within 1.2 m of it, a flat tag 1.5-3 m ahead facing it, and do not touch it for about 20 s. Press Ready.",
                                  ("Ready",), sid_status=live[0])
@@ -361,12 +461,12 @@ class SelfTest:
                     continue
                 if id(s) in member:
                     continue
-                bad = self._blocked_by(s) if (sid == "all" and not quick) else []
+                bad = self._blocked_by(s) if (sid == "all" and not (quick or full)) else []
                 if bad:
                     self._block(s)
                     continue
                 self._exec(s)
-            if quick:
+            if quick and not full:
                 steps = [x for x in self.steps if x["quick"]]
                 worst = FAIL if any(x["status"] == FAIL for x in steps) else (WARN if any(x["status"] == WARN for x in steps) else PASS)
                 self.quick_result = dict(status=worst, steps=[dict(id=x["id"], status=x["status"], msg=x["msg"]) for x in steps],
@@ -400,8 +500,8 @@ class SelfTest:
     def ask(self, text, options=("Done",), number=False, timeout=240, sid_status=None):
         if self.auto_answer is not None:
             return self.auto_answer(text, list(options))
-        if self.readonly or getattr(self._tl, "batch", False):          # quick check / passive batch: nothing is asked, the first option is taken
-            return None if number else list(options)[0]
+        if self.readonly or getattr(self._tl, "batch", False):          # quick check / passive batch / full self-test: nothing is asked
+            return self._default_answer(options, number)
         self._answer = None
         self._ev.clear()
         self.prompt = dict(text=text, options=list(options), number=number, step=(sid_status or self.step(self.current))["id"])
@@ -416,6 +516,16 @@ class SelfTest:
         if self._cancel:
             raise Cancelled()
         return self._answer
+
+    def _default_answer(self, options, number):
+        """The answer taken when nobody is asked. The first answer that does not move the rover; a pivot answer only with allow_small."""
+        if number:
+            return None
+        opts = list(options)
+        motion = [o for o in opts if o in MOTION_ANSWERS]
+        if motion and self.allow_small:
+            return motion[0]
+        return next((o for o in opts if o not in MOTION_ANSWERS), opts[0])
 
     def say(self, text):
         self.app.notes.append(text)
@@ -432,7 +542,7 @@ class SelfTest:
             before = None
         if st is not None:
             st["changes"] = [c for c in st["changes"] if c["path"] != path] + [dict(
-                path=path, before=before, after=value, state="proposed" if self.readonly else "applied")]
+                path=path, before=before, after=value, state="proposed" if self.readonly else "applied", rebuild=bool(rebuild))]
         if self.readonly:
             return
         self.app.set_param(path, value, persist=False)

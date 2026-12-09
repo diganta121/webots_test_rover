@@ -57,6 +57,23 @@
 - **Gate note:** no motor commands were sent and no stack code was changed.
 - The analysis links to `ROS_GUI_PLAN.md`, added in the next commit of this session.
 
+## 2026-12-10 (3) — GUI: quick full self-test without hands
+- `SelfTest.run_full(allow_small)`: the quick check's read-only mode plus every step in `selftest.UNATTENDED` (no hands); the others are listed as `skipped: needs you` with their 'what to do' text. Proposals are recorded, nothing applied. Results page (`full_report`: PASS / WARN / FAIL per step, proposals, overall) and one confirmed button `apply_proposals` (same `set_param` path as Save fixes, recorded in the ledger; `selfmask.mask` is not applied from here).
+- Small motions: off by default; `_default_answer` takes a pivot answer (`MOTION_ANSWERS`) only when the box is ticked. Found while testing: the quick check used to take the depth-tag pivot (`Pivot` was the first answer), so it turned the rover; it now takes `Skip`. The self-mask step does not pivot in a read-only run at all.
+- Home page card and a button on the self-test page; `/api/selftest` actions `full` and `apply_proposals`.
+- Tests: `tests/test_selftest_full.py` (13 OK, incl. HTTP round trip and a zero-motion check on an open floor and at a tag). Also OK: `test_selftest_v8` (9), `test_selftest_detail` (10), `test_encoders_hw` (20), `test_dashboard_v5` (11), `test_arena_reset` (7), `test_telemetry` (15). Not checked in a browser; the rover was not touched.
+
+## 2026-12-10 (2) — GUI: self-test detail under the clicked row
+- `autonomy/selftest_detail.py`: static detail for all 32 steps (does / needs / measures / proposes) + live limits read from `calibration:` + the numbers of the last run; every step in `/api/state` `selftest.steps[].detail`.
+- `selftest.META`: added the missing entries for `encoders` (mode move, deps links) and `imu_compare` (todo text; both used to have the defaults).
+- Self-test page: one column, a row click opens its panel directly under that row, a second click closes it, a step that starts opens its panel; the shared right-hand pane is gone.
+- Tests: `tests/test_selftest_detail.py` (10 OK), `tests/test_selftest_v8` + `tests/test_encoders_hw` (29 OK). Not checked in a browser.
+
+## 2026-12-10 — GUI: Arena card (clear map / reset everything) on the home page
+- `App.arena_reset({level: map|all})` + `AutonomyCore.clear_arena_memory` + `TerrainRuntime.clear`: clears grid, learned obstacles, STVL voxels, terrain, coverage, crumbs, sightings, trail; `all` also marker memory, the saved pose files and the pose filter (start pose). Refused while the mission runs or the self-test runs; never moves the rover, never touches layout / config / user_overrides.yaml.
+- `dashboard.api_post` returns `{ok, result}` for `arena_reset`; `index.html` Arena card + `app.js arenaReset`.
+- Tests: `tests/test_arena_reset.py` (7 tests, simulator + HTTP round trip) OK. Not verified in a browser.
+
 ## 2026-12-03 (4) — Review and merge PR #1
 - Reviewed PR #1 (415 files, +41.5k/-3.4k): no secrets (matches were rule text in docs), all Python compiles, large files are the friend's existing weights/images/data. Full test suite not re-run (earlier: 319 tests, 3 failures, 2 errors).
 - Owner had agreed the merge with the friend. Merged with a merge commit (history kept): `e64b2c8`, 2026-12-03 16:28 UTC. Branch `merge-all-branches` left on the remote.

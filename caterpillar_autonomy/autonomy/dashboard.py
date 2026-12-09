@@ -389,6 +389,8 @@ def api_post(app, path, body):
             app.selftest.cancel()
             app.tuner.cancel()
             app.pattern.cancel()
+        if body["name"] == "arena_reset":                      # returns what was cleared (the Arena card shows it)
+            return 200, {"ok": bool(ok.get("ok")), "result": ok}
         return 200, {"ok": ok}
     if path == "/api/filters":
         return 200, app.filters_action(body)
@@ -453,6 +455,11 @@ def api_post(app, path, body):
             r = st.discard(body.get("value"))
         elif a == "quick":                                     # v8 CAL: read-only quick check
             r = st.run_quick()
+        elif a == "full":                                      # v10 GUI: full self-test without hands (allow_small: pivots of 20-35 deg)
+            r = st.run_full(allow_small=bool(body.get("allow_small", False)))
+        elif a == "apply_proposals":                           # v10 GUI: the one confirmed button of the full self-test
+            r = st.apply_proposals()
+            return 200, {"ok": bool(r.get("ok")), "result": r}
         else:
             r = False
         return 200, {"ok": r}

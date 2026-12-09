@@ -52,6 +52,15 @@ class TerrainRuntime:
         self.n = 0
         self.last_cloud = None
 
+    def clear(self):
+        """Forget the terrain memory (global elevation map and the robot-centric local map). Called by the Arena reset: the next
+        depth frames rebuild it from scratch, and the cached traversability is recomputed at once."""
+        self.emap.clear()
+        self.local = LocalMap(self.cfg)
+        self.safety_pts = np.zeros((0, 2))
+        self.lethal_world = None
+        self._trav_t = -1e9
+
     # ------------------------------------------------------------------ per depth frame
     def step(self, fr, frame, core, t):
         t0 = time.perf_counter()
