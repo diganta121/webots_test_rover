@@ -258,7 +258,7 @@ class SearchPwmTest(unittest.TestCase):
             if abs(out.w) > 0.2:
                 break
         self.assertEqual(out.pwm_override, 133)
-        self.assertIn(core.status["nav"], ("SEARCH_AIM", "SEARCH_SWEEP", "SEARCH_TURN"))
+        self.assertIn(core.status["nav"], ("SEARCH_SCAN", "SEARCH_AIM", "SEARCH_SWEEP", "SEARCH_TURN"))   # SEARCH_SCAN: the first 360 turn (scan_first is on for the rover)
 
 
 if __name__ == "__main__":
