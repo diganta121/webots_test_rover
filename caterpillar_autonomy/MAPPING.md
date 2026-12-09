@@ -76,3 +76,11 @@ Enabling STVL on the hardware profile (measured, flat floor, simulator, hardware
 STVL itself: ~3.4-3.9 ms per depth frame (the depth frame arrives on every third tick here). The p95 of ~20 ms is the whole 50 Hz control period on the rover, so the budget
 is NOT met with margin: `stvl.enabled` stays OFF on the hardware profile. Next step on the laptop: lower the STVL cost (fewer rays per frame: `stvl.clear.rays`; the
 no-return stride) and re-measure; enable on the rover only after that and a rover run without phantom stops.
+
+### STVL on the rover: cheaper settings tried 2026-12-10 (decision: still OFF)
+Per depth frame (`tools/bench_stvl.py`-style, 320x180, laptop busy): current `rays 300 / free_stride 2 / every 1` p50 3.4 ms, p95 15.6; `rays 100 / free_stride 4` p50 2.1, p95 2.8;
+`rays 100 / free_stride 4 / every 2` p50 1.3, p95 2.4. BUT on the flat-floor phantom test (stationary rover at the arena centre, every wall > 2 m away, so ANY STVL stop point is a phantom;
+3 seeds x 25 s, hardware profile) the phantom stop-point ticks in seed 2 were: current 1, `rays 150 / every 1 / stride 4` 6, `rays 100 / every 2 / stride 4` 17 (0 in seeds 3 and 4 for all).
+Fewer clearing rays = more noise voxels survive. Whole-tick timings on this laptop (p50 5 ms, p95 50-70 ms even with STVL off) are dominated by other programs and the simulator's depth rendering, so the
+3.4 -> 2 ms saving is not measurable here. Decision: `stvl.enabled` stays OFF on the hardware profile. The temporary-obstacle problem is fixed in the 2-D grid (beams beyond `lidar.grid_max_ray_m` clear space; `tests/test_ghost_clearing.py`),
+which does not need STVL. Next step needs the ROVER: measure the real tick time with STVL on at the current settings, and look for phantom stops in a real run.
