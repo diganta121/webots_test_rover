@@ -2,6 +2,16 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## 2026-12-10 integration (plan: `docs/PLAN_2026-12-10.md`; branch `integration/2026-12-10`)
+- [x] Base on the v9 line + owner's `klm-work` ROS route; both ROS routes documented (`caterpillar_autonomy/ROS_ROUTES.md`); personal state untracked; branch inventory (`docs/BRANCHES.md`).
+- [x] Port: depth floor fit + crater cap, first-360 scan + pivot override, margin 0.08, tag size 0.18 (hardware profile); reverse only over seen-free floor; pattern preflight; duplicate-YAML-key test.
+- [ ] 🟡 GUI agent (`v10/gui`): reset/clear arena on the home page, inline self-test detail, hands-free quick full self-test.
+- [ ] 🟡 HW agent (`v10/hw`): RPLIDAR A2M12 as hardware default, `imu.source: fused`, STVL on + temporary obstacles clear (simulator proof).
+- [ ] 🟢 AI agent (`briefs/ai.md`): visible AI panel + editable server IP + test button.
+- [ ] 🔴 Rover (owner): power-cycle the sensor board (LiDAR streams 0 scans), measure the real rover length / width and `robot.wheel_radius_m` / `track_width_m`, then the supervised scan-turn test.
+- [ ] 🟡 Decide: move the remaining rover-specific values out of the base of `robot.yaml` (v9 base is clean); `ros/` defaults to Jazzy but the owner's 2026-12-04 decision says Humble.
+- [ ] 🟡 Merge `integration/2026-12-10` into `main` by pull request (not pushed); copy local `user_overrides.yaml` / `data/` away first.
+
 ## v9 (2026-12-07, owner goal: 6 hours): ROS on this machine, Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness
 Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonomy/PLAN_v9.md`. Sonnet agents write the code (max 4 at a time, worktrees `v7wt/v9<name>`, branches `v9/<name>` from `v7-realsense-3d` d696b98); I review each design note and diff, a stronger model debugs when an agent goes the wrong way. Push / PR only with the owner's OK.
 - [ ] **P1 ENV**: ROS 2 on this laptop. WSL2 CANNOT start (HCS_E_HYPERV_NOT_INSTALLED: Virtual Machine Platform off + BIOS virtualization off; needs admin + reboot = owner). Path 1 native Windows ROS 2 Humble via pixi/RoboStack (no admin, real RViz window); path 2 separate WSL1 distro; path 3 `scripts/setup_ros_wsl.sh` for WSL2 later. Done when: `ros2 topic hz` on the bridge topics + RViz screenshot + `ROS_SETUP.md`.
