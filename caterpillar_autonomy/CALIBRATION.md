@@ -103,6 +103,14 @@ Procedure and the simulator numbers: `IMU_FUSION.md`. Not yet run on a rover.
 ### LiDAR group
 LiDAR axes (`lidar.yaw_deg`, `lidar.mirror`), Camera / LiDAR alignment (`lidar.yaw_deg` fine offset), bandwidth and rate checks.
 
+**RPLIDAR A2M12 (`lidar.kind: rplidar`, the hardware default): `mirror` and `yaw_deg` are CALIBRATE values.**
+* `lidar.mirror: true` is the assumption that the A2M12 angles run clockwise seen from above (Slamtec's convention). If a wall the
+  rover drives straight at shows up on the wrong side of the map (left / right swapped), set `mirror: false` and re-run the wall check.
+* `lidar.yaw_deg` is the mounting angle of the unit's 0-degree mark relative to the robot front (CCW +). Find it with a tag or a wall
+  straight ahead: the LiDAR point at the front of the rover must be on the robot's x axis. Measure, do not guess; the hardware profile
+  keeps 0.0 until it is measured.
+* `lidar.x_m` is the unit's position forward of the robot origin (CALIBRATE with the mount).
+
 ### Pose filter calibration with the tags (`filter_cal` + the Pose filters card) -- NEW
 **Fixes / symptom when wrong**: a pose that jumps at every tag (filter too confident: it trusts odometry too much) or that lags behind reality for a long time
 (too cautious); tag fixes rejected by the gate although the tag is right (tag sigma too small). **Needs**: stage 4+, a tag in view. **Tag noise (10 s, rover still)**:

@@ -1,5 +1,12 @@
 # Claude Log
 
+## 2026-12-10 (HW agent, branch `v10/hw`) — RPLIDAR A2M12 default, protocol fixes
+- `autonomy/rplidar.py`: motor PWM opcode 0xA8 -> 0xF0 (SET_MOTOR_PWM, from memory of the SDK: unverified on a unit); the auto port probe now listens before it writes, never sends to a text board, sends STOP only to a binary stream; a failed start closes the port; bad express packets counted in `bad_packets` (was `bad_bytes`); `RPLidarDevice.health()` in `lidar.rplidar`.
+- `config/robot.yaml`: `profiles.hardware.lidar.kind: rplidar` (max 12 m, mirror true, yaw CALIBRATE), `profiles.hardware.rplidar` (256000 baud, motor cmd); base `rplidar.probe_*` keys.
+- Tests: `tests/test_rplidar.py` 23 tests (fake serial framing, probe rules, port search with a text board and the motor port, health).
+- Docs: HARDWARE_V2.md section 2 (A2M12 wiring, unverified points listed), CALIBRATION.md LiDAR group (mirror, yaw_deg).
+- Not verified: anything on a real A2M12 (express mode, 0xF0 opcode, power budget, scan rate).
+
 ## 2026-12-03 (4) — Review and merge PR #1
 - Reviewed PR #1 (415 files, +41.5k/-3.4k): no secrets (matches were rule text in docs), all Python compiles, large files are the friend's existing weights/images/data. Full test suite not re-run (earlier: 319 tests, 3 failures, 2 errors).
 - Owner had agreed the merge with the friend. Merged with a merge commit (history kept): `e64b2c8`, 2026-12-03 16:28 UTC. Branch `merge-all-branches` left on the remote.

@@ -2,6 +2,11 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## v10 HW (branch `v10/hw`, 2026-12-10)
+- [x] **T1 RPLIDAR A2M12**: protocol defects fixed (0xF0 motor opcode, probe never writes to text boards, port closed on failed start, bad packets counted), hardware default `kind: rplidar` 256000 baud, device health in `lidar.rplidar`. Tests `tests/test_rplidar.py`. Rover check pending (mirror, yaw_deg, express unverified).
+- [ ] **T2 IMU fused on the hardware profile** (RealSense + BNO055, health per IMU).
+- [ ] **T3 temporary obstacles clear from the map** (STVL, simulator proof, ms per tick).
+
 ## v9 (2026-12-07, owner goal: 6 hours): ROS on this machine, Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness
 Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonomy/PLAN_v9.md`. Sonnet agents write the code (max 4 at a time, worktrees `v7wt/v9<name>`, branches `v9/<name>` from `v7-realsense-3d` d696b98); I review each design note and diff, a stronger model debugs when an agent goes the wrong way. Push / PR only with the owner's OK.
 - [ ] **P1 ENV**: ROS 2 on this laptop. WSL2 CANNOT start (HCS_E_HYPERV_NOT_INSTALLED: Virtual Machine Platform off + BIOS virtualization off; needs admin + reboot = owner). Path 1 native Windows ROS 2 Humble via pixi/RoboStack (no admin, real RViz window); path 2 separate WSL1 distro; path 3 `scripts/setup_ros_wsl.sh` for WSL2 later. Done when: `ros2 topic hz` on the bridge topics + RViz screenshot + `ROS_SETUP.md`.
