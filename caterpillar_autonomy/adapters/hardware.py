@@ -549,6 +549,14 @@ class Webcam:
 
 
 # ----------------------------------------------------------------------------- the adapter
+def _imu_line(alive, t_last, why, now):
+    """One IMU's health line: alive, age of its last sample (s, None = never), why it is off."""
+    age = None if t_last is None else round(now - t_last, 2)
+    if not why and not alive:
+        why = "no samples yet" if t_last is None else f"silent for {age} s"
+    return dict(alive=bool(alive), age_s=age, why="" if alive else why)
+
+
 DEFAULT_IMU_SOURCE = "bno055"               # when config has no imu.source (robot.yaml sets auto once the core wiring is in)
 
 
@@ -692,7 +700,9 @@ class HardwareIO:
         cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
         for p in cands:
             try:
-                if spec in (None, "", "auto") and not RPLidarDevice.probe(p, int(cfg["rplidar"]["baud"])):
+                rc = cfg["rplidar"]
+                if spec in (None, "", "auto") and not RPLidarDevice.probe(
+                        p, int(rc["baud"]), timeout=rc["probe_timeout_s"], passive_s=rc["probe_passive_s"]):
                     continue
                 dev = RPLidarDevice(cfg, self.stream, p).start()
                 self.sensor_link, self.used["sensor"] = dev, p
@@ -819,6 +829,28 @@ class HardwareIO:
         scan = self.stream.take_scan()
         if scan is not None:
             f.lidar, f.lidar_new = scan, True                         # scan.t = time of its last point (host clock)
+        self._route_imu(f)
+        cg = getattr(cam, "cam_gravity", None) if cam is not None else None
+        if cg is not None:
+            f.aux["cam_gravity"] = cg                                 # (t, gx, gy, gz) unit gravity DOWN, camera optical frame
+        self._read_wheels(f)
+        if self.motor is not None:
+            f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
+            f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
+        else:
+            f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
+        if self.mech is not None:
+            st = self.mech.st
+            f.mech = MechStatus(st.state, st.seq, st.action, st.result, arm=self.mech.arm_feedback())
+        else:
+            f.mech = MechStatus("unavailable")
+        f.aux["beats"] = self.heartbeats()
+        return f
+
+    def _route_imu(self, f):
+        """Pick the IMU stream(s) for this frame (imu.source) and hold the last sample between IMU lines. Split out of read_frame so
+        the fused path and the per-IMU health can be tested without a device."""
+        cfg, cam = self.cfg, self.cam
         ic = cfg["imu"]
         src = self.imu_source(f.t)
         rs_batch = cam.take_imu() if (cam is not None and hasattr(cam, "take_imu")) else []
@@ -842,28 +874,12 @@ class HardwareIO:
         imu = batch[-1] if batch else None
         f.imu_batch = batch
         f.aux["imu_src"] = src
-        cg = getattr(cam, "cam_gravity", None) if cam is not None else None
-        if cg is not None:
-            f.aux["cam_gravity"] = cg                                 # (t, gx, gy, gz) unit gravity DOWN, camera optical frame
         if imu is not None:
             self._imu_last = (imu, f.t)
         if self._imu_last and f.t - self._imu_last[1] < 0.2:             # hold the last sample between IMU lines
             s = self._imu_last[0]
             f.imu = s
             f.imu_ok = s.cal[1] >= ic["min_gyro_cal"] and s.cal[0] >= ic["min_sys_cal"]
-        self._read_wheels(f)
-        if self.motor is not None:
-            f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
-            f.aux["ch5"] = self.motor.rc[0] if self.motor.rc_valid else None
-        else:
-            f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
-        if self.mech is not None:
-            st = self.mech.st
-            f.mech = MechStatus(st.state, st.seq, st.action, st.result, arm=self.mech.arm_feedback())
-        else:
-            f.mech = MechStatus("unavailable")
-        f.aux["beats"] = self.heartbeats()
-        return f
 
     def _read_wheels(self, f):
         """frame.wheels (rad, FL FR RL RR) from the motor ESP32's ENC lines (encoders.source motor | auto) or the sensor board's.
@@ -1006,7 +1022,8 @@ class HardwareIO:
                         requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
             encoders=self._encoder_health(),
             mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
-            imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)),
+            imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)), driver=self._imu_driver(),
+                     lines=self._imu_lines(time.monotonic()),
                      realsense=cam.imu_status() if (cam is not None and hasattr(cam, "imu_status")) else None),
             bno085=self.bno.status() if self.bno is not None else None,
             realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
@@ -1020,11 +1037,45 @@ class HardwareIO:
         _, st = m.wheel_angles(self.cfg["encoders"])
         return dict(source="motor" if m.enc_n else None, firmware_enc=m.enc_fw, lines=m.enc_n, bad_lines=m.enc_bad, counts=list(m.enc) if m.enc else None, **st)
 
+    def _fused_view(self):
+        """The fuser, when imu.source is fused and it has been built (None otherwise). Decided by the config, so a switch away from
+        fused does not keep showing the fuser's old state."""
+        fz = getattr(self, "_fz", None)
+        if fz is not None and str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower() == "fused":
+            return fz
+        return None
+
+    def _imu_driver(self):
+        """Which IMU drives the heading right now: the fuser's base (fused), else the source in use."""
+        fz = self._fused_view()
+        if fz is not None:
+            return fz.status().get("base")
+        return self._imu_src
+
+    def _imu_lines(self, now):
+        """Health of each IMU on its own, for the status dict and the Sensors tab: {name: {alive, age_s, why}}. In fused mode the
+        fuser's own view (its alive / why, the time of its last sample); otherwise the BNO055 of the sensor board and the D435i.
+        A line is alive when its last sample is younger than imu.max_age_s."""
+        fz = self._fused_view()
+        if fz is not None:
+            return {n: _imu_line(v["alive"], v["t_last"], v["why"], now) for n, v in fz.status().items() if isinstance(v, dict)}
+        max_age = float(self.cfg["imu"].get("max_age_s", 0.3))
+        cam = self.cam
+        bno_t = self.stream.imu.t if self.stream.imu is not None else None
+        rs_t = getattr(cam, "imu_last_t", None) if cam is not None else None
+        return {"bno055": _imu_line(bno_t is not None and now - bno_t <= max_age, bno_t, "", now),
+                "realsense": _imu_line(rs_t is not None and now - rs_t <= max_age, rs_t, "", now)}
+
     def _imu_problems(self):
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
         cam = self.cam
-        if want == "fused" and not (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive()):
-            return ["imu.source is fused but the RealSense IMU is not streaming: the BNO055 carries the heading alone (see the IMU fusion events)"]
+        if want == "fused":
+            # one line per silent IMU; when both are silent the watchdog holds the rover (heartbeat "imu" goes stale)
+            lines = self._imu_lines(time.monotonic())
+            dead = [n for n, ln in lines.items() if not ln["alive"]]
+            if len(dead) == len(lines):
+                return [f"IMU fused: both IMUs not streaming ({', '.join(dead)}): no heading, the rover holds until one streams again"]
+            return [f"IMU fused: {n} not streaming ({lines[n]['why'] or 'no samples'}): the other IMU carries the heading" for n in dead]
         if want in ("realsense", "rs", "d435i") and not (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive()):
             note = getattr(cam, "imu_note", "") if cam is not None else ""
             return [f"imu.source is realsense but the RealSense IMU is not streaming{': ' + note if note else ' (camera.source realsense?)'}"]

@@ -51,3 +51,28 @@ The simulator has no pose noise on the start pose, so these are best cases. STVL
 
 ## Root cause of the depth-only run 2 FAULT (MAPFIX, measured)
 Not the scan matcher against the loaded map (its pose error stayed 0.03-0.09 m until t = 75 s) and not stale map cells: **false LOOP CLOSURES** (`Slam.find_loop`). The depth pseudo-scan covers only the 87 deg view, so a keyframe often holds a single straight wall fragment. Such a fragment fits at any offset along the wall with score about 1.0, and the matcher knows it (it reports sigma 1.0 on the flat axis), but `find_loop` ignored sigma and only checked `score >= loop_min_score`. In the failing run (garage, depth-only, run 2, seed 1) 16 loops were accepted (run 1 got 11), the first at t = 76 s while the rover spun on the spot at (2.05, 4.07); pose error went 0.08 m -> 0.31 -> 0.61 -> 1.01 m within 3 s, one pose-graph optimisation applied (-1.00, +0.72 m, -6.4 deg), the error reached 2.9 m, walls were smeared into the passage (map precision 0.69, 354 false cells) and A* found no path. Fix: `slam.loop_max_sigma_m` (0.5): a loop candidate whose match is flat along x or y is skipped and counted in `slam.stats['loop_degenerate']` (174 of them in the fixed run). Afterwards the same run is DONE at t = 98.7 s, precision 0.976 / recall 0.942, 0 collisions. The check applies to LiDAR runs as well (a degenerate loop is wrong for any sensor); the LiDAR garage test and `tests.test_slam` still pass. Regression tests: `tests.test_slam.LoopClosureTests.test_flat_wall_fragment_is_not_a_loop_closure` (fails with `loop_max_sigma_m` large, see the second test) and `tests.test_learned_map.GarageRunTests.test_depth_only_run2_with_slam_on_finishes_without_smearing_the_map`. Not measured: other seeds / garage layouts, a real RealSense. If a NO_PATH does still occur, `recovery` (RECOVERY.md `no_path`: back off, other stand-offs, skip) handles it; that path was not exercised for this case.
+
+## 6. Temporary obstacles clear from the map (v10 T3, tests/test_ghost_clearing.py)
+
+A box mapped while the rover stands still and then removed (the rover never moves; simulator, webots profile, arena start (1.0, 1.5)).
+What keeps the ghost, and what clears it now:
+
+| layer | cause found | fix | how fast (simulator) |
+|---|---|---|---|
+| occupancy grid (LiDAR log-odds, planner inflation) | a beam whose return is beyond `lidar.grid_max_ray_m` was DROPPED before its free space was integrated (`OccupancyGrid.integrate`): in an arena with walls 6-8 m away nothing cleared the box cells, and they stayed at the clamp (6.0) for ever | beams beyond the range clear free space up to `grid_max_ray_m`; a hit is written only inside it | log-odds 6.0 -> below threshold in ~6 s of sensing; before: never |
+| STVL voxels (height band -> planner layer, safety stop points) | (a) depth points beyond `stvl.max_range_m` and the no-return pixels (no depth: the floor behind the box is beyond range) cleared nothing; (b) the LiDAR ring clears only its own height slab; (c) the ray subset and the sample grid were FIXED, so a voxel that a ray only grazes was never cleared while the view stayed the same | far points clear their ray up to max range (never marked); no-return pixels (`terrain.cloud.no_return_endpoints`, every `stvl.clear.free_stride` pixel) clear up to max range; each call uses a rotated, evenly spread ray subset and a shifted sample grid (golden-ratio offset) | the test's residue of a removed box: 0 voxels, layer and stop points empty within 5 s |
+| static obstacle out of view | not affected: clearing runs only along rays that pass through a cell | (kept) | `test_static_obstacle_that_stays_...` and `GridLongBeamTests.test_a_beam_that_does_not_cross_...` |
+
+Decay is unchanged: `stvl.decay_s` (30 s on the rover) still expires voxels nobody sees again; the ray clearing is what removes a removed obstacle quickly.
+The ObstacleMap (learned YOLO / depth obstacles, `yolo.dynamic_ttl_s`) was empty in this scenario and was not changed.
+
+Enabling STVL on the hardware profile (measured, flat floor, simulator, hardware profile, 120 s, seeds 1-3, the same mission):
+
+| run | core tick mean / p50 / p95 (ms) | phantom stop-point ticks | collisions | mission at 120 s |
+|---|---|---|---|---|
+| STVL off, seeds 1 / 2 / 3 | 5.0 / 5.3 / 4.9 (p50 1.8-1.9, p95 11.8-12.3) | 0 | none | GOTO (not finished) |
+| STVL on, seeds 1 / 2 / 3 | 7.6 / 7.4 / 7.8 (p50 2.0-2.2, p95 19.5-20.2) | 0 | none | GOTO (not finished) |
+
+STVL itself: ~3.4-3.9 ms per depth frame (the depth frame arrives on every third tick here). The p95 of ~20 ms is the whole 50 Hz control period on the rover, so the budget
+is NOT met with margin: `stvl.enabled` stays OFF on the hardware profile. Next step on the laptop: lower the STVL cost (fewer rays per frame: `stvl.clear.rays`; the
+no-return stride) and re-measure; enable on the rover only after that and a rover run without phantom stops.

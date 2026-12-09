@@ -141,8 +141,10 @@ class YawFuser:
             ch.dead, ch.why = False, ""
 
     def status(self):
-        return {n: dict(bias=round(ch.bias, 5), sigma=round(math.sqrt(ch.var), 5), alive=not ch.dead, why=ch.why) for n, ch in self.ch.items()} | \
-            dict(base=self.base_name, yaw=self.yaw)
+        """Per IMU: bias, sigma, alive, why (when dead), t_last (time of its last sample, the clock of the samples: None = never).
+        Plus `base` (the IMU that drives the output right now) and `yaw`."""
+        return {n: dict(bias=round(ch.bias, 5), sigma=round(math.sqrt(ch.var), 5), alive=not ch.dead, why=ch.why, t_last=ch.t_last)
+                for n, ch in self.ch.items()} | dict(base=self.base_name, yaw=self.yaw)
 
     def rates(self):
         """Latest bias-corrected robot yaw rate of every IMU that is alive (rad/s): the self-test compares them."""

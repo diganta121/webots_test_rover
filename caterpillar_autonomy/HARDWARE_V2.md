@@ -48,7 +48,30 @@ Compile result: `arduino-cli compile --fqbn esp32:esp32:esp32 firmware/motor_esp
 6. Set `encoders.counts_per_rev`, then stage 3 and check the dashboard for "encoder feed" events with the wheels free.
 
 ## 2. RPLidar instead of the Delta2C (`lidar.kind: rplidar`)
-`autonomy/rplidar.py`, pyserial only. Set `lidar.kind: rplidar`, `hardware.lidar_port` (a device path such as `/dev/ttyUSB0`, or auto = probe free ports with GET_INFO), and `rplidar:` `baud` (A1/A2M8 115200, A3/S1 256000, C1 460800), `motor` (dtr for the A1 adapter, cmd for A2/A3/S1, none for C1). Angles run clockwise: `lidar.mirror: true`; set `lidar.x_m/y_m/yaw_deg` for the mount. Back to the Delta2C: `lidar.kind: delta2c`. Standard scan is decoded per the published protocol; `mode: express` is unverified against a real unit. Ranges: set `lidar.max_range_m` and `slam.max_match_range_m` to the RPLidar model (the hardware profile has the Delta2C 4 m cap).
+`autonomy/rplidar.py`, pyserial only. This is the hardware default (`profiles.hardware.lidar.kind: rplidar`); the Delta2C stays by config (`lidar.kind: delta2c`).
+
+**RPLIDAR A2M12 wiring and settings (status: written against the Slamtec protocol from memory and fake serial ports, NOT run on a unit yet)**
+* Connection: the A2M12 comes with a USB adapter board. It is one USB serial port on the laptop (a CP210x / CH910x style driver; the port
+  shows up as COMn on Windows and /dev/ttyUSBn on Linux). Power: from the 5 V of the USB adapter. Check the power budget in the Slamtec manual
+  before you power it from a shared hub; use a direct laptop port.
+* Serial: 256000 baud, 8N1 (`rplidar.baud: 256000` in the hardware profile). The 115200 of the A1 is wrong for the A2M12.
+* Port: `hardware.lidar_port: auto` probes the serial ports that are not already used (the motor board is connected first and never probed).
+  The probe listens for 0.3 s WITHOUT writing: a text line means a sensor / motor ESP32 and that port is skipped with nothing sent. Only a silent
+  port gets one GET_INFO; a binary stream (a unit left spinning) gets a STOP first. Set the port by name (`hardware.lidar_port: COM6`) to skip the search.
+* Motor: `rplidar.motor: dtr+cmd` (the hardware default). MEASURED on the A2M12 on the rover (COM4, 2026-12-10): the unit streams scan nodes
+  ONLY when DTR is driven LOW AND the SET_MOTOR_PWM command (A5 F0 02 <pwm lo> <pwm hi> <checksum>, `rplidar.motor_pwm` 600 or 1023) was sent. Measured over 3 s each: DTR high + no PWM 0 nodes; DTR high + PWM 0 nodes; DTR low alone 0 nodes; DTR low + PWM 600 ~7900 nodes (~3950 with distance > 0); DTR low + PWM 1023 ~8000 nodes.
+  Order: DTR low, then the PWM command, then `rplidar.spinup_s` (1.0 s) before the SCAN request. Off: PWM 0, then DTR high.
+  The other modes stay: `cmd` (PWM only, A2 / A3 per the SDK), `dtr` (A1 adapter: DTR low = on), `none` (C1, spins by itself).
+  The DTR line alone does NOT drive the A2M12 motor, and the PWM command alone does not start the scan.
+* Angles run clockwise seen from above: `lidar.mirror: true`. `lidar.yaw_deg` and `lidar.x_m` / `y_m` are the mount: CALIBRATE (CALIBRATION.md, LiDAR group).
+* Ranges: `lidar.max_range_m: 12` (the A2M12 is rated 12 m; the map still clears free space to `lidar.grid_max_ray_m: 4` only).
+* Health (Connections tab, `lidar.rplidar`): port, baud, mode, motor and whether it is on, bytes received, bad bytes and bad packets (checksum
+  or sync failures), points, revolutions, the GET_INFO model / firmware, GET_HEALTH status, `alive`, the last error. The scan rate is `lidar.scan_hz`.
+* A failed start closes the port again, so a retry does not hit "access denied" on Windows.
+* Express mode (`rplidar.mode: express`) is UNVERIFIED on a real unit; keep `standard` until a rover run checks it.
+* Not verified offline: the express decoding (from memory of the SDK). The DTR + PWM start sequence is measured on the A2M12 (rover), the A2M12 power budget, and the scan
+  rate on this laptop. The first rover check: Connections tab shows the scan rate near the A2M12 standard rate, `bad_bytes` stays near 0, and the
+  map of a known wall matches (`mirror`).
 
 ## 3. BNO085 on the Jetson I2C (`imu.source: bno085`)
 `autonomy/bno085.py`. `pip install adafruit-circuitpython-bno08x adafruit-blinka`, enable I2C on the 40-pin header (pins 3 SDA / 5 SCL, 3.3 V, GND; address 0x4A, or 0x4B with the address pin high; `bno085.i2c_address`). Set `imu.source: bno085`. Game rotation vector only: no magnetometer. If the library, bus or chip is missing, the IMU stays off and the problems list says why. Back to the ESP32 BNO055: `imu.source: bno055`.
