@@ -46,7 +46,8 @@ DEFAULTS = {
     "band_m": [0.06, 0.60],        # the height band that becomes the 2-D layer / stop points (the rover body + the arm's reach over it)
     "min_voxels": 1,               # voxels stacked in the band over one cell for it to count
     "max_range_m": 4.0,            # depth points farther than this are not marked (noise ~ z^2)
-    "clear": {"enabled": True, "rays": 300, "margin_m": 0.10, "every": 1},    # frustum clearing: at most `rays` rays per frame, every N frames
+    "clear": {"enabled": True, "rays": 300, "margin_m": 0.10, "every": 1, "free_stride": 2},   # frustum clearing: at most `rays` rays per frame (for the
+                                   # valid points and, separately, the no-return pixels), every N frames; free_stride = pixel step of the no-return rays
     "lidar": {"enabled": True, "z_m": 0.20},     # the LiDAR ring is marked / clears at this height above the floor
     "safety": {"enabled": True, "radius_m": 2.0, "max_pts": 600},
     "planner": True,               # the layer is added to the occupancy grid's occupied set (A*, potential field)
@@ -70,6 +71,7 @@ class Stvl:
         self.keys = np.zeros(0, np.int64)
         self.t = np.zeros(0, np.float64)
         self.n_frames = 0
+        self._calls = 0                 # clear_rays calls: moves the ray subset and the sample grid of each ray (see there)
         self.rev = 0
         self.stats = dict(ms_mark=0.0, ms_clear=0.0, ms_total=0.0, marked=0, cleared=0, voxels=0, frames=0)
 
@@ -143,8 +145,14 @@ class Stvl:
         n = len(hits_world)
         if n == 0 or len(self.keys) == 0:
             return 0
+        self._calls += 1
+        off = ((self._calls * 0.6180339887498949) % 1.0)          # golden-ratio offset: a different subset / sample grid every call
         if n > max_rays:
-            hits_world = hits_world[np.linspace(0, n - 1, int(max_rays)).astype(int)]
+            # max_rays evenly spread rays of the n, shifted by `off` ray spacings each call: a fixed subset would never clear the voxels of
+            # the other rays while the view stays the same (one stale voxel keeps the planner blocked for ever)
+            spacing = n / float(max_rays)
+            idx = np.minimum(np.floor(np.arange(int(max_rays)) * spacing + off * spacing).astype(int), n - 1)
+            hits_world = hits_world[idx]
         o = np.asarray(origin, np.float64)
         d = np.asarray(hits_world, np.float64) - o[None, :]
         dist = np.sqrt((d * d).sum(1))
@@ -152,7 +160,9 @@ class Stvl:
         smax = int(math.ceil(float(dist.max()) / step)) if len(dist) else 0
         if smax < 1:
             return 0
-        s = (np.arange(1, smax + 1) * step)[None, :]                         # distance along each ray
+        # the sample grid moves a little from call to call (golden-ratio offset): a ray that only GRAZES a voxel (a chord shorter than the
+        # step) is sampled in some calls instead of never; a fixed grid left a voxel of a removed box in the map for ever
+        s = (np.arange(1, smax + 1) * step + off * step)[None, :]            # distance along each ray
         ok = s < (dist[:, None] - float(margin_m))
         if not ok.any():
             return 0
@@ -189,9 +199,23 @@ class Stvl:
         out[:, 2] = p[:, 2]
         return out
 
-    def update_depth(self, cloud, pose, t, noise=(0.001, 0.0055)):
+    @staticmethod
+    def _clear_ends(origin, w, max_range):
+        """Clearing endpoints of one frame. A point within max_range is its own endpoint; a point beyond it is moved onto its ray at
+        max_range: the free space the camera DID see up to max_range is cleared (a box removed from the view stays otherwise, when the
+        floor behind it is beyond max_range). Far points are never MARKED (update_depth marks only points within max_range)."""
+        d = np.linalg.norm(w - origin[None, :], axis=1)
+        far = d > float(max_range)
+        out = w.copy()
+        if far.any():
+            f = float(max_range) / np.maximum(d[far], 1e-9)
+            out[far] = origin[None, :] + (w[far] - origin[None, :]) * f[:, None]
+        return out
+
+    def update_depth(self, cloud, pose, t, noise=(0.001, 0.0055), free=None):
         """One depth frame. cloud = terrain.cloud.Cloud, gravity aligned (z up from the floor under the robot origin, robot frame); pose = the
-        robot's world pose (x, y, yaw) AT CAPTURE TIME. Order: clear the frustum, mark, expire."""
+        robot's world pose (x, y, yaw) AT CAPTURE TIME. free = (N, 3) gravity-aligned endpoints of the NO-RETURN pixels at max_range_m
+        (terrain.cloud.no_return_endpoints): free space the camera saw, cleared but never marked. Order: clear the frustum, mark, expire."""
         t0 = time.perf_counter()
         c = self.c
         self.n_frames += 1
@@ -205,8 +229,12 @@ class Stvl:
         cleared = 0
         t1 = time.perf_counter()
         if cl.get("enabled", True) and self.n_frames % max(int(cl.get("every", 1)), 1) == 0:
-            near = cloud.rng <= float(c["max_range_m"])
-            cleared = self.clear_rays(o, w[near], t, int(cl.get("rays", 300)), float(cl.get("margin_m", 0.1)))
+            ends = self._clear_ends(o, w, float(c["max_range_m"]))
+            rays, margin = int(cl.get("rays", 300)), float(cl.get("margin_m", 0.1))
+            cleared = self.clear_rays(o, ends, t, rays, margin)
+            if free is not None and len(free):
+                # the thinning of clear_rays keeps `rays` of each set: the far-away no-return rays get their own budget
+                cleared += self.clear_rays(o, self._to_world(np.asarray(free, np.float64), pose), t, rays, margin)
         t2 = time.perf_counter()
         # obstacle test: above the floor by mark_min_z + sigma_k x the HEIGHT noise of that point (the D435 error grows with range^2)
         a, b = noise

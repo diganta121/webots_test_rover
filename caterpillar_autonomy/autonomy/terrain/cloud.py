@@ -172,6 +172,33 @@ def depth_to_cloud(fr, mount, voxel_m: float = 0.0, rng_lim: tuple = (0.3, 6.0),
                  n_valid=n_valid, valid_frac=n_valid / max(d.size, 1))
 
 
+def no_return_endpoints(fr, mount, roll: float, pitch: float, range_m: float, stride: int = 8, depth_scale: float = 0.001) -> np.ndarray:
+    """Gravity-aligned robot-frame endpoints at z-depth `range_m` of the pixels that gave NO depth up to range_m: invalid (0 / nan) or at /
+    beyond the range, every `stride` pixels. Such a pixel saw free space up to range_m (the STVL clears along it and marks nothing).
+    Pixels closer than the range with a valid depth are cloud points, not here. Returns float32 (N, 3); (roll, pitch) = the cloud's attitude."""
+    s = max(int(stride), 1)
+    d = fr.depth[::s, ::s]
+    if d.dtype.kind in "ui":
+        d = d.astype(np.float32) * np.float32(depth_scale)
+    elif d.dtype != np.float32:
+        d = d.astype(np.float32)
+    with np.errstate(invalid="ignore"):
+        free = ~(d > 0.0) | (d >= float(range_m))              # nan and 0 compare False: invalid
+    if not free.any():
+        return np.zeros((0, 3), np.float32)
+    H, W = fr.depth.shape[:2]
+    R = mount_rotation(mount)
+    t = mount_translation(mount).astype(np.float32)
+    rx, ry, rz = _rays(H, W, s, fr.fx, fr.fy, fr.cx, fr.cy, R)
+    z = float(range_m)
+    pts = np.empty((int(free.sum()), 3), np.float32)
+    pts[:, 0] = rx[free] * z + t[0]
+    pts[:, 1] = ry[free] * z + t[1]
+    pts[:, 2] = rz[free] * z + t[2]
+    L = level_rotation(roll, pitch).astype(np.float32)
+    return np.ascontiguousarray(pts @ L.T, dtype=np.float32)
+
+
 def align_gravity(c: Cloud, roll: float, pitch: float, src: str) -> Cloud:
     """Rotate a robot-frame cloud about the robot origin into the level robot frame (z = gravity up). roll / pitch = robot
     attitude (ImuMount convention, rad). Returns a new Cloud (aligned=True, att_src=src)."""

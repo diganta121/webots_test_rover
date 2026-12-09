@@ -168,7 +168,11 @@ class OccupancyGrid:
             return False
 
     def integrate(self, pose, pts_robot, free=True):
-        """Add one scan. free=False only adds hits (depth-camera obstacles: their rays do not clear the 2D map)."""
+        """Add one scan. free=False only adds hits (depth-camera obstacles: their rays do not clear the 2D map).
+
+        A beam whose return is beyond max_ray has no hit inside the grid, but the sensor did see the space up to max_ray: that part is
+        free, so it clears (it used to be dropped, and an obstacle removed from a long-range arena stayed in the map for ever: the
+        ghost of v10 T3). A hit is written only for beams that end within max_ray."""
         if len(pts_robot) == 0:
             return
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
@@ -176,16 +180,20 @@ class OccupancyGrid:
         wx = pose.x + c * pts_robot[:, 0] - s * pts_robot[:, 1]
         wy = pose.y + s * pts_robot[:, 0] + c * pts_robot[:, 1]
         d = np.hypot(wx - ox, wy - oy)
-        reach = d <= self.max_ray
-        wx, wy, d = wx[reach], wy[reach], d[reach]
+        keep = d > 1e-6
+        wx, wy, d = wx[keep], wy[keep], d[keep]
         if len(d) == 0:
             return
+        # free space runs to the return, or to max_ray for a beam that returns farther
+        dfree = np.minimum(d, self.max_ray)
+        ex = ox + (wx - ox) * (dfree / d)
+        ey = oy + (wy - oy) * (dfree / d)
         steps = int(self.max_ray / (self.res * 0.7)) + 1
         frac = np.linspace(0.0, 1.0, steps)[None, :]
-        # sample each ray up to 85 percent of its length (free space), skipping the hit cell
-        fx = ox + (wx - ox)[:, None] * frac * 0.92
-        fy = oy + (wy - oy)[:, None] * frac * 0.92
-        valid = frac * d[:, None] <= d[:, None] * 0.92
+        # sample each ray up to 92 percent of its free length (the hit cell itself is not free)
+        fx = ox + (ex - ox)[:, None] * frac * 0.92
+        fy = oy + (ey - oy)[:, None] * frac * 0.92
+        valid = frac * dfree[:, None] <= dfree[:, None] * 0.92
         ix = ((fx - self.ox) / self.res).astype(int)
         iy = ((fy - self.oy) / self.res).astype(int)
         inb = valid & (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
@@ -193,13 +201,16 @@ class OccupancyGrid:
             fr = np.zeros_like(self.L)
             fr[iy[inb], ix[inb]] = 1.0
             self.L += fr * self.free
-        hx = ((wx - self.ox) / self.res).astype(int)
-        hy = ((wy - self.oy) / self.res).astype(int)
-        ok = (hx >= 0) & (hx < self.nx) & (hy >= 0) & (hy < self.ny)
-        hits = np.zeros_like(self.L)
-        wgt = np.clip(1.15 - d[ok] / self.max_ray, 0.35, 1.0) if self.rw else 1.0      # far hits count less: refined up close
-        hits[hy[ok], hx[ok]] = wgt
-        self.L += hits * ((self.hit - self.free) if free else self.hit)   # cancel the free update on hit cells, add the hit
+        reach = d <= self.max_ray                              # hits: only the returns inside the grid's range
+        if reach.any():
+            wx, wy, d = wx[reach], wy[reach], d[reach]
+            hx = ((wx - self.ox) / self.res).astype(int)
+            hy = ((wy - self.oy) / self.res).astype(int)
+            ok = (hx >= 0) & (hx < self.nx) & (hy >= 0) & (hy < self.ny)
+            hits = np.zeros_like(self.L)
+            wgt = np.clip(1.15 - d[ok] / self.max_ray, 0.35, 1.0) if self.rw else 1.0      # far hits count less: refined up close
+            hits[hy[ok], hx[ok]] = wgt
+            self.L += hits * ((self.hit - self.free) if free else self.hit)   # cancel the free update on hit cells, add the hit
         np.clip(self.L, -4.0, 6.0, out=self.L)
         self.scans += 1
         self._dirty()

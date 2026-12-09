@@ -380,6 +380,8 @@ stvl:
   band_m: [0.06, 0.60]         # the height band (above the floor) that becomes the 2-D layer / stop points
   min_voxels: 1                # voxels stacked in the band over one cell for it to count
   max_range_m: 4.0             # depth points farther than this are not marked or used for clearing
+  clear: {enabled: true, rays: 300, margin_m: 0.10, every: 1, free_stride: 2}   # frustum clearing: rays per frame (valid points and the no-return
+                               # pixels, each set has its own budget), margin short of each hit, every N frames, pixel step of the no-return rays
   clear: {enabled: true, rays: 300, margin_m: 0.10, every: 1}     # frustum clearing: at most `rays` rays per depth frame, every N frames
   lidar: {enabled: true, z_m: 0.20}      # the LiDAR ring is marked / clears at this height above the floor (CALIBRATE: the LiDAR mount height)
   safety: {enabled: true, radius_m: 2.0, max_pts: 600}            # band cells within radius_m of the rover = safety stop points (extra "stvl")

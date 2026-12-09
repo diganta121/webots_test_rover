@@ -1064,8 +1064,14 @@ class AutonomyCore:
                 from .terrain.cloud import cloud_for_frame
                 cloud, _ = cloud_for_frame(fr, self.cfg, frame, self)
             from .terrain.runtime import _compose_inv
+            from .terrain.cloud import no_return_endpoints
             pose_cap = _compose_inv(tuple(float(v) for v in self.ekf.x[:3]), self.hist.delta(fr.t))
-            self.stvl.update_depth(cloud, pose_cap, t)
+            cl = self.stvl.c["clear"]
+            free = None                                  # no-return pixels: free space up to max_range (same attitude as the cloud)
+            if cl.get("enabled", True):
+                free = no_return_endpoints(fr, self.cfg["depth"], cloud.att[0], cloud.att[1], float(self.stvl.c["max_range_m"]),
+                                           int(cl.get("free_stride", 8)))
+            self.stvl.update_depth(cloud, pose_cap, t, free=free)
             if self.grid is not None and self.stvl.c.get("planner", True):
                 self.grid.set_stvl(self.stvl.layer_mask(self.grid))
             self._toc("stvl")
