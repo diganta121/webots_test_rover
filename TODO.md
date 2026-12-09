@@ -5,7 +5,8 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ## v10 HW (branch `v10/hw`, 2026-12-10)
 - [x] **T1 RPLIDAR A2M12**: protocol defects fixed (0xF0 motor opcode, probe never writes to text boards, port closed on failed start, bad packets counted), hardware default `kind: rplidar` 256000 baud, device health in `lidar.rplidar`. Tests `tests/test_rplidar.py`. Rover check pending (mirror, yaw_deg, express unverified).
 - [x] **T2 IMU fused on the hardware profile** (RealSense + BNO055): `imu.source: fused` default on hardware, health lines + driver + problems per IMU, both-silent hold via the watchdog. Tests `tests/test_imu_fused_health.py`. Rover check pending (timestamps, D435i mount, gyro units).
-- [ ] **T3 temporary obstacles clear from the map** (STVL, simulator proof, ms per tick).
+- [x] **T3 temporary obstacles clear from the map**: grid and STVL clearing fixed, simulator proof `tests/test_ghost_clearing.py`. STVL stays OFF on hardware (p95 tick 20 ms at the 50 Hz budget; MAPPING.md 6). Next: cut STVL cost, re-measure.
+- [ ] **T1 rover check**: A2M12 with `motor: dtr+cmd` and spin-up 1.0 s; express unverified; mirror / yaw_deg.
 
 ## v9 (2026-12-07, owner goal: 6 hours): ROS on this machine, Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness
 Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonomy/PLAN_v9.md`. Sonnet agents write the code (max 4 at a time, worktrees `v7wt/v9<name>`, branches `v9/<name>` from `v7-realsense-3d` d696b98); I review each design note and diff, a stronger model debugs when an agent goes the wrong way. Push / PR only with the owner's OK.

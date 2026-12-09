@@ -1,6 +1,8 @@
 # Claude Log
 
 ## 2026-12-10 (HW agent, branch `v10/hw`) — RPLIDAR A2M12 default, protocol fixes
+- T3 temporary obstacles: grid beams beyond `grid_max_ray_m` now clear free space (were dropped); STVL clears far / no-return depth rays up to max range, rotates ray subsets and sample grids. Tests `tests/test_ghost_clearing.py`. STVL NOT enabled on hardware: flat-floor p95 tick 20 ms vs 20 ms period (MAPPING.md section 6).
+- A2M12 real-rover finding (coordinator): streams only with DTR low AND SET_MOTOR_PWM. New `motor: dtr+cmd` (hardware default), `rplidar.spinup_s` 1.0 before SCAN. Not run on the port by this agent.
 - `autonomy/rplidar.py`: motor PWM opcode 0xA8 -> 0xF0 (SET_MOTOR_PWM, from memory of the SDK: unverified on a unit); the auto port probe now listens before it writes, never sends to a text board, sends STOP only to a binary stream; a failed start closes the port; bad express packets counted in `bad_packets` (was `bad_bytes`); `RPLidarDevice.health()` in `lidar.rplidar`.
 - `config/robot.yaml`: `profiles.hardware.lidar.kind: rplidar` (max 12 m, mirror true, yaw CALIBRATE), `profiles.hardware.rplidar` (256000 baud, motor cmd); base `rplidar.probe_*` keys.
 - Tests: `tests/test_rplidar.py` 23 tests (fake serial framing, probe rules, port search with a text board and the motor port, health).
