@@ -96,8 +96,8 @@ class PatternRunner:
         self._cancel = True
         self.app.core.override = None
 
-    def preflight(self):
-        """Empty string when it is safe to start, else why not (shown in the state message)."""
+    def preflight(self, size=0.0):
+        """Empty string when it is safe to start, else why not (shown in the state message). size: the longest straight leg (m)."""
         core = self.app.core
         fr = self.app.last_frame
         if core.estop or (fr is not None and fr.estop):
@@ -112,6 +112,9 @@ class PatternRunner:
             return f"refused: watchdog critical ({core.wd.text()})"
         if core.mission.running:
             return "refused: a mission is running (stop it first)"
+        scene = core.safety.scene_problem(core.t_prev or 0.0, float(size) + float(self.app.cfg["pattern"]["front_margin_m"]))
+        if scene:
+            return "refused: " + scene
         return ""
 
     def start(self, name="square", size=1.0, speed=0.12, turn=0.5, repeats=1):
@@ -119,7 +122,7 @@ class PatternRunner:
             return False
         if name not in PATTERNS:
             return False
-        why = self.preflight()
+        why = self.preflight(size)
         if why:
             self.state.update(running=False, name=name, msg=why)
             self.app.core._event(f"pattern '{name}' {why}", "WARN", "pattern")

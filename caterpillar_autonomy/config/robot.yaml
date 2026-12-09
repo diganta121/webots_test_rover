@@ -573,6 +573,7 @@ faults: []                     # fault injection for the self-fix proof (adapter
                                #   - {kind: estop, t: 25}                      must never clear by itself (clear_after: s = an operator pressing Clear)
                                #   - {kind: blocked_standoff, tag: 1, r_m: 0.25}   rock on that tag's stand-off (kinematic sim; Webots: tools/webots_selffix.py)
 pattern:                       # dashboard Tools > pattern test (autonomy/pattern.py): closed loop on measured yaw / distance
+  front_margin_m: 0.3          # preflight: the free floor ahead must exceed the longest leg by this (and nothing may be inside the turning circle)
   hold_abort_s: 10.0           # the safety supervisor held the motors this long in one stretch -> abort (the segment clock pauses meanwhile)
   early_deg: 3.0               # a turn ends this many degrees early (the rover coasts on)
   settle_s: 0.6                # after a segment's target: stop and measure the coast too; the residual is made up by the next leg / turn
