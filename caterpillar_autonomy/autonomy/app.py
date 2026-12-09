@@ -13,6 +13,7 @@ import yaml
 
 from .config import ROOT, load_config, user_config_dir
 from .core import AutonomyCore
+from .ai import control as aictl
 from .linetap import LineTap
 from .logger import RunLogger, SeriesBuffer
 from .mathutil import Pose2D, clamp, wrap
@@ -1083,6 +1084,66 @@ class App:
                 if hasattr(self.core.ekf, "reset_calibration"):
                     self.core.ekf.reset_calibration()
         return self.filters_state()
+
+    def ai_state(self):
+        """The AI panel (GET /api/ai): the settings, what is running, the counters and the history (newest first, no image bytes; the
+        thumbnails are /api/ai/image?id=). The token is never part of it (it is an environment variable)."""
+        c = self.cfg.get("ai") or {}
+        sc = c.get("server") or {}
+        spec = str(c.get("backend", ""))
+        kind, _, model = spec.partition(":")
+        dash_host = str(self.cfg["dashboard"].get("host", "127.0.0.1"))
+        with self.lock:
+            adv = self.core.ai
+            st = dict(enabled=bool(c.get("enabled")), camera=bool(self.core.f["camera"]), backend=spec, kind=kind,
+                      model=model if kind == "ollama" else "", kinds=list(aictl.KINDS),
+                      ollama=dict(url=c.get("url"), timeout_s=c.get("timeout_s")),
+                      remote=dict(url=sc.get("url"), timeout_s=sc.get("timeout_s")),
+                      running=adv is not None, dashboard_host=dash_host,
+                      dashboard_local_only=dash_host in ("127.0.0.1", "localhost", "::1"),
+                      server_bind=sc.get("host"), history_max=int(c.get("history", 16)))
+            if not st["camera"]:
+                st["note"] = "AI needs the camera: it is switched off in this stage (stage 1 or later)."
+            elif not st["enabled"]:
+                st["note"] = "AI is off. Choose a backend and switch it on below; nothing is sent to any computer while it is off."
+            if adv is not None:
+                st["advisor"] = adv.status()
+                st["history"] = adv.view(limit=st["history_max"])
+        return st
+
+    def ai_image(self, rid):
+        """JPEG of one question's thumbnail (GET /api/ai/image?id=), or None."""
+        adv = self.core.ai
+        return None if adv is None else adv.image(int(rid))
+
+    def ai_action(self, body):
+        """POST /api/ai. {action: "set", kind, url, model, timeout_s, enabled} applies live (only the advisor is rebuilt, the core keeps
+        running) and persists per profile; {action: "test", kind, url, model, timeout_s} asks the server once and changes nothing.
+        Answers {ok, error} for a refused value (with the reason in plain words) and never raises."""
+        body = body or {}
+        act = body.get("action", "set")
+        c = self.cfg.get("ai") or {}
+        kind = str(body.get("kind") or c.get("backend", "").partition(":")[0])
+        model = str(body.get("model") if body.get("model") is not None else c.get("backend", "").partition(":")[2])
+        try:
+            if act == "test":
+                url = body.get("url") or ((c.get("server") or {}).get("url") if kind == "remote" else c.get("url"))
+                timeout = aictl.check_timeout(body.get("timeout_s") or (c.get("server") or {}).get("timeout_s", 20.0))
+                cap = min(timeout, float(c.get("test_timeout_s", 5.0)))
+                return dict(ok=True, test=aictl.probe(kind, url, model, c, timeout_s=cap))
+            if act == "set":
+                enabled = body.get("enabled")
+                url = body.get("url") or ""
+                timeout = body.get("timeout_s")
+                settings = aictl.plan_settings(kind, url, model, timeout_s=timeout, enabled=None if enabled is None else bool(enabled))
+                with self.lock:
+                    for path, value in settings.items():
+                        self.set_param(path, value, persist=True)
+                    self.core.apply_ai_config()
+                return dict(ok=True, settings=settings, state=self.ai_state())
+            return dict(ok=False, error=f"unknown action {act!r} (set | test)")
+        except ValueError as e:
+            return dict(ok=False, error=str(e))
 
     def world_json(self):
         """Everything the map views draw, in the DISPLAY frame (x right, y down, metres). Built by autonomy/worldview.py, the same code the

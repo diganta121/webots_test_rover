@@ -19,7 +19,7 @@ $('mode').onchange = e => cmd('set_mode', e.target.value);
 $('stage').onchange = e => cmd('set_stage', parseInt(e.target.value));
 
 // ---------------------------------------------------------------- tabs
-const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['arm', 'Arm'], ['runs', 'Runs'], ['log', 'Log']];
+const TABS = [['dash', 'Dashboard'], ['beh', 'Behaviour'], ['setup', 'Setup'], ['sens', 'Sensors & graphs'], ['vis', 'Vision / SLAM'], ['tools', 'Tools'], ['conn', 'Connections'], ['arm', 'Arm'], ['ai', 'AI'], ['runs', 'Runs'], ['log', 'Log']];
 $('tabs').innerHTML = TABS.map(t => `<button data-t="${t[0]}" class="${t[0] == 'dash' ? 'on' : ''}">${t[1]}</button>`).join('');
 function showTab(t) {
   TAB = t;
@@ -32,6 +32,7 @@ function showTab(t) {
   if (t === 'log') renderLog();
   if (t === 'runs' && !R.names) R.list();
   if (t === 'arm' && window.ARM) ARM.open();
+  if (t === 'ai' && window.AI) AI.open();
 }
 $('tabs').onclick = e => { if (e.target.dataset.t) showTab(e.target.dataset.t); };
 

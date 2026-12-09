@@ -315,6 +315,21 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="card"><h2>Status</h2><div id="connMsg" class="small"></div><div class="row"><button onclick="loadPorts()">Refresh port list</button></div><div id="portList" class="small"></div><div id="hwProblems" style="color:var(--warn)"></div></div>
 </div></section>
 
+<section class="tab" id="tab-ai"><div class="card">
+  <h2>AI <span id="aiChip" class="small"></span></h2>
+  <div class="small" id="aiNote"></div>
+  <div class="small" id="aiLocal" style="color:#fa4"></div>
+  <h2 style="margin-top:10px">Backend and server</h2>
+  <div class="row">backend <select id="aiKind" onchange="AI.fillFields()"></select>
+    server address <input id="aiUrl" size="30" placeholder="http://192.168.1.20:8771">
+    model <input id="aiModel" size="18">
+    timeout s <input id="aiTimeout" type="number" min="1" max="300" step="1" size="4">
+    <label><input type="checkbox" id="aiEnabled"> on</label></div>
+  <div class="row"><button class="go" onclick="AI.apply()">Apply (live)</button><button onclick="AI.test()">Test connection</button><span id="aiMsg" class="small"></span></div>
+  <div class="small" id="aiHelp"></div>
+  <h2 style="margin-top:10px">Counters</h2><div id="aiCounters"></div>
+  <h2 style="margin-top:10px">Last questions (newest first)</h2><div id="aiHist"></div>
+</div></section>
 <section class="tab" id="tab-arm"><div class="two" style="grid-template-columns:2fr 1fr">
   <div class="card"><h2>Arm <span id="armChip" class="small"></span></h2>
     <div class="row"><canvas id="armSide" width="560" height="360" style="width:49%;background:#0b0f14;border-radius:8px" title="side view (x forward, z up): click = inverse kinematics target"></canvas>
@@ -364,5 +379,6 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
 <script src="/auth.js"></script>
 <script src="/app.js"></script>
 <script src="/runs.js"></script>
+<script src="/ai.js"></script>
 <script src="/arm.js"></script>
 </body></html>
