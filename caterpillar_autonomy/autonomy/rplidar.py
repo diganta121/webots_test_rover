@@ -10,10 +10,15 @@ Protocol (little endian):
   SCAN        0x20 -> type 0x81, 5-byte nodes:  b0 = quality<<2 | !S<<1 | S   b1 = angle_q6 low 7 bits <<1 | C(=1)   b2 = angle_q6 high 8 bits
                                                 b3,b4 = distance_q2 (mm * 4)        angle = angle_q6 / 64 degrees, S = first node of a revolution
   EXPRESS     0x82 -> type 0x82, 84-byte packets (A2M8 and newer, 4 kHz): see decode_express_packet.
-  STOP 0x25, RESET 0x40, GET_INFO 0x50, GET_HEALTH 0x52, SET_MOTOR_PWM 0xA8 (A2 / A3 / S1: u16 payload, A1 uses the DTR line instead)
+  STOP 0x25, RESET 0x40, GET_INFO 0x50, GET_HEALTH 0x52, SET_MOTOR_PWM 0xF0 (A2 / A3: u16 payload, A1 uses the DTR line instead;
+  0xA8 is the HQ speed command of the newer models, not used here)
 The standard SCAN decoding is the well documented one. The EXPRESS decoding follows the protocol document from memory and has only been
 checked against packets built by this module's own encoder (tests/test_rplidar.py): treat it as UNVERIFIED until it ran on a real unit.
+The SET_MOTOR_PWM opcode (0xF0) is also from memory of the Slamtec SDK headers: check it against the SDK on the rover before relying on it.
 Angles run CLOCKWISE seen from above: set lidar.mirror: true (the hardware profile already does for the Delta2C, same direction).
+
+Port probing never writes to a board it does not recognise: a sensor / motor ESP32 talks text lines (checked passively first), so the
+probe writes nothing to it. Only a binary stream (an RPLidar left spinning by an earlier run) gets a STOP, then GET_INFO.
 """
 import math
 import threading
@@ -24,7 +29,7 @@ from .linetap import LineTap
 
 SYNC1, SYNC2 = 0xA5, 0x5A
 CMD_STOP, CMD_RESET, CMD_SCAN, CMD_EXPRESS_SCAN, CMD_FORCE_SCAN = 0x25, 0x40, 0x20, 0x82, 0x21
-CMD_GET_INFO, CMD_GET_HEALTH, CMD_SET_MOTOR_PWM = 0x50, 0x52, 0xA8
+CMD_GET_INFO, CMD_GET_HEALTH, CMD_SET_MOTOR_PWM = 0x50, 0x52, 0xF0
 TYPE_SCAN, TYPE_EXPRESS, TYPE_INFO, TYPE_HEALTH = 0x81, 0x82, 0x04, 0x06
 SCAN_NODE_BYTES, EXPRESS_PACKET_BYTES = 5, 84
 HEALTH_NAMES = {0: "good", 1: "warning", 2: "error"}
@@ -181,9 +186,9 @@ class RPLidarParser:
                 if len(self.buf) < n:
                     break
                 pk = parse_express_packet(bytes(self.buf[:n]))
-                if pk is None:
+                if pk is None:                                        # sync or checksum failed: count the packet, resync one byte later
                     del self.buf[0]
-                    self.bad_bytes += 1
+                    self.bad_packets += 1
                     continue
                 del self.buf[:n]
                 if self._prev is not None:
@@ -209,6 +214,12 @@ class RPLidarStream(Delta2CStream):
         self.health_state = None
         self.rev = 0
         self.points_total = 0
+        self.device = None            # the RPLidarDevice that owns the port (set by its start); None = not connected
+
+    def health(self, link_baud=None, now=None):
+        h = super().health(link_baud, now)
+        h["rplidar"] = self.device.health() if self.device is not None else dict(alive=False, error="no RPLIDAR connected")
+        return h
 
     def feed_bytes(self, data, now=None):
         now = _now() if now is None else now
@@ -258,6 +269,7 @@ class RPLidarDevice:
         self.opener = opener or self._open_pyserial
         self.ser = None
         self.alive = False
+        self.motor_on = False         # None = the motor is not ours to control (motor: none)
         self.error = ""
         self.rx_bytes = 0
         self.tap = LineTap(f"rplidar:{port}", 50)
@@ -271,19 +283,39 @@ class RPLidarDevice:
 
     def start(self):
         self.ser = self.opener(self.port, int(self.rc["baud"]))
-        self.stream.parser.reset()
-        self._send(build_request(CMD_STOP))
-        time.sleep(0.01)
-        self._drain()
-        self._motor(True)
-        self._send(build_request(CMD_GET_HEALTH))
-        self._send(build_request(CMD_GET_INFO))
-        self._read_for(0.4)                                           # health + info arrive as single responses before the scan starts
-        self._send(request_scan(str(self.rc.get("mode", "standard")).lower() == "express"))
+        self.stream.device = self
+        try:
+            self.stream.parser.reset()
+            self._send(build_request(CMD_STOP))                       # a unit left spinning by an earlier run stops first
+            time.sleep(0.01)
+            self._drain()
+            self._motor(True)
+            self._send(build_request(CMD_GET_HEALTH))
+            self._send(build_request(CMD_GET_INFO))
+            self._read_for(0.4)                                       # health + info arrive as single responses before the scan starts
+            self._send(request_scan(str(self.rc.get("mode", "standard")).lower() == "express"))
+        except Exception as e:                                        # noqa: BLE001  never leave the port open (a retry would fail on Windows)
+            self.error = f"RPLidar start failed: {e!r}"
+            self._close_port()
+            raise
         self.alive, self._run = True, True
         self._thread = threading.Thread(target=self._loop, daemon=True, name="rplidar")
         self._thread.start()
         return self
+
+    def _close_port(self):
+        """Motor off (best effort) and the port closed. Used after a failed start and by close()."""
+        if self.ser is None:
+            return
+        try:
+            self._motor(False)
+        except Exception:                                             # noqa: BLE001  the port may already be gone
+            pass
+        try:
+            self.ser.close()
+        except Exception:                                             # noqa: BLE001
+            pass
+        self.alive = False
 
     def _send(self, data):
         self.tap.tx(data.hex())
@@ -297,12 +329,21 @@ class RPLidarDevice:
     def _motor(self, on):
         mode = str(self.rc.get("motor", "dtr")).lower()
         if mode == "dtr":
-            try:
-                self.ser.dtr = not on                                 # A1 adapter board: DTR low = motor on
-            except Exception as e:                                    # noqa: BLE001
-                self.error = f"DTR motor control failed: {e!r}"
+            self.ser.dtr = not on                                     # A1 adapter board: DTR low = motor on
+            self.motor_on = on
         elif mode == "cmd":
             self._send(request_motor_pwm(self.rc.get("motor_pwm", 600) if on else 0))
+            self.motor_on = on
+        else:
+            self.motor_on = None                                      # motor: none (C1: the unit spins by itself)
+
+    def health(self):
+        """Dashboard Connections tab (lidar.rplidar): port state, motor, traffic and parser counters, last error."""
+        st = self.stream
+        return dict(port=self.port, baud=int(self.rc["baud"]), mode=str(self.rc.get("mode", "standard")).lower(),
+                    motor=str(self.rc.get("motor", "dtr")).lower(), motor_on=self.motor_on, alive=self.alive, rx_bytes=self.rx_bytes,
+                    bad_bytes=st.parser.bad_bytes, bad_packets=st.parser.bad_packets, points=st.points_total, revolutions=st.rev,
+                    info=dict(st.info), health=list(st.health_state) if st.health_state else None, error=self.error)
 
     def _read_for(self, sec):
         end = time.monotonic() + sec
@@ -340,23 +381,32 @@ class RPLidarDevice:
         if self.ser is not None:
             try:
                 self._send(build_request(CMD_STOP))
-                self._motor(False)
-                self.ser.close()
-            except Exception:                                         # noqa: BLE001
+            except Exception:                                         # noqa: BLE001  still switch the motor off and close below
                 pass
+            self._close_port()
 
     @staticmethod
-    def probe(port, baud, opener=None, timeout=0.6):
-        """True if `port` answers GET_INFO with an RPLidar descriptor. Never call it on a port that is already in use."""
+    def probe(port, baud, opener=None, timeout=0.6, passive_s=0.3):
+        """True if `port` answers GET_INFO with an RPLidar descriptor. Never call it on a port that is already in use.
+
+        Order, chosen so that no board we do not recognise is disturbed:
+        1. listen for `passive_s` without writing. Text lines = a sensor / motor ESP32 (or any text device): return False, nothing written.
+        2. a binary stream = an RPLidar still spinning from an earlier run: STOP it first (it ignores GET_INFO while it scans).
+        3. silence or after the STOP: one GET_INFO, then wait `timeout` for the descriptor. Nothing else is ever written.
+        """
         ser = (opener or RPLidarDevice._open_pyserial)(port, baud)
         try:
-            ser.write(build_request(CMD_STOP))
-            time.sleep(0.01)
+            heard = _listen_for(ser, passive_s)
+            if looks_like_text(heard):
+                return False
+            if heard:
+                ser.write(build_request(CMD_STOP))
+                time.sleep(0.01)
+                _listen_for(ser, 0.05)                                # drop the rest of the stream
             ser.write(build_request(CMD_GET_INFO))
             p, end = RPLidarParser(), time.monotonic() + timeout
             while time.monotonic() < end:
-                n = getattr(ser, "in_waiting", 0)
-                for ev in p.feed(ser.read(n) if n else b""):
+                for ev in p.feed(_read_chunk(ser)):
                     if ev[0] == "info":
                         return True
                 time.sleep(0.01)
@@ -366,3 +416,29 @@ class RPLidarDevice:
                 ser.close()
             except Exception:                                         # noqa: BLE001
                 pass
+
+
+def _read_chunk(ser):
+    n = getattr(ser, "in_waiting", 0)
+    return ser.read(n) if n else b""
+
+
+def _listen_for(ser, sec):
+    """Bytes received during `sec` seconds (no writes)."""
+    out, end = bytearray(), time.monotonic() + sec
+    while time.monotonic() < end:
+        chunk = _read_chunk(ser)
+        if chunk:
+            out += chunk
+        else:
+            time.sleep(0.005)
+    return bytes(out)
+
+
+def looks_like_text(data):
+    """True when `data` is mostly printable ASCII: how the sensor / motor ESP32 boards talk. About 37 % of random bytes are printable,
+    so a binary RPLidar stream of more than a few bytes does not pass the 90 % test."""
+    if not data:
+        return False
+    printable = sum(1 for b in data if 32 <= b < 127 or b in (9, 10, 13))
+    return printable >= 0.9 * len(data)
