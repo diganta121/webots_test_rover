@@ -56,6 +56,17 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [x] "Turn went too far" faults on the rover (2026-12-02) — 27ff291: IMU speed estimate no longer integrates the pivot's centripetal acceleration.
 - [x] Pattern "square went straight" — root cause found (safety held pivots; clock-driven pattern skipped them) — fix in LEAD2.
 - [x] `rules-2026` and `calib-lab` are in this clone (local branches, NOT on GitHub), contained in `v7-realsense-3d`.
+## In Progress
+- [ ] **ROS 2 wrapper GUI, route A (chosen 2026-12-04):** wrap and update `caterpillar_autonomy/`; plan and phases in `docs/ROS_GUI_PLAN.md`. Phase 0 first: get `rules-2026` + `calib-lab` merged, and answer the open questions there. GUI laptop OS: **dual boot Ubuntu (decided 2026-12-04)**; **distro changed 2026-12-07 to Ubuntu 24.04 + ROS 2 Jazzy** (was 22.04 + Humble). **Phases 1-2 code written 2026-12-07** in `caterpillar_autonomy/ros/` (pure logic tested on Windows; node, GUI, install script **not yet run**).
+- [ ] **Owner on Ubuntu 24.04:** dual boot, run `bash ros/setup/install_ubuntu.sh --dry-run` then `--role both`, work through the first-run checklist in `caterpillar_autonomy/ros/README.md` section 6, report what breaks. Also run the stack's own tests on Ubuntu (`python3 -m unittest discover -s tests`) to find Windows-only assumptions.
+- [ ] **Owner on Ubuntu:** work through `caterpillar_autonomy/gazebo/README.md` section 5 (`gz sdf --check`, textures, tag not mirrored, craters are holes) and report what breaks. Then: rover model (1.5 x 0.75 x 0.75 m skid steer, LiDAR, depth camera, IMU) + `ros_gz_bridge` to the wrapper; a stand-in for excavate/dump since Gazebo has no sand physics.
+- [ ] **Decide the Jetson OS:** JetPack 6 = Ubuntu 22.04 has no Jazzy. Options in `ros/README.md` section 4 (24.04 image, Docker `ros:jazzy`, or Humble on both). Open question 3 in the plan.
+
+## Done
+- [x] CAC 2027 arena for Gazebo Harmonic: `caterpillar_autonomy/gazebo/` (`arena_2027.yaml`, generated world + terrain mesh + textures, launch file) and `tools/make_gazebo_world.py` (rule checks, `--seed` random layouts), 28 tests, `--with-gazebo` in the install script — 2026-12-07 (not yet opened in Gazebo).
+- [x] ROS 2 Jazzy wrapper + GUI code (phases 1-2 of `docs/ROS_GUI_PLAN.md`): `ros/` package, `ros:` config block, 5 test files (96 tests, pass on Windows without ROS), `ros/setup/install_ubuntu.sh` (dry-run checked only) — 2026-12-07 (commit in the next log entry).
+- [x] CAC 2027 rules + build gap analysis (`docs/CAC2027_BUILD_ANALYSIS.md`, rules PDF, arena image) — a412098, 2026-12-04.
+- [x] Add `KL-Mithunvel/ROS_LAB` as a reference git submodule (`reference/ROS_LAB`) and write `docs/ROS_GUI_PLAN.md` — 2026-12-04 (commit in the next log entry).
 - [x] Merge the friend's branches into `main` via PR #1 (`merge-all-branches` → `main`) — e64b2c8, 2026-12-03.
 - [x] Add the Claude rules library (`.CLAUDE/`, `tools/`, `.gitignore`, `LICENSE`, `VERSION`) — 81137d2.
 - [x] Untrack 197 committed `__pycache__/*.pyc` files — 0d9bdbd.

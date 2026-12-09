@@ -33,6 +33,10 @@ Master index of all documents in this `.CLAUDE/` library. Every new project-base
 | [caterpillar_autonomy/tools/rover_preflight.py](../caterpillar_autonomy/tools/rover_preflight.py) | Read-only GO / NO-GO before the rover starts (`HELLO,1` identify only; tests `tests/test_rover_preflight.py`) | Before every rover session |
 | [caterpillar_autonomy/CALIB_REVIEW.md](../caterpillar_autonomy/CALIB_REVIEW.md) | Review of every self-test step, masks, depth marker check | Calibrating |
 | [caterpillar_autonomy/CALIB_CROSSCHECK.md](../caterpillar_autonomy/CALIB_CROSSCHECK.md) | Mis-set camera sweep: what each calibration recovers, what to trust, rover procedure, findings, migration plan | Calibrating, before the rover day |
+| [docs/CAC2027_BUILD_ANALYSIS.md](../docs/CAC2027_BUILD_ANALYSIS.md) | 2027 event rules summary, build inventory and gap table (source PDF alongside) | Before deciding what to build or change for the event |
+| [docs/ROS_GUI_PLAN.md](../docs/ROS_GUI_PLAN.md) | ROS 2 wrapper GUI plan (laptop in hand, Jetson on the bot), route A vs B, phases, open questions | Before any ROS or GUI work |
+| [caterpillar_autonomy/ros/README.md](../caterpillar_autonomy/ros/README.md) | ROS 2 Jazzy wrapper node + operator GUI: topics, safety rules, install script, first-run checklist | Before running or changing the ROS wrapper / GUI |
+| [caterpillar_autonomy/gazebo/README.md](../caterpillar_autonomy/gazebo/README.md) | CAC 2027 arena for Gazebo: layout yaml, generator, files, frames, first-run checklist | Before running or changing the Gazebo arena |
 | [TODO.md](../TODO.md) | Task tracker — in progress, done, not started | Every session to pick up where things left off |
 | [CLAUDE-LOG.md](CLAUDE-LOG.md) | Session log — dated entries of what was done and why | Every session start; append before closing |
 

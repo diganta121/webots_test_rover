@@ -12,6 +12,12 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` is the current code** (contains `rules-2026` + `calib-lab` + v7 + v8; on GitHub since 2026-12-06, not yet merged into `main`). |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01, up to v6 / `calib-lab`): what was done, test status, open items. |
+| [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01): what was done, test status, open items, next steps on the rover. Some parts are about branches not in this repo — see `BRANCHES.md`. |
+| [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) | **The 2027 event rules in short, what this repo builds, and the gap table between the two.** Source PDF: [`CAC 2027 PS Updated.pdf`](CAC%202027%20PS%20Updated.pdf); arena drawing in `assets/`. |
+| [`ROS_GUI_PLAN.md`](ROS_GUI_PLAN.md) | **Plan for a ROS 2 wrapper GUI on the operator's laptop talking to a Jetson on the bot;** route A (update this stack) vs B (new stack), phases, open questions. Reference code: `../reference/ROS_LAB` (git submodule). |
+| [`../caterpillar_autonomy/ros/README.md`](../caterpillar_autonomy/ros/README.md) | **The ROS 2 Jazzy wrapper node + laptop GUI that implement the plan:** topics, safety rules, Ubuntu 24.04 install script, run commands, first-run checklist (written 2026-12-07, not yet run on Ubuntu). |
+| [`../caterpillar_autonomy/gazebo/README.md`](../caterpillar_autonomy/gazebo/README.md) | **The CAC 2027 arena for Gazebo Harmonic** (9 x 5 m, zones, berm, craters as real depressions, boulders, start-zone AprilTags), its generator `tools/make_gazebo_world.py` and the first-run checklist (written 2026-12-07, not yet opened in Gazebo). |
+| [`../TODO.md`](../TODO.md) | Open work. |
 
 Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `caterpillar_autonomy/`.
 

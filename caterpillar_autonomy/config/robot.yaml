@@ -1114,6 +1114,26 @@ ai:
     use_for_safety: true
     use_for_map: true
 
+# ---------------------------------------------------------------- ROS 2 wrapper (ros/): Jetson wrapper node + laptop GUI (docs/ROS_GUI_PLAN.md)
+# Read by ros/wrapper_node.py and ros/gui.py only; the core never reads it. Distro: ROS 2 Jazzy on Ubuntu 24.04 (decided 2026-12-07).
+ros:
+  namespace: /caterpillar      # every topic lives under this
+  domain_id: 42                # ROS_DOMAIN_ID, the same on the laptop and the Jetson. CALIBRATE: pick the number the competition router allows
+  telemetry_hz: 5.0            # status summary (JSON) published at most this often
+  world_hz: 1.0                # map / world JSON (arena, obstacles, trail, scan) at most this often
+  camera_hz: 4.0               # compressed camera view at most this often (bandwidth cap 4,000 Kbps average: rules)
+  camera_jpeg_quality: 55      # JPEG quality of the ROS camera topic (the dashboard's own quality is separate)
+  heartbeat_hz: 5.0            # the GUI sends a heartbeat at this rate
+  link_timeout_s: 1.5          # no heartbeat for this long = link lost
+  drive_max_v: 0.3             # GUI drive pad limits (m/s, rad/s); the supervisor still limits after this
+  drive_max_w: 1.0
+  drive_pulse_s: 0.4           # one drive command moves the rover this long; the GUI repeats it while a key is held
+  stop_mission_on_link_loss: false   # false = an autonomy run keeps going (rules: no input during an attempt); true = stop the mission too
+  trail_points: 150            # robot trail points in the telemetry
+  declaration_log: logs/declarations.jsonl   # start / end of every declared autonomy attempt, with timestamps (for the judges)
+  max_link_kbps: 4000          # rules: average link limit; the GUI shows the measured rate against it
+  report_log_s: 10.0           # wrapper logs its measured publish rate this often
+
 # ---------------------------------------------------------------- this computer (hardware profile only): laptop / Jetson Orin Nano
 # autonomy/hostinfo.py detects it; `platforms.<name>` is applied after the profile and BEFORE your dashboard settings (they still win).
 platform:

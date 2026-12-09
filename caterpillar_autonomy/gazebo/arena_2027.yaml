@@ -1,0 +1,93 @@
+# CAC 2027 arena for Gazebo (Harmonic, ROS 2 Jazzy). Input of tools/make_gazebo_world.py. See gazebo/README.md.
+# Source: docs/CAC 2027 PS Updated.pdf and docs/assets/cac2027_arena.png (summary: docs/CAC2027_BUILD_ANALYSIS.md section 2).
+# The drawing is "strictly a reference; rock and crater positions change every run": `make_gazebo_world.py --seed N` draws a new
+# random layout inside the `random:` limits; without --seed the `obstacles:` list below (read off the drawing) is used.
+#
+# LAYOUT FRAME (this file, like config/arena.yaml): origin top-left, x right, y DOWN, metres, headings in degrees with 0 = east and
+# 90 = south. The generator converts to the Gazebo / stack internal frame (x right, y UP, origin bottom-left corner: y_gz = H - y).
+
+arena: {width: 9.0, height: 5.0}               # about 9 x 5 m (rules)
+sand_depth_m: 0.30                              # about 30 cm of tilled dry sand (rules). Only craters are modelled as relief
+
+zones:                                          # sizes follow the labels in the drawing: 2 + 5.5 + 1.5 = 9 m
+  start:        {x: 0.0, y: 0.0, w: 2.0, h: 2.0, color: [0.18, 0.55, 0.22], label: "Starting zone"}      # no rocks or craters
+  construction: {x: 0.0, y: 3.5, w: 2.0, h: 1.5, color: [0.36, 0.42, 0.75], label: "Construction zone"}
+  obstacle:     {x: 2.0, y: 0.0, w: 5.5, h: 5.0, color: [0.80, 0.80, 0.80], label: "Obstacle zone"}
+  excavation:   {x: 7.5, y: 0.0, w: 1.5, h: 5.0, color: [0.93, 0.25, 0.50], label: "Excavation zone"}      # rocks may be moved, craters filled
+berm: {x: 1.0, y: 4.25, w: 1.25, h: 0.9}      # target rectangle, CENTRE x,y (approximate; exact values on the day)
+zone_paint_alpha: 0.35                          # opacity of the flat zone markings (visual only, no collision)
+zone_paint_thickness_m: 0.004
+
+# Low perimeter frame. Rules: walls may NOT be used for mapping, navigation or collision avoidance; this frame only keeps the
+# simulated rover inside. Switch off to test a wall-free arena (then the rover can leave it!).
+walls: {enabled: true, height_m: 0.30, thickness_m: 0.05}
+
+terrain:
+  resolution_m: 0.05                            # mesh grid step; smaller = smoother craters, bigger files (0.05 -> about 2.5 MB)
+  crater_depth_m: 0.15                          # CALIBRATE: not given in the rules (width only)
+  sand_friction: 0.9                            # CALIBRATE: dry sand wheel-ground friction coefficient
+  sand_color: [0.76, 0.65, 0.45]
+
+rocks:                                          # boulders: static solid spheres, partly sunk in the sand
+  embed_frac: 0.15                              # fraction of the radius below the sand surface
+  color: [0.42, 0.40, 0.38]
+craters:
+  color: [0.62, 0.52, 0.36]                     # not used by the terrain mesh (one sand colour), kept for a later paint pass
+
+# Rules the layout is checked against (errors stop the generator).
+rules:
+  start_zone_clear: true                        # no rocks or craters inside the start zone
+  min_rocks: 3
+  min_craters: 3
+  rock_diameter_m: [0.30, 0.40]
+  crater_diameter_m: [0.40, 0.50]               # "up to 40-50 cm wide" (the drawing labels one 50 cm crater)
+  tag_max_size_m: 0.25
+  tag_max_height_m: 0.60
+  tags_in_start_zone_only: true
+
+# Layout read off the drawing (pixel positions rescaled to the labelled zone sizes). kind: rock | crater; x, y = centre; d = diameter.
+obstacles:
+  - {kind: rock,   x: 2.82, y: 0.78, d: 0.30}   # the "30 cm rock" of the drawing
+  - {kind: rock,   x: 5.49, y: 0.47, d: 0.35}
+  - {kind: rock,   x: 8.60, y: 0.58, d: 0.30}
+  - {kind: rock,   x: 7.05, y: 0.95, d: 0.40}
+  - {kind: rock,   x: 0.37, y: 2.68, d: 0.35}
+  - {kind: rock,   x: 5.20, y: 3.50, d: 0.30}
+  - {kind: rock,   x: 3.60, y: 3.95, d: 0.40}
+  - {kind: rock,   x: 3.14, y: 4.42, d: 0.35}
+  - {kind: rock,   x: 6.95, y: 4.50, d: 0.30}
+  - {kind: crater, x: 4.15, y: 0.47, d: 0.50}   # the "50 cm crater" of the drawing
+  - {kind: crater, x: 4.11, y: 2.87, d: 0.45}
+  - {kind: crater, x: 8.46, y: 2.74, d: 0.50}
+
+# --seed N draws a random layout: counts and limits (the rules above still apply).
+random:
+  n_rocks: 9
+  n_craters: 3
+  min_gap_m: 0.90                               # free space between two obstacles (edge to edge): the rover is 0.75 m wide
+  wall_margin_m: 0.35                           # keep this far from the outer frame
+  clear_zones: [start, construction]            # no obstacles here (the drawing has none in the construction zone either)
+  max_tries: 20000
+
+# AprilTag (tag36h11) markers. Rules: only in the start zone, on the wall/frame of the start zone (2 sides), at most 25 x 25 cm,
+# within 60 cm of height. Each is a thin white plate on a post, set just inside the frame. facing_deg = direction the tag FACES.
+tags:
+  family: tag36h11
+  size_m: 0.25                                  # side of the black-bordered tag
+  plate_margin_m: 0.025                         # white quiet zone around it
+  center_z: 0.45                                # top edge = 0.45 + 0.125 = 0.575 m < 0.60
+  plate_thickness_m: 0.004
+  inset_m: 0.04                                 # distance from the frame
+  texture_px: 400
+  flip_texture: false                           # set true if a tag looks mirrored in Gazebo (check the README step)
+  items:
+    - {id: 0, x: 0.04, y: 0.70, facing_deg: 0.0}      # west side of the start zone, facing east (into the arena)
+    - {id: 1, x: 0.04, y: 1.50, facing_deg: 0.0}      # west side, lower
+    - {id: 2, x: 1.00, y: 0.04, facing_deg: 90.0}     # north side, facing south
+
+# Physics / world
+world:
+  name: cac2027_arena
+  max_step_size_s: 0.002
+  real_time_factor: 1.0
+  sun_direction: [-0.5, 0.3, -0.9]
