@@ -111,7 +111,10 @@ class SafetySupervisor:
             elif abs(w) > 1e-3:
                 rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + 0.5 * self.sc["margin_m"]
                 if circle_clearance(pts, rad):
-                    w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+                    if cmd.pivot_clear:
+                        info["limit"] = "pivot clearance ignored (first full turn)"     # e-stop / manual / link / stale LiDAR / tilt still stop it
+                    else:
+                        w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)
         # trapezoid: separate (steep) rates for speeding up and slowing down
@@ -120,4 +123,5 @@ class SafetySupervisor:
         self.v_prev, self.w_prev = v, w
         pwm = cmd.pwm_override if (abs(v) < 1e-3 and abs(w) > 1e-3) else None      # raw pivot PWM only for pure turns
         return DriveCommand(v=v, w=w, mech_action=cmd.mech_action, mech_seq=cmd.mech_seq, reason=info["limit"] or cmd.reason,
-                            pwm_override=pwm, retrace=cmd.retrace, arm_servo=cmd.arm_servo, arm_speed_dps=cmd.arm_speed_dps)
+                            pwm_override=pwm, retrace=cmd.retrace, arm_servo=cmd.arm_servo, arm_speed_dps=cmd.arm_speed_dps,
+                            pivot_clear=cmd.pivot_clear)

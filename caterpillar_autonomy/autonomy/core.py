@@ -1049,7 +1049,12 @@ class AutonomyCore:
                 self._event(f"depth camera: {new} new crater cell(s) ahead", "INFO", "depth")
                 if self.grid is not None:
                     self._refresh_blind()
-        self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges),
+        ff = res.floor_fit
+        if ff is not None and (abs(ff["dpitch_deg"]) > dc["floor_fit"]["warn_pitch_deg"] or abs(ff["dz_m"]) > dc["floor_fit"]["warn_z_m"]):
+            self._event_once("depth_mount", f"depth camera: the floor fits a mount {ff['pitch_deg']:+.1f} deg / {ff['z_m']:.2f} m but the config says "
+                             f"{dc['pitch_deg']:+.1f} deg / {dc['z_m']:.2f} m: using the fitted floor. Set depth.pitch_deg / z_m (self-test "
+                             "'Depth camera floor calibration') to make it permanent", "WARN", "depth", 60.0)
+        self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges), fit=ff,
                                 floor=res.floor_residual)
 
     def _stvl_depth(self, frame, t):

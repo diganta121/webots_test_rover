@@ -288,6 +288,7 @@ class Mission:
             self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
             self.plan = list(self.plan)
             self.running = True
+            self._scanned = False                # the first tag step of this run starts with a full look-around (search.scan_first)
             self._enter_step(t, "Start")
 
     def stop(self):
@@ -406,7 +407,9 @@ class Mission:
                     off["distance_m"] = float(step["distance_m"])
                 if step.get("lateral_m") is not None:
                     off["lateral_m"] = float(step["lateral_m"])
-                self.nav.begin(int(tid), off)
+                scan = bool(self.cfg["search"].get("scan_first", False)) and not getattr(self, "_scanned", False)
+                self._scanned = True                 # only the FIRST tag step: later ones use what that look-around remembered
+                self.nav.begin(int(tid), off, scan_first=scan)
             self.log(f"mission step {self.idx + 1}/{len(self.plan)}: go to {tid}", "INFO", "mission")
             self.step_t0 = t
             self._set(GOTO, t, why)
@@ -560,6 +563,7 @@ class Mission:
         if st == GOTO:
             v, w = self.nav.step(c)
             out.v, out.w, out.pwm_override, out.reason = v, w, self.nav.pwm_override, self.nav.mode
+            out.pivot_clear = getattr(self.nav, "scan_override", False)
             if self.nav.mode == nv.ARRIVED:
                 if isinstance(self.nav.target, str) and self.nav.target.startswith("w:"):
                     self._after_arrival(t)

@@ -135,6 +135,10 @@ search:
   turn_pwm: null               # HARDWARE: raw PWM (0-255) used for search turns/sweeps. Raise this if the rover will not turn.
                                # null = derive from the rate via the PWM mapping. Live slider in the dashboard.
   max_sweep_deg: 360.0         # one full look-around
+  scan_first: false            # the FIRST tag of a mission starts with one full turn on the spot (SEARCH_SCAN) before anything else: every marker in
+                               # view is remembered, a sighting of the start tag does NOT cut the turn short; then the normal search aims at the
+                               # remembered bearing. Later tags use what that turn saw (hint), else sweep. ON for the rover (profiles.hardware.search)
+  scan_first_deg: 360.0        # how far that first turn goes (capped by spin_cap_deg like every turn)
   heading_tol_deg: 4.0
   recover_step_m: 0.6          # after a failed look-around, move this far (toward the expected tag if known) and look again
   max_recoveries: 12           # 0 = never give up
@@ -315,6 +319,23 @@ depth:
   crater_max_range_m: 2.5
   crater_cell_m: 0.10
   crater_min_pts: 4
+  # Live floor fit: the floor plane (height z_m, tilt pitch_deg) is re-fitted from the lower image rows every few frames and obstacles / craters are
+  # judged against THAT plane. Found on the rover: depth.pitch_deg 0.0 while the real mount was -4.5 deg turned a flat floor into 100s of 'craters'
+  # (4.5 deg = 0.2 m of height at 2.5 m). Only planes near the configured tilt AND height are candidates (a table top 6 cm below the camera is
+  # not the floor); the configured z_m / pitch_deg stay the fallback when no plausible plane is found.
+  floor_fit:
+    enabled: true
+    every_n: 3                 # fit on every n-th depth frame (in between: the last accepted plane)
+    window: 5                  # the plane in use is the MEDIAN of the last n accepted fits (one bad frame cannot tilt the floor)
+    max_pitch_dev_deg: 8.0     # a plane further than this from depth.pitch_deg is not the floor (wall, ramp): rejected
+    max_z_dev_m: 0.10          # same for the camera height
+    max_rms_m: 0.02            # the plane must be this flat (rms of the inliers)
+    v_min_frac: 0.55           # use image rows below this fraction of the height (the floor)
+    range_min_m: 0.4           # and depths inside this range
+    range_max_m: 3.0
+    ransac_iters: 200          # hypotheses tried (planes far from a level floor are skipped, so more are needed in clutter)
+    warn_pitch_deg: 1.0        # log a warning (once a minute) when the fitted mount differs from depth.pitch_deg / z_m by more than this
+    warn_z_m: 0.03
   edge_detect: true            # platform DROP-OFF: floor seen > edge_min_drop_m below the expected floor = the ray passed the arena edge
   edge_min_drop_m: 0.15        # (the arena is a raised platform; acrylic walls may be invisible to the LiDAR). Deeper than craters.
   edge_max_range_m: 2.5        # the obstacle point is where the ray crosses the floor height (the edge is at most there)
@@ -557,7 +578,9 @@ pattern:                       # dashboard Tools > pattern test (autonomy/patter
 safety:
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05
-  margin_m: 0.12
+  margin_m: 0.08               # was 0.12 (owner 2026-12-09: loosened a bit): forward corridor half-width 0.04 m narrower, pivot veto radius 0.02 m smaller
+  scan_pivot_override: true    # the FIRST full turn of a mission (search.scan_first) ignores the pivot-clearance veto (returns inside the turning circle). Nothing else is
+                               # bypassed: e-stop, manual (CH5), dead link, stale LiDAR, tilt and the forward corridor still stop it
   camera_stall_s: 3.0          # driving this long while every tag in view keeps its range = stuck (pushing a rock / wall): fault. 0 = off
   decel_mps2: 0.4              # CALIBRATE: measure real stopping distance on sand first (review stage 5 rule)
   stop_distance_table: null    # optional {speed_mps: stop_distance_m} measured on sand; overrides decel_mps2
@@ -1132,7 +1155,7 @@ profiles:
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30}
     vo: {downscale: 2}
     runtime: {control_hz: 50}
-    search: {vantage_from_layout: false}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
+    search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
     memory: {map_load_scale: 0.5}              # a reloaded map starts half as confident, so new scans fix old drift quickly
     hardware:
       full_pwm_speed_mps: 0.30 # CALIBRATE: loaded rim speed at PWM 255
@@ -1166,3 +1189,4 @@ profiles:
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
     # max 4.09 m is capped in the Delta2C sketch; mirror=true assumes angles run clockwise - verify in the self-test
     safety: {cmd_delay_s: 0.25}
+    depth: {z_m: 0.67, crater_max_range_m: 1.5}   # z_m 0.67 = floor height MEASURED from a RealSense frame 2026-12-09 (plane fit 0.672 m, rms 8 mm); CALIBRATE with the self-test 'Depth floor calibration'. crater cap: D435i: beyond ~1.5 m glass / glossy floor / range noise put points 8-30 cm BELOW a flat floor (measured 2026-12-09); the rover (0.15 m/s) needs far less look-ahead

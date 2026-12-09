@@ -9,8 +9,10 @@ From a depth image and the depth camera pose on the robot this produces
                 more than edge_min_drop_m below the expected floor means the ray passed the platform edge; the edge is NEARER than
                 where the ray crosses the floor height, so that crossing point is used (conservative). Cells need edge_min_pts.
 Floor extrinsics (z_m, pitch_deg) are fitted from a flat empty floor with fit_floor() (self-test "Depth floor calibration").
+They are also re-fitted LIVE (depth.floor_fit): a wrong mount tilt would otherwise show a flat floor as hundreds of craters.
 """
 import math
+from collections import deque
 
 import numpy as np
 
@@ -24,6 +26,7 @@ class DepthResult:
         self.min_range = None
         self.valid_frac = 0.0
         self.floor_residual = None        # median height of 'floor-like' points (should be ~0 when calibrated)
+        self.floor_fit = None             # live floor plane in use: dict(z_m, pitch_deg, dz_m, dpitch_deg) vs the config, None = config
         self.t = 0.0
 
 
@@ -31,16 +34,40 @@ class DepthProcessor:
     def __init__(self, cfg):
         self.cfg = cfg
         self.c = cfg["depth"]
+        self._frames = 0
+        self._fits = deque(maxlen=max(1, int(self.c["floor_fit"]["window"])))      # accepted live fits: (z_m, pitch_deg)
+        self._live = None                                                           # (z_m, pitch_deg) in use, None = the configured one
 
     def _geom(self):
         c = self.c
-        return c["x_m"], c["y_m"], c["z_m"], math.radians(c["pitch_deg"])
+        z, pitch = self._live if self._live is not None else (c["z_m"], c["pitch_deg"])
+        return c["x_m"], c["y_m"], z, math.radians(pitch)
+
+    def _update_floor(self, fr):
+        """Re-fit the floor every depth.floor_fit.every_n frames; accept only a plausible, flat plane near the configured mount."""
+        ff = self.c["floor_fit"]
+        if not ff["enabled"]:
+            self._live = None
+            return
+        self._frames += 1
+        if (self._frames - 1) % max(1, int(ff["every_n"])) != 0:
+            return
+        fit = self.fit_floor(fr, ff["v_min_frac"], (ff["range_min_m"], ff["range_max_m"]),
+                             prior_pitch_deg=self.c["pitch_deg"], max_angle_deg=ff["max_pitch_dev_deg"],
+                             prior_z_m=self.c["z_m"], max_z_dev_m=ff["max_z_dev_m"])
+        if (fit is None or fit["rms"] > ff["max_rms_m"] or abs(fit["pitch_deg"] - self.c["pitch_deg"]) > ff["max_pitch_dev_deg"]
+                or abs(fit["z_m"] - self.c["z_m"]) > ff["max_z_dev_m"]):
+            return                                                    # keep the last accepted plane (or the configured one)
+        self._fits.append((fit["z_m"], fit["pitch_deg"]))
+        self._live = (float(np.median([f[0] for f in self._fits])), float(np.median([f[1] for f in self._fits])))
 
     def points_robot(self, fr, stride=None):
         """Valid pixels -> (fwd, left, height, range, valid fraction) in the robot frame. The projection is
         terrain.cloud.depth_to_cloud (one copy of the camera math; it also honours depth.roll_deg / yaw_deg when set)."""
         from .terrain.cloud import depth_to_cloud
         c = self.c
+        if self._live is not None:                          # judge heights against the live floor plane, not the configured mount
+            c = dict(c, z_m=self._live[0], pitch_deg=self._live[1])
         cl = depth_to_cloud(fr, c, 0.0, (c["min_range_m"], c["max_range_m"]), stride or c["stride"])
         p = cl.pts
         return p[:, 0], p[:, 1], p[:, 2], cl.rng, cl.valid_frac
@@ -49,6 +76,10 @@ class DepthProcessor:
         c = self.c
         res = DepthResult()
         res.t = t
+        self._update_floor(fr)
+        if self._live is not None:
+            res.floor_fit = dict(z_m=round(self._live[0], 3), pitch_deg=round(self._live[1], 2),
+                                 dz_m=round(self._live[0] - c["z_m"], 3), dpitch_deg=round(self._live[1] - c["pitch_deg"], 2))
         x, y, hgt, rng, frac = self.points_robot(fr)
         res.valid_frac = float(frac)
         if len(x) == 0:
@@ -102,8 +133,11 @@ class DepthProcessor:
         keep = keys[counts >= int(c.get("edge_min_pts", 3))]
         return (keep + 0.5) * cell if len(keep) else np.zeros((0, 2))
 
-    def fit_floor(self, fr, v_min_frac=0.55, rng=(0.4, 3.0)):
-        """Fit the floor plane to the lower image rows (RANSAC + SVD). Returns dict(z_m, pitch_deg, rms, n) or None."""
+    def fit_floor(self, fr, v_min_frac=0.55, rng=(0.4, 3.0), prior_pitch_deg=None, max_angle_deg=8.0, prior_z_m=None, max_z_dev_m=0.10):
+        """Fit the floor plane to the lower image rows (RANSAC + SVD). Returns dict(z_m, pitch_deg, rms, n) or None.
+        prior_pitch_deg: only planes whose normal is within max_angle_deg of a level floor seen from a camera with this pitch count as
+        hypotheses, and (prior_z_m) only planes this camera height +- max_z_dev_m: in a cluttered room (table legs, cabinet fronts, a
+        table top just below the camera) the biggest plane is NOT the floor."""
         d = fr.depth
         h, w = d.shape
         v0 = int(h * v_min_frac)
@@ -117,12 +151,22 @@ class DepthProcessor:
         P = np.stack([(u[ok] - fr.cx) / fr.fx * z, (v[ok] - fr.cy) / fr.fy * z, z], 1)
         best, best_in = None, 0
         rs = np.random.default_rng(0)
-        for _ in range(60):
+        th = math.radians(prior_pitch_deg) if prior_pitch_deg is not None else None
+        n_prior = np.array([0.0, -math.cos(th), -math.sin(th)]) if th is not None else None      # level floor, camera pitched down by th
+        cos_max = math.cos(math.radians(max_angle_deg))
+        for _ in range(self.c["floor_fit"]["ransac_iters"]):
             i = rs.choice(len(P), 3, replace=False)
             n = np.cross(P[i[1]] - P[i[0]], P[i[2]] - P[i[0]])
             if np.linalg.norm(n) < 1e-9:
                 continue
             n /= np.linalg.norm(n)
+            if n_prior is not None:
+                if n[1] > 0:
+                    n = -n                                    # normal pointing up (camera y axis points down)
+                if float(n @ n_prior) < cos_max:
+                    continue                                  # not a floor-like plane
+            if prior_z_m is not None and abs(abs(float(n @ P[i[0]])) - prior_z_m) > max_z_dev_m:
+                continue                                      # a level plane at the wrong height (a table top)
             inl = np.abs(P @ n - n @ P[i[0]]) < 0.02
             if inl.sum() > best_in:
                 best, best_in = (n, P[i[0]]), int(inl.sum())

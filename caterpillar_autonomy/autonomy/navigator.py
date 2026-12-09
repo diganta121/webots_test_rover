@@ -17,13 +17,14 @@ IDLE, DWELL, TURN, RMOVE, VISUAL, BLIND, MAP, ALIGN, AVOID, ARRIVED, NOT_FOUND, 
     "ARRIVED", "NOT_FOUND", "NO_PATH")
 TURN_FAULT = "TURN_FAULT"       # a closed-loop turn went the wrong way / far too far (turnguard.py): the mission faults
 AIM, SWEEP, RETRACE = "SEARCH_AIM", "SEARCH_SWEEP", "RETRACE"
+SCAN = "SEARCH_SCAN"            # the first look-around of a mission: ONE FULL TURN before anything else (search.scan_first)
 GOTO_SPOT, MOVE_TURN, START = "GOTO_SPOT", "MOVE_TURN", "START"
 # Node ids of the Behaviour tab (fsm_spec.py). The navigator is in exactly one of them at any time; `Navigator.node()` says which:
 #   mode      IDLE VISUAL BLIND MAP ALIGN AVOID ARRIVED NO_PATH NOT_FOUND TURN_FAULT   (the approach and the end states)
-#   search    RETRACE SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT   (self.search["state"])
+#   search    RETRACE SEARCH_SCAN SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT   (self.search["state"])
 #   START     a target was just given (begin()) and nothing has been decided yet
 AI_AIM = "AI_AIM"               # ai branch: a vision-language model says a marker board is in view at a bearing: turn there, drive a leg
-SEARCH_NODES = (RETRACE, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT, AI_AIM)
+SEARCH_NODES = (RETRACE, SCAN, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT, AI_AIM)
 END_MODES = (ARRIVED, NOT_FOUND, NO_PATH, TURN_FAULT)
 RECOVERY_OPTIONS = ("vantage", "open_space", "explore", "step_move")      # search.recovery_order: tried in this order
 
@@ -209,6 +210,8 @@ class Navigator:
         self.seen_once = False        # target seen at least once on this leg (enables retracing)
         self._seen_t = -1e9           # time of the last frame that showed the tag (VISUAL lasts approach.hold_s after it: no flicker)
         self.retraced = False
+        self.scan_override = False
+        self.scan_pending = False     # begin(scan_first=True): the next search starts with one full turn (SCAN)
         self.ai_tries = 0             # AI_AIM legs on this target (ai.max_legs)
         self._ai_used_t = -1e9        # capture time of the last VLM advice acted on (each advice is used once)
         self.ki_state = 0.0
@@ -239,16 +242,18 @@ class Navigator:
         self.goal = None              # the look-around spot being driven to
         self._plan_t = -1e9           # last obstacle-avoid plan attempt (rate limit)
 
-    def begin(self, target, offset, keep_hint=True, point=None, point_tol=None, pass_through=False, retrying=False):
+    def begin(self, target, offset, keep_hint=True, point=None, point_tol=None, pass_through=False, retrying=False, scan_first=False):
         """target = tag id (int), or a name like 'p:dump' / 'w:wp1' together with point=(x, y, yaw) in the world frame (yaw None = any
         heading). point_tol: this point's own arrival tolerance (waypoints); pass_through: do not stop, switch to the next as soon as
-        the rover is within the tolerance or has passed the point."""
+        the rover is within the tolerance or has passed the point. scan_first: (tags only, and search.scan_first on) the rover first
+        turns one full circle on the spot, seeing every marker, and only then goes for this target (the first step of a mission)."""
         bearing = self.tr.last_bearing if keep_hint else 0.0
         self.reset()
         self.tr.last_bearing = bearing
         self.target, self.offset, self.point = target, offset, point
         self.point_tol, self.pass_through = point_tol, bool(pass_through)
         self.kind = "point" if point is not None else "tag"
+        self.scan_pending = bool(scan_first) and self.kind == "tag" and bool(self.s.get("scan_first", False))
         self.mode = DWELL
         self._sync(f"new target {target}" + (" (retry)" if retrying else ""))
         self.log(f"new target {target}", "INFO", "nav")
@@ -305,6 +310,7 @@ class Navigator:
 
     def _run(self, c):
         self.pwm_override = None
+        self.scan_override = False        # set by _scan only: the safety supervisor then skips the pivot-clearance veto
         tr = self.tr
         self.guard.set_limits(self.s.get("spin_cap_deg", 720.0), self.s.get("spot_reset_m", 0.8))
         self.guard.update(c.ds, c.dth, abs(getattr(self, "_v_out", 0.0)) > 0.02)
@@ -452,9 +458,9 @@ class Navigator:
               alert=self.mode == TURN_FAULT)
         # ---- search
         swept = D(s["sweep_turned"]) if s else 0.0
-        gauge("swept", "search", "Looked around (this look-around)", swept, float(sc["max_sweep_deg"]), "deg", (AIM, DWELL, SWEEP, TURN),
+        gauge("swept", "search", "Looked around (this look-around)", swept, float(sc["max_sweep_deg"]), "deg", (SCAN, AIM, DWELL, SWEEP, TURN),
               [(float(sc["max_sweep_deg"]), "max_sweep_deg")], text=f"direction {'CCW' if (s or {}).get('dir', 1.0) > 0 else 'CW'}" if s else "")
-        gauge("spin", "search", "Turning used at this spot", D(g.turned), D(g.cap), "deg", (AIM, DWELL, SWEEP, TURN, MOVE_TURN),
+        gauge("spin", "search", "Turning used at this spot", D(g.turned), D(g.cap), "deg", (SCAN, AIM, DWELL, SWEEP, TURN, MOVE_TURN),
               [(D(g.cap), "spin_cap_deg (max 720)")], text=f"moved {g.moved:.2f} m of {g.reset_m:.1f} m needed to reset", alert=g.exceeded)
         mr = sc.get("max_recoveries") or 0
         gauge("recov", "search", "Recoveries", self.recoveries, mr if mr else max(self.recoveries, 1), "", SEARCH_NODES,
@@ -500,13 +506,17 @@ class Navigator:
         else:
             tr.propagate(c.ds, c.dth, c.dt)
 
+        if self.scan_pending and self.search is None:
+            self._start_scan(c)
+        scanning = self.search is not None and self.search["state"] == SCAN         # a sighting does not end the first full turn
+
         blind_ok = tr.valid and tr.src == "vision" and tr.age < self.a["max_blind_s"] and tr.dist_at_sight < self.a["max_blind_dist_m"]
         hold_ok = tr.valid and tr.age < self.a["hold_s"]
         usable = tr.valid and (tr.src in ("map", "point") or hold_ok or blind_ok)
         if tr.valid and not usable:
             tr.valid = False        # we lost it for good: search, keeping last_bearing as a hint
 
-        if usable:
+        if usable and not scanning:
             if self.search is not None:
                 self.log(f"search: target {self.target} found again ({tr.src})", "INFO", "search")
             self.search = None
@@ -822,6 +832,43 @@ class Navigator:
             self.next_plan = dict(why=sp[2], x=round(sp[0], 2), y=round(sp[1], 2), dist=round(math.hypot(sp[0] - pose.x, sp[1] - pose.y), 1),
                                   kind=(c.planner.last or {}).get("kind") if c.planner is not None else None)
 
+    def _start_scan(self, c):
+        """The first search of a mission: one full turn before anything else, no aiming at a remembered / layout bearing (those are
+        placeholders until the markers have been seen). Direction: the side the target was last seen on, else CCW."""
+        self.scan_pending = False
+        d = 1.0 if self.tr.last_bearing >= 0 else -1.0
+        self.search = dict(state=SCAN, t0=c.t, turned=0.0, goal=0.0, dir=d, sweep_turned=0.0, sweep_signed=0.0, moved=0.0, move_len=0.0,
+                           turn_t=0.0, aim_t=0.0, seen=0)
+        deg = float(self.s["scan_first_deg"])
+        self.log(f"search: first look-around of the mission: one full {deg:.0f} deg turn {'CCW' if d > 0 else 'CW'} to see every marker, "
+                 f"then going for target {self.target}", "INFO", "search")
+        self._sync(f"first look-around of the mission (search.scan_first): a full {deg:.0f} deg turn {'CCW' if d > 0 else 'CW'} before going for "
+                   f"target {self.target}; every marker seen on the way is remembered")
+
+    def _scan(self, c, s):
+        """SCAN: pivot one full circle (search.scan_first_deg), whatever is seen; then the normal search takes over (aim at the now
+        remembered bearing of the target, else sweep). Counts against the turning budget of the spot and uses the sweep speed limit."""
+        sc = self.s
+        self.mode = SCAN
+        if c.obs is not None:
+            s["seen"] += 1
+        s["sweep_turned"] += abs(c.dth)
+        s["sweep_signed"] += c.dth * s["dir"]
+        if c.measured and not c.wheel_fault and s["sweep_signed"] < -math.radians(WRONG_DEG):
+            return self._turn_fault("sign", c)
+        goal = math.radians(float(sc["scan_first_deg"]))
+        if s["sweep_turned"] >= goal - self._lead(c) or self.guard.exceeded:
+            why = (f"turned {math.degrees(s['sweep_turned']):.0f} deg" if s["sweep_turned"] >= goal - self._lead(c)
+                   else "the turning budget of this spot is used up")
+            self.log(f"search: first look-around finished ({why}); target {self.target} was in view in {s['seen']} frames", "INFO", "search")
+            self.retraced = True                          # nothing to retrace after a turn on the spot
+            self.search = None
+            self._new_search(c, f"first look-around finished ({why}), target in view in {s['seen']} frames")
+            return 0.0, 0.0
+        self.pwm_override = self._turn_pwm()
+        self.scan_override = bool(self.cfg["safety"].get("scan_pivot_override", False))
+        return (sc["arc_speed_mps"] if sc["turn_style"] == "arc" else 0.0), s["dir"] * self._sweep_rate(c)
+
     def _search(self, c):
         sc = self.s
         self.search_time += c.dt
@@ -834,6 +881,8 @@ class Navigator:
             self._new_search(c)
         s = self.search
         st = s["state"]
+        if st == SCAN:
+            return self._scan(c, s)
         if st != AI_AIM and self._ai_wanted(c, st):
             return self._ai_enter(c, s)
         if st == AI_AIM:

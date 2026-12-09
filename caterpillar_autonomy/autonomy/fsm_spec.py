@@ -42,6 +42,8 @@ NAV_PARAMS = {
     "search.look_s": ("Look pause after aiming", 0, 2, 0.05, "s"),
     "search.dwell_s": ("Stepped mode: pause between turn steps", 0, 2, 0.05, "s"),
     "search.max_sweep_deg": ("One full look-around", 90, 720, 10, "deg"),
+    "search.scan_first_deg": ("First look-around of a mission: full turn", 180, 720, 10, "deg"),
+    "search.scan_first": ("First tag of a mission: turn one full circle first", None, None, None, "switch"),
     "search.spin_cap_deg": ("Turning limit per spot (hard maximum 720)", 180, 720, 30, "deg"),
     "search.spot_reset_m": ("Distance that resets the turning budget", 0.2, 3, 0.1, "m"),
     "search.max_recoveries": ("Give up after N recoveries (0 = never)", 0, 40, 1, ""),
@@ -98,6 +100,8 @@ _NODES = [
      "The search gave up (too many recoveries, the time limit, or no look-around spot is left). The mission faults; Retry searches again."),
     (nv.RETRACE, "RETRACE", "search", None, None, 110, 130,
      "The tag was seen on this leg and is lost: drive back along our own breadcrumbs to where it was last seen."),
+    (nv.SCAN, "SCAN (first turn)", "search", None, None, 110, 400,
+     "First look-around of a mission (search.scan_first): pivot one FULL turn (scan_first_deg) on the spot, even when the target is seen, so every marker is remembered; then aim at the target's remembered bearing."),
     (nv.AIM, "AIM", "search", None, None, 110, 270,
      "Turn toward where the map / memory says the tag is, a bit early, so the sweep reaches it soon. Counts against the turning budget of this spot."),
     (nv.DWELL, "DWELL", "search", None, None, 400, 200,
@@ -160,7 +164,7 @@ def _edges():
         E([nv.VISUAL, nv.MAP, nv.BLIND], nv.NO_PATH, "blocked {approach.blocked_cycles} times at the same spot with no progress toward the goal, further than {approach.blocked_arrive_m} m from it: the goal is blocked, the mission faults",
           ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>NO_PATH(cycle)"),
         # ---- closed-loop turn guard
-        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
+        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.SCAN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
           "turn guard: the measured rotation has the wrong sign (> 10 deg) or the pivot turned more than the goal + 45 deg", [], "guard", "turn_guard>TURN_FAULT"),
         # ---- target lost: a new search starts
         E([nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID], nv.RETRACE,
@@ -168,6 +172,10 @@ def _edges():
           ["approach.hold_s", "approach.max_blind_s", "approach.max_blind_dist_m", "search.retrace"], "", "lost>RETRACE"),
         E([nv.START] + [nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID], nv.AIM,
           "no usable target; the map / memory says where the tag is: aim there first, then sweep", ["approach.hold_s"], "", "lost>SEARCH_AIM"),
+        E(nv.START, nv.SCAN, "first tag of the mission and search.scan_first is on: turn one full circle before anything else", ["search.scan_first", "search.scan_first_deg", "search.sweep_rate_rad_s"], "", "START>SEARCH_SCAN"),
+        E(nv.SCAN, nv.AIM, "full turn done (or the spot's turning budget used up) and the map / memory now says where the target is: aim there first", ["search.scan_first_deg", "search.spin_cap_deg"], "", "SCAN>SEARCH_AIM"),
+        E(nv.SCAN, nv.SWEEP, "full turn done and no hint where the target is (search.mode = continuous): sweep on", [], "", "SCAN>SEARCH_SWEEP"),
+        E(nv.SCAN, nv.TURN, "full turn done and no hint, search.mode = stepped", [], "", "SCAN>SEARCH_TURN"),
         E(_ENTRY, nv.SWEEP, "no usable target and no hint (search.mode = continuous): sweep in one direction", [], "", "lost>SEARCH_SWEEP"),
         E(_ENTRY, nv.TURN, "no usable target and no hint, search.mode = stepped: turn / look / turn", [], "", "lost>SEARCH_TURN"),
         # ---- search
