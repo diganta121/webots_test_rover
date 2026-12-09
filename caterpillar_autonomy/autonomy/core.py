@@ -175,9 +175,10 @@ class AutonomyCore:
             self._vio_M = mount_matrix(cfg["depth"])[:3, :3]
         # ai branch: local vision-language model advisor (autonomy/ai). Simulators: lockstep (inline, answer released after its latency)
         self.ai, self.ai_marker, self._ai_t = None, None, 0.0
+        self._ai_lockstep = (vmode == "inline")
         if self.f["camera"] and (cfg.get("ai") or {}).get("enabled"):
             from .ai.advisor import VlmAdvisor
-            self.ai = VlmAdvisor(cfg["ai"], self.cam.hfov, self._event, backend=cfg.get("_ai_backend"), lockstep=(vmode == "inline"),
+            self.ai = VlmAdvisor(cfg["ai"], self.cam.hfov, self._event, backend=cfg.get("_ai_backend"), lockstep=self._ai_lockstep,
                                   context_fn=self._ai_remote_ctx)
         self.md = None
         if self._md_on:
@@ -807,7 +808,7 @@ class AutonomyCore:
         if now is None or t_img > now + 1.0:
             return "bad"
         if now - t_img > float(self.cfg["ai"].get("max_age_s", 4.0)):
-            ai.stale += 1
+            ai.stale += 1                                  # a hint from the ground station is not in the history: it never reached the advisor
             return "stale"
         a = Advice(task, t_img)
         a.seen, a.bearing, a.conf, a.ms = bool(msg.get("seen")), bearing, min(max(conf, 0.0), 1.0), ms
@@ -822,18 +823,21 @@ class AutonomyCore:
         max_age = float(self.cfg["ai"].get("max_age_s", 4.0))
         for a in self.ai.poll(t):
             if not a.error and t - a.t > max_age:           # a slow link: the hint is about a scene the rover has left (also checked at use)
-                self.ai.stale += 1
+                self.ai.note(a.rid, "stale", "too old when it arrived (ai.max_age_s): dropped", "stale")
                 continue
             if a.error:
                 self._event_once("ai_err", f"vision-language model: {a.error}", "WARN", "ai", 20.0)
                 continue
             if a.task == "marker":
                 prev = self.ai_marker
+                if prev is not None and prev.get("seen") and not prev.get("noted"):
+                    # a newer answer before the navigator used this one: it was not searching for the tag (or was busy elsewhere)
+                    self.ai.note(prev["rid"], "ignored", "a newer answer arrived before the navigator used this one (not searching, or busy)", "replaced")
                 n = 1
                 if a.seen and prev is not None and prev["seen"] and a.t - prev["t"] < 4.0 and a.bearing is not None:
                     pb = self._ai_bearing_now(prev, a.t)
                     n = prev["n"] + 1 if (pb is not None and abs(wrap(pb - a.bearing)) < math.radians(15.0)) else 1
-                self.ai_marker = dict(t=a.t, seen=a.seen, bearing_cap=a.bearing, conf=a.conf, n=n, ms=a.ms)
+                self.ai_marker = dict(t=a.t, seen=a.seen, bearing_cap=a.bearing, conf=a.conf, n=n, ms=a.ms, rid=a.rid, noted=False)
                 self._event(f"ai: marker {'SEEN at %+.0f deg' % math.degrees(a.bearing) if a.seen and a.bearing is not None else ('seen, no bearing' if a.seen else 'not seen')}"
                             f" (conf {a.conf:.2f}, {a.ms:.0f} ms, agree {n})", "DEBUG", "ai")
             elif a.task == "hazard":
@@ -841,6 +845,36 @@ class AutonomyCore:
                     self._event_once("ai_hz", f"ai: way ahead NOT free: {a.obstacle or 'obstacle'}{' (near)' if a.near else ''}", "INFO", "ai", 5.0)
             elif a.task == "narrate" and a.text:
                 self._event(f"ai sees: {a.text}", "INFO", "ai")
+
+    def _ai_nav_note(self):
+        """Tell the AI history what the navigator did with the current marker answer: used (turned toward the board) or ignored, and why.
+        Reported once per answer; the navigator's verdict must be about this answer (same capture time)."""
+        m = self.ai_marker
+        if self.ai is None or m is None or m.get("noted") or not m.get("seen"):
+            return
+        v = self.nav.ai_why
+        if v is None or v[0] != m["t"]:
+            return
+        m["noted"] = True
+        if v[1] == "used":
+            self.ai.note(m["rid"], "used", v[2])
+        else:
+            self.ai.note(m["rid"], "ignored", v[2], v[1])
+
+    def apply_ai_config(self):
+        """Re-create ONLY the vision-language advisor from cfg["ai"] (the dashboard's live apply, app.ai_action). The rest of the core keeps
+        running; the old advisor's thread stops and its history goes with it (it was another backend). Called under the App lock."""
+        old = self.ai
+        self.ai, self.ai_marker = None, None
+        if old is not None:
+            old.close()
+        if self.f["camera"] and (self.cfg.get("ai") or {}).get("enabled"):
+            from .ai.advisor import VlmAdvisor
+            self.ai = VlmAdvisor(self.cfg["ai"], self.cam.hfov, self._event, backend=self.cfg.get("_ai_backend"), lockstep=self._ai_lockstep,
+                                 context_fn=self._ai_remote_ctx)
+            self._event(f"ai: on, {self.ai.be.describe()}", "INFO", "ai")
+        else:
+            self._event("ai: off" + ("" if self.f["camera"] else " (no camera in this stage)"), "INFO", "ai")
 
     def _ai_bearing_now(self, m, t_ref=None, rng=3.0):
         """A bearing measured at capture time m['t'] moved to now (or to t_ref) with the odometry history (a point `rng` m out)."""
@@ -1447,6 +1481,7 @@ class AutonomyCore:
         else:
             raw = self.mission.step(c, frame.mech, frame.manual, t)
         self._toc("nav")
+        self._ai_nav_note()
         self._collect(dt)
         if f["encoders"] and self.health.state == FAULT and abs(self.v_prev) + abs(self.w_prev) > 0.02:
             self.stall_t += dt

@@ -1081,6 +1081,10 @@ ai:
   leg_m: 1.0
   leg_speed_mps: 0.15
   max_age_s: 4.0               # older answers are ignored
+  history: 16                  # dashboard AI panel: the last N questions (question, thumbnail, raw answer, outcome); memory is bounded by this
+  thumb_px: 320                # the panel thumbnail: longer side in pixels (made in the worker thread, never in the control loop)
+  thumb_quality: 70            # JPEG quality of the thumbnail
+  test_timeout_s: 5.0          # dashboard 'Test connection': one short request, never longer than this
   known_tag_gate_deg: 12.0     # ignore a "marker" within this of a tag the decoder reads as another id (the model cannot read ids)
   hint_gate_deg: 40.0          # when the map says where the target is (pose + layout), ignore "markers" further than this from that bearing
   ground_station:              # ai.backend: ground_station. The rover asks nothing; ground_station.py asks the model and sends {cmd: hint} back (token-gated, advisory, age judged with the frame time)

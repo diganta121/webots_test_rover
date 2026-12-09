@@ -214,6 +214,7 @@ class Navigator:
         self.scan_pending = False     # begin(scan_first=True): the next search starts with one full turn (SCAN)
         self.ai_tries = 0             # AI_AIM legs on this target (ai.max_legs)
         self._ai_used_t = -1e9        # capture time of the last VLM advice acted on (each advice is used once)
+        self.ai_why = None            # (capture time, reason key, plain text) of the last verdict on a marker answer: the AI panel shows it
         self.ki_state = 0.0
         self.blocked_t = 0.0
         self.nopath_t0 = None         # time of the first failed A* plan with no success since (NO_PATH after lidar.avoid_timeout_s)
@@ -1062,25 +1063,41 @@ class Navigator:
     def _ai_cfg(self):
         return self.cfg.get("ai") or {}
 
+    def _ai_gate(self, ai, key, text):
+        """A verdict against this marker answer: not used. Stored with the answer's capture time so the core can show it in the AI panel."""
+        self.ai_why = (ai["t"], key, text)
+        return False
+
     def _ai_wanted(self, c, st):
         a, ai = self._ai_cfg(), c.ai
         if not (a.get("enabled") and a.get("search_guide", True)) or ai is None or self.kind != "tag":
             return False
         if not ai.get("seen") or ai.get("bearing") is None or ai["t"] <= self._ai_used_t:
             return False
-        if st not in (DWELL, SWEEP, TURN, AIM) or self.ai_tries >= int(a.get("max_legs", 4)) or self.guard.exceeded:
-            return False
+        if st not in (DWELL, SWEEP, TURN, AIM):
+            return False                                 # busy elsewhere: no verdict yet (a newer answer makes it 'replaced' in the core)
+        if self.ai_tries >= int(a.get("max_legs", 4)):
+            return self._ai_gate(ai, "max_legs", f"all {int(a.get('max_legs', 4))} AI legs for this target are used up")
+        if self.guard.exceeded:
+            return self._ai_gate(ai, "turn_cap", "the spin cap is reached: no more turns toward the board")
         if any(abs(wrap(ai["bearing"] - b)) < math.radians(float(a.get("known_tag_gate_deg", 12.0))) for b in ai.get("others") or ()):
             self._ai_used_t = ai["t"]                    # the model points at a board the decoder reads as ANOTHER tag: not the target
-            return False
+            return self._ai_gate(ai, "known_tag_gate", f"the board is within {float(a.get('known_tag_gate_deg', 12.0)):g} deg of a tag the decoder "
+                                                       "reads as another one: not the target")
         h = self._hint(c)
         if h is not None and abs(wrap(ai["bearing"] - h[0])) > math.radians(float(a.get("hint_gate_deg", 40.0))):
             # the map knows roughly where the target is and the model points elsewhere: with 3 boards in the arena that is most often
             # ANOTHER board (Webots, decoder reach 3.5 m: the guide drove 4 legs toward tag 2 while the map said tag 1 was behind)
             self._ai_used_t = ai["t"]
-            return False
-        return (ai.get("conf", 0.0) >= float(a.get("min_conf", 0.5)) and ai.get("n", 1) >= int(a.get("min_agree", 1))
-                and abs(ai["bearing"]) < 0.5 * c.fov + math.radians(20.0))
+            off = math.degrees(abs(wrap(ai["bearing"] - h[0])))
+            return self._ai_gate(ai, "hint_gate", f"the board is {off:.0f} deg from where the map puts the target (gate {float(a.get('hint_gate_deg', 40.0)):g} deg)")
+        if ai.get("conf", 0.0) < float(a.get("min_conf", 0.5)):
+            return self._ai_gate(ai, "low_confidence", f"confidence {ai.get('conf', 0.0):.2f} is below ai.min_conf {float(a.get('min_conf', 0.5)):g}")
+        if ai.get("n", 1) < int(a.get("min_agree", 1)):
+            return self._ai_gate(ai, "too_few_agree", f"{ai.get('n', 1)} agreeing answer(s), ai.min_agree needs {int(a.get('min_agree', 1))}")
+        if abs(ai["bearing"]) >= 0.5 * c.fov + math.radians(20.0):
+            return self._ai_gate(ai, "outside_view", "the bearing is outside the camera view (plus 20 deg)")
+        return True
 
     def _ai_enter(self, c, s):
         ai = c.ai
@@ -1090,6 +1107,7 @@ class Navigator:
                           f"{(c.t - ai['t']):.1f} s old): turn there and drive a leg of {float(self._ai_cfg().get('leg_m', 1.0)):g} m (try {self.ai_tries})",
                   goal=ai["bearing"], turned=0.0, aim_t=0.0, phase="turn", moved=0.0, drive_t=0.0, err=0.0, misses=0, reaims=0)
         self.log(f"ai: marker board reported at {math.degrees(ai['bearing']):+.0f} deg; turning toward it", "INFO", "search")
+        self.ai_why = (ai["t"], "used", f"navigator: turned toward the board at {math.degrees(ai['bearing']):+.0f} deg (AI_AIM leg {self.ai_tries})")
         return 0.0, 0.0
 
     def _ai_aim(self, c, s):
