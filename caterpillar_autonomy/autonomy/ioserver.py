@@ -74,7 +74,14 @@ class IoServer:
             self._safe_stop()
             self.log("[io_server] link to the base node lost: motors stopped")
 
+    def _log_zero(self, why):
+        """One line per moving -> stopped edge, with the wall time: the evidence of how fast a stop happens."""
+        self.log(f"[io_server] motors to zero ({why}) wall={time.time():.3f}")
+
     def _safe_stop(self):
+        if self._applied_nonzero:
+            self._applied_nonzero = False
+            self._log_zero("emergency stop / link lost")
         try:
             self.io.emergency_stop()
         except Exception as e:
@@ -99,7 +106,10 @@ class IoServer:
                 self.gate.set_scan(f.lidar)
             cmd = self.gate.filter(f, time.monotonic(), dt)
         self.io.apply(cmd)
-        self._applied_nonzero = abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6
+        moving = abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6
+        if self._applied_nonzero and not moving:
+            self._log_zero(self.gate.status["limit"] or cmd.reason or "commanded zero")
+        self._applied_nonzero = moving
         self._publish(f)
         return f
 

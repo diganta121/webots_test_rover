@@ -49,7 +49,7 @@ NAME_PATTERNS=(
   "waypoint_follower"
 )
 ALIVE_PATTERN="$(IFS='|'; echo "${NAME_PATTERNS[*]}")"
-GROUPS=()
+CHILD_PGS=()                                    # NOT named GROUPS: that is a bash built-in that ignores assignments
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -162,7 +162,7 @@ start_group() {   # label command...
   local label="$1"; shift
   setsid "$@" &
   local pg=$!
-  GROUPS+=("$pg")
+  CHILD_PGS+=("$pg")
   mkdir -p "$RUN_DIR"
   echo "$label $pg" >> "$PIDS_FILE"
   LAST_PG=$pg
@@ -190,9 +190,9 @@ recorded_groups() {
 
 cleanup() {
   trap - INT TERM HUP EXIT
-  if [ ${#GROUPS[@]} -gt 0 ]; then
+  if [ ${#CHILD_PGS[@]} -gt 0 ]; then
     echo; echo "Stopping the ROS run (SIGINT, then SIGKILL after 8 s) ..."
-    stop_groups "${GROUPS[@]}"
+    stop_groups "${CHILD_PGS[@]}"
   fi
   rm -f "$PIDS_FILE"
 }
@@ -270,7 +270,7 @@ wait_for_children() {
   # Wait for the first child to exit (or a signal, which runs cleanup through the trap).
   local pg
   while :; do
-    for pg in "${GROUPS[@]}"; do
+    for pg in "${CHILD_PGS[@]}"; do
       if ! group_alive "$pg"; then return 0; fi
     done
     sleep 1

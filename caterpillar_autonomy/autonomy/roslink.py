@@ -31,7 +31,7 @@ NAN = float("nan")
 def link_config(cfg):
     """The `ros.link` section with defaults (so a config without it still works)."""
     d = dict(host="127.0.0.1", bind="0.0.0.0", ports=dict(DEFAULT_PORTS), camera_hz=15.0, jpeg_quality=90, depth_hz=15.0, depth_stride=2,
-             cmd_timeout_s=0.3, state_timeout_s=0.5, stream_timeout_s=dict(imu=0.5, lidar=0.8, camera=1.5), gate_margin_m=0.03, gate_scan_age_s=0.6, io_hz=50.0, reconnect_s=0.5)
+             cmd_timeout_s=0.3, state_timeout_s=0.5, stream_timeout_s=dict(imu=0.3, lidar=0.35, camera=0.5), gate_margin_m=0.03, gate_scan_age_s=0.6, io_hz=50.0, reconnect_s=0.5)
     c = ((cfg.get("ros") or {}).get("link") or {})
     d.update({k: v for k, v in c.items() if k != "ports"})
     d["ports"].update(c.get("ports") or {})

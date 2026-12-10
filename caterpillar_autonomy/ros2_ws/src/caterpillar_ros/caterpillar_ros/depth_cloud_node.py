@@ -39,10 +39,10 @@ class DepthCloudNode(Node):
         self.declare_parameter("source", "sim")
         self.declare_parameter("stage", -1)
         self.declare_parameter("port", -1)
-        self.declare_parameter("stride", 4)
+        self.declare_parameter("stride", 0)          # 0 = automatic: about 160 columns
         self.declare_parameter("max_range", 5.0)
         self.declare_parameter("min_range", 0.15)
-        self.stride = max(1, int(self.get_parameter("stride").value))
+        self.stride = max(0, int(self.get_parameter("stride").value))
         self.max_range = float(self.get_parameter("max_range").value)
         self.min_range = float(self.get_parameter("min_range").value)
         self.intr = None                       # (fx, fy, cx, cy) from the latest depth camera_info
@@ -59,7 +59,8 @@ class DepthCloudNode(Node):
             return
         mm = np.frombuffer(bytes(m.data), "<u2").reshape(int(m.height), int(m.width))
         fx, fy, cx, cy = self.intr
-        pts = deproject(mm, fx, fy, cx, cy, self.stride, self.min_range, self.max_range)
+        stride = self.stride or max(1, int(m.width) // 160)
+        pts = deproject(mm, fx, fy, cx, cy, stride, self.min_range, self.max_range)
         self.pub.publish(common.make_cloud(Header(frame_id=OPTICAL, stamp=m.header.stamp), CLOUD_FIELDS, pts))
 
 

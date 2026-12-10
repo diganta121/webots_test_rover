@@ -9,6 +9,7 @@ def ros_overrides(source, clean=False):
           "memory": {"dir": f"data_ros/{source}"}}
     if source in ("sim", "webots"):
         ov["memory"].update(autosave=False, load_map=False, use_saved_layout=False)
+        ov["depth"] = {"enabled": True}      # like the real rover (RealSense): depth obstacles, and /depth/points for STVL
     if clean:
         ov["sim"] = {"obstacles": [], "craters": []}
     return ov

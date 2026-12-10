@@ -16,7 +16,7 @@ class RosIO:
     def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print, stream_timeouts=None):
         self.cfg, self.publish, self.estop_state, self.log = cfg, publish, estop_state, log
         # stream -> seconds of SOURCE time without data (after it was alive) that stop the rover
-        self.stream_timeouts = dict(dict(imu=0.5, lidar=0.8, camera=1.5), **(stream_timeouts or {}))
+        self.stream_timeouts = dict(dict(imu=0.3, lidar=0.35, camera=0.5), **(stream_timeouts or {}))
         self._seen = {}                    # stream -> source time of its newest data
         self.silent = []
         self.state_timeout_s = float(state_timeout_s)
@@ -125,7 +125,10 @@ class RosIO:
                     f.aux["rs_gray"] = gray
             if stale:
                 f.aux["beats"] = dict(f.aux.get("beats") or {}, motor=age)
-            self.silent = [k for k, ts in self._seen.items() if t - ts > self.stream_timeouts.get(k, math.inf)]
+            silent = [k for k, ts in self._seen.items() if t - ts > self.stream_timeouts.get(k, math.inf)]
+            if silent != self.silent:
+                self.log("ROS link: silent streams " + (", ".join(f"{k} ({t - self._seen[k]:.2f} s)" for k in silent) or "none: all back"))
+                self.silent = silent
             if self.silent:
                 f.link_ok = False
         return f

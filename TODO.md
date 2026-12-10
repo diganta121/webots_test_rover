@@ -5,8 +5,8 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 ## ROS 2 node-based stack (2026-12-11; design `docs/ROS2_DESIGN.md`; owner goal, branch `integration/2026-12-10`)
 - [x] T1-T4 gates, ROS_LAB submodule, STVL installed in `cac-jazzy`, design doc (fdba2c2).
 - [x] T7 + `adapters/ros_io.py`: hardware host (`io_server.py`), motor gate, link protocol; mission through the sockets passes in `tests/test_roslink.py` (c1e45de).
-- [ ] T5-T6 colcon packages (interfaces, description from MOVIS CAD, nodes), `colcon build` + `colcon test`, RViz model + TF.
-- [ ] T8-T11 `up sim` through ROS: mission, GUI, kill tests.
+- [x] T5 colcon packages (interfaces, description from MOVIS CAD, nodes), `colcon build` + `colcon test`, RViz model + TF.
+- [x] T8-T11 `up sim` through ROS: mission DONE, GUI topics (scripted operator `tools/ros_probe.py`), kill tests (imu 0.35 s, lidar 0.26 s, camera 0.58 s, brain 0.07 s, base 0.02 s).
 - [ ] T12 Webots through ROS (`up webots`).
 - [ ] T13-T15 depth cloud, hazards, Nav2 + STVL mode.
 - [ ] T16-T17 `scripts/rover.ps1` / `rover.sh`, no orphan processes.
