@@ -1,0 +1,10 @@
+std_msgs/Header header
+uint32 seq
+bool manual
+bool link_ok
+bool estop
+bool imu_ok
+float64 imu_yaw
+float64[] wheels
+float64[] wheel_pos
+string extra_json

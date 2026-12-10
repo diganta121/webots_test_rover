@@ -1,0 +1,39 @@
+# Collision monitor: the last stop between Nav2 and the motors on the ROS side (the brain's SafetySupervisor and the motor gate follow).
+# A TEMPLATE: launch/nav2.launch.py fills the polygons from the footprint in robot.yaml (caterpillar_ros/params.py): a STOP box just
+# outside the front edge (the rover drives forward only through here) and a SLOWDOWN box beyond it. Polygons are in base_link.
+# The LiDAR (/scan) is the only source: the depth cloud is not a collision source (the costmaps use it).
+
+collision_monitor:
+  ros__parameters:
+    use_sim_time: __USE_SIM_TIME__
+    base_frame_id: "base_link"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "cmd_vel_smoothed"
+    cmd_vel_out_topic: "cmd_vel"
+    transform_tolerance: 0.5
+    source_timeout: 2.0
+    base_shift_correction: true
+    stop_pub_timeout: 2.0
+    polygons: ["FootprintStop", "FrontSlowdown"]
+
+    FootprintStop:
+      type: "polygon"
+      points: "__STOP_POINTS__"
+      action_type: "stop"
+      min_points: 3
+      visualize: true
+      polygon_pub_topic: "polygon_stop"
+
+    FrontSlowdown:
+      type: "polygon"
+      points: "__SLOW_POINTS__"
+      action_type: "slowdown"
+      slowdown_ratio: 0.3
+      min_points: 3
+      visualize: true
+      polygon_pub_topic: "polygon_slowdown"
+
+    observation_sources: ["scan"]
+    scan:
+      type: "scan"
+      topic: "/scan"

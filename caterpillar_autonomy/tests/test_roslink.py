@@ -161,6 +161,17 @@ class RosIOTests(unittest.TestCase):
         self.assertEqual(len(f.imu_batch), 5)
         self.assertEqual(f.imu.t, 0.04)
 
+    def test_a_silent_sensor_stream_stops_the_rover(self):
+        io = self.make()
+        io.on_imu(ImuSample(t=1.0, q=(1, 0, 0, 0)))
+        io.on_scan(LidarScan(t=1.0, xy=np.zeros((1, 2))))
+        io.on_state(1.1, self.state())
+        self.assertTrue(io.read_frame().link_ok)
+        io.on_state(2.0, self.state())                       # the state keeps coming, the IMU and LiDAR nodes are gone
+        self.assertFalse(io.read_frame().link_ok)
+        self.assertEqual(sorted(io.silent), ["imu", "lidar"])
+        self.assertTrue(any("lidar stream stopped" in p for p in io.health()["problems"]))
+
     def test_emergency_stop_publishes_estop(self):
         io = self.make()
         io.emergency_stop()

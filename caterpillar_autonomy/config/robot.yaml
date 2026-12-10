@@ -1157,6 +1157,7 @@ ros:
     io_hz: 50.0                # hardware host loop rate
     cmd_timeout_s: 0.3         # no drive command for this long = the motor gate outputs zero
     state_timeout_s: 0.5       # brain: no state from the base node for this long = link lost
+    stream_timeout_s: {imu: 0.5, lidar: 0.8, camera: 1.5}   # brain: a sensor stream silent this long (its node died) = the rover holds
     gate_margin_m: 0.03        # LiDAR hard-stop margin of the motor gate (smaller than safety.margin_m: the brain's supervisor acts first)
     gate_scan_age_s: 0.6       # motor gate: older LiDAR data (when lidar.required) = stop
     camera_hz: 15.0            # camera frames sent to ROS (JPEG)

@@ -2,7 +2,8 @@
 
 No rclpy here (the node calls the on_*() methods and gets drive commands through `publish`), so it is tested on any machine.
 A frame is the newest of everything: the base node's state is the clock; images, scans, depth and IMU samples that arrived since the last
-frame are attached once. When the state stops coming, link_ok goes False: the core's supervisor then outputs zero.
+frame are attached once. When the state stops coming, link_ok goes False: the core's supervisor then outputs zero. The same when a
+sensor stream that was alive goes silent (its ROS node died): the hardware host's own heartbeats cannot see that.
 """
 import math
 import threading
@@ -12,8 +13,12 @@ from autonomy.types import DriveCommand, MechStatus, SensorFrame
 
 
 class RosIO:
-    def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print):
+    def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print, stream_timeouts=None):
         self.cfg, self.publish, self.estop_state, self.log = cfg, publish, estop_state, log
+        # stream -> seconds of SOURCE time without data (after it was alive) that stop the rover
+        self.stream_timeouts = dict(dict(imu=0.5, lidar=0.8, camera=1.5), **(stream_timeouts or {}))
+        self._seen = {}                    # stream -> source time of its newest data
+        self.silent = []
         self.state_timeout_s = float(state_timeout_s)
         self.wall = wall
         self.cond = threading.Condition()
@@ -41,16 +46,19 @@ class RosIO:
 
     def on_imu(self, sample):
         with self.cond:
+            self._seen["imu"] = max(sample.t, self._seen.get("imu", sample.t))
             self._imu.append(sample)
             del self._imu[:-400]
             self._imu_last = (sample, self.wall())
 
     def on_scan(self, scan):
         with self.cond:
+            self._seen["lidar"] = scan.t
             self._scan = scan
 
     def on_image(self, t, img, intr=None, detect=None):
         with self.cond:
+            self._seen["camera"] = float(t)
             self._image = (float(t), img, intr, detect)
 
     def on_depth(self, depth, gray=None):
@@ -117,6 +125,9 @@ class RosIO:
                     f.aux["rs_gray"] = gray
             if stale:
                 f.aux["beats"] = dict(f.aux.get("beats") or {}, motor=age)
+            self.silent = [k for k, ts in self._seen.items() if t - ts > self.stream_timeouts.get(k, math.inf)]
+            if self.silent:
+                f.link_ok = False
         return f
 
     def _attach_imu(self, f, now):
@@ -140,6 +151,7 @@ class RosIO:
         probs = list(h.get("problems") or []) + list(self.problems)
         if age > self.state_timeout_s:
             probs.append("ROS link: no state from the base node" + ("" if math.isinf(age) else f" for {age:.1f} s"))
+        probs += [f"ROS link: the {k} stream stopped (is {k}_node alive?): the rover holds" for k in self.silent]
         h["problems"] = probs
         return h
 

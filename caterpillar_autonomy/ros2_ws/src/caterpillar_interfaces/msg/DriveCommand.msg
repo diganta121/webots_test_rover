@@ -1,0 +1,12 @@
+std_msgs/Header header
+float64 v
+float64 w
+bool estop
+bool retrace
+bool pivot_clear
+int32 pwm_override
+string mech_action
+int32 mech_seq
+float64[] arm_servo
+float64 arm_speed_dps
+string reason
