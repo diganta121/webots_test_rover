@@ -8,7 +8,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] T5 colcon packages (interfaces, description from MOVIS CAD, nodes), `colcon build` + `colcon test`, RViz model + TF.
 - [x] T8-T11 `up sim` through ROS: mission DONE, GUI topics (scripted operator `tools/ros_probe.py`), kill tests (imu 0.35 s, lidar 0.26 s, camera 0.58 s, brain 0.07 s, base 0.02 s).
 - [x] T12 Webots through ROS (`rover.ps1 up webots`): full 3-cycle arena mission DONE (386 s sim), `rover.ps1 down` leaves no processes. Webots must run `--realtime`.
-- [ ] T13-T15 depth cloud, hazards, Nav2 + STVL mode.
+- [x] T13-T15 depth cloud, hazards, Nav2 + STVL: `--nav nav2` on sim reaches all 3 tag goals (DONE, 60 s), STVL voxels 10 Hz and visible in RViz (`logs/ros_verify/rviz_nav2.png`).
 - [ ] T16-T17 `scripts/rover.ps1` / `rover.sh`, no orphan processes.
 - [ ] T18-T21 real devices (motor power off): RealSense, LiDAR, motor ESP32; monitor mode + AI node.
 - [ ] T22-T24 `ROS_HOWTO.md` + READMEs, full tests, merge to `main`, push.

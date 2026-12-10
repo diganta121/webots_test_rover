@@ -4,6 +4,7 @@ on the telemetry and the motor gate. Run it in WSL with the stack already up (sc
 
     python3 tools/ros_probe.py check                    # nothing moves before Start; drive pad; e-stop; link loss
     python3 tools/ros_probe.py mission --timeout 300    # press Start and wait for the mission to end
+    python3 tools/ros_probe.py nav2 --timeout 300       # same for nav:=nav2 (mission_node drives the goals through Nav2)
     python3 tools/ros_probe.py kill --node imu_node     # drive, kill one node, time how long until the motor gate is at zero
     python3 tools/ros_probe.py rates                    # message rates of the main topics
 
@@ -158,6 +159,33 @@ def do_mission(op, timeout):
     return result(state == "DONE", f"mission ended {state} after {time.monotonic() - t0:.0f} s (sim t={op.tel.get('t')}) {op.tel.get('reason') or ''}")
 
 
+def do_nav2(op, timeout):
+    """nav:=nav2: Start goes to mission_node; follow /mission/state and the gate until it says DONE or FAILED."""
+    states = []
+    op.create_subscription(String, "/mission/state", lambda m: states.append((time.monotonic(), m.data)), 10)
+    op.spin(2.0)
+    a = op.ask("start")
+    if not a["accepted"]:
+        return result(False, f"start refused: {a['reason']}")
+    t0 = time.monotonic()
+    last, seen, moved = [0.0], [0], [False]
+
+    def ended():
+        moved[0] = moved[0] or op.moving()
+        for _, s in states[seen[0]:]:
+            print(f"      {time.monotonic() - t0:5.0f} s  mission_node: {s}", flush=True)
+        seen[0] = len(states)
+        if time.monotonic() - last[0] > 10.0:
+            last[0] = time.monotonic()
+            p = op.tel.get("pose") or {}
+            print(f"      {time.monotonic() - t0:5.0f} s  pose=({p.get('x')},{p.get('y')}) gate v={op.gate.v:.2f} w={op.gate.w:.2f} {op.gate.limit}", flush=True)
+        return any(s == "DONE" or s.startswith("FAILED") for t, s in states if t >= t0)
+    op.spin(timeout, until=ended)
+    final = states[-1][1] if states else "nothing from mission_node"
+    p = op.tel.get("pose") or {}
+    return result(final == "DONE" and moved[0], f"Nav2 mission ended '{final}' after {time.monotonic() - t0:.0f} s at ({p.get('x')},{p.get('y')})")
+
+
 def do_kill(op, node):
     op.send("stop")
     op.spin(1.0)
@@ -201,7 +229,7 @@ def do_rates(op):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["check", "mission", "kill", "rates"])
+    ap.add_argument("what", choices=["check", "mission", "nav2", "kill", "rates"])
     ap.add_argument("--node", default="imu_node")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--ready", type=float, default=90.0)
@@ -214,6 +242,8 @@ def main():
             return do_check(op)
         if a.what == "mission":
             return do_mission(op, a.timeout)
+        if a.what == "nav2":
+            return do_nav2(op, a.timeout)
         if a.what == "kill":
             return do_kill(op, a.node)
         return do_rates(op)

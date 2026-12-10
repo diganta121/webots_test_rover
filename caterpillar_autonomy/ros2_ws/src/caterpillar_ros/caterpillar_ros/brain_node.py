@@ -161,7 +161,8 @@ class BrainNode(Node):
         self.create_subscription(CameraInfo, "/camera/depth/camera_info", self._on_depth_info, qos_profile_sensor_data)
         self.create_subscription(String, "/ai/hint", self._on_hint, RELIABLE5)
         self.create_timer(1.0 / MAP_HZ, self._tick_map, clock=STEADY)
-        self.create_timer(1.0 / PLAN_HZ, self._tick_plan, clock=STEADY)
+        if self.nav == "native":                      # in nav2 mode /plan is Nav2's planner's
+            self.create_timer(1.0 / PLAN_HZ, self._tick_plan, clock=STEADY)
         self.create_timer(1.0 / MARKER_HZ, self._tick_markers, clock=STEADY)
         self.create_timer(1.0 / HAZARD_HZ, self._tick_hazards, clock=STEADY)
         self._wire_gui()
