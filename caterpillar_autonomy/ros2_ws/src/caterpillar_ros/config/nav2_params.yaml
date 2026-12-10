@@ -163,7 +163,7 @@ local_costmap:
         origin_z: 0.0
         max_obstacle_height: 2.0
         transform_tolerance: 0.2
-        publish_voxel_map: false
+        publish_voxel_map: true
         mapping_mode: false
         observation_sources: depth_mark hazards_mark
         depth_mark:

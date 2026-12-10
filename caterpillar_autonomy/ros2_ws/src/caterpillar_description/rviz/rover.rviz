@@ -203,7 +203,7 @@ Visualization Manager:
       Color: 0; 200; 255
       Color Transformer: FlatColor
       Decay Time: 0
-      Enabled: false
+      Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
       Max Intensity: 4096
@@ -221,7 +221,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /local_costmap/spatio_temporal_voxel_layer/voxel_grid
+        Value: /local_costmap/voxel_grid
       Use Fixed Frame: true
       Use rainbow: true
       Value: false
@@ -364,8 +364,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /camera/image_raw
-      Transport Hint: compressed
+        Value: /camera/image_raw/compressed
       Value: true
   Enabled: true
   Global Options:
@@ -418,11 +417,11 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.01
-      Scale: 80
+      Scale: 100
       Target Frame: <Fixed Frame>
       Value: TopDownOrtho (rviz_default_plugins)
-      X: 0
-      Y: 0
+      X: 4.5
+      Y: 2.5
     Saved: ~
 Window Geometry:
   Displays:

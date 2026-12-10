@@ -9,6 +9,7 @@ import sys
 import threading
 
 import rclpy
+from action_msgs.msg import GoalStatus
 from rclpy.executors import ExternalShutdownException
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -116,6 +117,7 @@ class MissionNode(Node):
         if not self.client.wait_for_server(timeout_sec=self.server_wait):
             self._set_state("FAILED navigate_to_pose server not running")
             return
+        failed = []
         for tag, x, y, yaw in self.goals:
             if self._stop.is_set():
                 return
@@ -139,11 +141,17 @@ class MissionNode(Node):
                 self.get_logger().warn(f"goal for tag {tag} timed out after {self.goal_timeout:.0f} s; cancelled, going on")
                 if self._stop.is_set():
                     return
+                failed.append(tag)
                 continue
             with self._lock:
                 self._handle = None
+            if res.result().status != GoalStatus.STATUS_SUCCEEDED:       # aborted / cancelled by Nav2: not an arrival
+                self.get_logger().warn(f"goal for tag {tag} was not reached (action status {res.result().status})")
+                failed.append(tag)
+            else:
+                self._set_state(f"REACHED {tag}")
         if not self._stop.is_set():
-            self._set_state("DONE")
+            self._set_state("DONE" if not failed else "FAILED " + " ".join(str(t) for t in failed))
 
 
 def main(argv=None):

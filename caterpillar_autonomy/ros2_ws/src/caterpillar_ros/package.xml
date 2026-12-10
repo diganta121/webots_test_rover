@@ -7,6 +7,7 @@
   <maintainer email="klm@smtw.in">kl mithunvel</maintainer>
   <license>MIT</license>
 
+  <exec_depend>action_msgs</exec_depend>
   <exec_depend>caterpillar_interfaces</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>python3-numpy</exec_depend>

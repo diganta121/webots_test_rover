@@ -101,10 +101,12 @@ def native_costmap(source, stage, use_sim):
     template = os.path.join(share_of("caterpillar_ros"), "config", "costmap_viz.yaml")
     path = params.fill_file(template, params.values(cfg, use_sim))
     return [
-        Node(package="nav2_costmap_2d", executable="nav2_costmap_2d", name="local_costmap", output="screen", parameters=[path]),
+        Node(package="nav2_costmap_2d", executable="nav2_costmap_2d", namespace="local_costmap", name="local_costmap", output="screen",
+             parameters=[path]),
         # bond_timeout 0: this costmap is for RViz only. It waits for the odom transform, which the brain makes after the first state
         # from the hardware host; a slower start must not abort the bring-up (the bond check would, after 4 s).
-        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_viz", output="screen",
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", namespace="local_costmap", name="lifecycle_manager_viz",
+             output="screen",
              parameters=[{"use_sim_time": use_sim, "autostart": True, "node_names": ["local_costmap"], "bond_timeout": 0.0}]),
     ]
 

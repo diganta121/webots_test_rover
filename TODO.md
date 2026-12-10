@@ -7,7 +7,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] T7 + `adapters/ros_io.py`: hardware host (`io_server.py`), motor gate, link protocol; mission through the sockets passes in `tests/test_roslink.py` (c1e45de).
 - [x] T5 colcon packages (interfaces, description from MOVIS CAD, nodes), `colcon build` + `colcon test`, RViz model + TF.
 - [x] T8-T11 `up sim` through ROS: mission DONE, GUI topics (scripted operator `tools/ros_probe.py`), kill tests (imu 0.35 s, lidar 0.26 s, camera 0.58 s, brain 0.07 s, base 0.02 s).
-- [ ] T12 Webots through ROS (`up webots`).
+- [x] T12 Webots through ROS (`rover.ps1 up webots`): full 3-cycle arena mission DONE (386 s sim), `rover.ps1 down` leaves no processes. Webots must run `--realtime`.
 - [ ] T13-T15 depth cloud, hazards, Nav2 + STVL mode.
 - [ ] T16-T17 `scripts/rover.ps1` / `rover.sh`, no orphan processes.
 - [ ] T18-T21 real devices (motor power off): RealSense, LiDAR, motor ESP32; monitor mode + AI node.

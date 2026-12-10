@@ -149,7 +149,7 @@ class BrainNode(Node):
         self.pub_map = self.create_publisher(OccupancyGrid, "/map", MAP_QOS)
         self.pub_plan = self.create_publisher(Path, "/plan", RELIABLE5)
         self.pub_markers = self.create_publisher(MarkerArray, "/markers", RELIABLE5)
-        self.pub_hazards = self.create_publisher(PointCloud2, "/hazards", qos_profile_sensor_data)
+        self.pub_hazards = self.create_publisher(PointCloud2, "/hazards", RELIABLE2)   # reliable serves both kinds of subscriber (RViz, costmaps)
         self.tf = TransformBroadcaster(self)
         self.create_subscription(RoverState, "/rover/state", self._on_state, RELIABLE)
         self.create_subscription(ImuRaw, "/imu/raw", self._on_imu, RELIABLE100)
