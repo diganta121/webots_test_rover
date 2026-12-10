@@ -134,7 +134,7 @@ def run(a, out=print):
         env[k] = v
     rc = dict(L.run_config(), **({"telemetry_port": a.telemetry_port} if a.telemetry_port else {}))
     wr = L.WebotsRun("run", world=a.world, secs=0 if a.keep_open else a.secs, telemetry=a.telemetry, dashboard=a.dashboard or None, overrides=ov, env=env, stage=a.stage,
-                     protos=a.protos, render=a.render, rc=rc, realtime=a.realtime)
+                     protos=a.protos, render=a.render, rc=rc, realtime=getattr(a, "realtime", False))
     stats, client, res = StreamStats(), None, dict(ok=False, world=os.path.basename(wr.world), secs=a.secs, telemetry=a.telemetry)
     out(f"[webots_run] {os.path.basename(wr.exe)} {' '.join(wr.command()[1:-1])} <copy of {a.world or wr.rc['world']}>  (run folder {wr.dir})")
     t_start = time.time()
