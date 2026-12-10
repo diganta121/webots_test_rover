@@ -134,7 +134,7 @@ def run(a, out=print):
         env[k] = v
     rc = dict(L.run_config(), **({"telemetry_port": a.telemetry_port} if a.telemetry_port else {}))
     wr = L.WebotsRun("run", world=a.world, secs=0 if a.keep_open else a.secs, telemetry=a.telemetry, dashboard=a.dashboard or None, overrides=ov, env=env, stage=a.stage,
-                     protos=a.protos, render=a.render, rc=rc)
+                     protos=a.protos, render=a.render, rc=rc, realtime=a.realtime)
     stats, client, res = StreamStats(), None, dict(ok=False, world=os.path.basename(wr.world), secs=a.secs, telemetry=a.telemetry)
     out(f"[webots_run] {os.path.basename(wr.exe)} {' '.join(wr.command()[1:-1])} <copy of {a.world or wr.rc['world']}>  (run folder {wr.dir})")
     t_start = time.time()
@@ -200,6 +200,7 @@ def main(argv=None):
     ap.add_argument("--render", action="store_true", help="a real 3D view (flags_render) instead of --no-rendering")
     ap.add_argument("--timeout", type=float, default=None, help="wall seconds before giving up (default secs * webots_run.wall_per_sim_s)")
     ap.add_argument("--keep-open", action="store_true", help="no simulated-time limit: leave Webots running (e.g. for python -m ros_bridge.node) until Ctrl-C or --timeout")
+    ap.add_argument("--realtime", action="store_true", help="run at real time instead of as fast as possible (needed by the ROS nodes)")
     ap.add_argument("--json", default=None, help="write the result as JSON here")
     ap.add_argument("--keep-files", action="store_true", help="keep the run folder (world copy, controller logs)")
     a = ap.parse_args(argv)

@@ -1,0 +1,177 @@
+<?xml version="1.0"?>
+<!--
+  rover.urdf.xacro: the Caterpillar rover for display (RViz, TF). Display and TF only: no physics, no Gazebo, no ros2_control.
+
+  Source: https://github.com/MOVIS-VITC/caterpillar_2027 , branch origin/navigation_simulation, commit 1dbcdd9,
+          file src/cac_sim/urdf/cac_bot/cac_bot.urdf.xacro and meshes/cac_bot/*.stl (the meshes are byte-identical copies).
+
+  Kept from the CAD model: the link names of the body, wheels, gate and arm, the joint names, the joint origins and axes
+  (the CAD numbers), the wheel and arm limits, and the visual meshes.
+
+  Changed for this stack (REP-103 frames):
+    - base_link is on the GROUND, centred between the four wheel contacts (the CAD file's base_footprint).
+    - the CAD file's base_link (axle height) is axle_link, a fixed child of base_link.
+    - chassis_link (the CAD body) is a child of axle_link; its joint is the CAD chassis_joint, unchanged.
+    - the CAD wheel axes are CAD -X for all four wheels (positive = forward), as in the CAD file.
+    - CAD mass, inertia and collision geometry are dropped (display only). Gazebo, sim and ros2_control blocks are dropped.
+
+  Sensor frames are NOT in the CAD model. Their poses come from config/robot.yaml through the launch file
+  (launch/description.launch.py): laser (lidar_*), camera_link (cam_*), camera_optical and depth_optical (optical
+  convention, child of camera_link: the RealSense depth is aligned to colour), imu_link (at base_link).
+
+  Arguments (metres and radians; the launch file converts from robot.yaml's degrees):
+    lidar_x lidar_y lidar_z lidar_yaw   laser frame, relative to base_link
+    cam_x cam_y cam_z cam_pitch cam_yaw camera_link, relative to base_link (cam_pitch positive = nose down)
+-->
+<robot name="caterpillar_rover" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="lidar_x" default="0.02"/>
+  <xacro:arg name="lidar_y" default="0.0"/>
+  <xacro:arg name="lidar_z" default="0.2"/>
+  <xacro:arg name="lidar_yaw" default="0.0"/>
+  <xacro:arg name="cam_x" default="0.0"/>
+  <xacro:arg name="cam_y" default="0.011"/>
+  <xacro:arg name="cam_z" default="0.199"/>
+  <xacro:arg name="cam_pitch" default="0.0"/>
+  <xacro:arg name="cam_yaw" default="0.0"/>
+
+  <xacro:property name="mesh_dir" value="package://caterpillar_description/meshes/cac_bot"/>
+  <!-- CAD frame numbers: the ground plane (between the four wheel contacts) is at z = -0.15 in the CAD frame; the wheel axle is 0.0845 above it. -->
+  <xacro:property name="cad_cx" value="0.0045"/>
+  <xacro:property name="cad_cy" value="-0.004311"/>
+  <xacro:property name="cad_ground_z" value="-0.15"/>
+  <xacro:property name="axle_z" value="${-0.0655 - cad_ground_z}"/>   <!-- 0.0845 above ground -->
+
+  <material name="sensor_orange"><color rgba="0.9 0.4 0.05 1"/></material>
+  <material name="silver"><color rgba="0.7 0.7 0.7 1"/></material>
+  <material name="wheel_black"><color rgba="0.05 0.05 0.05 1"/></material>
+  <material name="arm_yellow"><color rgba="0.95 0.75 0.1 1"/></material>
+  <material name="sensor_grey"><color rgba="0.3 0.3 0.35 1"/></material>
+
+  <!-- ================================ FRAMES ================================ -->
+  <link name="base_link"/>
+  <joint name="axle_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="axle_link"/>
+    <origin xyz="0 0 ${axle_z}" rpy="0 0 0"/>
+  </joint>
+  <link name="axle_link"/>
+
+  <!-- The CAD body. CAD +Y -> base_link +X, CAD -X -> base_link +Y. -->
+  <joint name="chassis_joint" type="fixed">
+    <parent link="axle_link"/>
+    <child link="chassis_link"/>
+    <origin xyz="${-cad_cy} ${cad_cx} ${-cad_ground_z - axle_z}" rpy="0 0 ${-pi/2}"/>
+  </joint>
+
+  <!-- ============================ CAD BODY ============================ -->
+  <link name="chassis_link">
+    <visual>
+      <geometry><mesh filename="${mesh_dir}/base_link.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="silver"/>
+    </visual>
+  </link>
+
+  <!-- One CAD wheel. xyz = the CAD joint origin; mesh_xyz = the CAD visual origin. -->
+  <xacro:macro name="cad_wheel" params="prefix mesh xyz mesh_xyz">
+    <link name="${prefix}_wheel_link">
+      <visual>
+        <origin xyz="${mesh_xyz}" rpy="0 0 0"/>
+        <geometry><mesh filename="${mesh_dir}/${mesh}.stl" scale="0.001 0.001 0.001"/></geometry>
+        <material name="wheel_black"/>
+      </visual>
+    </link>
+    <joint name="${prefix}_wheel_joint" type="continuous">
+      <parent link="chassis_link"/>
+      <child link="${prefix}_wheel_link"/>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <!-- CAD -X = base_link +Y for every wheel: positive = forward -->
+      <axis xyz="-1 0 0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:cad_wheel prefix="front_left" mesh="Wheels__3__1" xyz="-0.173608 0.145689 -0.0655" mesh_xyz="0.173608 -0.145689 0.0655"/>
+  <xacro:cad_wheel prefix="front_right" mesh="Wheels_1" xyz="0.182632 0.145689 -0.0655" mesh_xyz="-0.182632 -0.145689 0.0655"/>
+  <xacro:cad_wheel prefix="rear_left" mesh="Wheels__2__1" xyz="-0.173608 -0.154311 -0.0655" mesh_xyz="0.173608 0.154311 0.0655"/>
+  <xacro:cad_wheel prefix="rear_right" mesh="Wheels__1__1" xyz="0.182632 -0.154311 -0.0655" mesh_xyz="-0.182632 0.154311 0.0655"/>
+
+  <!-- Front gate: slides up (CAD +Z) from closed (0) to 0.13 m. -->
+  <link name="gate_link">
+    <visual>
+      <origin xyz="-0.117012 -0.197189 -0.082136" rpy="0 0 0"/>
+      <geometry><mesh filename="${mesh_dir}/Gate_1.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="silver"/>
+    </visual>
+  </link>
+  <joint name="gate_slide_joint" type="prismatic">
+    <origin xyz="0.117012 0.197189 0.082136" rpy="0 0 0"/>
+    <parent link="chassis_link"/>
+    <child link="gate_link"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0.0" upper="0.13" effort="100" velocity="100"/>
+  </joint>
+
+  <!-- Arm + bucket: one revolute joint, 0 .. 2.4086 rad (positive raises the bucket). -->
+  <link name="arm_link">
+    <visual>
+      <origin xyz="-0.172632 -0.215689 -0.04" rpy="0 0 0"/>
+      <geometry><mesh filename="${mesh_dir}/Arm_1.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="arm_yellow"/>
+    </visual>
+  </link>
+  <joint name="arm_joint" type="revolute">
+    <origin xyz="0.172632 0.215689 0.04" rpy="0 0 0"/>
+    <parent link="chassis_link"/>
+    <child link="arm_link"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="0.0" upper="2.408554" effort="100" velocity="100"/>
+  </joint>
+
+  <!-- ================================ SENSOR FRAMES (from robot.yaml) ================================ -->
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="laser">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.035" length="0.05"/></geometry>
+      <material name="sensor_orange"/>
+    </visual>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser"/>
+    <origin xyz="$(arg lidar_x) $(arg lidar_y) $(arg lidar_z)" rpy="0 0 $(arg lidar_yaw)"/>
+  </joint>
+
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.03 0.09 0.03"/></geometry>
+      <material name="sensor_grey"/>
+    </visual>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="$(arg cam_x) $(arg cam_y) $(arg cam_z)" rpy="0 $(arg cam_pitch) $(arg cam_yaw)"/>
+  </joint>
+
+  <!-- Optical frames: z forward, x right, y down (REP-103 camera convention). The depth frame is the colour frame (RealSense aligned depth). -->
+  <link name="camera_optical"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical"/>
+    <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+  </joint>
+  <link name="depth_optical"/>
+  <joint name="depth_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="depth_optical"/>
+    <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+  </joint>
+
+</robot>

@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+# rover.sh: the ROS side of the stack (ROS 2 Jazzy, Ubuntu 24.04, WSL distro cac-jazzy or a Jetson / Linux laptop). LF line endings.
+# Windows users run it through scripts/rover.ps1 (one entry point); this file works alone on Linux / Jetson.
+#
+#   bash scripts/rover.sh check
+#   bash scripts/rover.sh build
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server]
+#   bash scripts/rover.sh status
+#   bash scripts/rover.sh down
+#   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
+#
+# Modes:
+#   sim      kinematic simulator: io_server.py --source sim, then the ROS nodes (bringup, source:=sim)
+#   hw       the real rover: io_server.py --source hw (wheels up, power cut-off in reach; see ROVER_DAY.md)
+#   webots   the ROS nodes only; the Webots controller runs the io server (start Webots with CATERPILLAR_IO_SERVER=1)
+#   monitor  no robot: RViz with rover.rviz and the operator window
+# --no-server: do not start io_server.py here (hw/sim: it runs elsewhere, e.g. on the Windows host).
+#
+# Environment (all optional): ROS_DISTRO_WANTED (jazzy), ROS_DOMAIN_ID (42), CATERPILLAR_PYLIB (~/.local/share/caterpillar-pylib).
+# The stack folder is found from this file's location; CATERPILLAR_STACK is exported for the ROS launch files.
+# Nothing here uses `pkill python`: stops are by process group (setsid), then by the exact command patterns in NAME_PATTERNS.
+
+STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WS="$STACK_DIR/ros2_ws"
+DISTRO="${ROS_DISTRO_WANTED:-jazzy}"
+PYLIB="${CATERPILLAR_PYLIB:-$HOME/.local/share/caterpillar-pylib}"
+OPENCV_VERSION="4.10.0.84"                       # numpy 1.x compatible (Ubuntu 24.04 ships numpy 1.26)
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"      # the same number on every machine that should talk (robot.yaml ros.domain_id)
+export CATERPILLAR_STACK="$STACK_DIR"
+RUN_DIR="$HOME/.cache/caterpillar_ros"
+PIDS_FILE="$RUN_DIR/pids"
+RVIZ_CONFIG="$WS/src/caterpillar_description/rviz/rover.rviz"
+# Processes this script may stop (pkill -f patterns; regular expressions). Nav2 names are the nodes the bringup starts.
+NAME_PATTERNS=(
+  "io_server.py"
+  "ros2 launch caterpillar_ros"
+  "caterpillar_ros/lib"
+  "lib/caterpillar_ros"
+  "ros\.gui"
+  "rviz2 -d .*rover\.rviz"
+  "planner_server"
+  "controller_server"
+  "bt_navigator"
+  "behavior_server"
+  "smoother_server"
+  "collision_monitor"
+  "velocity_smoother"
+  "lifecycle_manager"
+  "waypoint_follower"
+)
+ALIVE_PATTERN="$(IFS='|'; echo "${NAME_PATTERNS[*]}")"
+GROUPS=()
+
+red()   { printf '\033[31m%s\033[0m\n' "$*"; }
+green() { printf '\033[32m%s\033[0m\n' "$*"; }
+warn()  { printf '\033[33m%s\033[0m\n' "$*"; }
+die()   { red "$*"; exit 2; }
+
+source_ros() {
+  if [ ! -f "/opt/ros/$DISTRO/setup.bash" ]; then
+    die "ROS 2 $DISTRO is not installed (no /opt/ros/$DISTRO). In WSL use:  wsl -d cac-jazzy"
+  fi
+  # NOT under `set -u`: ROS's setup scripts read unset variables
+  # shellcheck disable=SC1090
+  source "/opt/ros/$DISTRO/setup.bash"
+  if [ -f "$WS/install/setup.bash" ]; then
+    # shellcheck disable=SC1091
+    source "$WS/install/setup.bash"
+  fi
+  [ -d "$PYLIB/cv2" ] && export PYTHONPATH="$PYLIB:$PYTHONPATH"     # prepend, keep what ROS set
+  cd "$STACK_DIR" || die "cannot enter $STACK_DIR"
+}
+
+# prints "<version> <ok|CRASH|missing>"; the aruco call runs in a child process because the bad OpenCV segfaults
+cv_status() {
+  python3 - <<'PY' 2>/dev/null
+import subprocess, sys
+try:
+    import cv2
+except Exception:
+    print("- missing"); sys.exit(0)
+rc = subprocess.run([sys.executable, "-c", "import cv2; cv2.aruco.DetectorParameters(); cv2.aruco.ArucoDetector"], capture_output=True).returncode
+print(cv2.__version__, "ok" if rc == 0 else "CRASH")
+PY
+}
+
+require_cv() {
+  local cvv cvs
+  read -r cvv cvs <<<"$(cv_status)"
+  if [ "$cvs" != "ok" ]; then
+    die "OpenCV $cvv is $cvs: the stack would crash with a bare 'Segmentation fault'. Fix (no sudo):  bash scripts/rover.sh fix-opencv"
+  fi
+}
+
+cmd_fix_opencv() {
+  echo "Downloading opencv-python-headless $OPENCV_VERSION (about 50 MB) into $PYLIB ..."
+  mkdir -p "$PYLIB" || die "cannot create $PYLIB"
+  python3 - "$PYLIB" "$OPENCV_VERSION" <<'PY' || die "Download failed (no internet?). Try again."
+import io, json, sys, urllib.request, zipfile
+dest, ver = sys.argv[1], sys.argv[2]
+data = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/opencv-python-headless/{ver}/json", timeout=60))
+whl = [u for u in data["urls"] if "manylinux" in u["filename"] and "x86_64" in u["filename"]][0]
+blob = urllib.request.urlopen(whl["url"], timeout=600).read()
+zipfile.ZipFile(io.BytesIO(blob)).extractall(dest)
+print("unpacked", whl["filename"])
+PY
+  local cvv cvs
+  read -r cvv cvs <<<"$(cv_status)"
+  if [ "$cvs" = "ok" ]; then green "OpenCV $cvv works now. Run:  bash scripts/rover.sh check"; else die "OpenCV is still $cvs ($cvv)."; fi
+}
+
+# ------------------------------------------------------------------ check
+cmd_check() {
+  local bad=0 warned=0 line
+  if [ -r /etc/os-release ]; then . /etc/os-release; else red "FAIL  not Ubuntu (no /etc/os-release)"; return 1; fi
+  echo "Ubuntu: $PRETTY_NAME"
+  if [ "${VERSION_ID:-}" = "24.04" ]; then green "  PASS  Ubuntu 24.04"; else warn "  WARN  Jazzy needs Ubuntu 24.04 (this is ${VERSION_ID:-?})"; warned=1; fi
+  if [ -f "/opt/ros/$DISTRO/setup.bash" ]; then green "  PASS  ROS 2 $DISTRO installed"; else red "  FAIL  ROS 2 $DISTRO not installed (WSL: wsl -d cac-jazzy)"; bad=1; fi
+  if [ $bad = 0 ]; then source_ros; fi
+  if [ $bad = 0 ]; then
+    for m in rclpy numpy yaml serial PIL; do
+      if python3 -c "import $m" 2>/dev/null; then green "  PASS  python module $m"
+      else red "  FAIL  python module $m missing: sudo apt install python3-numpy python3-yaml python3-serial python3-pil"; bad=1; fi
+    done
+    local cvv cvs
+    read -r cvv cvs <<<"$(cv_status)"
+    if [ "$cvs" = "ok" ]; then green "  PASS  OpenCV $cvv (needs 4.7 or newer)"
+    else red "  FAIL  OpenCV $cvv is $cvs: the stack crashes with it. Fix (no sudo):  bash scripts/rover.sh fix-opencv"; bad=1; fi
+    local pkgs
+    pkgs="$(ros2 pkg list 2>/dev/null)"
+    for p in nav2_bt_navigator nav2_controller nav2_planner nav2_collision_monitor nav2_regulated_pure_pursuit_controller \
+             spatio_temporal_voxel_layer xacro joint_state_publisher robot_state_publisher rviz2; do
+      if printf '%s\n' "$pkgs" | grep -qx "$p"; then green "  PASS  apt package $p"
+      else red "  FAIL  $p missing: sudo apt install ros-$DISTRO-${p//_/-}"; bad=1; fi
+    done
+  fi
+  if [ -f "$WS/install/setup.bash" ] && [ -d "$WS/install/caterpillar_description" ]; then green "  PASS  workspace built ($WS/install)"
+  else warn "  WARN  workspace not built yet: bash scripts/rover.sh build"; warned=1; fi
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then green "  PASS  a display is available (WSLg): RViz and the operator window can open"
+  else warn "  WARN  no display: RViz and the GUI cannot open (WSL: wsl --update, then wsl --shutdown)"; warned=1; fi
+  echo "ROS_DOMAIN_ID = $ROS_DOMAIN_ID  (the same number on every machine that should see each other)"
+  if [ $bad = 0 ]; then
+    if [ $warned = 1 ]; then warn "ALL NEEDED PARTS PRESENT (see the WARN lines)."; else green "ALL NEEDED PARTS PRESENT."; fi
+  else
+    red "Fix the FAIL lines above, then run check again."
+  fi
+  return $bad
+}
+
+# ------------------------------------------------------------------ build
+cmd_build() {
+  [ -d "$WS/src" ] || die "no workspace at $WS (the packages are written in ros2_ws/src)"
+  source_ros
+  cd "$WS" || die "cannot enter $WS"
+  colcon build || die "colcon build failed"
+  green "built: $WS/install"
+}
+
+# ------------------------------------------------------------------ process groups
+# Start a child in its own session/process group, so one signal stops it and everything it started.
+start_group() {   # label command...
+  local label="$1"; shift
+  setsid "$@" &
+  local pg=$!
+  GROUPS+=("$pg")
+  mkdir -p "$RUN_DIR"
+  echo "$label $pg" >> "$PIDS_FILE"
+  LAST_PG=$pg
+}
+
+group_alive() { kill -0 -- "-$1" 2>/dev/null; }
+
+stop_groups() {   # stops the groups in the list given; SIGINT, up to 8 s, then SIGKILL
+  local pg i alive
+  [ $# -gt 0 ] || return 0
+  for pg in "$@"; do kill -INT -- "-$pg" 2>/dev/null; done
+  for i in $(seq 1 80); do
+    alive=0
+    for pg in "$@"; do group_alive "$pg" && alive=1; done
+    [ $alive = 0 ] && break
+    sleep 0.1
+  done
+  for pg in "$@"; do group_alive "$pg" && kill -KILL -- "-$pg" 2>/dev/null; done
+}
+
+recorded_groups() {
+  [ -f "$PIDS_FILE" ] || return 0
+  awk '{print $2}' "$PIDS_FILE"
+}
+
+cleanup() {
+  trap - INT TERM HUP EXIT
+  if [ ${#GROUPS[@]} -gt 0 ]; then
+    echo; echo "Stopping the ROS run (SIGINT, then SIGKILL after 8 s) ..."
+    stop_groups "${GROUPS[@]}"
+  fi
+  rm -f "$PIDS_FILE"
+}
+
+# ------------------------------------------------------------------ up
+cmd_up() {
+  local mode="${1:-}"; shift || true
+  case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
+  local nav=native rviz=true gui=true server=true stage="" maxpwm=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --nav) nav="${2:-}"; shift 2 ;;
+      --no-rviz) rviz=false; shift ;;
+      --no-gui) gui=false; shift ;;
+      --no-server) server=false; shift ;;
+      --stage) stage="${2:-}"; shift 2 ;;
+      --max-pwm) maxpwm="${2:-}"; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  case "$nav" in native|nav2) ;; *) die "--nav must be native or nav2" ;; esac
+  [ -d "$WS/src/caterpillar_description" ] || die "no workspace at $WS"
+  if [ ! -f "$WS/install/setup.bash" ]; then
+    echo "The workspace is not built yet: building it first."
+    cmd_build || die "build failed"
+  fi
+  source_ros
+  require_cv
+  if [ -s "$PIDS_FILE" ]; then
+    warn "a previous run left $PIDS_FILE: stopping the groups it recorded"
+    local old=()
+    while read -r pg; do [ -n "$pg" ] && old+=("$pg"); done < <(recorded_groups)
+    stop_groups "${old[@]}"
+    rm -f "$PIDS_FILE"
+  fi
+  mkdir -p "$RUN_DIR"; : > "$PIDS_FILE"
+  trap cleanup INT TERM HUP EXIT
+  local rc=0
+
+  if [ "$mode" = monitor ]; then
+    [ -f "$RVIZ_CONFIG" ] || die "missing $RVIZ_CONFIG"
+    if [ "$rviz" = true ]; then start_group rviz2 rviz2 -d "$RVIZ_CONFIG"; fi
+    if [ "$gui" = true ]; then
+      if [ -f "$WS/src/caterpillar_ros/launch/monitor.launch.py" ]; then
+        start_group monitor ros2 launch caterpillar_ros monitor.launch.py
+      else
+        start_group gui python3 -u -m ros.gui
+      fi
+    fi
+    wait_for_children
+    return 0
+  fi
+
+  if [ "$server" = true ] && { [ "$mode" = sim ] || [ "$mode" = hw ]; }; then
+    local io_args=(python3 -u io_server.py --source "$mode")
+    [ -n "$stage" ] && io_args+=(--stage "$stage")
+    [ -n "$maxpwm" ] && io_args+=(--max-pwm "$maxpwm")
+    echo "Starting the hardware host: ${io_args[*]}"
+    start_group io_server "${io_args[@]}"
+  elif [ "$mode" = webots ]; then
+    echo "Webots: start the world with CATERPILLAR_IO_SERVER=1 (the controller then runs the io server on this machine's network)."
+  fi
+
+  local launch_args=(source:="$mode" nav:="$nav" rviz:="$rviz" gui:="$gui")
+  [ -n "$stage" ] && launch_args+=(stage:="$stage")
+  echo "Starting the ROS nodes: ros2 launch caterpillar_ros bringup.launch.py ${launch_args[*]}"
+  start_group bringup ros2 launch caterpillar_ros bringup.launch.py "${launch_args[@]}"
+  local bringup_pg=$LAST_PG
+  wait "$bringup_pg"
+  rc=$?
+  return $rc
+}
+
+wait_for_children() {
+  # Wait for the first child to exit (or a signal, which runs cleanup through the trap).
+  local pg
+  while :; do
+    for pg in "${GROUPS[@]}"; do
+      if ! group_alive "$pg"; then return 0; fi
+    done
+    sleep 1
+  done
+}
+
+# ------------------------------------------------------------------ status / down
+cmd_status() {
+  echo "Recorded run (pids file $PIDS_FILE):"
+  if [ -s "$PIDS_FILE" ]; then cat "$PIDS_FILE"; else echo "  none"; fi
+  echo "Processes:"
+  if pgrep -fa "$ALIVE_PATTERN" >/dev/null 2>&1; then pgrep -fa "$ALIVE_PATTERN"; else echo "  none"; fi
+}
+
+cmd_down() {
+  local pgs=()
+  while read -r pg; do [ -n "$pg" ] && pgs+=("$pg"); done < <(recorded_groups)
+  if [ ${#pgs[@]} -gt 0 ]; then
+    stop_groups "${pgs[@]}"
+  fi
+  rm -f "$PIDS_FILE"
+  local p
+  for p in "${NAME_PATTERNS[@]}"; do pkill -f -- "$p" 2>/dev/null || true; done
+  sleep 1
+  if pgrep -fa "$ALIVE_PATTERN" >/dev/null 2>&1; then
+    warn "still running:"; pgrep -fa "$ALIVE_PATTERN"
+    return 1
+  fi
+  green "down: no ROS run processes left"
+}
+
+usage() { sed -n '2,20p' "$0"; }
+
+cd "$STACK_DIR" || die "cannot enter $STACK_DIR"
+case "${1:-help}" in
+  check)      cmd_check ;;
+  build)      cmd_build ;;
+  up)         shift; cmd_up "$@" ;;
+  status)     cmd_status ;;
+  down)       cmd_down ;;
+  fix-opencv) cmd_fix_opencv ;;
+  help|-h|--help) usage ;;
+  *)          usage; exit 2 ;;
+esac

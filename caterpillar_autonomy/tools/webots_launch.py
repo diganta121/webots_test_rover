@@ -155,10 +155,11 @@ class WebotsRun:
     """One headless Webots run on a temporary copy of a world. See the module docstring."""
 
     def __init__(self, tag, world=None, world_text=None, edit=None, secs=0.0, telemetry=False, dashboard=None, overrides=None, env=None,
-                 stage=None, protos=None, port=None, render=False, rc=None, autostart=True):
+                 stage=None, protos=None, port=None, render=False, rc=None, autostart=True, realtime=False):
         self.rc = rc or run_config()
         rc = self.rc
         self.tag, self.secs, self.render, self.proc, self.log = tag, float(secs or 0), render, None, print
+        self.realtime = bool(realtime)
         self.exe = webots_exe(rc)
         if self.exe is None:
             raise FileNotFoundError("Webots not found: set WEBOTS_EXE or webots_run.exe in config/robot.yaml")
@@ -209,6 +210,8 @@ class WebotsRun:
     # ---- life cycle
     def command(self):
         flags = self.rc["flags_render"] if (self.render or os.environ.get("WEBOTS_RENDER")) else self.rc["flags"]
+        if self.realtime:                                        # a live consumer (the ROS nodes) cannot follow --mode=fast
+            flags = [f for f in flags if not f.startswith("--mode=")] + ["--mode=realtime"]
         return [self.exe] + list(flags) + [self.world]
 
     def start(self, ready=None, timeout=None):

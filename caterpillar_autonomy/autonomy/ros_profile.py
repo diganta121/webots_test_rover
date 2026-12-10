@@ -4,6 +4,8 @@
 def ros_overrides(source, clean=False):
     """source: sim | webots | hw. The ROS runs keep their own memory folder so they never touch the saved pose / map of main_real.py."""
     ov = {"dashboard": {"enabled": False}, "telemetry": {"enabled": False},
+          # the brain is fed in real time: tag detection must not run inside the control tick (simulators default to inline)
+          "runtime": {"vision_worker": "thread"},
           "memory": {"dir": f"data_ros/{source}"}}
     if source in ("sim", "webots"):
         ov["memory"].update(autosave=False, load_map=False, use_saved_layout=False)
