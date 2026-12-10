@@ -79,3 +79,11 @@ preflight) and the cleanup commits (personal state untracked, duplicate-key test
 
 Personal runtime state (`config/user_overrides.yaml`, `data/*`) is no longer tracked (`.gitignore` already listed it). If your checkout has local edits of those files, copy
 them away before you merge integration into it. Start a new machine from `config/user_overrides.example.yaml`.
+
+### Worktree cleanup 2026-12-10 (owner: "clean up the many workspaces")
+50 worktrees were reduced to 2: `webots_test` (the original folder, currently on `wip/main-2026-12-09`) and `webots_test_int` (`integration/2026-12-10`, the branch to work on).
+48 folders were removed with `git worktree remove` (46 were clean and merged; no branch was deleted, any of them can be checked out again with `git worktree add <folder> <branch>`).
+Four had unsaved work from earlier sessions; it was committed to local branches before the folders were removed, nothing was lost:
+`rescue/2026-12-10-planner` (arc planner `terrain/local.py` + `tests/test_arc_planner.py`, debug scripts), `rescue/2026-12-10-sim` (`adapters/webots_io.py` edits, `tools/terrain_eval.py`),
+`rescue/2026-12-10-v9viz` (RViz STVL config, `tools/capture_window.py`, screenshots), `rescue/2026-12-10-vio` (scratch, waypoints). The old `webots_test_v4` folder's personal settings / map state were copied to
+`C:/Users/dutta/projects/backups/webots_test_v4_state_2026-12-10`; your live ones to `backups/rover_state_2026-12-10`.
