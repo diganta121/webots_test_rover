@@ -50,6 +50,7 @@ class KinSim:
         self.min_dist_to_obstacle = 1e9
         self.hidden = set()                # marker ids not rendered (tests: tag hidden / occluded)
         self.collided = False
+        self.nrng = np.random.default_rng(seed + 104729)    # sensor noise that did not exist before (encoders, LiDAR dropout, flat-world depth): own stream, the old seeded runs stay identical
         self.erng = np.random.default_rng(seed + 7919)      # arena-edge effects (own stream: the old seeded runs stay identical)
         self.spectators = self._make_spectators()
         if self.terrain is not None:
@@ -258,10 +259,14 @@ class KinSim:
             mask = cv2.warpPerspective(np.full_like(bmp, 255), H, (cam.width, cam.height), flags=cv2.INTER_NEAREST)
             img = np.where(mask > 0, warped, img)
         img = cv2.GaussianBlur(img, (0, 0), 0.8)
-        noise = self.rng.normal(0, 3.0, img.shape)
+        noise = self.rng.normal(0, self.noise("camera_px_sigma"), img.shape)
         return np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8)
 
     # ------------------------------------------------------------ lidar
+    def noise(self, key):
+        """sim.noise.<key> (sensor noise of the simulated devices; every default is in config/robot.yaml)."""
+        return float(self.cfg["sim"]["noise"][key])
+
     def lidar_scan(self):
         if self.terrain is not None:
             return _lidar_scan_terrain(self)
@@ -292,7 +297,10 @@ class KinSim:
             rng = np.where(hit & (t0 > 0.0), np.minimum(rng, t0), rng)
         for b in self.boxes:
             rng = np.minimum(rng, ray_box_xy(ox, oy, dx, dy, b))
-        rng = rng + self.rng.normal(0, 0.01, n)
+        rng = rng + self.rng.normal(0, self.noise("lidar_range_sigma_m"), n)
+        drop = self.noise("lidar_dropout")
+        if drop > 0.0:                                     # a few beams return nothing (dark / glancing surface)
+            rng = np.where(self.nrng.random(n) < drop, np.inf, rng)
         valid = (rng > lc["min_range_m"]) & (rng < lc["max_range_m"])
         pts = np.stack([rng * np.cos(ang), rng * np.sin(ang)], 1)[valid]
         # sensor frame -> robot frame
@@ -396,6 +404,20 @@ class SimIO:
         if self.dual is not None:
             self.dual.step(self.sim, dt)
 
+    def _noisy_wheels(self):
+        """Wheel angles as the encoder board would report them: counts quantised to encoders.counts_per_rev (when set) plus a small
+        independent read jitter (sim.noise.enc_sigma_rad). Measurement noise only: the true wheel angles stay exact."""
+        sm = self.sim
+        w = np.array(sm.wheel, dtype=float)
+        sig = sm.noise("enc_sigma_rad")
+        if sig > 0.0:
+            w = w + sm.nrng.normal(0.0, sig, 4)
+        cpr = float(sm.noise("enc_cpr") or self.cfg.get("encoders", {}).get("counts_per_rev") or 0.0)
+        if cpr > 0.0:
+            q = 2.0 * math.pi / cpr
+            w = np.round(w / q) * q
+        return ((float(w[0] + w[2]) / 2.0, float(w[1] + w[3]) / 2.0), tuple(float(x) for x in w))
+
     def read_frame(self):
         sm, cfg = self.sim, self.cfg
         f = SensorFrame(t=sm.t, manual=self.manual)
@@ -423,8 +445,7 @@ class SimIO:
             self._dual_frame(f)
         if sm.terrain is not None:
             _terrain_frame_aux(sm, f)
-        f.wheel_pos = (sm.wl, sm.wr)
-        f.wheels = tuple(sm.wheel)
+        f.wheel_pos, f.wheels = self._noisy_wheels()
         if cfg["depth"]["enabled"] and sm.t >= self._next_depth:
             self._next_depth = sm.t + 1.0 / cfg["sim"].get("depth_hz", 8.0)
             f.depth, f.depth_new = sm.render_depth(), True
@@ -523,6 +544,10 @@ def rot_zyx(rz, ry, rx):
     return Rz @ Ry @ Rx
 
 
+def s_noise(sm, key):
+    return sm.noise(key)
+
+
 def imu_sample(self):
     """BNO055-like sample. The sensor may be mounted rotated (sim.imu_mount_deg = [rz, ry, rx], sensor -> robot)."""
     s = self.cfg["sim"]
@@ -535,8 +560,8 @@ def imu_sample(self):
     q = _mat_to_quat(R_ws)
     n = self.rng.normal
     vib = 0.05 + s.get("vib_gain", 1.2) * abs(self.v_true) + 0.4 * abs(self.w_true)
-    lin_r = np.array([self.a_f + 0.03, self.a_l - 0.02, 0.0]) + n(0, 0.03, 3) + n(0, vib, 3)
-    gyro_r = np.array([0.0, 0.0, ks * self.w_true]) + n(0, 0.004, 3)
+    lin_r = np.array([self.a_f + 0.03, self.a_l - 0.02, 0.0]) + n(0, s_noise(self, "imu_acc_sigma"), 3) + n(0, vib, 3)
+    gyro_r = np.array([0.0, 0.0, ks * self.w_true]) + n(0, s_noise(self, "imu_gyro_sigma"), 3)
     if self.terrain is not None:                                       # tilted body: roll / pitch rates and the vertical acceleration
         lin_r[2] += self.a_u
         gyro_r = gyro_r + _body_rates(self, ks * self.w_true) - np.array([0.0, 0.0, ks * self.w_true])
@@ -678,7 +703,7 @@ def render_depth(self, w=None, h=None):
         z = C[2] + tw * D[:, 2]
         t = np.minimum(t, np.where(seen & (tw > 0) & (z >= 0) & (z <= 0.5), tw, np.inf))
     d = t.astype(np.float32)
-    d = d + self.rng.normal(0, 0.004, d.shape).astype(np.float32) * (1 + d)
+    d = d + self.rng.normal(0, self.noise("depth_sigma_m"), d.shape).astype(np.float32) * (1 + d)
     d[(~np.isfinite(d)) | (d < dc["min_range_m"]) | (d > dc["max_range_m"])] = 0.0
     return DepthFrame(t=self.t, depth=d.reshape(h, w), fx=fx, fy=fx, cx=cx, cy=cy)
 

@@ -3,6 +3,7 @@
 import os
 import sys
 import threading
+import random
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -87,8 +88,13 @@ class FakeMotorV2Link(FakeMotorLink):
     Simulated wheel speed = pwm / 255 * max_rad_s (rad/s); counts = angle * cpr / 2 pi, per-wheel `sign` (+1/-1: encoder wiring)
     and `dead` (that wheel never counts). enc_hz 0 = silent, emit = False freezes the stream (a stale feed)."""
 
-    def __init__(self, cpr=2000.0, max_rad_s=5.0, enc_hz=50.0, sign=(1, 1, 1, 1), dead=(False,) * 4, boot_counts=0):
+    def __init__(self, cpr=2000.0, max_rad_s=5.0, enc_hz=50.0, sign=(1, 1, 1, 1), dead=(False,) * 4, boot_counts=0,
+                 noise_counts=0.0, gain_sigma=0.0, drop_prob=0.0, seed=0):
         super().__init__()
+        self._rng = random.Random(seed)
+        self.noise_counts = noise_counts               # counts of read jitter per wheel per line (Gaussian sigma): ISR timing / contact bounce
+        self.drop_prob = drop_prob                     # share of ENC lines that never arrive (serial drop)
+        self.gain = [1.0 + self._rng.gauss(0.0, gain_sigma) for _ in range(4)]     # per-wheel slip: the wheel turns more or less than commanded
         self.cpr, self.max_rad_s, self.enc_hz = cpr, max_rad_s, enc_hz
         self.sign, self.dead = list(sign), list(dead)
         self.angle = [0.0] * 4                         # true wheel angles (rad), FL FR RL RR, forward positive
@@ -100,8 +106,13 @@ class FakeMotorV2Link(FakeMotorLink):
         self.t0 = time.time()
 
     def counts(self):
-        return [self.boot_counts + int(round(self.angle[i] * self.cpr / (2 * 3.141592653589793) * self.sign[i])) if not self.dead[i] else self.boot_counts
+        return [self.boot_counts + int(round(self.angle[i] * self.cpr / (2 * 3.141592653589793) * self.sign[i]
+                                             + (self._rng.gauss(0.0, self.noise_counts) if self.noise_counts > 0 else 0.0))) if not self.dead[i] else self.boot_counts
                 for i in range(4)]
+
+    def reboot(self, boot_counts=0):
+        """The board resets: its counters restart and its clock goes back to 0 (the host must treat that as no motion)."""
+        self.boot_counts, self.angle, self.t0 = boot_counts, [0.0] * 4, time.time()
 
     def _tick(self, now):
         if self._t_last is None:
@@ -109,12 +120,14 @@ class FakeMotorV2Link(FakeMotorLink):
         dt, self._t_last = now - self._t_last, now
         l, r = self.applied
         for i, pwm in enumerate((l, r, l, r)):
-            self.angle[i] += pwm / 255.0 * self.max_rad_s * dt
+            self.angle[i] += pwm / 255.0 * self.max_rad_s * dt * self.gain[i]
         if self.emit and self.enc_hz > 0 and now - self._t_enc >= 1.0 / self.enc_hz:
             self._t_enc = now
             self._push_enc(now)
 
     def _push_enc(self, now):
+        if self.drop_prob > 0 and self._rng.random() < self.drop_prob:
+            return
         c = self.counts()
         with self._lock:
             self.out_q.append(f"ENC,{int((now - self.t0) * 1000)},{c[0]},{c[1]},{c[2]},{c[3]}\n".encode())

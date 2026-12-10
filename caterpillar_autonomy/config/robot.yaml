@@ -999,6 +999,15 @@ sim:
   lidar_hz: 7.0
   imu_noise_rad: 0.003
   imu_drift_rad_s: 0.0004
+  noise:                       # sensor noise of the SIMULATED devices (kinematic simulator); 0 = that noise off. Separate streams: raising one never changes another
+    enc_sigma_rad: 0.003       # wheel angle read jitter per wheel per read (independent, not accumulated)
+    enc_cpr: 0                 # quantise wheel angles to this many counts per revolution; 0 = use encoders.counts_per_rev when it is set, else no quantising
+    lidar_range_sigma_m: 0.01  # LiDAR range noise per beam
+    lidar_dropout: 0.01        # share of beams that return nothing
+    imu_gyro_sigma: 0.004      # rad/s per sample, each axis (full IMU sample)
+    imu_acc_sigma: 0.03        # m/s^2 per sample, each axis (on top of the vibration model)
+    camera_px_sigma: 3.0       # grey levels of pixel noise on the rendered camera image
+    depth_sigma_m: 0.004       # depth noise per pixel, grows with (1 + range) (the terrain depth model has its own: sim.terrain.noise_a / noise_b)
   dual_imu:                    # V8 FUSE: simulate BOTH a BNO055-like and a D435i-like IMU (own bias / bias walk / noise / lag; imu.source picks or fuses them)
     enabled: false
     # bno055: {noise: 0.004, bias0: 0.0005, bias_walk: 0.00005, lag_s: 0.05}       per-unit overrides (rad/s, rad/s/sqrt(s), s)
