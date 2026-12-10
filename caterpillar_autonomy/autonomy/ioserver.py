@@ -117,7 +117,7 @@ class IoServer:
             p["imu"].push("imu", pack_json(msg))
             self.counts["imu"] += len(samples)
         if f.image is not None and f.image_new and f.t >= self._next_image:
-            self._next_image = f.t + 1.0 / float(lc["camera_hz"]) - 0.004
+            self._next_image = _next_due(self._next_image, f.t, lc["camera_hz"])
             detect = None
             fn = f.aux.get("detect")
             if fn is not None:
@@ -127,7 +127,7 @@ class IoServer:
             p["camera"].push("image", lambda: pack_image(t, img, lc["jpeg_quality"], intr, detect))
             self.counts["image"] += 1
         if f.depth is not None and f.depth_new and f.t >= self._next_depth:
-            self._next_depth = f.t + 1.0 / float(lc["depth_hz"]) - 0.004
+            self._next_depth = _next_due(self._next_depth, f.t, lc["depth_hz"])
             d = dataclasses.replace(f.depth, depth=f.depth.depth.copy())
             gray = f.aux.get("rs_gray")
             p["camera"].push("depth", lambda: pack_depth(d, lc["depth_stride"], gray))
@@ -160,6 +160,12 @@ class IoServer:
         self._safe_stop()
         for p in self.peers.values():
             p.stop()
+
+
+def _next_due(due, t, hz):
+    """The next send time that keeps the AVERAGE rate at `hz` even though the loop only looks every few ms; after a gap it restarts."""
+    period = 1.0 / float(hz)
+    return due + period if t - due < period else t + period
 
 
 def _jsonable(o, depth=0):
