@@ -9,3 +9,8 @@ caterpillar_autonomy/ros/** text eol=lf
 caterpillar_autonomy/gazebo/** text eol=lf
 caterpillar_autonomy/tools/make_gazebo_world.py text eol=lf
 *.png binary
+
+# ROS 2 colcon workspace: LF endings (parsed on Linux)
+caterpillar_autonomy/ros2_ws/** text eol=lf
+caterpillar_autonomy/scripts/*.sh text eol=lf
+*.stl binary

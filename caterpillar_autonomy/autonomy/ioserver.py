@@ -26,7 +26,9 @@ class IoServer:
         self._applied_nonzero = False
         self.counts = dict(state=0, image=0, depth=0, scan=0, imu=0, drive=0)
         token = auth.get_token(cfg.get("security"))
-        hello = dict(source=source, profile=profile, stage=stage, clock=clock, token=token, version=1)
+        # one offset for every node: source stamps + epoch_offset = ROS time. Simulators publish /clock instead (offset 0).
+        offset = 0.0 if clock == "source" else time.time() - time.monotonic()
+        hello = dict(source=source, profile=profile, stage=stage, clock=clock, epoch_offset=offset, token=token, version=1)
         host = host or self.lc["host"]
         self.peers = {}
         for role in ROLES:

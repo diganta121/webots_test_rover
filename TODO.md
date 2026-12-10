@@ -2,6 +2,18 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## ROS 2 node-based stack (2026-12-11; design `docs/ROS2_DESIGN.md`; owner goal, branch `integration/2026-12-10`)
+- [x] T1-T4 gates, ROS_LAB submodule, STVL installed in `cac-jazzy`, design doc (fdba2c2).
+- [x] T7 + `adapters/ros_io.py`: hardware host (`io_server.py`), motor gate, link protocol; mission through the sockets passes in `tests/test_roslink.py` (c1e45de).
+- [ ] T5-T6 colcon packages (interfaces, description from MOVIS CAD, nodes), `colcon build` + `colcon test`, RViz model + TF.
+- [ ] T8-T11 `up sim` through ROS: mission, GUI, kill tests.
+- [ ] T12 Webots through ROS (`up webots`).
+- [ ] T13-T15 depth cloud, hazards, Nav2 + STVL mode.
+- [ ] T16-T17 `scripts/rover.ps1` / `rover.sh`, no orphan processes.
+- [ ] T18-T21 real devices (motor power off): RealSense, LiDAR, motor ESP32; monitor mode + AI node.
+- [ ] T22-T24 `ROS_HOWTO.md` + READMEs, full tests, merge to `main`, push.
+- [ ] Milestone (later, not now): ROS 2 Humble on the Jetson (Ubuntu 22.04); STVL may need a source build.
+
 ## 2026-12-10 integration (plan: `docs/PLAN_2026-12-10.md`; branch `integration/2026-12-10`)
 - [x] Base on the v9 line + owner's `klm-work` ROS route; both ROS routes documented (`caterpillar_autonomy/ROS_ROUTES.md`); personal state untracked; branch inventory (`docs/BRANCHES.md`).
 - [x] Port: depth floor fit + crater cap, first-360 scan + pivot override, margin 0.08, tag size 0.18 (hardware profile); reverse only over seen-free floor; pattern preflight; duplicate-YAML-key test.

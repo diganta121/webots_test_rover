@@ -28,3 +28,12 @@ Thumbs.db
 caterpillar_autonomy/config/user_overrides.yaml
 caterpillar_autonomy/data/*
 !caterpillar_autonomy/data/.keep
+
+# ROS 2 colcon outputs and the ROS runs' own memory
+caterpillar_autonomy/ros2_ws/build/
+caterpillar_autonomy/ros2_ws/install/
+caterpillar_autonomy/ros2_ws/log/
+caterpillar_autonomy/data_ros/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
