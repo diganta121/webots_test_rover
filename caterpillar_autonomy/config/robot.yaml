@@ -1150,6 +1150,20 @@ ros:
   declaration_log: logs/declarations.jsonl   # start / end of every declared autonomy attempt, with timestamps (for the judges)
   max_link_kbps: 4000          # rules: average link limit; the GUI shows the measured rate against it
   report_log_s: 10.0           # wrapper logs its measured publish rate this often
+  link:                        # the node-based stack (ros2_ws): hardware host (io_server.py / Webots controller) <-> ROS device nodes, docs/ROS2_DESIGN.md
+    host: 127.0.0.1            # where the ROS nodes listen, as seen from the hardware host (WSL2 forwards Windows 127.0.0.1 into WSL)
+    bind: 0.0.0.0              # what the nodes bind inside WSL; use 127.0.0.1 when nodes and hardware share one Linux computer (Jetson)
+    ports: {base: 8780, lidar: 8781, imu: 8782, camera: 8783}
+    io_hz: 50.0                # hardware host loop rate
+    cmd_timeout_s: 0.3         # no drive command for this long = the motor gate outputs zero
+    state_timeout_s: 0.5       # brain: no state from the base node for this long = link lost
+    gate_margin_m: 0.03        # LiDAR hard-stop margin of the motor gate (smaller than safety.margin_m: the brain's supervisor acts first)
+    gate_scan_age_s: 0.6       # motor gate: older LiDAR data (when lidar.required) = stop
+    camera_hz: 15.0            # camera frames sent to ROS (JPEG)
+    jpeg_quality: 90           # JPEG quality of those frames (tag detection reads them)
+    depth_hz: 15.0             # depth frames sent to ROS
+    depth_stride: 2            # send every n-th depth pixel in each direction
+    reconnect_s: 0.5
 
 # ---------------------------------------------------------------- this computer (hardware profile only): laptop / Jetson Orin Nano
 # autonomy/hostinfo.py detects it; `platforms.<name>` is applied after the profile and BEFORE your dashboard settings (they still win).

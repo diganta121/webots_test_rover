@@ -1,0 +1,326 @@
+"""The ROS link without ROS: codecs, the motor gate, the RosIO adapter, and a whole mission through the real sockets
+(hardware host with the simulator <-> virtual nodes <-> App with RosIO)."""
+import math
+import struct
+import time
+import unittest
+
+import numpy as np
+
+from autonomy.config import load_config
+from autonomy.linkgate import MotorGate
+from autonomy.roslink import (Endpoint, dict_to_drive, drive_to_dict, link_config, map_to_odom, pack_depth, pack_imu, pack_scan,
+                              to_world, unpack_depth, unpack_detections, unpack_imu, unpack_scan)
+from autonomy.telemetry import parse_body
+from autonomy.types import DepthFrame, DriveCommand, ImuSample, LidarScan, SensorFrame
+from adapters.ros_io import RosIO
+
+
+def body(frame_bytes):
+    (n,) = struct.unpack(">I", frame_bytes[:4])
+    return parse_body(frame_bytes[4:4 + n])
+
+
+class CodecTests(unittest.TestCase):
+    def test_imu_roundtrip_keeps_missing_fields_missing(self):
+        s = ImuSample(t=12.5, q=(1.0, 0.0, 0.1, 0.2), gyro=(0.1, -0.2, 0.3), acc=None, lin=(0.0, 0.0, 0.1), cal=(2, 3, 1, 0), ts_us=123456)
+        r = unpack_imu(pack_imu(s))
+        self.assertEqual((r.t, r.q, r.gyro, r.acc, r.lin, r.cal, r.ts_us), (s.t, s.q, s.gyro, None, s.lin, s.cal, s.ts_us))
+
+    def test_scan_roundtrip(self):
+        s = LidarScan(t=3.0, xy=np.array([[1.0, 2.0], [-0.5, 0.25]]), n_raw=9, frac=np.array([0.0, 1.0]), t0=2.9)
+        r = unpack_scan(*body(pack_scan(s)))
+        np.testing.assert_allclose(r.xy, s.xy, atol=1e-6)
+        np.testing.assert_allclose(r.frac, s.frac)
+        self.assertEqual((r.t, r.n_raw, r.t0), (3.0, 9, 2.9))
+
+    def test_depth_roundtrip_in_millimetres_with_stride(self):
+        z = np.full((8, 12), 1.2345, np.float32)
+        z[0, 0] = np.nan
+        d = DepthFrame(t=1.0, depth=z, fx=400.0, fy=400.0, cx=6.0, cy=4.0)
+        r, gray = unpack_depth(*body(pack_depth(d, stride=2)))
+        self.assertEqual(r.depth.shape, (4, 6))
+        self.assertEqual(r.depth[0, 0], 0.0)
+        self.assertAlmostEqual(float(r.depth[1, 1]), 1.2345, delta=0.001)
+        self.assertEqual((r.fx, r.cx), (200.0, 3.0))
+        self.assertIsNone(gray)
+
+    def test_drive_roundtrip_and_garbage_is_zero(self):
+        c = DriveCommand(v=0.1, w=-0.4, retrace=True, pivot_clear=True, pwm_override=90, reason="x")
+        d = drive_to_dict(c, estop=False, t=2.0)
+        r = dict_to_drive(d)
+        self.assertEqual((r.v, r.w, r.retrace, r.pivot_clear, r.pwm_override), (0.1, -0.4, True, True, 90))
+        bad = dict_to_drive(dict(v=float("nan"), w="fast"))
+        self.assertEqual((bad.v, bad.w), (0.0, 0.0))
+
+    def test_map_to_odom_composes_back_to_the_filter_pose(self):
+        mb, ob = (3.0, 2.0, 1.2), (-1.0, 0.5, -0.4)
+        mo = map_to_odom(mb, ob)
+        p = to_world(mo, [ob[:2]])[0]
+        np.testing.assert_allclose(p, mb[:2], atol=1e-9)
+        self.assertAlmostEqual(mo[2] + ob[2], mb[2])
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config(profile="webots", stage=6)
+        self.lc = link_config(self.cfg)
+        self.gate = MotorGate(self.cfg, self.lc, clock="wall")
+
+    def frame(self, t=1.0, **kw):
+        return SensorFrame(t=t, **kw)
+
+    def clear_scan(self, t=1.0):
+        a = np.linspace(-math.pi, math.pi, 90)
+        self.gate.set_scan(LidarScan(t=t, xy=np.c_[3 * np.cos(a), 3 * np.sin(a)], n_raw=90))
+
+    def test_no_command_is_zero(self):
+        out = self.gate.filter(self.frame(), 0.0, 0.02)
+        self.assertEqual((out.v, out.w, out.reason), (0.0, 0.0, "no command"))
+
+    def test_fresh_command_passes_and_times_out(self):
+        self.clear_scan()
+        self.gate.on_drive(DriveCommand(v=0.1), False, wall=10.0, t=1.0)
+        self.assertAlmostEqual(self.gate.filter(self.frame(), 10.05, 0.02).v, 0.1)
+        out = self.gate.filter(self.frame(), 10.0 + self.lc["cmd_timeout_s"] + 0.01, 0.02)
+        self.assertEqual((out.v, out.reason), (0.0, "command timeout"))
+
+    def test_source_clock_ignores_wall_time(self):
+        gate = MotorGate(self.cfg, self.lc, clock="source")
+        a = np.linspace(-math.pi, math.pi, 90)
+        gate.set_scan(LidarScan(t=1.0, xy=np.c_[3 * np.cos(a), 3 * np.sin(a)], n_raw=90))
+        gate.on_drive(DriveCommand(v=0.1), False, wall=0.0, t=1.0)
+        self.assertAlmostEqual(gate.filter(self.frame(t=1.1), 99.0, 0.02).v, 0.1)
+        self.assertEqual(gate.filter(self.frame(t=1.5), 99.0, 0.02).v, 0.0)
+
+    def test_estop_manual_link_and_drop(self):
+        self.clear_scan()
+        for kw, est in ((dict(manual=True), False), (dict(link_ok=False), False), (dict(estop=True), False), ({}, True)):
+            self.gate.on_drive(DriveCommand(v=0.1), est, wall=0.0, t=1.0)
+            self.assertEqual(self.gate.filter(self.frame(**kw), 0.01, 0.02).v, 0.0, (kw, est))
+        self.gate.on_drive(DriveCommand(v=0.1), False, wall=0.0, t=1.0)
+        self.gate.drop()
+        self.assertEqual(self.gate.filter(self.frame(), 0.01, 0.02).v, 0.0)
+
+    def test_local_estop_latches_over_commands(self):
+        self.clear_scan()
+        self.gate.estop_local = True
+        self.gate.on_drive(DriveCommand(v=0.1), False, wall=0.0, t=1.0)
+        self.assertEqual(self.gate.filter(self.frame(), 0.0, 0.02).v, 0.0)
+
+    def test_obstacle_just_ahead_slows_or_stops(self):
+        x = self.cfg["lidar"]["x_m"] + self.cfg["lidar"]["min_range_m"] + 0.01      # nearest point the range gate keeps
+        ys = np.linspace(-0.05, 0.05, 8)
+        self.gate.set_scan(LidarScan(t=1.0, xy=np.c_[np.full(8, x), ys], n_raw=8))
+        self.gate.on_drive(DriveCommand(v=0.3), False, wall=0.0, t=1.0)
+        out = self.gate.filter(self.frame(), 0.0, 0.02)
+        self.assertLess(out.v, 0.2)
+        self.assertIn(self.gate.status["limit"], ("speed reduced for clearance", "obstacle ahead"))
+
+
+class RosIOTests(unittest.TestCase):
+    def make(self):
+        self.now = [100.0]
+        self.sent = []
+        cfg = load_config(profile="webots", stage=6)
+        return RosIO(cfg, lambda c, e: self.sent.append((c, e)), wall=lambda: self.now[0])
+
+    def state(self, **kw):
+        return dict(dict(manual=False, link_ok=True, estop=False, imu_ok=True, imu_yaw=0.5, wheels=[1, 1, 1, 1], wheel_pos=[1, 1]), **kw)
+
+    def test_data_is_attached_once(self):
+        io = self.make()
+        io.on_scan(LidarScan(t=1.0, xy=np.zeros((1, 2))))
+        io.on_image(1.0, np.zeros((20, 20), np.uint8))
+        io.on_state(1.0, self.state())
+        self.assertTrue(io.wait(0))
+        f = io.read_frame()
+        self.assertTrue(f.lidar_new and f.image_new and f.link_ok)
+        io.on_state(1.02, self.state())
+        f = io.read_frame()
+        self.assertFalse(f.lidar_new or f.image_new)
+        self.assertEqual(f.t, 1.02)
+
+    def test_stale_state_means_link_lost_and_time_goes_on(self):
+        io = self.make()
+        io.on_state(5.0, self.state())
+        io.read_frame()
+        self.now[0] += 2.0
+        f = io.read_frame()
+        self.assertFalse(f.link_ok)
+        self.assertGreater(f.t, 6.9)
+        self.assertIsNone(f.wheels)
+        self.assertTrue(any("ROS link" in p for p in io.health()["problems"]))
+
+    def test_imu_batch_collects_every_sample(self):
+        io = self.make()
+        for i in range(5):
+            io.on_imu(ImuSample(t=i * 0.01, q=(1, 0, 0, 0)))
+        io.on_state(0.05, self.state())
+        f = io.read_frame()
+        self.assertEqual(len(f.imu_batch), 5)
+        self.assertEqual(f.imu.t, 0.04)
+
+    def test_emergency_stop_publishes_estop(self):
+        io = self.make()
+        io.emergency_stop()
+        cmd, estop = self.sent[-1]
+        self.assertTrue(estop)
+        self.assertEqual((cmd.v, cmd.w), (0.0, 0.0))
+
+
+class VirtualNodes:
+    """What base/lidar/imu/camera nodes do, without ROS: Endpoints that feed a RosIO and send its drive commands back."""
+
+    def __init__(self, rosio, ports):
+        self.io = rosio
+        self.eps = {r: Endpoint(0, self.on_frame, bind="127.0.0.1").start() for r in ports}
+
+    def ports(self):
+        return {r: e.port for r, e in self.eps.items()}
+
+    def on_frame(self, h, payload):
+        io, ch = self.io, h["ch"]
+        if ch == "state":
+            io.on_state(h["t"], h)
+        elif ch == "scan":
+            io.on_scan(unpack_scan(h, payload))
+        elif ch == "imu":
+            for a in h["s"]:
+                io.on_imu(unpack_imu(a))
+        elif ch == "image":
+            import cv2
+            img = cv2.imdecode(np.frombuffer(payload, np.uint8), cv2.IMREAD_UNCHANGED)
+            io.on_image(h["t"], img, h.get("intr"), None if h.get("detect") is None else unpack_detections(h["detect"]))
+        elif ch == "depth":
+            io.on_depth(*unpack_depth(h, payload))
+
+    def send(self, cmd, estop):
+        self.eps["base"].send(drive_to_dict(cmd, estop))
+
+    def close(self):
+        for e in self.eps.values():
+            e.stop()
+
+
+class LockStep:
+    """Server step -> wait for the state -> brain tick -> wait for the drive command: the loop of the ROS stack, deterministic."""
+
+    def __init__(self, test_overrides_, seed=0, start=None):
+        from autonomy.app import App
+        from autonomy.ioserver import IoServer
+        from autonomy.sim.kinsim import SimIO
+        cfg = load_config(profile="webots", stage=6, overrides=test_overrides_)
+        self.sim = SimIO(cfg, seed=seed, start=start)
+        self.nodes = None
+        io = RosIO(cfg, lambda c, e: self.nodes.send(c, e), estop_state=lambda: self.app.core.estop, state_timeout_s=60.0)
+        self.nodes = VirtualNodes(io, ("base", "lidar", "imu", "camera"))
+        scfg = load_config(profile="webots", stage=6, overrides=dict(test_overrides_, ros={"link": {"ports": self.nodes.ports(), "cmd_timeout_s": 0.3,
+                                                                                                     "reconnect_s": 0.05, "camera_hz": 100, "depth_hz": 100}}))
+        self.server = IoServer(self.sim, scfg, "sim", "webots", 6, clock="source", host="127.0.0.1", log=lambda m: None).start()
+        self.app = App(cfg, io, profile="webots", log_dir=None, overrides=test_overrides_)
+        self.io = io
+        t0 = time.time()
+        while not all(self.server.connected().values()):
+            if time.time() - t0 > 5:
+                raise RuntimeError(f"link not up: {self.server.connected()}")
+            time.sleep(0.01)
+
+    def step(self, dt=0.05):
+        self.sim.advance(dt)
+        want = self.server.counts["state"] + 1
+        self.server.step()
+        t = self.server._t_prev
+        t0 = time.time()
+        while not (self.io.state and self.io.state["t"] >= t - 1e-9):
+            if time.time() - t0 > 2:
+                raise RuntimeError("state did not arrive")
+            time.sleep(0.0005)
+        self._settle()
+        n = self.server.counts["drive"]
+        self.app.tick()
+        t0 = time.time()
+        while self.server.counts["drive"] <= n:
+            if time.time() - t0 > 2:
+                raise RuntimeError("drive command did not arrive")
+            time.sleep(0.0005)
+        return want
+
+    def _settle(self):
+        """Scan / image of the same step travel on their own sockets: wait for them so the run is repeatable."""
+        t = self.server._t_prev
+        t0 = time.time()
+        while time.time() - t0 < 0.05:
+            scan_ok = self.server.counts["scan"] == 0 or (self.io._scan is not None and self.io._scan.t >= self.sim._next_lidar - self.sim.lidar_dt - 1e-6)
+            img_ok = self.io._image is None or self.io._image[0] >= self.sim._next_cam - self.sim.cam_dt - 1e-6 or self.io._image[0] >= t - 0.2
+            if scan_ok and img_ok:
+                return
+            time.sleep(0.0005)
+
+    def close(self):
+        self.server.close()
+        self.nodes.close()
+        self.app.core.close()
+        self.app.logger.close()
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_nothing_moves_before_start_and_a_silent_brain_stops_the_rover(self):
+        from tests.harness import front_of_cfg, test_overrides
+        start = front_of_cfg(0, 2.0)
+        ls = LockStep(test_overrides(start), start=start)
+        try:
+            for _ in range(20):
+                ls.step()
+            self.assertEqual((ls.sim.last_cmd.v, ls.sim.last_cmd.w), (0.0, 0.0))
+            ls.app.command("drive", dict(v=0.1, w=0.0, sec=3.0))
+            for _ in range(20):
+                ls.step()
+            self.assertGreater(ls.sim.last_cmd.v, 0.05)
+            for _ in range(10):                      # the brain stops ticking: the server keeps stepping
+                ls.sim.advance(0.05)
+                ls.server.step()
+            self.assertEqual((ls.sim.last_cmd.v, ls.sim.last_cmd.w), (0.0, 0.0))
+            self.assertEqual(ls.server.gate.status["limit"], "command timeout")
+        finally:
+            ls.close()
+
+    def test_estop_through_the_link(self):
+        from tests.harness import front_of_cfg, test_overrides
+        start = front_of_cfg(0, 2.0)
+        ls = LockStep(test_overrides(start), start=start)
+        try:
+            ls.step()
+            ls.app.command("drive", dict(v=0.1, w=0.0, sec=3.0))
+            for _ in range(10):
+                ls.step()
+            ls.app.command("estop")
+            ls.step()
+            ls.step()
+            self.assertEqual((ls.sim.last_cmd.v, ls.sim.last_cmd.w), (0.0, 0.0))
+            self.assertEqual(ls.server.gate.status["limit"], "estop")
+        finally:
+            ls.close()
+
+    def test_mission_completes_through_the_link(self):
+        from tests.harness import front_of_cfg, test_overrides
+        start = front_of_cfg(0, 2.5, off=0.3)
+        ov = test_overrides(start)
+        ov["mission"] = {"plan": [{"kind": "goto", "target": 0}]}
+        ls = LockStep(ov, start=start)
+        try:
+            ls.step()
+            ls.app.command("start")
+            state = None
+            for _ in range(2400):                    # 120 s of simulated time
+                ls.step()
+                state = ls.app.core.mission.state
+                if state in ("DONE", "FAULT"):
+                    break
+            self.assertEqual(state, "DONE", ls.app.core.mission.reason)
+        finally:
+            ls.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

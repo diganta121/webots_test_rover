@@ -1,0 +1,159 @@
+"""ROS adapter: the same shape as the hardware / Webots / simulator adapters, fed by the brain node's subscriptions.
+
+No rclpy here (the node calls the on_*() methods and gets drive commands through `publish`), so it is tested on any machine.
+A frame is the newest of everything: the base node's state is the clock; images, scans, depth and IMU samples that arrived since the last
+frame are attached once. When the state stops coming, link_ok goes False: the core's supervisor then outputs zero.
+"""
+import math
+import threading
+import time
+
+from autonomy.types import DriveCommand, MechStatus, SensorFrame
+
+
+class RosIO:
+    def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print):
+        self.cfg, self.publish, self.estop_state, self.log = cfg, publish, estop_state, log
+        self.state_timeout_s = float(state_timeout_s)
+        self.wall = wall
+        self.cond = threading.Condition()
+        self.state = None
+        self._state_wall = None
+        self._seq = self._used_seq = 0
+        self._imu = []                     # samples not yet in a frame
+        self._imu_last = None              # (sample, wall)
+        self._scan = self._image = self._depth = None
+        self._used_scan = self._used_image = self._used_depth = -math.inf
+        self._health = dict(problems=["waiting for the base node"])
+        self._t_out = -math.inf
+        self.problems = []
+
+    # ------------------------------------------------------------------ fed by the node
+    def on_state(self, t, state):
+        """state: dict with manual, link_ok, estop, imu_ok, imu_yaw, wheels, wheel_pos, mech, aux, truth, imu, health (optional)."""
+        with self.cond:
+            self.state = dict(state, t=float(t))
+            self._state_wall = self.wall()
+            self._seq += 1
+            if state.get("health"):
+                self._health = state["health"]
+            self.cond.notify_all()
+
+    def on_imu(self, sample):
+        with self.cond:
+            self._imu.append(sample)
+            del self._imu[:-400]
+            self._imu_last = (sample, self.wall())
+
+    def on_scan(self, scan):
+        with self.cond:
+            self._scan = scan
+
+    def on_image(self, t, img, intr=None, detect=None):
+        with self.cond:
+            self._image = (float(t), img, intr, detect)
+
+    def on_depth(self, depth, gray=None):
+        with self.cond:
+            self._depth = (depth, gray)
+
+    # ------------------------------------------------------------------ adapter contract
+    def wait(self, timeout):
+        """True as soon as a state newer than the last frame is there."""
+        with self.cond:
+            if self._seq != self._used_seq:
+                return True
+            self.cond.wait(timeout)
+            return self._seq != self._used_seq
+
+    @property
+    def ready(self):
+        return self.state is not None
+
+    def read_frame(self):
+        with self.cond:
+            now = self.wall()
+            st = self.state or {}
+            age = math.inf if self._state_wall is None else now - self._state_wall
+            stale = age > self.state_timeout_s
+            t = st.get("t", 0.0)
+            if stale and st:
+                t = t + age                                   # time keeps going: stale data must age
+            t = max(t, self._t_out)
+            self._t_out = t
+            self._used_seq = self._seq
+            f = SensorFrame(t=t)
+            f.manual = bool(st.get("manual", False))
+            f.link_ok = bool(st.get("link_ok", False)) and not stale
+            f.estop = bool(st.get("estop", False))
+            f.imu_ok = bool(st.get("imu_ok", False)) and not stale
+            f.imu_yaw = None if stale else st.get("imu_yaw")
+            if not stale:
+                f.wheels = None if st.get("wheels") is None else tuple(st["wheels"])
+                f.wheel_pos = None if st.get("wheel_pos") is None else tuple(st["wheel_pos"])
+            m = st.get("mech") or {}
+            f.mech = MechStatus(m.get("state", "unavailable"), int(m.get("seq", 0)), m.get("action", ""), m.get("result", ""))
+            f.truth = None if st.get("truth") is None else tuple(st["truth"])
+            f.aux = dict(st.get("aux") or {})
+            if f.aux.get("cam_gravity") is not None:
+                f.aux["cam_gravity"] = tuple(f.aux["cam_gravity"])
+            self._attach_imu(f, now)
+            if self._scan is not None and self._scan.t > self._used_scan:
+                self._used_scan = self._scan.t
+                f.lidar, f.lidar_new = self._scan, True
+            if self._image is not None and self._image[0] > self._used_image:
+                ti, img, intr, detect = self._image
+                self._used_image = ti
+                f.image, f.image_new, f.image_t = img, True, ti
+                if intr:
+                    f.aux["cam_intr"] = tuple(intr)
+                if detect is not None:
+                    f.aux["detect"] = lambda d=detect: d
+            if self._depth is not None and self._depth[0].t > self._used_depth:
+                d, gray = self._depth
+                self._used_depth = d.t
+                f.depth, f.depth_new = d, True
+                if gray is not None:
+                    f.aux["rs_gray"] = gray
+            if stale:
+                f.aux["beats"] = dict(f.aux.get("beats") or {}, motor=age)
+        return f
+
+    def _attach_imu(self, f, now):
+        if self._imu:
+            f.imu_batch, self._imu = self._imu, []
+        else:
+            f.imu_batch = []
+        if self._imu_last is not None and now - self._imu_last[1] < 0.25:       # hold the last sample between IMU messages
+            f.imu = self._imu_last[0]
+
+    def apply(self, cmd):
+        self.publish(cmd, bool(self.estop_state()))
+
+    def emergency_stop(self):
+        self.publish(DriveCommand(reason="estop"), True)
+
+    def health(self):
+        with self.cond:
+            h = dict(self._health)
+            age = math.inf if self._state_wall is None else self.wall() - self._state_wall
+        probs = list(h.get("problems") or []) + list(self.problems)
+        if age > self.state_timeout_s:
+            probs.append("ROS link: no state from the base node" + ("" if math.isinf(age) else f" for {age:.1f} s"))
+        h["problems"] = probs
+        return h
+
+    def rebind(self, cfg):
+        self.cfg = cfg
+
+    def raw_scan(self):
+        return None
+
+    def raw_imu(self):
+        return None
+
+    def close(self):
+        try:
+            self.publish(DriveCommand(reason="shutdown"), bool(self.estop_state()))
+        except Exception:
+            pass

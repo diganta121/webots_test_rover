@@ -1,0 +1,177 @@
+"""The hardware host: owns one adapter (SimIO | HardwareIO | WebotsIO), streams its SensorFrames to the ROS nodes and applies the
+drive commands they send back, through the MotorGate. Used by io_server.py (simulator, real rover) and by the Webots controller.
+No ROS import. See docs/ROS2_DESIGN.md.
+"""
+import dataclasses
+import threading
+import time
+
+from . import auth
+from .linkgate import MotorGate
+from .roslink import (ROLES, Peer, dict_to_drive, link_config, nan_to_none, pack_depth, pack_detections, pack_image, pack_imu,
+                      pack_scan)
+from .telemetry import pack_json
+
+
+class IoServer:
+    def __init__(self, io, cfg, source, profile, stage, clock="wall", host=None, max_pwm=None, mask=None, log=print):
+        self.io, self.cfg, self.source, self.log = io, cfg, source, log
+        self.lc = link_config(cfg)
+        self.gate = MotorGate(cfg, self.lc, clock=clock, mask=mask)
+        self.lock = threading.Lock()                       # gate state: written by the link threads, read by the loop
+        self.seq = 0
+        self._next_image = self._next_depth = self._next_health = -1e18
+        self._imu_sent_t = -1e18
+        self._t_prev = None
+        self._applied_nonzero = False
+        self.counts = dict(state=0, image=0, depth=0, scan=0, imu=0, drive=0)
+        token = auth.get_token(cfg.get("security"))
+        hello = dict(source=source, profile=profile, stage=stage, clock=clock, token=token, version=1)
+        host = host or self.lc["host"]
+        self.peers = {}
+        for role in ROLES:
+            self.peers[role] = Peer(host, self.lc["ports"][role], dict(hello, role=role), reconnect_s=self.lc["reconnect_s"],
+                                    on_cmd=self._on_cmd if role == "base" else None,
+                                    on_link=self._on_base_link if role == "base" else None)
+        self.max_pwm = max_pwm
+        if max_pwm is not None:
+            self._cap_pwm(int(max_pwm))
+
+    def _cap_pwm(self, cap):
+        """Bench mode: no PWM above `cap` leaves this machine, whatever asks for it."""
+        motor = getattr(self.io, "motor", None)
+        if motor is None:
+            return
+        orig = motor.set_pwm
+        motor.set_pwm = lambda l, r: orig(max(-cap, min(cap, l)), max(-cap, min(cap, r)))
+        self.log(f"[io_server] PWM capped at {cap} of 255 (bench mode)")
+
+    def start(self):
+        for p in self.peers.values():
+            p.start()
+        return self
+
+    # ------------------------------------------------------------------ from the base node
+    def _on_cmd(self, h):
+        c = h.get("cmd")
+        if c == "drive":
+            with self.lock:
+                self.counts["drive"] += 1
+                self.gate.on_drive(dict_to_drive(h), h.get("estop"), time.monotonic(), self._t_prev or 0.0)
+        elif c == "estop":
+            with self.lock:
+                self.gate.estop_local = bool(h.get("on", True))
+            self.log(f"[io_server] e-stop {'ON' if self.gate.estop_local else 'released'} (from ROS)")
+            if self.gate.estop_local:
+                self._safe_stop()
+
+    def _on_base_link(self, up):
+        if not up:
+            with self.lock:
+                self.gate.drop()
+            self._safe_stop()
+            self.log("[io_server] link to the base node lost: motors stopped")
+
+    def _safe_stop(self):
+        try:
+            self.io.emergency_stop()
+        except Exception as e:
+            self.log(f"[io_server] emergency_stop failed: {e!r}")
+
+    # ------------------------------------------------------------------ one cycle
+    def step(self):
+        """read -> publish -> gate -> apply. Any failure stops the motors."""
+        try:
+            return self._step()
+        except Exception as e:
+            self._safe_stop()
+            self.log(f"[io_server] cycle failed, motors stopped: {e!r}")
+            return None
+
+    def _step(self):
+        f = self.io.read_frame()
+        dt = min(max(f.t - self._t_prev, 1e-3), 0.5) if self._t_prev is not None else 0.02
+        self._t_prev = f.t
+        with self.lock:
+            if f.lidar is not None and f.lidar_new:
+                self.gate.set_scan(f.lidar)
+            cmd = self.gate.filter(f, time.monotonic(), dt)
+        self.io.apply(cmd)
+        self._applied_nonzero = abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6
+        self._publish(f)
+        return f
+
+    def _publish(self, f):
+        lc = self.lc
+        self.seq += 1
+        p = self.peers
+        if f.lidar is not None and f.lidar_new:
+            p["lidar"].push("scan", (lambda s=f.lidar: pack_scan(s)))
+            self.counts["scan"] += 1
+        samples = [s for s in (f.imu_batch or ([f.imu] if f.imu is not None else [])) if s.t > self._imu_sent_t]
+        if samples:
+            self._imu_sent_t = samples[-1].t
+            msg = dict(ch="imu", s=[nan_to_none(pack_imu(s)) for s in samples])
+            p["imu"].push("imu", pack_json(msg))
+            self.counts["imu"] += len(samples)
+        if f.image is not None and f.image_new and f.t >= self._next_image:
+            self._next_image = f.t + 1.0 / float(lc["camera_hz"]) - 0.004
+            detect = None
+            fn = f.aux.get("detect")
+            if fn is not None:
+                detect = pack_detections(fn())
+            img = f.image.copy()                           # the adapter may reuse its buffer
+            t, intr = f.image_t or f.t, f.aux.get("cam_intr")
+            p["camera"].push("image", lambda: pack_image(t, img, lc["jpeg_quality"], intr, detect))
+            self.counts["image"] += 1
+        if f.depth is not None and f.depth_new and f.t >= self._next_depth:
+            self._next_depth = f.t + 1.0 / float(lc["depth_hz"]) - 0.004
+            d = dataclasses.replace(f.depth, depth=f.depth.depth.copy())
+            gray = f.aux.get("rs_gray")
+            p["camera"].push("depth", lambda: pack_depth(d, lc["depth_stride"], gray))
+            self.counts["depth"] += 1
+        p["base"].push("state", pack_json(self._state(f)))
+        self.counts["state"] += 1
+
+    def _state(self, f):
+        m = f.mech
+        aux = {k: f.aux[k] for k in ("beats", "enc", "ch5", "imu_src", "cam_gravity") if k in f.aux}
+        st = dict(ch="state", t=float(f.t), seq=self.seq, manual=bool(f.manual), link_ok=bool(f.link_ok),
+                  estop=bool(f.estop or self.gate.estop_local), imu_ok=bool(f.imu_ok), imu_yaw=f.imu_yaw,
+                  imu=None if f.imu is None else pack_imu(f.imu),
+                  wheels=None if f.wheels is None else [float(x) for x in f.wheels],
+                  wheel_pos=None if f.wheel_pos is None else [float(x) for x in f.wheel_pos],
+                  mech=dict(state=m.state, seq=m.seq, action=m.action, result=m.result), aux=aux,
+                  truth=None if f.truth is None else [float(x) for x in f.truth], gate=self.gate.status)
+        if f.t >= self._next_health:
+            self._next_health = f.t + 0.5
+            try:
+                st["health"] = self.io.health()
+            except Exception as e:
+                st["health"] = dict(problems=[repr(e)])
+        return nan_to_none(_jsonable(st))
+
+    def connected(self):
+        return {r: p.connected for r, p in self.peers.items()}
+
+    def close(self):
+        self._safe_stop()
+        for p in self.peers.values():
+            p.stop()
+
+
+def _jsonable(o, depth=0):
+    """Plain data only (health dicts carry numpy numbers, tuples, objects)."""
+    if isinstance(o, dict):
+        return {str(k): _jsonable(v, depth + 1) for k, v in o.items()} if depth < 8 else None
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v, depth + 1) for v in o] if depth < 8 else None
+    if o is None or isinstance(o, (bool, int, float, str)):
+        return o
+    item = getattr(o, "item", None)
+    if item is not None and getattr(o, "ndim", 1) == 0:
+        return item()
+    tolist = getattr(o, "tolist", None)
+    if tolist is not None:
+        return tolist()
+    return str(o)
