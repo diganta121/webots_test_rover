@@ -11,7 +11,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] T13-T15 depth cloud, hazards, Nav2 + STVL: `--nav nav2` on sim reaches all 3 tag goals (DONE, 60 s), STVL voxels 10 Hz and visible in RViz (`logs/ros_verify/rviz_nav2.png`).
 - [x] T16-T17 `scripts/rover.ps1` / `rover.sh`: Ctrl+C and `down` leave no process on Windows or WSL (`logs/ros_verify/ctrlc.txt`).
 - [x] T18-T20 real devices, motor power OFF, PWM capped 51: IMU 201 Hz, LiDAR 12.4 Hz, colour/depth 15 Hz, drive checks pass, STOP ACKed by the board after killing brain 0.02 s, imu 0.38 s, lidar 0.55 s, camera 0.65 s, base 0.00 s.
-- [ ] T21 monitor mode + AI node.
+- [x] T10 (GUI window) + T21: real `ros/gui.py` buttons verified (Start, Stop, drive pad, E-STOP, release); `up monitor --ai <model>`; advisor hints accepted by the brain (mock model, no Ollama on this laptop).
 - [ ] 🟡 Brain in WSL has no `ultralytics`: YOLO rock/crater detection is OFF in the ROS stack (main_real.py has it).
 - [ ] T22-T24 `ROS_HOWTO.md` + READMEs, full tests, merge to `main`, push.
 - [ ] Milestone (later, not now): ROS 2 Humble on the Jetson (Ubuntu 22.04); STVL may need a source build.

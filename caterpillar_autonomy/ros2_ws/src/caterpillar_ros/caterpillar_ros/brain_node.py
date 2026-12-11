@@ -131,6 +131,7 @@ class BrainNode(Node):
         self.dets = collections.deque(maxlen=30)     # (t, rows) from /camera/sim_detections
         self.stopping = False
         self.fatal = None
+        self._hint_seen = False
         from adapters.ros_io import RosIO
         from autonomy.app import App
         self.io = RosIO(cfg, self._publish_cmd, estop_state=self._estop, state_timeout_s=self.state_timeout,
@@ -258,7 +259,12 @@ class BrainNode(Node):
     def _on_hint(self, m):
         try:
             res = self.app.core.ai_inject(json.loads(m.data))
-            if res not in ("accepted", "ignored"):
+            if res == "accepted" and not self._hint_seen:
+                self._hint_seen = True
+                self.get_logger().info("ai hints are arriving and accepted (advisory only)")
+            if res == "ignored":
+                self.get_logger().warn("ai hint ignored: set ai.enabled: true and ai.backend: ground_station for the brain", throttle_duration_sec=30.0)
+            elif res != "accepted":
                 self.get_logger().info(f"ai hint {res}", throttle_duration_sec=5.0)
         except ValueError as e:
             self.get_logger().warn(f"bad ai hint: {e!r}")

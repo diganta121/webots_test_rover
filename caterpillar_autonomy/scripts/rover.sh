@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh down
 #   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
@@ -201,7 +201,7 @@ cleanup() {
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm=""
+  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -210,6 +210,7 @@ cmd_up() {
       --no-server) server=false; shift ;;
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
+      --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
       *) die "unknown option: $1" ;;
     esac
   done
@@ -236,12 +237,9 @@ cmd_up() {
     [ -f "$RVIZ_CONFIG" ] || die "missing $RVIZ_CONFIG"
     if [ "$rviz" = true ]; then start_group rviz2 rviz2 -d "$RVIZ_CONFIG"; fi
     if [ "$gui" = true ]; then
-      if [ -f "$WS/src/caterpillar_ros/launch/monitor.launch.py" ]; then
-        start_group monitor ros2 launch caterpillar_ros monitor.launch.py
-      else
-        start_group gui python3 -u -m ros.gui
-      fi
+      start_group gui python3 -u -m ros.gui
     fi
+    if [ -n "$ai" ]; then start_group ai ros2 run caterpillar_ros ai_advisor_node --ros-args -p source:=hw -p model:="$ai"; fi
     wait_for_children
     return 0
   fi
@@ -256,6 +254,7 @@ cmd_up() {
     echo "Webots: start the world with CATERPILLAR_IO_SERVER=1 (the controller then runs the io server on this machine's network)."
   fi
 
+  if [ -n "$ai" ]; then start_group ai ros2 run caterpillar_ros ai_advisor_node --ros-args -p source:="$mode" -p model:="$ai"; fi
   local launch_args=(source:="$mode" nav:="$nav" rviz:="$rviz" gui:="$gui")
   [ -n "$stage" ] && launch_args+=(stage:="$stage")
   echo "Starting the ROS nodes: ros2 launch caterpillar_ros bringup.launch.py ${launch_args[*]}"
