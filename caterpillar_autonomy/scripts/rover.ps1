@@ -61,7 +61,8 @@ function Get-PythonCommand {
     return @('python')
 }
 
-$PyCmd = Get-PythonCommand
+# @(...) matters: PowerShell unrolls a one-item return (the venv case) into a string, and $PyCmd[0] would then be its first letter
+$PyCmd = @(Get-PythonCommand)
 
 function Get-PythonPrefix {
     if ($PyCmd.Count -gt 1) { return @($PyCmd[1..($PyCmd.Count - 1)]) }
