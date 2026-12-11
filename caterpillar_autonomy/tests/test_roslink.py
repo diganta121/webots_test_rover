@@ -225,6 +225,32 @@ class RosDashboardTests(unittest.TestCase):
 
 
 class PeerTests(unittest.TestCase):
+    def test_endpoint_stop_gives_up_on_a_stuck_callback(self):
+        """A publisher callback that never returns must not hang shutdown: stop() times out and logs it."""
+        from autonomy.roslink import Peer
+        from autonomy.telemetry import pack_json
+        started, release, logs = threading.Event(), threading.Event(), []
+
+        def on_frame(_h, _p):
+            started.set()
+            release.wait(5.0)
+
+        ep = Endpoint(0, on_frame, bind="127.0.0.1", log=logs.append, join_timeout_s=0.2).start()
+        peer = Peer("127.0.0.1", ep.port, dict(source="sim"), reconnect_s=0.05).start()
+        try:
+            t0 = time.time()
+            while not (peer.connected and ep.connected) and time.time() - t0 < 3:
+                time.sleep(0.01)
+            peer.push("state", pack_json(dict(ch="state")))
+            self.assertTrue(started.wait(1.0))
+            t1 = time.time()
+            ep.stop()
+            self.assertLess(time.time() - t1, 1.5)
+            self.assertTrue(any("still running" in m for m in logs), logs)
+        finally:
+            release.set()
+            peer.stop()
+
     def test_endpoint_stop_waits_for_socket_threads(self):
         from autonomy.roslink import Peer
         from autonomy.telemetry import pack_json

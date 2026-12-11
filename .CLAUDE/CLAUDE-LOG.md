@@ -210,3 +210,13 @@
 - Wrapper: sim in `cac-jazzy` preflight 7/7; real boards from the Windows Humble env (no RealSense / YOLO, so no IMU: the rover holds).
 - Fix `ros/gui.py`: the window survived Ctrl+C and `ros_wsl.sh stop` (rclpy takes the signal, Tk loop ran on); it now closes when `rclpy.ok()` is false. Re-run left no process.
 - Docs: `docs/QUICKSTART.md` (run by hand, A/B/C), `ROS_HOWTO.md`, `ros/README.md`, `docs/README.md`. Not committed.
+- Fix (owner report): with an RPLIDAR, `imu.source: fused` warned about a silent BNO055. BNO055 reporting (health line, problems, fusion events, self-test steps, Connections rows) now only while a board that can carry one is connected (`has_bno_board`). Verified on the hardware with RPLIDAR + RealSense: problems list empty. No change to IMU routing.
+- Motor test (owner: MOTOR POWER OFF). `run_part.py motors` on COM9: fwd/back/left/right PWM ±50, 230 ACKs, 0 errors, E-STOP zeroes. Bridge (`rover.ps1 up hw -MaxPwm 51`): 6 `DRIVE,±51` lines ACKed; safety held the rest (tilt while the camera lay on the desk, then `obstacle ahead/behind`, `pivot blocked`). Wheel direction NOT verified.
+- No IMU problem line when the imu feature is off (`run_part.py motors`). `rover.sh`: Linux hardware checks, motor line log on `up hw`. QUICKSTART: motors only, the bridge, native Linux (not run on native Linux).
+
+## 2026-12-12 — review fixes (depth chunk floor, crater depth, link shutdown)
+- `depth.py` `_chunk_floor`: vectorised (integer chunk key + sort/median per chunk, no per-chunk full-array mask, no `unique(axis=0)`); 120k points 328 ms -> within the 80 ms test budget. Same numbers as the old loop (`reference_chunk_floor` in the test).
+- `depth.py`: `crater_min_depth` from `robot.yaml` is now the real threshold (it was floored at a hard-coded 0.20; default stays 0.20).
+- `roslink.Endpoint.stop()`: per-thread `join(timeout=join_timeout_s)` (2 s) and a log line, so a stuck publisher callback cannot hang shutdown.
+- Tests: new `tests/test_depth_chunk_floor.py` (flat, slope, rock beside floor, reference equality, empty input, speed, crater threshold), new `test_endpoint_stop_gives_up_on_a_stuck_callback`. Run OK: those + test_roslink, terrain_scan, avoid_hold, rover_preflight, depth_slam, sim_terrain, tagdepth, terrain_runtime. Full suite not run.
+- Left uncommitted on purpose: my earlier hardware/IMU/GUI work and files the owner changed (index.html, gui_model.py, README.md ...).

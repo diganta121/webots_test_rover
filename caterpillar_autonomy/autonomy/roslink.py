@@ -183,9 +183,10 @@ def to_world(pose, pts):
 class Endpoint:
     """The ROS node's side: listens on one port, serves one peer at a time (a new connection replaces the old one)."""
 
-    def __init__(self, port, on_frame, bind="0.0.0.0", token="", on_link=None, log=lambda m: None):
+    def __init__(self, port, on_frame, bind="0.0.0.0", token="", on_link=None, log=lambda m: None, join_timeout_s=2.0):
         self.port, self.on_frame, self.bind, self.token = int(port), on_frame, bind, token
         self.on_link, self.log = on_link, log
+        self.join_timeout_s = float(join_timeout_s)       # stop() waits this long per thread; a stuck callback must not hang shutdown
         self.hello = {}
         self._srv = self._sock = None
         self._send_lock = threading.Lock()
@@ -274,13 +275,15 @@ class Endpoint:
                 _close(s)
         self._sock = self._srv = None
         accept = self._accept_thread
-        if accept is not None and accept is not threading.current_thread():
-            accept.join()
         with self._readers_lock:
             readers = list(self._readers)
-        for reader in readers:
-            if reader is not threading.current_thread():
-                reader.join()
+        for th in ([accept] if accept is not None else []) + readers:
+            if th is threading.current_thread():
+                continue
+            th.join(timeout=self.join_timeout_s)
+            if th.is_alive():
+                self.log(f"link {self.port}: thread {th.name} still running after {self.join_timeout_s:.1f} s "
+                         "(a callback is blocked); shutting down anyway")
 
 
 class Peer:

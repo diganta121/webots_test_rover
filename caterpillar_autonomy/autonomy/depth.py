@@ -92,7 +92,7 @@ class DepthProcessor:
         # Compare each point with the robust floor level in adjacent spatial
         # chunks. This follows gradual terrain changes without letting a crater
         # define its own baseline. Global plane height remains the fallback.
-        crater_depth = max(0.20, float(c.get("crater_min_depth", 0.20)))
+        crater_depth = float(c.get("crater_min_depth", 0.20))        # robot.yaml owns the value (0.20: ignore camera noise)
         local_floor = self._chunk_floor(
             x, y, hgt, float(c.get("crater_floor_chunk_m", 0.4)),
             float(c.get("crater_floor_fit_band_m", 0.18)))
@@ -132,26 +132,37 @@ class DepthProcessor:
         """Estimate local terrain from neighboring chunks, excluding raised objects and deep returns."""
         chunk_m = max(0.1, float(chunk_m))
         fit_band_m = max(0.05, float(fit_band_m))
-        ix = np.floor(x / chunk_m).astype(int)
-        iy = np.floor(y / chunk_m).astype(int)
-        keys = np.stack([ix, iy], axis=1)
-        unique, inverse = np.unique(keys, axis=0, return_inverse=True)
+        if len(x) == 0:
+            return np.zeros(0)
+        ix = np.floor(x / chunk_m).astype(np.int64)
+        iy = np.floor(y / chunk_m).astype(np.int64)
+        # One integer key per chunk (a 1-D unique is far faster than unique(axis=0)).
+        iy_min = int(iy.min())
+        span = int(iy.max()) - iy_min + 3                                  # +3: room for the +-1 neighbour offsets
+        keys = ix * span + (iy - iy_min + 1)
+        unique, inverse = np.unique(keys, return_inverse=True)
+        inverse = np.asarray(inverse).reshape(-1)
         # Only near-floor returns can define the floor. Without this band, a
         # marker board or rock spanning neighboring chunks can lift the local
         # baseline and make the surrounding flat floor look like a crater.
-        floor_samples = np.abs(hgt) <= fit_band_m
-        medians = np.full(len(unique), np.nan, dtype=float)
-        for i in range(len(unique)):
-            samples = hgt[(inverse == i) & floor_samples]
-            if len(samples):
-                medians[i] = float(np.median(samples))
-        lookup = {tuple(k): medians[i] for i, k in enumerate(unique) if np.isfinite(medians[i])}
+        near = np.abs(hgt) <= fit_band_m
+        medians = {}
+        if near.any():
+            grp, h_near = inverse[near], hgt[near]
+            order = np.lexsort((h_near, grp))                              # by chunk, then by height
+            grp, h_near = grp[order], h_near[order]
+            first = np.flatnonzero(np.concatenate([[True], grp[1:] != grp[:-1]]))
+            count = np.diff(np.concatenate([first, [len(grp)]]))
+            lo, hi = first + (count - 1) // 2, first + count // 2           # median = mean of the two middle values
+            mid = 0.5 * (h_near[lo] + h_near[hi])
+            medians = {int(unique[g]): float(m) for g, m in zip(grp[first], mid)}
+        # Per chunk (a few hundred, never per point): median of the 8 neighbouring chunk medians, if there are >= 3.
+        offsets = [dx * span + dy for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
         chunk_baselines = np.zeros(len(unique), dtype=float)
-        for i, (cx, cy) in enumerate(unique):
-            neighbors = [lookup[(cx + dx, cy + dy)]
-                         for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                         if (dx or dy) and (cx + dx, cy + dy) in lookup]
-            chunk_baselines[i] = float(np.median(neighbors)) if len(neighbors) >= 3 else 0.0
+        for i, k in enumerate(unique):
+            neighbors = [medians[k + o] for o in offsets if (k + o) in medians]
+            if len(neighbors) >= 3:
+                chunk_baselines[i] = float(np.median(neighbors))
         return chunk_baselines[inverse]
 
     def _edges(self, x, y, hgt):
