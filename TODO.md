@@ -22,6 +22,9 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] 🔴 (2026-12-11, paused) `rover.sh up webots`: starts and stops Webots from WSL, RViz shows everything, but the last full mission STALLED about 230 s in (camera stream silent, rover held "link lost"). Cause unknown: force-killing RViz 4 times did not reproduce it. Earlier full mission via `rover.ps1` completed.
 - [ ] 🟡 (paused) Sensor-node death now stops the motors on socket close (unit test passes); stop times not re-measured on sim or hardware.
 - [ ] 🟡 (paused) GUI buttons on the real hardware: needs the owner to confirm motor power / wheels first. On `integration/2026-12-10` only, not merged into `main`.
+- [x] Calibration website under ROS (owner 2026-12-11): brain node serves it on :8765; `up hw` shares `data/` with main_real.py; motion / reconnect routines are refused. Checked on sim only.
+- [ ] 🟡 Check the ROS calibration website on the real rover (quick check, depth floor step, Setup save then restart).
+- [ ] 🟢 Noise: a device node can print an rclpy 'context is not valid' traceback while shutting down (harmless).
 - [ ] Milestone (later, not now): ROS 2 Humble on the Jetson (Ubuntu 22.04); STVL may need a source build.
 
 ## 2026-12-10 integration (plan: `docs/PLAN_2026-12-10.md`; branch `integration/2026-12-10`)

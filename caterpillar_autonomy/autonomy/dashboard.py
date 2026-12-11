@@ -392,6 +392,11 @@ def api_get(app, path, query=""):
 def api_post(app, path, body):
     """Every POST endpoint: returns (code, answer dict). Shared by the HTTP dashboard and the telemetry stream (same validation, same
     e-stop semantics: an e-stop also cancels raw PWM, the self-test, the tuner and the pattern test)."""
+    refuses = getattr(app, "dashboard_refuses", None)          # set by the ROS brain node on the real rover (autonomy/ros_profile.py)
+    why = refuses(path, body) if refuses else None
+    if why:
+        app.core._event(why, "WARN", "core")
+        return 200, {"ok": False, "error": why, "msg": why}
     if path == "/api/cmd":
         ok = app.command(body["name"], body.get("arg"))
         if body["name"] == "estop":

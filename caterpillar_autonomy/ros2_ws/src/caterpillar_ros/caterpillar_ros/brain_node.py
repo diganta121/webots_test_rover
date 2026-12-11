@@ -86,15 +86,12 @@ def make_marker(mid, ns, mtype, frame, stamp, pos, yaw, scale, rgba, text=""):
 
 
 class Proxy:
-    """Stands in for the App under the GUI bridge in nav2 mode: start / retry go to mission_node, stop / estop go there AND to the core;
-    everything else is the App's own (attribute access is forwarded)."""
+    """Replaces App.command in nav2 mode (GUI and website alike): start / retry go to mission_node, stop / estop go there AND to the
+    core; every other command is the App's own."""
 
     def __init__(self, app, publish_mission):
-        self._app = app
+        self._command = app.command                  # the original: `app.command` is replaced by this object's method
         self._publish_mission = publish_mission
-
-    def __getattr__(self, name):
-        return getattr(self._app, name)
 
     def command(self, name, arg=None):
         if name in ("start", "retry"):
@@ -102,7 +99,7 @@ class Proxy:
             return None
         if name in ("stop", "estop"):
             self._publish_mission("stop")
-        return self._app.command(name, arg)
+        return self._command(name, arg)
 
 
 class BrainNode(Node):
@@ -111,6 +108,7 @@ class BrainNode(Node):
         self.declare_parameter("source", "sim")
         self.declare_parameter("stage", -1)
         self.declare_parameter("nav", "native")
+        self.declare_parameter("dashboard", True)
         self.source = str(self.get_parameter("source").value)
         stage = int(self.get_parameter("stage").value)
         self.nav = str(self.get_parameter("nav").value)
@@ -118,7 +116,11 @@ class BrainNode(Node):
             raise ValueError(f"nav must be native or nav2, got {self.nav!r}")
         cfg, ov, lc = common.load_for(self.source, stage)
         self.lc = lc
-        cfg["depth"]["stride"] = max(1, int(cfg["depth"]["stride"]) // max(1, int(lc["depth_stride"])))   # the camera node sent it reduced
+        stride = max(1, int(cfg["depth"]["stride"]) // max(1, int(lc["depth_stride"])))     # the camera node sent it reduced
+        web = bool(self.get_parameter("dashboard").value)
+        ov.setdefault("depth", {})["stride"] = cfg["depth"]["stride"] = stride              # in `ov` too: a dashboard rebuild keeps them
+        ov["dashboard"] = {"enabled": web}
+        cfg["dashboard"]["enabled"] = web
         self.cfg = cfg
         self.ros_cfg = cfg["ros"]                  # GUI bridge settings (ros: block)
         self.bridge_cfg = cfg["ros_bridge"]        # drawing / odometry settings (ros_bridge: block)
@@ -135,13 +137,30 @@ class BrainNode(Node):
         from adapters.ros_io import RosIO
         from autonomy.app import App
         self.io = RosIO(cfg, self._publish_cmd, estop_state=self._estop, state_timeout_s=self.state_timeout,
-                        stream_timeouts=lc["stream_timeout_s"], log=lambda m: self.get_logger().info(m))
+                        stream_timeouts=lc["stream_timeout_s"], log=lambda m: self.get_logger().info(m),
+                        real_rover=self.source == "hw")
         self.app = App(cfg, self.io, profile=cfg["profile"], overrides=ov)
         self._wire()
+        self._start_dashboard(web)
         self.control = threading.Thread(target=self._control, daemon=True, name="control")
         self.control.start()
         self.get_logger().info(f"brain up: source {self.source}, nav {self.nav}, stage {self.cfg['stage']}; "
                                f"waiting for the first state. Nothing moves until GUI Start.")
+
+    def _start_dashboard(self, on):
+        """The calibration / setup website of main_real.py, served from this process (WSL forwards 127.0.0.1 to Windows)."""
+        if self.nav == "nav2":                       # one Start for every front end: it goes to mission_node, not to the core's mission
+            self.app.command = Proxy(self.app, self._publish_mission).command
+        if self.source == "hw":
+            from autonomy.ros_profile import dashboard_refusal
+            from autonomy.selftest import META
+            self.app.dashboard_refuses = lambda path, body: dashboard_refusal(path, body, META)
+        if not on:
+            return
+        try:
+            self.app.start_dashboard()
+        except OSError as e:
+            self.get_logger().warn(f"web dashboard not started (is another one using the port?): {e}")
 
     # ------------------------------------------------------------------ wiring
     def _wire(self):
@@ -177,8 +196,7 @@ class BrainNode(Node):
         from ros.bridge import Bridge
         from ros.rosutil import QOS
         ns = self.ros_cfg["namespace"]
-        app = self.app if self.nav == "native" else Proxy(self.app, self._publish_mission)
-        self.bridge = Bridge(app, self.ros_cfg, clock=time.monotonic)
+        self.bridge = Bridge(self.app, self.ros_cfg, clock=time.monotonic)
         self.gui_pub_tel = self.create_publisher(String, M.topic(ns, M.TOPIC_TELEMETRY), QOS["telemetry"])
         self.gui_pub_world = self.create_publisher(String, M.topic(ns, M.TOPIC_WORLD), QOS["world"])
         self.gui_pub_cam = self.create_publisher(CompressedImage, M.topic(ns, M.TOPIC_CAMERA), QOS["camera"])

@@ -180,20 +180,17 @@ class TestBrainHelper:
         assert len(pts) > 10
         assert np.all(np.hypot(pts[:, 0] - 1.0, pts[:, 1] - 2.0) <= 0.3 + 1e-9)
 
-    def test_proxy_forwards_attributes_and_routes_start(self):
+    def test_proxy_replaces_app_command_and_routes_start(self):
         sent, calls = [], []
 
         class App:
-            lock = None
             def command(self, name, arg=None):
                 calls.append(name)
         app = App()
-        app.lock = object()
-        p = brain_node.Proxy(app, sent.append)
-        assert p.lock is app.lock
-        p.command("start")
+        app.command = brain_node.Proxy(app, sent.append).command      # as brain_node installs it: GUI and website both use app.command
+        app.command("start")
         assert sent == ["start"] and calls == []
-        p.command("stop")
+        app.command("stop")                                            # must reach the original, not itself
         assert sent == ["start", "stop"] and calls == ["stop"]
 
 

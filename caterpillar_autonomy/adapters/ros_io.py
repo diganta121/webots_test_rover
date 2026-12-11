@@ -13,8 +13,11 @@ from autonomy.types import DriveCommand, MechStatus, SensorFrame
 
 
 class RosIO:
-    def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print, stream_timeouts=None):
+    def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print, stream_timeouts=None,
+                 real_rover=False):
         self.cfg, self.publish, self.estop_state, self.log = cfg, publish, estop_state, log
+        if real_rover:
+            self.health_links = True       # the self-test must check the real links reported by the host, not answer "simulation"
         # stream -> seconds of SOURCE time without data (after it was alive) that stop the rover
         self.stream_timeouts = dict(dict(imu=0.3, lidar=0.35, camera=0.5), **(stream_timeouts or {}))
         self._seen = {}                    # stream -> source time of its newest data

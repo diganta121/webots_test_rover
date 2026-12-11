@@ -180,6 +180,49 @@ class RosIOTests(unittest.TestCase):
         self.assertEqual((cmd.v, cmd.w), (0.0, 0.0))
 
 
+class RosDashboardTests(unittest.TestCase):
+    def test_real_rover_memory_is_the_normal_data_folder_and_sim_is_separate(self):
+        from autonomy.ros_profile import ros_overrides
+        self.assertNotIn("memory", ros_overrides("hw"))
+        self.assertEqual(ros_overrides("sim")["memory"]["dir"], "data_ros/sim")
+
+    def test_motion_and_reconnect_requests_are_refused_passive_ones_are_not(self):
+        from autonomy.ros_profile import dashboard_refusal
+        from autonomy.selftest import META
+        refused = [("/api/cmd", dict(name="connect")), ("/api/pattern", dict(action="start")), ("/api/tune", dict(action="run")),
+                   ("/api/selftest", dict(action="full")), ("/api/selftest", dict(action="run")),
+                   ("/api/selftest", dict(action="run", step="motors")), ("/api/selftest", dict(action="run", step="turn_cal")),
+                   ("/api/selftest", dict(action="run", step="imu_cal"))]
+        for path, body in refused:
+            self.assertIsNotNone(dashboard_refusal(path, body, META), (path, body))
+        allowed = [("/api/cmd", dict(name="estop")), ("/api/cmd", dict(name="stop")), ("/api/param", dict(path="x", value=1)),
+                   ("/api/selftest", dict(action="quick")), ("/api/selftest", dict(action="run", step="depth_floor")),
+                   ("/api/selftest", dict(action="run", step="cam_focal")), ("/api/selftest", dict(action="save")),
+                   ("/api/pattern", dict(action="cancel"))]
+        for path, body in allowed:
+            self.assertIsNone(dashboard_refusal(path, body, META), (path, body))
+
+    def test_the_dashboard_honours_the_refusal(self):
+        from autonomy.dashboard import api_post
+        events = []
+
+        class Core:
+            def _event(self, *a, **k):
+                events.append(a)
+
+        class App:
+            core = Core()
+
+            def dashboard_refuses(self, path, body):
+                return "no"
+
+            def command(self, *a):
+                raise AssertionError("a refused request must not run")
+        code, out = api_post(App(), "/api/cmd", dict(name="connect"))
+        self.assertEqual((code, out["ok"], out["error"]), (200, False, "no"))
+        self.assertTrue(events)
+
+
 class PeerTests(unittest.TestCase):
     def test_a_frame_that_cannot_be_encoded_does_not_end_the_sender(self):
         from autonomy.roslink import Peer

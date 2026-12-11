@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -214,7 +214,7 @@ win_rover() {   # run scripts/rover.ps1 on the Windows side
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false
+  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -222,6 +222,7 @@ cmd_up() {
       --no-gui) gui=false; shift ;;
       --no-server) server=false; shift ;;
       --headless) headless=true; shift ;;           # webots: no 3D view
+      --no-dashboard) web=false; shift ;;           # no calibration website
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
@@ -281,7 +282,8 @@ cmd_up() {
   fi
 
   if [ -n "$ai" ]; then start_group ai ros2 run caterpillar_ros ai_advisor_node --ros-args -p source:="$mode" -p model:="$ai"; fi
-  local launch_args=(source:="$mode" nav:="$nav" rviz:="$rviz" gui:="$gui")
+  local launch_args=(source:="$mode" nav:="$nav" rviz:="$rviz" gui:="$gui" dashboard:="$web")
+  [ "$web" = true ] && green "Calibration / setup website: http://127.0.0.1:8765  (open it in the Windows browser once the nodes are up)"
   [ -n "$stage" ] && launch_args+=(stage:="$stage")
   echo "Starting the ROS nodes: ros2 launch caterpillar_ros bringup.launch.py ${launch_args[*]}"
   start_group bringup ros2 launch caterpillar_ros bringup.launch.py "${launch_args[@]}"

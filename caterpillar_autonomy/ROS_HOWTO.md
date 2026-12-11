@@ -61,6 +61,22 @@ through a stop file, waits, then kills the process tree, then stops the WSL side
 `up sim|hw` starts `io_server.py` itself unless `--no-server` (it then runs elsewhere). Ctrl+C or `bash scripts/rover.sh down` stops all.
 Not verified on a native Linux machine or a Jetson (section 11).
 
+## 3b. The calibration / setup website
+
+`up` also starts the website of `main_real.py` at **http://127.0.0.1:8765** (served by the brain node; open it in the Windows browser).
+Turn it off with `-NoDashboard` (`--no-dashboard`).
+
+* On the real rover (`up hw`) ROS uses the same `config\user_overrides.yaml` **and the same `data\` folder** as `main_real.py`, so the arena
+  layout, tag positions, self mask and saved map carry over both ways. Simulator and Webots runs keep their own `data_ros\` folder.
+* Works under ROS: dashboard, Setup, sliders and switches, graphs, camera / map views, log, the self-test quick check and single passive steps.
+* Refused under ROS on the real rover (the page's Log says why): reconnecting devices, every self-test step that moves the rover, the IMU
+  board steps, the full self-test, the pattern test and the auto-tuner. For those, stop ROS and run `.venv\Scripts\python.exe main_real.py`.
+* Never run `main_real.py` and `up hw` at the same time: they need the same COM ports.
+* The website's Start / E-STOP go straight to the brain, not through the operator GUI's hands-free lock. During a declared attempt do not touch it.
+
+Checked 2026-12-11 on the simulator (page and API from Windows, a slider saved, a stage change, quick check started). Not yet checked on the
+real rover.
+
 ## 4. What was checked (2026-12-11)
 
 * **Sim:** a mission from the GUI Start ran to DONE; operator checks 7/7 (`tools/ros_probe.py check`). With Nav2 + STVL: all 3 tag goals reached in 60 s.

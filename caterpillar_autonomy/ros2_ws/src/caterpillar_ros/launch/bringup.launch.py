@@ -63,7 +63,8 @@ def build(context):
     actions.append(device_node("imu_node", "imu_node", [common]))
     actions.append(device_node("camera_node", "camera_node", [common]))
     actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=nav == "nav2"))   # Nav2 sees through it
-    actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav)], shutdown_on_exit=True))
+    web = LaunchConfiguration("dashboard").perform(context) == "true"
+    actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav, dashboard=web)], shutdown_on_exit=True))
 
     desc = share_of("caterpillar_description")
     if desc is not None:
@@ -119,6 +120,7 @@ def generate_launch_description():
         DeclareLaunchArgument("nav", default_value="native", description="native | nav2"),
         DeclareLaunchArgument("rviz", default_value="true"),
         DeclareLaunchArgument("gui", default_value="true"),
+        DeclareLaunchArgument("dashboard", default_value="true", description="the calibration website at http://127.0.0.1:8765"),
         DeclareLaunchArgument("stage", default_value="-1", description="-1 = the source's default stage"),
         DeclareLaunchArgument("use_sim_time", default_value="false", description="set by source; kept for included launch files"),
         OpaqueFunction(function=build),

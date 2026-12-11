@@ -41,7 +41,8 @@ param(
     [int]$MaxPwm = 0,
     [string]$Distro = 'cac-jazzy',
     [switch]$Headless,
-    [string]$Ai = ''
+    [string]$Ai = '',
+    [switch]$NoDashboard
 )
 
 $Stack = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -210,6 +211,7 @@ function Invoke-Up {
         if ($NoGui) { $roverArgs += '--no-gui' }
         if ($Stage -ge 0) { $roverArgs += @('--stage', "$Stage") }
         if ($Ai) { $roverArgs += @('--ai', $Ai) }
+        if ($NoDashboard) { $roverArgs += '--no-dashboard' }
         $rc = Invoke-Rover $roverArgs
         Write-Host "ROS nodes ended with exit code $rc"
     }
