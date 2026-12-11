@@ -146,7 +146,8 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 ### 🔴 Must do before relying on `main`
 - [ ] Merge `v7-realsense-3d` (+ the v8 workstreams) into `main` via a PR after the full suite.
 - [ ] **Stop tracking personal state:** `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are committed, but CONTEXT.md says never commit/reset them. Gitignore + untrack, add `user_overrides.example.yaml`. (Needs the friend's agreement — it changes what they see after pulling.)
-- [ ] Triage the test run of the merged branch (319 tests, 3 failures, 2 errors; details in `.CLAUDE/CLAUDE.md` → Known Technical Debt): add `matplotlib` to requirements (or guard `tools/plot_run.py`); investigate `test_vo_scale_flags_a_wrong_camera_height` and `test_stage1_reaches_standoff_from_several_starts` (not on the friend's known list); retry on Python 3.10 (the supported floor).
+- [x] Rechecked historical triage on Python 3.13.17 (2026-12-12): `matplotlib` is declared in `requirements.txt`; `test_runlog` passes (3 tests), and the previously listed `test_vo_scale_flags_a_wrong_camera_height` and `test_stage1_reaches_standoff_from_several_starts` both pass.
+- [ ] Investigate `test_imu_mount_calibration_on_a_rotated_imu`: reproduced 10.13° matrix error against the 8° limit on Python 3.13.17 (2026-12-12); do not loosen the tolerance without improving calibration accuracy.
 
 ### 🟡 First rover run of the merged code (friend's "next steps", `CONTEXT.md` §6)
 - [ ] `python main_real.py` → Connections tab: motor (COM9 last seen), sensor (COM3), camera RealSense; problems list must be empty.
@@ -182,7 +183,7 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 ### 🔴 Full suite 2026-12-06 (511 tests, 1053 s): 6 failures, 2 errors
 - [x] `test_review_fixes.ImuHeartbeatTests` ×2 (test fake missing `_imu_src`) and `test_hostinfo` (3.12-only f-string in `tools/make_terrain_world.py`) — fixed.
 - [x] `test_arena.test_full_cycle_with_mechanism_in_cluttered_arena`: now runs in competition mode and reaches DONE (recovery); debug mode still faults as before.
-- [x] `test_imu_mount_calibration_on_a_rotated_imu`: not flaky, a real bug (mount matrix could not be saved) — fixed 30a606e.
+- [x] Original `test_imu_mount_calibration_on_a_rotated_imu` save failure was fixed in 30a606e; current accuracy miss (10.13° vs 8° on Python 3.13.17) is tracked in the test triage above.
 - [ ] `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_depth_and_yolo_find_unknown_craters` ("no path"): the friend called them flaky, but they fail identically in every run on this branch -> REGR (In Progress). Full suite after GUI: 674 tests, these 3 failures + the fixed one, 0 errors.
 
 ### 🟢 Housekeeping
