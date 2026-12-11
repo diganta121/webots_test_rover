@@ -164,6 +164,7 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 9. **Doc drift** (fixed 2026-12-06 on `v7-realsense-3d`: stack README doc list and test count, `docs/README.md` index; `CALIB_LAB.md`, `FINDINGS_FUZZ.md`, `RL_NOTES.md` are present there). `main` still has the old lists until the PR.
 10. **No `requirements.txt` pins** — `numpy`, `opencv-python`, `pyyaml`, `pyserial` unpinned (`requirements-jetson.txt` exists).
 11. **Root-level `VERSION`/`LICENSE`** come from the Claude template and say nothing about the rover.
+12. **Webots marker 1 is not visually detected during the tag tour.** In an 80-second temporary Webots run (physical rocks/craters removed; internal arena map left unchanged), tags 0 and 2 were detected but tag 1 was never observed. The mission still marked the map standoff for tag 1 as arrived and completed, so completion does not prove every marker was seen. Check marker 1's placement/facing and camera visibility, and consider requiring a visual tag confirmation before counting a marker-tour step as complete. The same run produced no depth crater cells or newly learned obstacles after adding the local-floor fit band; real-camera noise remains unverified.
 
 ---
 

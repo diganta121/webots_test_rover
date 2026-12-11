@@ -109,6 +109,11 @@ The rover never moves until you press **Start** (or pass `--autostart`). CH5 > 1
 **E-STOP** always win. On a new rover: lift the wheels and run the **Self-test** top to bottom before anything else.
 Ports and the camera can be picked in the dashboard **Connections** tab and are remembered.
 
+## Known issues
+
+* **Depth camera terrain false positives can block forward motion.** A depth crater learned by the pipeline is added to obstacle memory and can trigger the safety stop. Crater detection requires a depression greater than 20 cm relative to a robust floor estimate from adjacent 40 cm terrain chunks (`depth.crater_min_depth` and `depth.crater_floor_chunk_m` in `config/robot.yaml`). Only returns within 18 cm of the global floor fit contribute to each chunk (`depth.crater_floor_fit_band_m`), preventing raised marker boards and rocks from biasing the local baseline. Raised-obstacle heights use the same local reference. The temporary Webots marker tour (80 simulated seconds, physical rocks/craters removed, internal map unchanged) produced no crater cells or newly learned obstacles after this filter. This does not validate real camera noise, broad depressions, or the separate platform-edge detector.
+* **Webots marker 1 is not being detected.** In the same tour, the rover detected tags 0 and 2 but not tag 1. It still marked tag 1's map waypoint as arrived, so the tour can complete without visually confirming every marker. Check marker 1's world placement, facing, and camera visibility.
+
 ## What is new in this version
 
 | Area | What changed |

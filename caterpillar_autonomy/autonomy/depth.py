@@ -88,7 +88,17 @@ class DepthProcessor:
         floorish = np.abs(hgt) < 0.05
         if floorish.sum() > 50:
             res.floor_residual = float(np.median(hgt[floorish]))
-        m = (hgt > c["obstacle_min_h"]) & (hgt < c["obstacle_max_h"])           # raised obstacles
+        # Compare each point with the robust floor level in adjacent spatial
+        # chunks. This follows gradual terrain changes without letting a crater
+        # define its own baseline. Global plane height remains the fallback.
+        crater_depth = max(0.20, float(c.get("crater_min_depth", 0.20)))
+        local_floor = self._chunk_floor(
+            x, y, hgt, float(c.get("crater_floor_chunk_m", 0.4)),
+            float(c.get("crater_floor_fit_band_m", 0.18)))
+        local_height = hgt - local_floor
+        # Use the same local terrain reference for raised obstacles, preventing
+        # a gradual ground rise from filling the learned-obstacle map.
+        m = (local_height > c["obstacle_min_h"]) & (local_height < c["obstacle_max_h"])
         if m.any():
             xm, ym = x[m], y[m]
             dist = np.hypot(xm, ym)
@@ -104,7 +114,7 @@ class DepthProcessor:
                 o2 = np.lexsort((dist, b2))
                 f2 = np.concatenate([[True], b2[o2][1:] != b2[o2][:-1]])
                 res.scan = np.stack([xm[o2[f2]], ym[o2[f2]]], 1)
-        cm = (hgt < -c["crater_min_depth"]) & (hgt > -0.8) & (rng < c["crater_max_range_m"])   # floor far below expected
+        cm = (local_height < -crater_depth) & (local_height > -0.8) & (rng < c["crater_max_range_m"])
         if cm.any():
             cell = c["crater_cell_m"]
             ix, iy = np.floor(x[cm] / cell).astype(int), np.floor(y[cm] / cell).astype(int)
@@ -115,6 +125,33 @@ class DepthProcessor:
         if c.get("edge_detect", True):
             res.edges = self._edges(x, y, hgt)
         return res
+
+    @staticmethod
+    def _chunk_floor(x, y, hgt, chunk_m, fit_band_m=0.18):
+        """Estimate local terrain from neighboring chunks, excluding raised objects and deep returns."""
+        chunk_m = max(0.1, float(chunk_m))
+        fit_band_m = max(0.05, float(fit_band_m))
+        ix = np.floor(x / chunk_m).astype(int)
+        iy = np.floor(y / chunk_m).astype(int)
+        keys = np.stack([ix, iy], axis=1)
+        unique, inverse = np.unique(keys, axis=0, return_inverse=True)
+        # Only near-floor returns can define the floor. Without this band, a
+        # marker board or rock spanning neighboring chunks can lift the local
+        # baseline and make the surrounding flat floor look like a crater.
+        floor_samples = np.abs(hgt) <= fit_band_m
+        medians = np.full(len(unique), np.nan, dtype=float)
+        for i in range(len(unique)):
+            samples = hgt[(inverse == i) & floor_samples]
+            if len(samples):
+                medians[i] = float(np.median(samples))
+        lookup = {tuple(k): medians[i] for i, k in enumerate(unique) if np.isfinite(medians[i])}
+        chunk_baselines = np.zeros(len(unique), dtype=float)
+        for i, (cx, cy) in enumerate(unique):
+            neighbors = [lookup[(cx + dx, cy + dy)]
+                         for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                         if (dx or dy) and (cx + dx, cy + dy) in lookup]
+            chunk_baselines[i] = float(np.median(neighbors)) if len(neighbors) >= 3 else 0.0
+        return chunk_baselines[inverse]
 
     def _edges(self, x, y, hgt):
         c = self.c

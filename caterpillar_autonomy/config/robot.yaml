@@ -318,7 +318,9 @@ depth:
   obstacle_max_h: 0.50
   az_bin_deg: 2.0
   scan_bin_deg: 1.0            # finer pseudo-scan (nearest raised point per 1 deg) used for SLAM when depth is the range source
-  crater_min_depth: 0.05       # floor lower than this below the expected floor = crater (needs good floor extrinsics!)
+  crater_min_depth: 0.20       # crater must be >20 cm below the robust local floor baseline
+  crater_floor_chunk_m: 0.40   # local floor median is estimated from neighboring 40 cm chunks to follow uneven ground
+  crater_floor_fit_band_m: 0.18 # only points within 18 cm of the global fit may define local floor; rejects rocks / marker boards
   crater_max_range_m: 2.5
   crater_cell_m: 0.10
   crater_min_pts: 4
