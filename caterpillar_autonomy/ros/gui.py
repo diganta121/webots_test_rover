@@ -250,6 +250,9 @@ class Gui:
 
     # ------------------------------------------------------------------ refresh
     def _refresh(self):
+        if not rclpy.ok():                      # Ctrl+C / `stop`: rclpy takes the signal and shuts ROS down, Tk would stay open for ever
+            self.root.destroy()
+            return
         self.root.after(200, self._refresh)
         now = time.monotonic()
         with self.node.lock:

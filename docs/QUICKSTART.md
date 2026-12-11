@@ -1,12 +1,145 @@
 # Quickstart
 
+## Run the real rover by hand (start here)
+
+Every step below was run on this laptop on 2026-12-11 **without pressing Start**, so nothing has driven yet. Copy one line at a time.
+
+### 0. Every time, before anything
+
+1. **Wheels off the ground** (or motor battery unplugged) and a way to cut motor power within your reach.
+2. Turn the RC transmitter on. CH5 up (above 1500) = you drive by hand, and that always beats the computer.
+3. Plug three USB cables into the laptop: motor ESP32, RPLIDAR, RealSense camera.
+4. Close Arduino IDE / any serial monitor (it would hold the COM port).
+5. Open **PowerShell** (Windows key, type `powershell`, Enter) and go to the code:
+
+```powershell
+cd C:\Users\dutta\projects\webots_test_int\caterpillar_autonomy
+```
+
+6. Check that Windows sees the devices:
+
+```powershell
+Get-CimInstance Win32_PnPEntity | Where-Object Name -match 'COM\d|RealSense' | Select-Object Name
+```
+
+You should see two `CP210x ... (COMx)` lines and two `RealSense` lines (2026-12-11: motor board COM9, LiDAR COM4). A line missing = bad cable or port: replug.
+
+7. Run the read-only check. It sends nothing that can move the rover:
+
+```powershell
+py -3 tools\rover_preflight.py --stage 5 --mode debug --camera-source realsense --depth
+```
+
+The last lines must say `RESULT: GO`. If it says `NO-GO`, each failure has a `->` line telling you what to do.
+
+**Run only ONE of the three ways below at a time.** They all want the same COM ports.
+
+| Way | Use it for | Real camera + IMU |
+|---|---|---|
+| A. `main_real.py` | normal rover use, self-test, calibration. **Simplest: use this one first** | yes |
+| B. ROS 2 nodes (`rover.ps1`) | the ROS version | yes |
+| C. ROS wrapper | the older single-node ROS route | no |
+
+### A. `main_real.py` (Windows only, no ROS)
+
+```powershell
+py -3 main_real.py --stage 5 --mode debug --camera-source realsense --depth
+```
+
+1. Wait for `[dashboard] open http://127.0.0.1:8765`, then open that address in Chrome.
+2. Look at the **Connections** tab: motor ESP32 and LiDAR connected, camera picture moving.
+3. Nothing moves until you press **Start** on the page. Press it only with the wheels raised. **E-STOP** on the page stops.
+4. To quit: click the PowerShell window and press **Ctrl+C**.
+
+Add `--record` to save the run for replay. Do not add `--autostart`. Always type `--stage`: the saved setting is 6.
+
+### B. ROS 2 nodes (Windows runs the hardware, WSL `cac-jazzy` runs ROS)
+
+You do not open WSL yourself: the script does it. First time, and again after the code changes:
+
+```powershell
+.\scripts\rover.ps1 check
+.\scripts\rover.ps1 build
+```
+
+`check` must end with `ALL NEEDED PARTS PRESENT.` (If it reports OpenCV, run `.\scripts\rover.ps1 setup`.) Then start:
+
+```powershell
+.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51 -NoRviz
+```
+
+* Wait about 30 seconds. A window **Caterpillar operator** opens with a green `connected` bar, and every 5 s the terminal prints
+  `[io_server] nodes: base,lidar,imu,camera ... gate v=0.0 w=0.0`. `nodes: none` in the first 30 seconds is normal.
+* `-MaxPwm 51` limits the motors to 20 % power. `-NoRviz` matters on this laptop: with the RViz 3D window open, the sensor data stalls
+  and the rover stops again and again. Leave `-NoRviz` out only for looking, not for driving.
+* **Start** in that window (or on http://127.0.0.1:8765) moves the rover. **E-STOP** (or the Space key) stops it.
+* To quit: **Ctrl+C** in the PowerShell window. Or from a second PowerShell window, in the same folder: `.\scripts\rover.ps1 down`.
+* Check nothing is left: `.\scripts\rover.ps1 status` shows `none` everywhere.
+
+More: `caterpillar_autonomy/ROS_HOWTO.md`.
+
+### C. ROS wrapper (`ros/wrapper_node.py`, the older route)
+
+**C1, on the simulator in WSL (safe, no hardware).** Window 1:
+
+```powershell
+cd C:\Users\dutta\projects\webots_test_int\caterpillar_autonomy
+wsl -d cac-jazzy -- bash scripts/ros_wsl.sh wrapper
+```
+
+Window 2 (same `cd` first):
+
+```powershell
+wsl -d cac-jazzy -- bash scripts/ros_wsl.sh gui
+```
+
+Optional window 3, a 7-line health check (all `PASS`): `wsl -d cac-jazzy -- bash scripts/ros_wsl.sh preflight`.
+Quit with Ctrl+C in windows 1 and 2.
+
+**C2, on the real boards.** WSL cannot see the COM ports, so this uses the Windows ROS install (`C:\Users\dutta\projects\ros2_win`, ROS 2
+Humble), not `cac-jazzy`. Window 1:
+
+```powershell
+cd C:\Users\dutta\projects\webots_test_int\caterpillar_autonomy
+. .\scripts\ros2.ps1
+python -m ros.wrapper_node --source real --stage 5 --camera-source webcam
+```
+
+(The first line of the second command starts with a dot and a space: type it exactly.) Window 2:
+
+```powershell
+cd C:\Users\dutta\projects\webots_test_int\caterpillar_autonomy
+. .\scripts\ros2.ps1
+python -m ros.gui
+```
+
+Quit with Ctrl+C in both (the GUI prints a `KeyboardInterrupt` traceback: that is normal).
+
+**Limit:** this Windows ROS has no RealSense library and no YOLO, so there is no IMU and the rover **holds still** even after Start. Use it
+only to check the boards and the operator window. For real runs use A or B.
+
+### If something is wrong
+
+| You see | Do this |
+|---|---|
+| `could not open port` / motor board not found | Another program holds it: close the other PowerShell windows, run `.\scripts\rover.ps1 down`, replug the USB |
+| `running scripts is disabled on this system` | Once: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
+| `port 8765` busy | An old run is still alive: close its window, or `.\scripts\rover.ps1 down` |
+| Page says **tilt** and the rover will not move | The camera (its IMU) is not level. Mount it level; if it still says tilt, run the IMU mounting self-test on the page (way A) |
+| `IMU fused: bno055 not streaming` | Normal while the BNO055 sensor board is unplugged: the RealSense IMU is used |
+| Rover will not move, page says manual | CH5 on the transmitter is up: flip it down |
+| You are not sure what is happening | **Cut motor power**, then Ctrl+C |
+
 ## Development environment
+
+The folder above (`webots_test_int`, branch `integration/2026-12-10`) runs with the system Python (`py -3`). For a new machine, or to make a
+virtual environment:
 
 Windows PowerShell:
 
 ```powershell
-cd c:\Users\dutta\projects\webots_test\caterpillar_autonomy
-py -3.11 -m venv .venv
+cd caterpillar_autonomy
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
@@ -65,9 +198,9 @@ python tools/replay.py recordings/<name>.jsonl --plot
 
 Replay does not send motor commands. It serves the dashboard and reconstructs recorded state.
 
-## Run on the real rover
+## Other `main_real.py` options
 
-Lift the wheels and keep a physical power cut-off reachable before running hardware. Start with the dashboard and selected connections, not with `--autostart`.
+The step-by-step version is at the top of this page. Lift the wheels and keep a physical power cut-off reachable before running hardware. Start with the dashboard and selected connections, not with `--autostart`.
 
 ```powershell
 cd caterpillar_autonomy

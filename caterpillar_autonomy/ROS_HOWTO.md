@@ -4,6 +4,8 @@ Written 2026-12-11. This replaces the older single-node route (`ros/wrapper_node
 Design: `../docs/ROS2_DESIGN.md`. Every command below runs from the `caterpillar_autonomy` folder in **Windows PowerShell**,
 unless a line says WSL. The ROS nodes run in WSL (distro `cac-jazzy`); the hardware host runs on Windows.
 
+**Just want to run it?** Click-by-click steps for `main_real.py`, this ROS stack and the old wrapper: top of `../docs/QUICKSTART.md`.
+
 **What you should see after `up`:** an RViz window (rover model, map, red scan points, STVL voxels, planned path, camera picture) and the
 operator window (green "connected" bar, camera, arena map, Start / Stop / drive pad / E-STOP). The terminal prints one `io_server` status line
 every 5 s: which nodes are connected, the message rates and what the motor gate is doing. Section 4 lists what was checked, section 11 what was not.
@@ -70,12 +72,13 @@ Turn it off with `-NoDashboard` (`--no-dashboard`).
   layout, tag positions, self mask and saved map carry over both ways. Simulator and Webots runs keep their own `data_ros\` folder.
 * Works under ROS: dashboard, Setup, sliders and switches, graphs, camera / map views, log, the self-test quick check and single passive steps.
 * Refused under ROS on the real rover (the page's Log says why): reconnecting devices, every self-test step that moves the rover, the IMU
-  board steps, the full self-test, the pattern test and the auto-tuner. For those, stop ROS and run `.venv\Scripts\python.exe main_real.py`.
+  board steps, the full self-test, the pattern test and the auto-tuner. For those, stop ROS and run `py -3 main_real.py`
+  (or `.venv\Scripts\python.exe main_real.py` if the folder has a `.venv`).
 * Never run `main_real.py` and `up hw` at the same time: they need the same COM ports.
 * The website's Start / E-STOP go straight to the brain, not through the operator GUI's hands-free lock. During a declared attempt do not touch it.
 
-Checked 2026-12-11 on the simulator (page and API from Windows, a slider saved, a stage change, quick check started). Not yet checked on the
-real rover.
+Checked 2026-12-11 on the simulator (page and API from Windows, a slider saved, a stage change, quick check started). On the real devices
+only reading the page's state was checked.
 
 ## 4. What was checked (2026-12-11)
 
@@ -88,6 +91,17 @@ real rover.
 * **GUI window (`ros/gui.py`), on the simulator:** its Start, Stop, drive pad, E-STOP and "release with confirm" buttons were clicked and work.
   On the real hardware the same commands were sent by the scripted operator, not clicked in the window.
 * **RViz (simulator and Webots)** shows the model, map, scan, depth points, STVL voxels, hazards and the camera. RViz was not opened on the hardware run.
+
+**Second hardware run, 2026-12-11 daytime** (RealSense, RPLIDAR, motor ESP32; Start never pressed; only `STOP` lines reached the motor board):
+
+| What was open | Sensor-stream dropouts seen by the brain |
+|---|---|
+| RViz + operator window (about 120 s, with extra measuring tools) | IMU 83, LiDAR 19, camera 16; worst 1.36 s |
+| operator window only, `-NoRviz` (109 s) | none |
+| neither, `-NoRviz -NoGui` (98 s) | IMU 1, 0.33 s |
+
+A dropout over the limits in section 7 stops the rover, so **on this laptop drive with `-NoRviz`**. The laptop had about 2 GB of RAM free.
+E-STOP sent on `/caterpillar/command` latched, and `down` left no processes.
 
 ## 5. What each node does
 
@@ -165,7 +179,7 @@ If the imu, lidar or camera node dies, the rover **stops and stays stopped**: th
    is 0.86 x 0.51 m and the project notes say about 1.5 x 0.75 m. Every stop and turn decision uses these two numbers.
 1. Wheels raised **or** motor power off. A power cut-off within reach.
 2. `.\scripts\rover.ps1 check` passes.
-3. Start at low power: `.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51`.
+3. Start at low power: `.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51 -NoRviz` (RViz causes dropouts, section 4).
 4. In the GUI, check every device is connected (IMU, LiDAR, camera, motor board). Then press **Start** only when the wheels are raised.
 5. In a second PowerShell window: `wsl -d cac-jazzy -- bash scripts/rover.sh probe check` (it moves the rover; wheels raised only).
    Other probes: `probe rates`, `probe mission`, `probe nav2`, `probe kill --node imu_node`.
@@ -191,6 +205,8 @@ Ports on the laptop on 2026-12-11: LiDAR COM4, motor ESP32 COM9. Your ports may 
 | `Segmentation fault` at start | Ubuntu's OpenCV 4.6 | `.\scripts\rover.ps1 setup`, then `check` |
 | Webots run is too slow, or ROS timing is wrong | Webots is not in real time | Keep `--realtime` (the script passes it). Do not remove it |
 | `no state from the base node` | The hardware host is not running (`io_server.py` or the Webots controller) | Start it (`up sim` / `up hw` / `up webots`), or check `status` |
+| `ROS link: silent streams ...` over and over, or `motor board is not answering` | The laptop is too busy, usually RViz | Start with `-NoRviz`, close the browser and VS Code |
+| `nodes: none` in the first 30 s | The nodes are still loading from the Windows disk | Wait |
 | port already in use | An earlier run still holds a port | `.\scripts\rover.ps1 down`, then start again |
 | The system is slow or runs out of memory | WSL, Webots and VS Code together use several GB | Close Webots or VS Code, or use `-Headless` |
 | The rover stopped and will not move | An imu, lidar or camera node died (not restarted) | Stop the run, start it again |
@@ -204,6 +220,7 @@ the Webots mission through ROS; the real devices with motor power off (rates, st
 
 **Not verified:**
 
+* **Operator-window mouse clicks on hardware**, and the node-kill stop times after the sensor-node-loss fix (`probe kill` moves the rover).
 * **No driving on the floor.** Motor direction, speed scale and behaviour still need a check with the wheels raised.
 * **YOLO is off** in the ROS stack: `ultralytics` is not installed in WSL. (`main_real.py` on Windows has it.)
 * **Nav2 mode** was checked on the sim only, not on Webots or the hardware. `mission_node` does not excavate or dump.

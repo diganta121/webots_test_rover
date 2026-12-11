@@ -13,7 +13,7 @@ Where every document in this repository lives and what it is for. The friend's d
 
 | [`OVERVIEW.md`](OVERVIEW.md) | Short project purpose, repository areas and entry points. |
 | [`GRILL-ME.md`](GRILL-ME.md) | Interview-driven workflow for resolving plans and designs into shared understanding. |
-| [`QUICKSTART.md`](QUICKSTART.md) | Install and run the real rover, simulator, Webots or replay. |
+| [`QUICKSTART.md`](QUICKSTART.md) | **Start here to run the real rover by hand** (`main_real.py`, ROS nodes, ROS wrapper), then simulator, Webots, replay. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Core modules, SensorFrame and the one-core-three-frontends design. |
 | [`RUNTIME-FLOW.md`](RUNTIME-FLOW.md) | Startup, threads, control tick, mission, navigator and safety flow. |
 | [`HARDWARE.md`](HARDWARE.md) | ESP32 roles, protocols, cameras, RealSense and real-rover bring-up. |

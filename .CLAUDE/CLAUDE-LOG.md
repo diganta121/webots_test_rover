@@ -202,3 +202,11 @@
 - Full suite run per file (3 in parallel; the single-process run showed no progress for hours on the 3D mapping tests): 1207 tests, 7 failures in 6 files, none new. `colcon build` + `colcon test` 28/28.
 - Merge into `main` as a fast-forward and push: the owner's explicit choice, overriding the 'never push to main directly' rule of CLAUDE.md for this once.
 - Machine changes left behind: apt packages in `cac-jazzy` (STVL, tf2-tools, xvfb, imagemagick, xdotool, ...), `autoCompactWindow: 150000` for Sonnet in `~/.claude/settings.json`.
+
+### 2026-12-11 (day) — hardware run of all three routes, run-by-hand docs
+- Gates: no motion confirmation was given, so Start / drive / probes were never used; only `STOP` lines reached the motor board. Branch `integration/2026-12-10`.
+- `tools/rover_preflight.py --stage 5`: GO. `main_real.py` stage 5: motor COM9, RPLIDAR COM4 (12.3 Hz), RealSense 30 fps, Ctrl+C exit 0. IMU reported tilt (camera not level); RC not received.
+- `rover.ps1 up hw -MaxPwm 51`: all nodes up, RViz + operator window show live data. Stream dropouts with RViz open (IMU 83 / 120 s, worst 1.36 s), none with `-NoRviz` (109 s). E-STOP over `/caterpillar/command` latched.
+- Wrapper: sim in `cac-jazzy` preflight 7/7; real boards from the Windows Humble env (no RealSense / YOLO, so no IMU: the rover holds).
+- Fix `ros/gui.py`: the window survived Ctrl+C and `ros_wsl.sh stop` (rclpy takes the signal, Tk loop ran on); it now closes when `rclpy.ok()` is false. Re-run left no process.
+- Docs: `docs/QUICKSTART.md` (run by hand, A/B/C), `ROS_HOWTO.md`, `ros/README.md`, `docs/README.md`. Not committed.

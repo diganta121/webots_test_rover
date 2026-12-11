@@ -3,6 +3,8 @@
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## ROS 2 node-based stack (2026-12-11; design `docs/ROS2_DESIGN.md`; owner goal, branch `integration/2026-12-10`)
+- [ ] 🔴 Under ROS, RViz on this laptop makes the sensor streams drop out and stop the rover (use `-NoRviz`); try RViz on a second machine or a lighter RViz config.
+- [ ] 🟡 Wheels-raised motion test on hardware (Start, drive pad, `probe check` / `probe kill`); needs the owner at the rover.
 - [x] T1-T4 gates, ROS_LAB submodule, STVL installed in `cac-jazzy`, design doc (fdba2c2).
 - [x] T7 + `adapters/ros_io.py`: hardware host (`io_server.py`), motor gate, link protocol; mission through the sockets passes in `tests/test_roslink.py` (c1e45de).
 - [x] T5 colcon packages (interfaces, description from MOVIS CAD, nodes), `colcon build` + `colcon test`, RViz model + TF.

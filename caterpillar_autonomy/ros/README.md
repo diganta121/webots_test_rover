@@ -1,6 +1,6 @@
 # ROS 2 wrapper and operator GUI (ROS 2 Jazzy, Ubuntu 24.04)
 
-> **Note (2026-12-11): superseded for the node-based stack by [`../ROS_HOWTO.md`](../ROS_HOWTO.md).** The node-based stack (`ros2_ws/`, `scripts/rover.ps1`) is the way to run ROS now. `ros/gui.py`, `ros/messages.py`, `ros/guard.py` and `ros/bridge.py` are still used. `ros/wrapper_node.py` and `scripts/ros_wsl.sh` are the older single-node route.
+> **Note (2026-12-11): superseded for the node-based stack by [`../ROS_HOWTO.md`](../ROS_HOWTO.md).** The node-based stack (`ros2_ws/`, `scripts/rover.ps1`) is the way to run ROS now. `ros/gui.py`, `ros/messages.py`, `ros/guard.py` and `ros/bridge.py` are still used. `ros/wrapper_node.py` and `scripts/ros_wsl.sh` are the older single-node route. To run the wrapper today (simulator in WSL, or the real boards from the Windows ROS install): section C at the top of [`../../docs/QUICKSTART.md`](../../docs/QUICKSTART.md); that is newer than the "never been run" text below.
 
 Written 2026-12-07 on Windows. **Pure logic is tested here; the ROS node, the GUI and the install script have never been run** (they need Ubuntu 24.04 + ROS 2 Jazzy). Section 6 is the checklist for the first run. Plan and decisions: [`../../docs/ROS_GUI_PLAN.md`](../../docs/ROS_GUI_PLAN.md).
 
