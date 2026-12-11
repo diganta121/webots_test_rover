@@ -1,0 +1,5 @@
+# Optional YOLO runtime for brain_node on ROS. Keep NumPy 1.x for ROS Jazzy's
+# system packages; this file is installed into the isolated WSL YOLO environment only.
+numpy>=1.26,<2
+opencv-python>=4.7,<4.12
+ultralytics>=8.4,<9

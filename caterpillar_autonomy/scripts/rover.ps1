@@ -7,6 +7,7 @@
   Commands
     check            Windows Python modules, the Webots executable, then `rover.sh check` in WSL
     setup            `rover.sh fix-opencv` in WSL (a newer OpenCV for the stack, no sudo)
+    setup-yolo       install optional Ultralytics YOLO into an isolated WSL environment for brain_node
     build            `colcon build` of ros2_ws, in WSL
     up <Mode>        start the hardware host (unless Mode is webots or monitor), then the ROS nodes in the foreground
     status           the ROS run processes in WSL and the PIDs this script recorded
@@ -244,6 +245,7 @@ function Invoke-Down {
 switch ($Command) {
     'check'  { exit (Invoke-Check) }
     'setup'  { exit (Invoke-Rover @('fix-opencv')) }
+    'setup-yolo' { exit (Invoke-Rover @('setup-yolo')) }
     'build'  { exit (Invoke-Rover @('build')) }
     'up'     { Invoke-Up; exit 0 }
     'status' { Invoke-Status; exit 0 }

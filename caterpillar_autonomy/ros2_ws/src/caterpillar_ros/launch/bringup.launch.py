@@ -16,6 +16,7 @@ its display costmap and the GUI are viewers: their death does not stop an autono
 The stack folder is taken from the CATERPILLAR_STACK environment variable (the start script exports it).
 """
 import os
+import sys
 
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
@@ -36,10 +37,28 @@ def share_of(package):
         return None
 
 
-def device_node(name, exe, params, shutdown_on_exit=False):
+def brain_yolo_env(stack):
+    """Expose the optional isolated YOLO environment only to brain_node, never all ROS processes."""
+    if not stack:
+        return None
+    venv = os.environ.get("CATERPILLAR_YOLO_ENV", os.path.join(os.path.expanduser("~"), ".local", "share", "caterpillar-yolo"))
+    site = os.path.join(venv, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
+    if not os.path.isdir(site):
+        return None
+    paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if paths and "caterpillar-pylib" in paths[0]:
+        paths.insert(1, site)              # keep the stack's compatible OpenCV ahead of the YOLO venv
+    else:
+        paths.insert(0, site)
+    return {"PYTHONPATH": os.pathsep.join(paths)}
+
+
+def device_node(name, exe, params, shutdown_on_exit=False, additional_env=None):
     kw = dict(package="caterpillar_ros", executable=exe, name=name, output="screen", parameters=params)
     if shutdown_on_exit:
         kw["on_exit"] = EmitEvent(event=Shutdown(reason=f"{name} exited: the rover's ROS stack is down"))
+    if additional_env:
+        kw["additional_env"] = additional_env
     return Node(**kw)
 
 
@@ -64,7 +83,8 @@ def build(context):
     actions.append(device_node("camera_node", "camera_node", [common]))
     actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=nav == "nav2"))   # Nav2 sees through it
     web = LaunchConfiguration("dashboard").perform(context) == "true"
-    actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav, dashboard=web)], shutdown_on_exit=True))
+    actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav, dashboard=web)], shutdown_on_exit=True,
+                               additional_env=brain_yolo_env(stack)))
 
     desc = share_of("caterpillar_description")
     if desc is not None:

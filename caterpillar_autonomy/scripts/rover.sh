@@ -9,6 +9,7 @@
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
 #   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
+#   bash scripts/rover.sh setup-yolo         optional isolated YOLO runtime for brain_node
 #
 # Modes:
 #   sim      kinematic simulator: io_server.py --source sim, then the ROS nodes (bringup, source:=sim)
@@ -25,6 +26,7 @@ STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WS="$STACK_DIR/ros2_ws"
 DISTRO="${ROS_DISTRO_WANTED:-jazzy}"
 PYLIB="${CATERPILLAR_PYLIB:-$HOME/.local/share/caterpillar-pylib}"
+YOLO_ENV="${CATERPILLAR_YOLO_ENV:-$HOME/.local/share/caterpillar-yolo}"
 OPENCV_VERSION="4.10.0.84"                       # numpy 1.x compatible (Ubuntu 24.04 ships numpy 1.26)
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"      # the same number on every machine that should talk (robot.yaml ros.domain_id)
 export CATERPILLAR_STACK="$STACK_DIR"
@@ -110,6 +112,16 @@ PY
   if [ "$cvs" = "ok" ]; then green "OpenCV $cvv works now. Run:  bash scripts/rover.sh check"; else die "OpenCV is still $cvs ($cvv)."; fi
 }
 
+cmd_setup_yolo() {
+  local venv="$YOLO_ENV"
+  echo "Installing optional ROS YOLO dependencies into $venv ..."
+  python3 -m venv --system-site-packages "$venv" || die "Could not create $venv (install python3-venv first)."
+  "$venv/bin/python" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu || die "Could not install CPU PyTorch in $venv."
+  "$venv/bin/python" -m pip install -r "$STACK_DIR/requirements-yolo.txt" || die "YOLO dependency installation failed."
+  "$venv/bin/python" -c 'import ultralytics, torch; print("ultralytics", ultralytics.__version__, "torch", torch.__version__)' \
+    || die "YOLO packages installed but could not be imported."
+}
+
 # ------------------------------------------------------------------ check
 cmd_check() {
   local bad=0 warned=0 line
@@ -139,6 +151,18 @@ cmd_check() {
   else warn "  WARN  workspace not built yet: bash scripts/rover.sh build"; warned=1; fi
   if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then green "  PASS  a display is available (WSLg): RViz and the operator window can open"
   else warn "  WARN  no display: RViz and the GUI cannot open (WSL: wsl --update, then wsl --shutdown)"; warned=1; fi
+  # the real rover run from Linux (`up hw` without Windows). WARN only: sim, webots and the Windows-host route do not need these.
+  if ! grep -qi microsoft /proc/version 2>/dev/null; then
+    if id -nG | grep -qw dialout; then green "  PASS  user is in the dialout group (serial ports)"
+    else warn "  WARN  serial ports need:  sudo usermod -aG dialout $USER   (then log out and in)"; warned=1; fi
+    if compgen -G "/dev/ttyUSB*" >/dev/null || compgen -G "/dev/ttyACM*" >/dev/null; then green "  PASS  serial ports: $(ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null | tr '
+' ' ')"
+    else warn "  WARN  no /dev/ttyUSB* or /dev/ttyACM*: motor board / LiDAR not plugged in"; warned=1; fi
+    for m in pyrealsense2 pupil_apriltags; do
+      if python3 -c "import $m" 2>/dev/null; then green "  PASS  python module $m (real hardware)"
+      else warn "  WARN  python module $m missing (needed for the real rover): see docs/QUICKSTART.md, 'Directly on Linux'"; warned=1; fi
+    done
+  fi
   echo "ROS_DOMAIN_ID = $ROS_DOMAIN_ID  (the same number on every machine that should see each other)"
   if [ $bad = 0 ]; then
     if [ $warned = 1 ]; then warn "ALL NEEDED PARTS PRESENT (see the WARN lines)."; else green "ALL NEEDED PARTS PRESENT."; fi
@@ -267,6 +291,7 @@ cmd_up() {
     local io_args=(python3 -u io_server.py --source "$mode")
     [ -n "$stage" ] && io_args+=(--stage "$stage")
     [ -n "$maxpwm" ] && io_args+=(--max-pwm "$maxpwm")
+    if [ "$mode" = hw ]; then mkdir -p logs/ros_run; io_args+=(--tap-file logs/ros_run/motor_lines.txt); fi
     echo "Starting the hardware host: ${io_args[*]}"
     start_group io_server "${io_args[@]}"
   elif [ "$server" = true ] && [ "$mode" = webots ]; then
@@ -348,6 +373,7 @@ case "${1:-help}" in
   probe)      shift; cmd_probe "$@" ;;
   down)       cmd_down ;;
   fix-opencv) cmd_fix_opencv ;;
+  setup-yolo) cmd_setup_yolo ;;
   help|-h|--help) usage ;;
   *)          usage; exit 2 ;;
 esac

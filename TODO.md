@@ -14,7 +14,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] T16-T17 `scripts/rover.ps1` / `rover.sh`: Ctrl+C and `down` leave no process on Windows or WSL (`logs/ros_verify/ctrlc.txt`).
 - [x] T18-T20 real devices, motor power OFF, PWM capped 51: IMU 201 Hz, LiDAR 12.4 Hz, colour/depth 15 Hz, drive checks pass, STOP ACKed by the board after killing brain 0.02 s, imu 0.38 s, lidar 0.55 s, camera 0.65 s, base 0.00 s.
 - [x] T10 (GUI window) + T21: real `ros/gui.py` buttons verified (Start, Stop, drive pad, E-STOP, release); `up monitor --ai <model>`; advisor hints accepted by the brain (mock model, no Ollama on this laptop).
-- [ ] 🟡 Brain in WSL has no `ultralytics`: YOLO rock/crater detection is OFF in the ROS stack (main_real.py has it).
+- [ ] 🟡 Brain in WSL has no `ultralytics`: `setup-yolo` now installs an isolated CPU runtime for `brain_node`; the PyTorch wheel download stalled at 19 MB on 2026-12-12, so installation remains unverified.
 - [x] T22-T23 `ROS_HOWTO.md` + READMEs; full suite 2026-12-11: 1207 tests, 7 failures, none new (6 reproduced identically on 4328342, `test_arena` depth_and_yolo is on the known list); `colcon test` 28/28.
 - [x] T24 merge `integration/2026-12-10` into `main` and push (owner's choice 2026-12-11).
 - [x] Fixed pre-existing compatibility issues: `DepthProcessor` accepts minimal configs without `floor_fit`; preflight tests now reflect RPLIDAR hardware needing only the motor board at stage 5.

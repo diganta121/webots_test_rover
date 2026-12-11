@@ -17,6 +17,7 @@ every 5 s: which nodes are connected, the message rates and what the motor gate 
 * Windows 11 with the stack's Python environment (`requirements.txt`). The scripts use `.venv` if it exists, else `py -3`, else `python`.
 * WSL distro **`cac-jazzy`** (Ubuntu 24.04, ROS 2 **Jazzy**). On the laptop it has Nav2, colcon, rviz2, STVL, the Nav2 collision monitor, RPP, rqt-graph, xvfb.
 * OpenCV: Ubuntu's own OpenCV 4.6 makes the stack die with `Segmentation fault`. `setup` (section 2) installs a newer one without sudo.
+* YOLO in ROS is optional. Run `setup-yolo` to install `requirements-yolo.txt` into `$HOME/.local/share/caterpillar-yolo`; launch exposes that environment only to `brain_node`.
 * Webots R2025a, for `up webots` only. The script looks for `WEBOTS_EXE`, else `webots_run.exe` in `config\robot.yaml`.
 * For the real rover: the motor ESP32, the LiDAR (RPLIDAR on its own USB port, or the sensor ESP32), the RealSense, the RC transmitter (CH5 > 1500 = manual).
 
@@ -25,6 +26,7 @@ every 5 s: which nodes are connected, the message rates and what the motor gate 
 ```powershell
 .\scripts\rover.ps1 check      # Windows Python modules, Webots (warning only), then the WSL checks
 .\scripts\rover.ps1 setup      # WSL: downloads opencv-python-headless 4.10.0.84 (about 50 MB) into ~/.local/share/caterpillar-pylib, no sudo
+.\scripts\rover.ps1 setup-yolo # optional: install Ultralytics + PyTorch in an isolated CPU venv for brain_node
 .\scripts\rover.ps1 build      # WSL: colcon build of ros2_ws
 .\scripts\rover.ps1 check      # run again after setup
 ```
@@ -54,7 +56,7 @@ Options (any mode): `-Nav native|nav2` (default `native`), `-NoRviz`, `-NoGui`, 
 **Stop:** press **Ctrl+C** in the `up` window (the ROS nodes stop, then the host). Or run `down` from another window: it asks the host to stop
 through a stop file, waits, then kills the process tree, then stops the WSL side. Verified: after Ctrl+C and after `down`, no process is left.
 
-**Logs:** `up hw` also writes the motor board's serial lines to `logs\ros_run\motor_lines.txt`.
+**Logs:** `up hw` also writes the motor board's serial lines to `logs\ros_run\motor_lines.txt` (`rover.sh up hw` on Linux too).
 
 **From WSL:** `bash scripts/rover.sh up webots` also works: it starts Webots on Windows and stops it again on Ctrl+C or `down`.
 (`up hw` and `up sim` from WSL run the hardware host inside WSL, which has no access to the COM ports: use `rover.ps1` for the real rover.)
@@ -102,6 +104,8 @@ only reading the page's state was checked.
 
 A dropout over the limits in section 7 stops the rover, so **on this laptop drive with `-NoRviz`**. The laptop had about 2 GB of RAM free.
 E-STOP sent on `/caterpillar/command` latched, and `down` left no processes.
+Later the same day (motor power off): drive pulses from the brain in WSL reached the motor board through the bridge (6 `DRIVE,±51` lines,
+6 ACKs, 0 errors). Pivots did not get through: the LiDAR had objects around it (`pivot blocked`).
 
 ## 5. What each node does
 
@@ -222,7 +226,7 @@ the Webots mission through ROS; the real devices with motor power off (rates, st
 
 * **Operator-window mouse clicks on hardware**, and the node-kill stop times after the sensor-node-loss fix (`probe kill` moves the rover).
 * **No driving on the floor.** Motor direction, speed scale and behaviour still need a check with the wheels raised.
-* **YOLO is off** in the ROS stack: `ultralytics` is not installed in WSL. (`main_real.py` on Windows has it.)
+* **YOLO in ROS:** optional `$HOME/.local/share/caterpillar-yolo` install is available via `setup-yolo`; detection still needs a configured model and weights.
 * **Nav2 mode** was checked on the sim only, not on Webots or the hardware. `mission_node` does not excavate or dump.
 * **AI advisor:** the mock model only. The VIO grey image is not forwarded over the link.
 * **Native-mode STVL costmap** exit code is -11 at shutdown (see section 10).
