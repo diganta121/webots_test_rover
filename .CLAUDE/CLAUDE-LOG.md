@@ -197,3 +197,8 @@
 - STOP after killing a node: brain 0.02 s, imu_node 0.38 s, lidar_node 0.55 s, camera_node 0.65 s; base_node motors to zero within 0.01 s. GUI buttons work on hardware. RViz shows model, map, scan, depth, STVL, hazards, camera. Ctrl+C and `down` leave no processes.
 - Not verified: driving on the floor (motor direction, speed scale); YOLO off in ROS (no `ultralytics` in WSL); Nav2 only on sim; AI advisor with mock model only; native STVL exit -11 at shutdown (harmless); killed host sends no STOP (firmware 300 ms timeout untested); Jetson / Humble not done.
 - Contradiction left open: the brief asked `ros_bridge/rviz/caterpillar.rviz` to use `/caterpillar/camera/image`. No such topic exists in the code (the node stack publishes `/camera/image_raw/compressed`; `ros_bridge/bridge.py` publishes `/caterpillar/camera/image/compressed`). Not changed; see the handover report.
+
+### 2026-12-11 (morning) — tests, merge
+- Full suite run per file (3 in parallel; the single-process run showed no progress for hours on the 3D mapping tests): 1207 tests, 7 failures in 6 files, none new. `colcon build` + `colcon test` 28/28.
+- Merge into `main` as a fast-forward and push: the owner's explicit choice, overriding the 'never push to main directly' rule of CLAUDE.md for this once.
+- Machine changes left behind: apt packages in `cac-jazzy` (STVL, tf2-tools, xvfb, imagemagick, xdotool, ...), `autoCompactWindow: 150000` for Sonnet in `~/.claude/settings.json`.

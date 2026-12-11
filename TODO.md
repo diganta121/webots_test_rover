@@ -13,7 +13,11 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] T18-T20 real devices, motor power OFF, PWM capped 51: IMU 201 Hz, LiDAR 12.4 Hz, colour/depth 15 Hz, drive checks pass, STOP ACKed by the board after killing brain 0.02 s, imu 0.38 s, lidar 0.55 s, camera 0.65 s, base 0.00 s.
 - [x] T10 (GUI window) + T21: real `ros/gui.py` buttons verified (Start, Stop, drive pad, E-STOP, release); `up monitor --ai <model>`; advisor hints accepted by the brain (mock model, no Ollama on this laptop).
 - [ ] 🟡 Brain in WSL has no `ultralytics`: YOLO rock/crater detection is OFF in the ROS stack (main_real.py has it).
-- [ ] T22-T24 `ROS_HOWTO.md` + READMEs, full tests, merge to `main`, push.
+- [x] T22-T23 `ROS_HOWTO.md` + READMEs; full suite 2026-12-11: 1207 tests, 7 failures, none new (6 reproduced identically on 4328342, `test_arena` depth_and_yolo is on the known list); `colcon test` 28/28.
+- [x] T24 merge `integration/2026-12-10` into `main` and push (owner's choice 2026-12-11).
+- [ ] 🔴 Pre-existing: `test_terrain_cloud` / `test_terrain_scan` (3) fail with `KeyError: 'floor_fit'` (`autonomy/depth.py:38` needs the key the 2026-12-10 port added); `test_rover_preflight.test_no_go_without_any_board` still expects the sensor board to be required (RPLIDAR is the default now).
+- [ ] 🟡 ROS 2 on the rover, wheels raised: motor direction / speed scale; then driving on the floor.
+- [ ] 🟡 `ros_bridge/rviz/caterpillar.rviz` camera display probably wrong (`.../compressed` + transport hint); not verified on screen.
 - [ ] Milestone (later, not now): ROS 2 Humble on the Jetson (Ubuntu 22.04); STVL may need a source build.
 
 ## 2026-12-10 integration (plan: `docs/PLAN_2026-12-10.md`; branch `integration/2026-12-10`)
