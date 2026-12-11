@@ -20,7 +20,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] Fixed pre-existing compatibility issues: `DepthProcessor` accepts minimal configs without `floor_fit`; preflight tests now reflect RPLIDAR hardware needing only the motor board at stage 5.
 - [ ] 🔴 **Before any floor driving:** measure the rover and set `profiles.hardware.robot.length_m` / `width_m` (placeholders 0.5 x 0.45; CAD model 0.86 x 0.51 with the arm down; notes say ~1.5 x 0.75). The safety stops use them.
 - [ ] 🟡 ROS 2 on the rover, wheels raised: motor direction / speed scale; then driving on the floor.
-- [ ] 🟡 `ros_bridge/rviz/caterpillar.rviz` camera display probably wrong (`.../compressed` + transport hint); not verified on screen.
+- [x] RViz camera display: `/camera/image_raw/compressed` renders a live AprilTag image in `caterpillar_autonomy/logs/ros_verify/rviz_nav2.png`.
 - [ ] 🔴 (2026-12-11, paused) `rover.sh up webots`: starts and stops Webots from WSL, RViz shows everything, but the last full mission STALLED about 230 s in (camera stream silent, rover held "link lost"). Cause unknown: force-killing RViz 4 times did not reproduce it. Earlier full mission via `rover.ps1` completed.
 - [ ] 🟡 (paused) Sensor-node death now stops the motors on socket close (unit test passes); stop times not re-measured on sim or hardware.
 - [ ] 🟡 (paused) GUI buttons on the real hardware: needs the owner to confirm motor power / wheels first. On `integration/2026-12-10` only, not merged into `main`.
