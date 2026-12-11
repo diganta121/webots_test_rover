@@ -186,19 +186,19 @@ def do_nav2(op, timeout):
     return result(final == "DONE" and moved[0], f"Nav2 mission ended '{final}' after {time.monotonic() - t0:.0f} s at ({p.get('x')},{p.get('y')})")
 
 
-def do_kill(op, node):
+def do_kill(op, node, drive):
     op.send("stop")
     op.spin(1.0)
-    moved = op.spin(6.0, until=op.moving, drive=(0.0, 0.5))
+    moved = op.spin(6.0, until=op.moving, drive=drive)
     if not moved:
         return result(False, f"could not get the rover turning before killing {node} (gate '{op.gate.limit}')")
-    op.spin(1.0, drive=(0.0, 0.5))
+    op.spin(1.0, drive=drive)
     pat = f"lib/caterpillar_ros/{node}"
     print(f"      killing {node} wall={time.time():.3f}", flush=True)
     killed = subprocess.run(["pkill", "-9", "-f", pat]).returncode == 0
     t0 = time.monotonic()
     n0 = op.gate_n
-    stopped = op.spin(6.0, until=lambda: op.gate_n > n0 and not op.moving(), drive=(0.0, 0.5))
+    stopped = op.spin(6.0, until=lambda: op.gate_n > n0 and not op.moving(), drive=drive)
     dt = time.monotonic() - t0
     if node in ("base_node", "brain_node", "mission_node"):
         op.spin(1.0)
@@ -231,6 +231,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["check", "mission", "nav2", "kill", "rates"])
     ap.add_argument("--node", default="imu_node")
+    ap.add_argument("--drive", default="0,0.5", help="kill test: drive pulse v,w used to get the rover moving")
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--ready", type=float, default=90.0)
     a = ap.parse_args()
@@ -245,7 +246,7 @@ def main():
         if a.what == "nav2":
             return do_nav2(op, a.timeout)
         if a.what == "kill":
-            return do_kill(op, a.node)
+            return do_kill(op, a.node, tuple(float(x) for x in a.drive.split(",")))
         return do_rates(op)
     finally:
         try:

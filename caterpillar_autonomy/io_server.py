@@ -56,6 +56,29 @@ def load_mask(cfg):
         return None
 
 
+def tap_motor_lines(io, path, log):
+    """Every line to and from the motor board, with the wall time, into `path` (a new file each run): the proof of what was sent."""
+    motor = getattr(io, "motor", None)
+    if motor is None:
+        log("[io_server] no motor board: nothing to tap")
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    f = open(path, "w", buffering=1, encoding="utf-8")
+    link = motor.link
+    write, on_line = link.write_line, link.on_line
+
+    def tx(s):
+        print(f"{time.time():.3f} TX {s}", file=f)
+        return write(s)
+
+    def rx(s):
+        print(f"{time.time():.3f} RX {s}", file=f)
+        return on_line(s)
+
+    link.write_line, link.on_line = tx, rx
+    log(f"[io_server] motor serial lines are logged to {path}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=["sim", "hw"], default="sim")
@@ -68,6 +91,7 @@ def main(argv=None):
     ap.add_argument("--duration", type=float, default=0.0, help="stop after this many seconds (0 = run until Ctrl+C)")
     ap.add_argument("--status-s", type=float, default=5.0, help="print a status line this often (0 = never)")
     ap.add_argument("--stop-file", default=None, help="exit cleanly when this file appears (the start script's way to stop us)")
+    ap.add_argument("--tap-file", default=None, help="log every motor board serial line here")
     ap.add_argument("--motor-port"), ap.add_argument("--lidar"), ap.add_argument("--imu-port"), ap.add_argument("--mech-port")
     args = ap.parse_args(argv)
 
@@ -75,6 +99,8 @@ def main(argv=None):
         print(m, flush=True)
 
     cfg, io, profile, stage, clock = build(args, log)
+    if args.tap_file:
+        tap_motor_lines(io, args.tap_file, log)
     srv = IoServer(io, cfg, args.source, profile, stage, clock=clock, host=args.host, max_pwm=args.max_pwm, mask=load_mask(cfg), log=log)
     srv.start()
     stop = []

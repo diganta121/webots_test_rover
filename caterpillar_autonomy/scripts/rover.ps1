@@ -171,6 +171,7 @@ function Invoke-Up {
             $argText = "`"$script`" --source $Mode --stop-file `"$StopFile`""
             if ($Stage -ge 0) { $argText += " --stage $Stage" }
             if ($MaxPwm -gt 0) { $argText += " --max-pwm $MaxPwm" }
+            if ($Mode -eq 'hw') { $argText += " --tap-file `"$(Join-Path $RunDir 'motor_lines.txt')`"" }
             $prefix = (Get-PythonPrefix) -join ' '
             $allArgs = ($prefix + ' ' + $argText).Trim()
             $p = Start-Process -FilePath $PyCmd[0] -ArgumentList $allArgs -WorkingDirectory $Stack -NoNewWindow -PassThru
