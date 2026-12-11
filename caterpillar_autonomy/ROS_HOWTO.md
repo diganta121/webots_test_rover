@@ -1,197 +1,193 @@
-# ROS 2: how to run it (idiot-proof)
+# ROS 2: how to run the node-based stack
 
-Written 2026-12-10 from commands that were actually run on this laptop. Every "you should see" block below is real output.
-Nothing here moves a real rover: both routes below run against the **simulator** unless a section says otherwise.
+Written 2026-12-11. This replaces the older single-node route (`ros/wrapper_node.py`, `scripts/ros_wsl.sh`), see `ROS_ROUTES.md`.
+Design: `../docs/ROS2_DESIGN.md`. Every command below runs from the `caterpillar_autonomy` folder in **Windows PowerShell**,
+unless a line says WSL. The ROS nodes run in WSL (distro `cac-jazzy`); the hardware host runs on Windows.
 
-**Which one do I follow?**
+**What you should see after `up`:** an RViz window (rover model, map, red scan points, STVL voxels, planned path, camera picture) and the
+operator window (green "connected" bar, camera, arena map, Start / Stop / drive pad / E-STOP). The terminal prints one `io_server` status line
+every 5 s: which nodes are connected, the message rates and what the motor gate is doing. Section 4 lists what was checked, section 11 what was not.
 
-| I want to ... | Follow |
+---
+
+## 1. What you need
+
+* Windows 11 with the stack's Python environment (`requirements.txt`). The scripts use `.venv` if it exists, else `py -3`, else `python`.
+* WSL distro **`cac-jazzy`** (Ubuntu 24.04, ROS 2 **Jazzy**). On the laptop it has Nav2, colcon, rviz2, STVL, the Nav2 collision monitor, RPP, rqt-graph, xvfb.
+* OpenCV: Ubuntu's own OpenCV 4.6 makes the stack die with `Segmentation fault`. `setup` (section 2) installs a newer one without sudo.
+* Webots R2025a, for `up webots` only. The script looks for `WEBOTS_EXE`, else `webots_run.exe` in `config\robot.yaml`.
+* For the real rover: the motor ESP32, the LiDAR (RPLIDAR on its own USB port, or the sensor ESP32), the RealSense, the RC transmitter (CH5 > 1500 = manual).
+
+## 2. First-time setup
+
+```powershell
+.\scripts\rover.ps1 check      # Windows Python modules, Webots (warning only), then the WSL checks
+.\scripts\rover.ps1 setup      # WSL: downloads opencv-python-headless 4.10.0.84 (about 50 MB) into ~/.local/share/caterpillar-pylib, no sudo
+.\scripts\rover.ps1 build      # WSL: colcon build of ros2_ws
+.\scripts\rover.ps1 check      # run again after setup
+```
+
+Verified on 2026-12-11: `colcon build` clean, `colcon test` 28/28.
+
+## 3. Start and stop
+
+| Command | What starts | Can move a robot |
+|---|---|---|
+| `up sim` | `io_server.py --source sim` (kinematic simulator) and the ROS nodes with `source:=sim` | simulator only |
+| `up webots` | Webots world `lunar_arena` with the controller in io-server mode (`CATERPILLAR_IO_SERVER=1`, `--realtime`) and the ROS nodes with `source:=webots` | Webots only |
+| `up hw` | `io_server.py --source hw` (the **real** rover) and the ROS nodes with `source:=hw` | **yes, the real rover** |
+| `up monitor` | RViz and the operator window only. No robot | no |
+
+Options (any mode): `-Nav native|nav2` (default `native`), `-NoRviz`, `-NoGui`, `-Stage N`, `-MaxPwm N` (caps every PWM on the host), `-Headless` (webots: no 3D view), `-Ai <spec>` (for example `ollama:qwen2.5vl:3b` or `mock`).
+
+```powershell
+.\scripts\rover.ps1 up sim
+.\scripts\rover.ps1 up sim -Nav nav2
+.\scripts\rover.ps1 up webots -Headless
+.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51     # 51 = 20 % PWM
+.\scripts\rover.ps1 status                        # PIDs the script recorded, and the WSL run processes
+.\scripts\rover.ps1 down                          # from a second window: stops everything
+```
+
+**Stop:** press **Ctrl+C** in the `up` window (the ROS nodes stop, then the host). Or run `down` from another window: it asks the host to stop
+through a stop file, waits, then kills the process tree, then stops the WSL side. Verified: after Ctrl+C and after `down`, no process is left.
+
+**Logs:** `up hw` also writes the motor board's serial lines to `logs\ros_run\motor_lines.txt`.
+
+**Linux / Jetson:** `bash scripts/rover.sh up sim|hw|webots|monitor [--nav nav2] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]`.
+`up sim|hw` starts `io_server.py` itself unless `--no-server` (it then runs elsewhere). Ctrl+C or `bash scripts/rover.sh down` stops all.
+Not verified on a native Linux machine or a Jetson (section 11).
+
+## 4. What was checked (2026-12-11)
+
+* **Sim:** a mission from the GUI Start ran to DONE; operator checks 7/7 (`tools/ros_probe.py check`). With Nav2 + STVL: all 3 tag goals reached in 60 s.
+* **Webots through ROS:** one full 3-cycle arena mission DONE, 386 s of sim time. Webots must run in real time (the script passes `--realtime`).
+* **Real devices, motor power OFF, PWM cap 51:** IMU 201 Hz (from the RealSense; the BNO055 board was not connected), LiDAR (RPLIDAR on COM4) 12.4 Hz,
+  colour and depth 15 Hz, motor ESP32 on COM9. Operator checks 7/7.
+* **STOP on a killed node:** the motor board acknowledged STOP. Time to STOP after killing the node: brain 0.02 s, imu_node 0.38 s,
+  lidar_node 0.55 s, camera_node 0.65 s. base_node put the motors to zero within 0.01 s.
+* **GUI window (`ros/gui.py`), on the simulator:** its Start, Stop, drive pad, E-STOP and "release with confirm" buttons were clicked and work.
+  On the real hardware the same commands were sent by the scripted operator, not clicked in the window.
+* **RViz (simulator and Webots)** shows the model, map, scan, depth points, STVL voxels, hazards and the camera. RViz was not opened on the hardware run.
+
+## 5. What each node does
+
+The hardware host (`io_server.py` or the Webots controller) owns the COM ports, the RealSense and the Webots world. It also runs the **motor gate**
+(`autonomy/linkgate.py`, not a ROS node): it outputs zero on a command timeout (0.3 s), a lost link, E-STOP, RC manual, a hard LiDAR stop or
+the PWM cap. The host connects to the ROS nodes on `127.0.0.1` ports 8780 (base), 8781 (lidar), 8782 (imu), 8783 (camera) (`ros.link` in `config/robot.yaml`).
+
+| Node (package `caterpillar_ros`) | What it does |
 |---|---|
-| run the ROS wrapper + the operator window on this laptop, using **WSL** (Ubuntu 24.04, ROS 2 **Jazzy**) | **Part A** (the main one) |
-| see the robot in **RViz** on Windows (map, scan, odometry) | **Part B** |
-| something went wrong | **Part D** (troubleshooting) |
+| `base_node` | Receives the rover state from the host (port 8780). Publishes `/rover/state`, `/rover/gate`, `/joint_states`, `/clock` (sim and Webots only). Forwards `/drive_cmd` to the host. Offers the `/rover/estop` service. |
+| `lidar_node` | Port 8781. Publishes `/scan_points` (robot frame) and `/scan` (frame `laser`). |
+| `imu_node` | Port 8782. Publishes `/imu/raw` (the exact stack sample) and `/imu/data` (standard message). |
+| `camera_node` | Port 8783. Colour JPEG, camera info, depth in millimetres, and simulator detections. |
+| `depth_cloud_node` | Turns the depth image into `/depth/points` for STVL and RViz. |
+| `brain_node` | The autonomy core (`App` + `adapters/ros_io.py`). The only node that decides. Publishes `/drive_cmd`, `/odom`, the TF tree, `/map`, `/plan`, `/markers`, `/hazards` and the GUI topics. |
+| `mission_node` | **nav2 mode only.** Sends one stand-off goal per tag to Nav2 (`NavigateToPose`). |
+| `ai_advisor_node` | Optional. Asks a vision model about the newest frame and publishes `/ai/hint`. Advisory only. |
+| `robot_state_publisher` | Publishes the URDF of the CAD model (`caterpillar_description`). Display only. |
+| Nav2 servers / local costmap | nav2 mode: Nav2 plans and drives (through the brain). native mode: a local costmap with STVL for RViz only. |
+| RViz, `ros.gui` | The viewer and the operator window. |
 
-Why Jazzy and not Humble: both WSL distros on this laptop are Ubuntu **24.04**. Humble needs Ubuntu 22.04. Jazzy is what 24.04 uses, and it is what the
-`ros/` code is written for. (A Jetson Orin Nano on JetPack 6 is Ubuntu 22.04 and uses Humble: see `ROS_ROUTES.md`.)
+The brain has two modes. `native`: the core's own navigator drives. `nav2`: Nav2's `/cmd_vel` goes into the brain as the drive override,
+so the core's safety supervisor still applies. The message types are in `caterpillar_interfaces`: `DriveCommand`, `GateStatus`, `RoverState`, `ImuRaw`.
 
----
+**Process rules (launch file):** if the base node, the brain, or (nav2 mode) the mission node exits, the whole launch shuts down.
+If the imu, lidar or camera node dies, the rover **stops and stays stopped**: those nodes are not restarted. Restart the stack.
 
-## Part A. WSL: the wrapper (rover side) + the operator window (laptop side)
+## 6. Topics
 
-### A0. What each piece is (read once, 30 seconds)
-* **wrapper** = the autonomy stack wearing a ROS 2 coat. Here it drives the **simulator**. It publishes `/caterpillar/telemetry`, `/world`, `/camera/compressed`.
-* **GUI** = a window (Tk) that shows the map and camera, and has **Start**, **E-STOP** and a drive pad. It also sends a heartbeat.
-* **Nothing moves until the GUI sends Start.** If the GUI dies, a plain Start run continues; the drive pad stops.
+| Topic | Type | Published by | Notes |
+|---|---|---|---|
+| `/rover/state` | RoverState | base_node | |
+| `/rover/gate` | GateStatus | base_node | motor gate status |
+| `/joint_states` | JointState | base_node | |
+| `/clock` | Clock | base_node | sim and Webots only |
+| `/drive_cmd` | DriveCommand | brain_node | brain -> base_node |
+| `/rover/estop` | SetBool (service) | base_node | E-STOP |
+| `/scan` | LaserScan | lidar_node | frame `laser` |
+| `/scan_points` | PointCloud2 | lidar_node | robot frame |
+| `/imu/raw` | ImuRaw | imu_node | brain subscribes to this one |
+| `/imu/data` | Imu | imu_node | for standard tools |
+| `/camera/image_raw/compressed` | CompressedImage | camera_node | JPEG, frame `camera_optical` |
+| `/camera/camera_info` | CameraInfo | camera_node | |
+| `/camera/factory_info` | CameraInfo | camera_node | only when the frame has intrinsics |
+| `/camera/depth/image_rect_raw` | Image | camera_node | 16UC1, millimetres |
+| `/camera/depth/camera_info` | CameraInfo | camera_node | |
+| `/camera/sim_detections` | String | camera_node | simulator and Webots only |
+| `/depth/points` | PointCloud2 | depth_cloud_node | camera_optical: x right, y down, z forward |
+| `/odom` | Odometry | brain_node | TF odom -> base_link |
+| `map` -> `odom` | TF | brain_node | pose-filter correction |
+| `/map` | OccupancyGrid | brain_node | |
+| `/plan` | Path | brain (native) or Nav2 planner (nav2) | |
+| `/markers` | MarkerArray | brain_node | |
+| `/hazards` | PointCloud2 | brain_node | craters, edges, fence: things the LiDAR cannot see |
+| `/local_costmap/costmap`, `/local_costmap/voxel_grid` | costmap, STVL | local costmap | native mode, RViz only |
+| `/cmd_vel` | Twist | Nav2 | nav2 mode, into the brain |
+| `/mission/command` | String | GUI, brain -> mission_node | `start`, `stop` |
+| `/mission/state` | String | mission_node | `IDLE`, `GOTO <tag>`, `DONE`, `FAILED <tag>` |
+| `/ai/hint` | String | ai_advisor_node | the brain takes it only with `ai.backend: ground_station` |
+| `/caterpillar/{telemetry, world, camera/compressed, ack, command, heartbeat}` | String / CompressedImage | ros.gui and brain_node | operator window channels |
 
-### A1. Open the right Ubuntu (once per window)
-You have two WSL distros. Only **`cac-jazzy`** has ROS 2 installed. Check with PowerShell or Windows Terminal:
+## 7. Safety behaviour
 
-```powershell
-wsl -l -v
-```
-You should see (names may have more lines):
-```
-  NAME         STATE           VERSION
-* Ubuntu       Running         2
-  cac-jazzy    Running         2
-```
-Open a window in the right one, and go to the project:
-```powershell
-wsl -d cac-jazzy
-cd /mnt/c/Users/dutta/projects/webots_test_int/caterpillar_autonomy
-```
-The prompt now says `cac@...`. (If it says `dutta@...` you are in the other distro, which has **no** ROS: type `exit` and use the command above.)
+* **Nothing moves until Start** is pressed in the GUI. E-STOP latches. Release asks for confirmation.
+* The core's **SafetySupervisor** is the last step in the brain. The **motor gate** on the host is the second check (section 5).
+* A sensor stream that goes silent stops the rover: imu 0.3 s, lidar 0.35 s, camera 0.5 s (`ros.link.stream_timeout_s`). Base state silent for 0.5 s = link lost.
+  The LiDAR data also has a 0.6 s age limit in the gate (`gate_scan_age_s`).
+* If the **host is killed**, it cannot send STOP. The ESP32 firmware's own 300 ms timeout would then stop the motors. **Not tested.**
+* Nav2 never drives the motors directly. Its commands go through the brain.
 
-> `/mnt/c/...` is how WSL sees `C:\...`. Windows `C:\Users\dutta\projects\webots_test_int` is `/mnt/c/Users/dutta/projects/webots_test_int`.
+## 8. Real rover checklist (in this order)
 
-### A2. Check everything is ready (30 seconds, safe, changes nothing)
-```bash
-bash scripts/ros_wsl.sh check
-```
-**Good result** (last line is `ALL GOOD`):
-```
-Ubuntu:   Ubuntu 24.04.5 LTS
-  PASS  Ubuntu 24.04 (what ROS 2 Jazzy needs)
-  PASS  ROS 2 jazzy is installed
-  PASS  python module rclpy
-  ...
-  PASS  OpenCV 4.10.0 (the stack needs 4.7 or newer)
-  PASS  a display is available (WSLg), the GUI window can open
-ALL GOOD. Next:  bash scripts/ros_wsl.sh wrapper ...
-```
+1. Wheels raised **or** motor power off. A power cut-off within reach.
+2. `.\scripts\rover.ps1 check` passes.
+3. Start at low power: `.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51`.
+4. In the GUI, check every device is connected (IMU, LiDAR, camera, motor board). Then press **Start** only when the wheels are raised.
+5. In a second PowerShell window: `wsl -d cac-jazzy -- bash scripts/rover.sh probe check` (it moves the rover; wheels raised only).
+   Other probes: `probe rates`, `probe mission`, `probe nav2`, `probe kill --node imu_node`.
+6. **Ctrl+C**, then `.\scripts\rover.ps1 status` should show nothing running.
+7. Read `logs\ros_run\motor_lines.txt` for the motor board's replies.
 
-**If you see `FAIL  OpenCV 4.6.0 is CRASH`** (this happens on a fresh Ubuntu 24.04): that is a known problem. Ubuntu's OpenCV 4.6 makes the stack die with the one line
-`Segmentation fault` and no explanation. The fix needs **no sudo and no password**, takes about a minute (downloads 50 MB), and touches only `~/.local/share/caterpillar-pylib`:
-```bash
-bash scripts/ros_wsl.sh fix-opencv
-bash scripts/ros_wsl.sh check          # must now end with ALL GOOD
-```
+Not yet checked on hardware: motor direction, speed scale, and how the rover behaves on the floor (section 11).
+Ports on the laptop on 2026-12-11: LiDAR COM4, motor ESP32 COM9. Your ports may differ.
 
-If another line says `FAIL ... python module ... is missing`, the line itself prints the one `sudo apt install ...` command that fixes it (it asks for your Ubuntu password).
+## 9. Monitoring from another computer, and the AI model
 
-### A3. Start the rover side (wrapper), in window 1
-```bash
-bash scripts/ros_wsl.sh wrapper
-```
-You should see, and then it just keeps running (that is correct, do not close it):
-```
-Starting the rover side on the SIMULATOR. Nothing moves until the GUI sends start. Stop with Ctrl+C.
-[INFO] [...] [caterpillar_wrapper]: wrapper up on /caterpillar; domain 42; waiting for the GUI heartbeat. Nothing moves until a GUI sends start.
-[INFO] [...] [caterpillar_wrapper]: payload rate 381 kbps (limit 4000); link ok: False
-```
-`link ok: False` is normal until the GUI is running.
+* `up monitor` starts RViz and the operator window with no robot. `rqt_graph` is installed in WSL for looking at the node graph.
+* Another computer on the same ROS network must use the same `ROS_DOMAIN_ID` (42, `ros.domain_id` in `config/robot.yaml`).
+  **Not tested with two machines.**
+* AI model: `-Ai ollama:qwen2.5vl:3b` (a local Ollama server) or `-Ai mock`. The brain accepts hints only when `ai.enabled: true` and
+  `ai.backend: ground_station` are set for the profile (the `user_overrides.yaml` block). The safety supervisor does not read the hints.
+  Tested with the **mock** model only. No Ollama server on this laptop.
 
-### A4. Start the operator window (GUI), in window 2
-Open a **second** Windows Terminal tab / PowerShell window and repeat **A1** (`wsl -d cac-jazzy`, then `cd /mnt/c/Users/dutta/projects/webots_test_int/caterpillar_autonomy`). Then:
-```bash
-bash scripts/ros_wsl.sh gui
-```
-You should see in the terminal `GUI up on /caterpillar, ROS_DOMAIN_ID 42`, and **a window opens on the Windows desktop** (WSLg does this by itself).
-Within about 10 seconds the wrapper window prints `link ok: True`. That means the two halves found each other.
-
-### A5. Check it from a third window (read-only)
-Window 3 (same two commands as A1), then:
-```bash
-bash scripts/ros_wsl.sh preflight
-```
-**Good result**, all seven lines `[PASS]`:
-```
-[PASS] os: Ubuntu 24.04
-[PASS] ros: ROS_DISTRO=jazzy
-[PASS] domain: ROS_DOMAIN_ID=42
-[PASS] topic: /caterpillar/telemetry is visible
-[PASS] telemetry: stage 6, mission STOPPED, seq 115
-[PASS] heartbeat: wrapper hears a GUI heartbeat
-[PASS] bandwidth: wrapper payload 304.9 kbps of 4000 (DDS overhead not counted)
-```
-(`[WARN] heartbeat` just means the GUI is not running yet.)
-
-### A6. Use it
-In the GUI window: **Start** runs the simulated mission (the rover moves in the simulator only); **E-STOP** latches and refuses everything else until you release it
-(Release asks you to confirm). Real proof that this works, from the test run on 2026-12-10: a `start` command moved the mission `STOPPED -> GOTO`, and an `estop` moved it back to `STOPPED`.
-
-To look at the raw ROS data yourself (any WSL window, after `source /opt/ros/jazzy/setup.bash`):
-```bash
-ros2 topic list                                   # /caterpillar/ack /camera/compressed /command /heartbeat /telemetry /world
-ros2 topic echo /caterpillar/telemetry --once     # one JSON message
-```
-
-### A7. Stop everything
-Press **Ctrl+C** in window 1 (wrapper) and window 2 (GUI), or from any WSL window:
-```bash
-bash scripts/ros_wsl.sh stop
-```
-Expected: `wrapper stopped` and `GUI stopped`.
-
-### A8. The real rover from WSL: NOT tested
-`--source real` exists, but WSL cannot see USB serial ports unless you install **usbipd-win** and attach each device. That has **not** been tried. Until it has been, run the real rover
-the normal way (Windows, `python main_real.py`, with wheels raised and a power cut-off in reach: see `CLAUDE.md`), and use ROS only for the simulator and for looking.
-
----
-
-## Part B. Windows: RViz (the pretty 3D/2D view). Verified 2026-12-10
-
-This route needs no WSL. ROS 2 **Humble** is installed on Windows through pixi (`ROS_SETUP.md` explains how it got there). Three PowerShell windows, each starting in
-`C:\Users\dutta\projects\webots_test_int\caterpillar_autonomy`.
-
-**Window 1: the simulator that streams its data**
-```powershell
-..\..\webots_test\caterpillar_autonomy\.venv\Scripts\python.exe main_sim.py --no-autostart --clean --telemetry --depth
-```
-(Use any Python that has the project requirements; the path above is the project's own virtual environment.) You should see `[telemetry] ground stations connect to 127.0.0.1:8770`.
-
-**Window 2: the bridge**
-```powershell
-. .\scripts\ros2.ps1
-python -m ros_bridge.node
-```
-You should see `ROS 2 environment active (ROS_DOMAIN_ID=42 ...)` and `telemetry client -> 127.0.0.1:8770`.
-
-**Window 3: RViz**
-```powershell
-. .\scripts\ros2.ps1
-rviz2 -d ros_bridge\rviz\caterpillar.rviz
-```
-Real topics seen on 2026-12-10: `/caterpillar/scan`, `/odom`, `/imu`, `/map`, `/obstacles`, `/path`, `/camera/image/compressed`, `/depth/image`, `/tf`. A real `/caterpillar/odom` message and a 360-degree `/caterpillar/scan`
-(`angle_min -3.14`, `range_max 12.0`) were read back.
-
-> Windows ROS (Humble) and WSL ROS (Jazzy) are **different** ROS versions. Do not expect a Windows RViz to read a WSL wrapper's `/caterpillar/telemetry`
-> (that one is JSON text for the Tk GUI, not an RViz layer). Use Part A for the operator window, Part B for RViz.
-
----
-
-## Part C. Which scripts exist (so you do not have to guess)
-
-| File | What it is |
-|---|---|
-| `scripts/ros_wsl.sh` | **Part A.** `check`, `fix-opencv`, `wrapper`, `gui`, `preflight`, `stop`. Needs no sudo. |
-| `scripts/ros2.ps1` | **Part B.** Puts the Windows ROS environment into the current PowerShell window only. |
-| `ros/setup/install_ubuntu.sh` | Installs ROS 2 + the packages on a **fresh** Ubuntu (needs sudo). Use `--dry-run` first. Not needed for `cac-jazzy`. Untested inside WSL. |
-| `scripts/setup_ros_wsl.sh` | The older WSL setup script from the Humble plan. Do not use it on 24.04. |
-| `ros/preflight.py` | What `preflight` runs. Read-only. |
-
----
-
-## Part D. Troubleshooting (every row is something that really happened)
+## 10. Troubleshooting
 
 | You see | It means | Do this |
 |---|---|---|
-| `Segmentation fault` right after starting, no other message | Ubuntu's OpenCV 4.6 (the stack needs 4.7+) | `bash scripts/ros_wsl.sh fix-opencv` |
-| `ros_wsl.sh: ROS 2 jazzy is not installed in this Ubuntu` or the prompt says `dutta@` | You are in the `Ubuntu` distro, which has no ROS | `exit`, then `wsl -d cac-jazzy` |
-| `ModuleNotFoundError: No module named 'rclpy'` | ROS was not sourced, or something replaced `PYTHONPATH` | Use `bash scripts/ros_wsl.sh ...` (it does this correctly) |
-| `/opt/ros/jazzy/setup.bash: AMENT_TRACE_SETUP_FILES: unbound variable` | A script of yours uses `set -u`, ROS's setup does not allow it | Remove `set -u` from your script |
-| `link ok: False` forever | The GUI is not running, or it uses another `ROS_DOMAIN_ID` | Start `bash scripts/ros_wsl.sh gui`; the domain is 42 in both |
-| `[FAIL] telemetry: nothing received in 4 s` | The wrapper is not running, or still starting (about 20 s on the first start) | Wait 20 s, run `preflight` again |
-| GUI window does not open | WSLg (the Linux-window feature) is missing | PowerShell: `wsl --update`, then `wsl --shutdown`, open WSL again |
-| `check` says no DISPLAY | Same as above | Same as above |
-| W / A / S / D keys stay "stuck" in the GUI drive pad | Tk on Wayland loses key-release events | Use the on-screen pad buttons, or an X11 session |
-| `python3 -m venv` says `ensurepip is not available` | `python3-venv` is not installed (needs sudo) | Not needed for Part A. For a fresh Ubuntu use `ros/setup/install_ubuntu.sh` |
-| You are asked for a password | `sudo apt install ...` needs your **Ubuntu** password (WSL user), not your Windows one | Type it (nothing shows while you type), press Enter |
+| `Segmentation fault` at start | Ubuntu's OpenCV 4.6 | `.\scripts\rover.ps1 setup`, then `check` |
+| Webots run is too slow, or ROS timing is wrong | Webots is not in real time | Keep `--realtime` (the script passes it). Do not remove it |
+| `no state from the base node` | The hardware host is not running (`io_server.py` or the Webots controller) | Start it (`up sim` / `up hw` / `up webots`), or check `status` |
+| port already in use | An earlier run still holds a port | `.\scripts\rover.ps1 down`, then start again |
+| The system is slow or runs out of memory | WSL, Webots and VS Code together use several GB | Close Webots or VS Code, or use `-Headless` |
+| The rover stopped and will not move | An imu, lidar or camera node died (not restarted) | Stop the run, start it again |
+| `exit -11` from the native costmap while stopping | Known. Harmless, happens only at shutdown | Nothing |
+| Processes left after Ctrl+C | Not expected (checked). | `.\scripts\rover.ps1 down` |
 
-## What was verified, what was not (2026-12-10)
+## 11. Verified and not verified
 
-**Verified** (WSL `cac-jazzy`, Ubuntu 24.04.5, ROS 2 Jazzy, Python 3.12): the 134 ROS unit tests pass on Linux; `ros_wsl.sh check` / `fix-opencv` / `wrapper` / `gui` / `preflight` / `stop`;
-all 7 preflight checks pass with the GUI running; `start` and `estop` sent over ROS change the simulated mission as expected. **Windows route B:** bridge + topics + real odom and scan messages.
+**Verified** (2026-12-11, WSL `cac-jazzy`, Ubuntu 24.04, ROS 2 Jazzy): `colcon build` and `colcon test` (28/28); the sim mission and Nav2 + STVL on the sim;
+the Webots mission through ROS; the real devices with motor power off (rates, stop times, operator checks 7/7); the GUI window buttons and the RViz view on the simulator / Webots; Ctrl+C and `down` leave no processes.
 
-**Not verified:** how the GUI window *looks* (it was started and heartbeats flow, but nobody looked at it); the install script inside WSL; the real rover from WSL (usbipd); two machines on a real Wi-Fi network;
-Gazebo (`gazebo/`, needs `install_ubuntu.sh --with-gazebo`).
+**Not verified:**
+
+* **No driving on the floor.** Motor direction, speed scale and behaviour still need a check with the wheels raised.
+* **YOLO is off** in the ROS stack: `ultralytics` is not installed in WSL. (`main_real.py` on Windows has it.)
+* **Nav2 mode** was checked on the sim only, not on Webots or the hardware. `mission_node` does not excavate or dump.
+* **AI advisor:** the mock model only. The VIO grey image is not forwarded over the link.
+* **Native-mode STVL costmap** exit code is -11 at shutdown (see section 10).
+* **Host killed:** no STOP is sent; the firmware timeout was not tested.
+* **Jetson and ROS 2 Humble:** not done (a later milestone). The Linux route (`rover.sh`) is not tested on native Linux.
+* **CAD model:** display only. Its size differs from the Webots footprint. The footprint in `robot.yaml` is what safety uses.
+* **Two machines** on a real network: not tested.

@@ -1,5 +1,7 @@
 # ROS 2 on this laptop (v9, part 1)
 
+> **Note (2026-12-11): superseded for the node-based stack by [`ROS_HOWTO.md`](ROS_HOWTO.md).** The node-based stack (`ros2_ws/`, `scripts/rover.ps1`) is the way to run ROS now. `ros/gui.py`, `ros/messages.py`, `ros/guard.py` and `ros/bridge.py` are still used. `ros/wrapper_node.py` and `scripts/ros_wsl.sh` are the older single-node route.
+
 Result of PLAN_v9 part 1, 2026-12-07. **ROS 2 Humble runs natively on Windows 11 here, with no administrator rights, no WSL and no reboot**, through
 RoboStack and pixi. The WSL2 route is prepared (below) but cannot start until the owner enables virtualization.
 

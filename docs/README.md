@@ -116,5 +116,6 @@ Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7
 - Update docs in the same commit as the code change (`.CLAUDE/CLAUDE-COMMON.md` → Documentation Discipline).
 - Add every new document here and to `.CLAUDE/CLAUDE_INDEX.md`.
 - Two `CLAUDE.md` files exist on purpose: `.CLAUDE/CLAUDE.md` is the repo-wide AI brief; `caterpillar_autonomy/CLAUDE.md` is the stack's developer handover. The first points to the second; do not duplicate its invariants in the first.
-| `caterpillar_autonomy/ROS_HOWTO.md` | **How to run the ROS stuff, idiot-proof** (WSL Jazzy + Windows RViz), real expected output, troubleshooting |
+| `caterpillar_autonomy/ROS_HOWTO.md` | **How to run the node-based ROS 2 stack** (`scripts/rover.ps1`: modes, options, nodes, topics, safety, real rover checklist, troubleshooting, verified vs not verified). Rewritten 2026-12-11; replaces the older single-node guide. |
+| `docs/ROS2_DESIGN.md` | Design of the node-based ROS 2 stack (2026-12-11): nodes, ports, data flow. |
 | `caterpillar_autonomy/ROS_ROUTES.md` | Which ROS route to use when, and why |

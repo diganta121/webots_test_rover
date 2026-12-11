@@ -1,6 +1,8 @@
 # ROS 2: which route to use when (decision 2026-12-10: keep both, split by machine)
 
-> **Just want to run it? Open `ROS_HOWTO.md`** (step by step, copy-paste, with the real expected output). This page is the overview and the reasons.
+> **Note (2026-12-11): superseded for the node-based stack by [`ROS_HOWTO.md`](ROS_HOWTO.md).** The node-based stack (`ros2_ws/`, `scripts/rover.ps1`) is the way to run ROS now. `ros/gui.py`, `ros/messages.py`, `ros/guard.py` and `ros/bridge.py` are still used. `ros/wrapper_node.py` and `scripts/ros_wsl.sh` are the older single-node route.
+
+> **Just want to run it? Open `ROS_HOWTO.md`** (step by step, copy-paste, with the what to expect). This page is the overview and the reasons.
 
 The repo has two ROS 2 integrations. They do not overlap in code (`ros_bridge/` and `ros/` are different packages) and do not need each other.
 None of the ROS pieces is required to drive the rover: the web dashboard and `main_real.py` work without any ROS.

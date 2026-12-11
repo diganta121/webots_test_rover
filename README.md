@@ -29,6 +29,10 @@ python main_real.py                   # real rover, stage 1 (camera)
 python -m unittest discover -s tests  # ~300 tests, ~20-25 min, a few known failures
 ```
 
+## ROS 2
+
+The node-based ROS 2 stack (Jazzy in WSL) is run with `caterpillar_autonomy\scripts\rover.ps1`: `check`, `setup`, `up sim`. How to run it and what is verified: `caterpillar_autonomy/ROS_HOWTO.md`.
+
 ## Safety
 
 The rover never moves until **Start** is pressed in the dashboard (or `--autostart`). RC channel CH5 > 1500 (manual) and the dashboard **E-STOP** always win. On a new rover: wheels lifted, power cut-off in reach, run the dashboard **Self-test** top to bottom first. Many hardware values are still provisional or unverified — see `.CLAUDE/CLAUDE.md` → Known Technical Debt and `TODO.md`.

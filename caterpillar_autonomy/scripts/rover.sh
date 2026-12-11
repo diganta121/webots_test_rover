@@ -6,6 +6,7 @@
 #   bash scripts/rover.sh build
 #   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]
 #   bash scripts/rover.sh status
+#   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
 #   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
 #
@@ -276,6 +277,13 @@ wait_for_children() {
   done
 }
 
+# ------------------------------------------------------------------ probe: the scripted operator (tools/ros_probe.py) against a running stack
+cmd_probe() {
+  source_ros
+  require_cv
+  exec python3 -u tools/ros_probe.py "$@"
+}
+
 # ------------------------------------------------------------------ status / down
 cmd_status() {
   echo "Recorded run (pids file $PIDS_FILE):"
@@ -309,6 +317,7 @@ case "${1:-help}" in
   build)      cmd_build ;;
   up)         shift; cmd_up "$@" ;;
   status)     cmd_status ;;
+  probe)      shift; cmd_probe "$@" ;;
   down)       cmd_down ;;
   fix-opencv) cmd_fix_opencv ;;
   help|-h|--help) usage ;;

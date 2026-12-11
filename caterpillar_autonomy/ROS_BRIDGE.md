@@ -1,5 +1,7 @@
 # ROS 2 bridge (v8)
 
+> **Note (2026-12-11): superseded for the node-based stack by [`ROS_HOWTO.md`](ROS_HOWTO.md).** The node-based stack (`ros2_ws/`, `scripts/rover.ps1`) is the way to run ROS now. `ros/gui.py`, `ros/messages.py`, `ros/guard.py` and `ros/bridge.py` are still used. `ros/wrapper_node.py` and `scripts/ros_wsl.sh` are the older single-node route.
+
 `ros_bridge/` turns the rover's telemetry stream (TELEMETRY.md) into ROS 2 topics and TF. It is a separate process: a telemetry client
 like the ground station. The rover never imports it, costs nothing when no client is connected, and **there is no `cmd_vel`**
 (manual driving stays on the RC transmitter; the only command the bridge can send is the e-stop).

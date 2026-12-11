@@ -5,8 +5,21 @@ It is built around your `motor_esp32.ino` protocol, your Delta2C-PRO LiDAR sketc
 the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start zone, obstacle zone, excavation zone,
 construction zone with the berm).
 
+## ROS 2
+
+The ROS 2 stack (Jazzy, in WSL `cac-jazzy`) runs the nodes; the hardware host (`io_server.py`, or the Webots controller) runs on Windows.
+
+```powershell
+.\scripts\rover.ps1 check                       # what is missing (run again after setup)
+.\scripts\rover.ps1 setup                       # a newer OpenCV for the stack (no sudo)
+.\scripts\rover.ps1 up sim                      # simulator; also: up webots | up hw | up monitor; Ctrl+C stops all
+```
+
+Full guide (modes, options, what each node does, topics, safety, the real rover checklist, troubleshooting): **`ROS_HOWTO.md`**. Design: `../docs/ROS2_DESIGN.md`.
+
 Docs (full index with sizes: `../docs/README.md`):
 
+* **ROS_HOWTO.md**: how to run the ROS 2 node-based stack (start here for ROS).
 * **CONTEXT.md**: START HERE for the history: which folder / branch has what, everything done up to v6, open items.
 * **ROVER_DAY.md**: the first-run checklist on the rover, in order (debug mode first), each step with Run / Expect / If not. Start with `python tools/rover_preflight.py --stage 1 --mode debug` (read-only GO / NO-GO; same flags as `main_real.py`), then the stage-0 dry run.
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module (section 20: everything new in v8).
@@ -74,6 +87,7 @@ tests/               64 files, 706 tests (full run 2026-12-06: 674 tests, ~28 mi
 tools/               run_part.py, make_world.py, calibrate_camera.py, serial_budget.py, capture_serial.py, world_to_markers.py
 tests/               319 automated tests, each file runnable on its own
 main_real.py  main_sim.py  controllers/caterpillar_controller/ (Webots)
+io_server.py (hardware host for the ROS 2 nodes)   scripts/rover.ps1 + scripts/rover.sh (the ROS 2 entry points)   ros2_ws/ (ROS 2 workspace: caterpillar_ros nodes, caterpillar_interfaces, caterpillar_description)
 ground_station.py ground_station/   separate GUI program for the laptop (v8)     ros_bridge/   ROS 2 bridge (v8, needs WSL2 / Linux)
 ```
 
