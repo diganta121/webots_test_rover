@@ -2,6 +2,7 @@
 (hardware host with the simulator <-> virtual nodes <-> App with RosIO)."""
 import math
 import struct
+import threading
 import time
 import unittest
 
@@ -224,6 +225,40 @@ class RosDashboardTests(unittest.TestCase):
 
 
 class PeerTests(unittest.TestCase):
+    def test_endpoint_stop_waits_for_socket_threads(self):
+        from autonomy.roslink import Peer
+        from autonomy.telemetry import pack_json
+        callback_started, release_callback, stop_finished = threading.Event(), threading.Event(), threading.Event()
+
+        def on_frame(_h, _p):
+            callback_started.set()
+            release_callback.wait(2.0)
+
+        ep = Endpoint(0, on_frame, bind="127.0.0.1").start()
+        peer = Peer("127.0.0.1", ep.port, dict(source="sim"), reconnect_s=0.05).start()
+        stopper = None
+        try:
+            t0 = time.time()
+            while not (peer.connected and ep.connected) and time.time() - t0 < 3:
+                time.sleep(0.01)
+            self.assertTrue(ep.connected)
+            peer.push("state", pack_json(dict(ch="state")))
+            self.assertTrue(callback_started.wait(1.0))
+            stopper = threading.Thread(target=lambda: (ep.stop(), stop_finished.set()))
+            stopper.start()
+            self.assertFalse(stop_finished.wait(0.05), "stop returned while a ROS publisher callback could still be running")
+            release_callback.set()
+            self.assertTrue(stop_finished.wait(1.0))
+            stopper.join()
+            self.assertFalse(ep._accept_thread.is_alive())
+            self.assertFalse(any(t.is_alive() for t in ep._readers))
+        finally:
+            release_callback.set()
+            if stopper is not None:
+                stopper.join(timeout=1.0)
+            peer.stop()
+            ep.stop()
+
     def test_a_frame_that_cannot_be_encoded_does_not_end_the_sender(self):
         from autonomy.roslink import Peer
         from autonomy.telemetry import pack_json

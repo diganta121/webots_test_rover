@@ -189,6 +189,9 @@ class Endpoint:
         self.hello = {}
         self._srv = self._sock = None
         self._send_lock = threading.Lock()
+        self._readers_lock = threading.Lock()
+        self._readers = []
+        self._accept_thread = None
         self._run = False
 
     @property
@@ -203,7 +206,8 @@ class Endpoint:
         s.settimeout(0.3)
         self._srv, self._run = s, True
         self.port = s.getsockname()[1]
-        threading.Thread(target=self._accept, daemon=True, name=f"link-accept-{self.port}").start()
+        self._accept_thread = threading.Thread(target=self._accept, daemon=True, name=f"link-accept-{self.port}")
+        self._accept_thread.start()
         return self
 
     def _accept(self):
@@ -216,7 +220,10 @@ class Endpoint:
                 return
             c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             c.settimeout(None)
-            threading.Thread(target=self._reader, args=(c, addr), daemon=True, name=f"link-read-{self.port}").start()
+            reader = threading.Thread(target=self._reader, args=(c, addr), daemon=True, name=f"link-read-{self.port}")
+            with self._readers_lock:
+                self._readers.append(reader)
+            reader.start()
 
     def _reader(self, c, addr):
         try:
@@ -245,6 +252,8 @@ class Endpoint:
                 self.log(f"link: hardware host disconnected (port {self.port})")
                 if self.on_link:
                     self.on_link(False, {})
+            with self._readers_lock:
+                self._readers = [thread for thread in self._readers if thread is not threading.current_thread()]
 
     def send(self, obj):
         c = self._sock
@@ -264,6 +273,14 @@ class Endpoint:
             if s is not None:
                 _close(s)
         self._sock = self._srv = None
+        accept = self._accept_thread
+        if accept is not None and accept is not threading.current_thread():
+            accept.join()
+        with self._readers_lock:
+            readers = list(self._readers)
+        for reader in readers:
+            if reader is not threading.current_thread():
+                reader.join()
 
 
 class Peer:
