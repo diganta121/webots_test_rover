@@ -100,6 +100,18 @@ class HoldIsNotAPivotStall(IsolatedTest):
         _pivot_without_rotation(n, held=False, secs=1.2 * self.S)
         self.assertTrue(n.guard.exceeded)
 
+    def test_spin_guard_arc_is_not_compared_to_the_original_pivot_rate(self):
+        n = _avoiding_nav(self.cfg)
+        n.guard.turned = n.guard.cap
+        n._step = lambda _c: (0.0, 1.0)   # navigator asks for a pivot; guard must convert it to an arc
+        c = nv.make_ctx(dt=0.05, dth=0.0, wz=0.1, imu=True, measured=True, pose=Pose2D(0, 0, 0))
+
+        v, w = n.step(c)
+
+        self.assertAlmostEqual(v, 0.05)
+        self.assertAlmostEqual(w, 0.1)
+        self.assertEqual(n.pivot_stall_t, 0.0, "the arc's lower yaw rate was mistaken for a stalled pivot")
+
 
 def _selffix_run(fault, secs=70.0, dt=0.05):
     """The selffix tour (config/robot.yaml selffix.overrides: tag 2, depth on, dim-render tag gate) in DEBUG mode on the layout arena, from the

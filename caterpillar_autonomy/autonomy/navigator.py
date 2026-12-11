@@ -323,7 +323,6 @@ class Navigator:
         if self.mode in (NOT_FOUND, NO_PATH, ARRIVED, TURN_FAULT):
             self._v_out = 0.0
             return 0.0, 0.0
-        v, w = self._pivot_watch(c, v, w)
         if self.guard.exceeded and abs(v) < 0.01 and abs(w) > 0.05 and self.mode != ALIGN:
             # two full turns already at this spot: no more pivoting into the sand, turn on a slow arc instead
             if not self.guard.warned:
@@ -335,6 +334,9 @@ class Navigator:
             # an arc must really travel: limit the curvature (a tight circle digs in just like a pivot)
             r_min = self.s.get("arc_min_radius_m", 0.5)
             w = clamp(w, -abs(v) / r_min, abs(v) / r_min)
+        # Watch the command that will actually reach safety / the wheels. Once the spin guard converts a pivot
+        # to an arc, comparing measured arc yaw against the original pivot rate falsely reports a stall.
+        v, w = self._pivot_watch(c, v, w)
         self._v_out = v
         return v, w
 
