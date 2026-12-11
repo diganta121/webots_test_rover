@@ -180,6 +180,32 @@ class RosIOTests(unittest.TestCase):
         self.assertEqual((cmd.v, cmd.w), (0.0, 0.0))
 
 
+class PeerTests(unittest.TestCase):
+    def test_a_frame_that_cannot_be_encoded_does_not_end_the_sender(self):
+        from autonomy.roslink import Peer
+        from autonomy.telemetry import pack_json
+        got = []
+        ep = Endpoint(0, lambda h, p: got.append(h.get("n")), bind="127.0.0.1").start()
+        peer = Peer("127.0.0.1", ep.port, dict(source="sim"), reconnect_s=0.05).start()
+        try:
+            t0 = time.time()
+            while not (peer.connected and ep.connected) and time.time() - t0 < 3:
+                time.sleep(0.01)
+
+            def boom():
+                raise RuntimeError("bad image")
+            peer.push("image", boom)
+            peer.push("image", pack_json(dict(ch="x", n=7)))
+            t0 = time.time()
+            while 7 not in got and time.time() - t0 < 3:
+                time.sleep(0.01)
+            self.assertIn(7, got)
+            self.assertEqual(peer.errors, 1)
+        finally:
+            peer.stop()
+            ep.stop()
+
+
 class VirtualNodes:
     """What base/lidar/imu/camera nodes do, without ROS: Endpoints that feed a RosIO and send its drive commands back."""
 
@@ -293,6 +319,29 @@ class EndToEndTests(unittest.TestCase):
                 ls.server.step()
             self.assertEqual((ls.sim.last_cmd.v, ls.sim.last_cmd.w), (0.0, 0.0))
             self.assertEqual(ls.server.gate.status["limit"], "command timeout")
+        finally:
+            ls.close()
+
+    def test_a_dead_sensor_node_stops_at_once_and_holds(self):
+        from tests.harness import front_of_cfg, test_overrides
+        start = front_of_cfg(0, 2.0)
+        ls = LockStep(test_overrides(start), start=start)
+        try:
+            ls.step()
+            ls.app.command("drive", dict(v=0.1, w=0.0, sec=3.0))
+            for _ in range(10):
+                ls.step()
+            self.assertGreater(ls.sim.last_cmd.v, 0.05)
+            ls.nodes.eps["imu"].stop()                      # the imu node dies: its socket closes
+            t0 = time.time()
+            while "imu" not in ls.server.gate.lost and time.time() - t0 < 2.0:
+                time.sleep(0.005)
+            self.assertIn("imu", ls.server.gate.lost)
+            self.assertEqual(ls.sim.last_cmd.v, 0.0)        # stopped without another server step
+            for _ in range(5):
+                ls.step()
+            self.assertEqual(ls.sim.last_cmd.v, 0.0)        # and held although drive commands keep coming
+            self.assertIn("sensor node lost", ls.server.gate.status["limit"])
         finally:
             ls.close()
 

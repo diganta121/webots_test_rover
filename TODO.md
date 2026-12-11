@@ -16,8 +16,12 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] T22-T23 `ROS_HOWTO.md` + READMEs; full suite 2026-12-11: 1207 tests, 7 failures, none new (6 reproduced identically on 4328342, `test_arena` depth_and_yolo is on the known list); `colcon test` 28/28.
 - [x] T24 merge `integration/2026-12-10` into `main` and push (owner's choice 2026-12-11).
 - [ ] 🔴 Pre-existing: `test_terrain_cloud` / `test_terrain_scan` (3) fail with `KeyError: 'floor_fit'` (`autonomy/depth.py:38` needs the key the 2026-12-10 port added); `test_rover_preflight.test_no_go_without_any_board` still expects the sensor board to be required (RPLIDAR is the default now).
+- [ ] 🔴 **Before any floor driving:** measure the rover and set `profiles.hardware.robot.length_m` / `width_m` (placeholders 0.5 x 0.45; CAD model 0.86 x 0.51 with the arm down; notes say ~1.5 x 0.75). The safety stops use them.
 - [ ] 🟡 ROS 2 on the rover, wheels raised: motor direction / speed scale; then driving on the floor.
 - [ ] 🟡 `ros_bridge/rviz/caterpillar.rviz` camera display probably wrong (`.../compressed` + transport hint); not verified on screen.
+- [ ] 🔴 (2026-12-11, paused) `rover.sh up webots`: starts and stops Webots from WSL, RViz shows everything, but the last full mission STALLED about 230 s in (camera stream silent, rover held "link lost"). Cause unknown: force-killing RViz 4 times did not reproduce it. Earlier full mission via `rover.ps1` completed.
+- [ ] 🟡 (paused) Sensor-node death now stops the motors on socket close (unit test passes); stop times not re-measured on sim or hardware.
+- [ ] 🟡 (paused) GUI buttons on the real hardware: needs the owner to confirm motor power / wheels first. On `integration/2026-12-10` only, not merged into `main`.
 - [ ] Milestone (later, not now): ROS 2 Humble on the Jetson (Ubuntu 22.04); STVL may need a source build.
 
 ## 2026-12-10 integration (plan: `docs/PLAN_2026-12-10.md`; branch `integration/2026-12-10`)

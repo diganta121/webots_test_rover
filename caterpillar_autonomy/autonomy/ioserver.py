@@ -18,7 +18,7 @@ class IoServer:
         self.io, self.cfg, self.source, self.log = io, cfg, source, log
         self.lc = link_config(cfg)
         self.gate = MotorGate(cfg, self.lc, clock=clock, mask=mask)
-        self.lock = threading.Lock()                       # gate state: written by the link threads, read by the loop
+        self.lock = threading.RLock()                      # gate state: written by the link threads, read by the loop
         self.seq = 0
         self._next_image = self._next_depth = self._next_health = -1e18
         self._imu_sent_t = -1e18
@@ -34,7 +34,7 @@ class IoServer:
         for role in ROLES:
             self.peers[role] = Peer(host, self.lc["ports"][role], dict(hello, role=role), reconnect_s=self.lc["reconnect_s"],
                                     on_cmd=self._on_cmd if role == "base" else None,
-                                    on_link=self._on_base_link if role == "base" else None)
+                                    on_link=self._on_base_link if role == "base" else (lambda up, r=role: self._on_sensor_link(r, up)))
         self.max_pwm = max_pwm
         if max_pwm is not None:
             self._cap_pwm(int(max_pwm))
@@ -74,6 +74,19 @@ class IoServer:
             self._safe_stop()
             self.log("[io_server] link to the base node lost: motors stopped")
 
+    def _on_sensor_link(self, role, up):
+        """A sensor node's socket closes the moment its process dies: stop NOW, do not wait for the data to be missed."""
+        with self.lock:
+            if up:
+                back = role in self.gate.lost
+                self.gate.lost.discard(role)
+                if back:
+                    self.log(f"[io_server] {role} node is back")
+                return
+            self.gate.lost.add(role)
+            self._safe_stop()
+        self.log(f"[io_server] link to the {role} node lost: motors stopped until it is back")
+
     def _log_zero(self, why):
         """One line per moving -> stopped edge, with the wall time: the evidence of how fast a stop happens."""
         self.log(f"[io_server] motors to zero ({why}) wall={time.time():.3f}")
@@ -105,11 +118,11 @@ class IoServer:
             if f.lidar is not None and f.lidar_new:
                 self.gate.set_scan(f.lidar)
             cmd = self.gate.filter(f, time.monotonic(), dt)
-        self.io.apply(cmd)
-        moving = abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6
-        if self._applied_nonzero and not moving:
-            self._log_zero(self.gate.status["limit"] or cmd.reason or "commanded zero")
-        self._applied_nonzero = moving
+            self.io.apply(cmd)                          # inside the lock: a stop from a link thread cannot be overwritten by an older command
+            moving = abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6
+            if self._applied_nonzero and not moving:
+                self._log_zero(self.gate.status["limit"] or cmd.reason or "commanded zero")
+            self._applied_nonzero = moving
         self._publish(f)
         return f
 

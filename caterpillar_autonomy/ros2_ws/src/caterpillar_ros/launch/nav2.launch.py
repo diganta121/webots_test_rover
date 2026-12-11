@@ -10,6 +10,9 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import EmitEvent, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -29,7 +32,7 @@ def build(context):
     nav2 = params.fill_file(os.path.join(share, "config", "nav2_params.yaml"), vals)
     monitor = params.fill_file(os.path.join(share, "config", "collision_monitor.yaml"), vals)
     # the collision monitor's own parameters live in its file; the rest of the Nav2 parameters in nav2 (both are read at start)
-    return [
+    nodes = [
         Node(package="nav2_controller", executable="controller_server", name="controller_server", output="screen",
              parameters=[nav2], remappings=[("cmd_vel", "cmd_vel_nav")]),
         Node(package="nav2_planner", executable="planner_server", name="planner_server", output="screen", parameters=[nav2]),
@@ -42,6 +45,10 @@ def build(context):
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_navigation", output="screen",
              parameters=[{"use_sim_time": use_sim, "autostart": True, "node_names": NAV2_NODES}]),
     ]
+    # Nothing in this chain may die and leave the rest driving: any exit takes the whole stack (and so the motors) down.
+    watchers = [RegisterEventHandler(OnProcessExit(target_action=n, on_exit=[EmitEvent(event=Shutdown(reason="a Nav2 server exited"))]))
+                for n in nodes]
+    return watchers + nodes
 
 
 def generate_launch_description():

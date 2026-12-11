@@ -18,6 +18,8 @@ import sys
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import EmitEvent
+from launch.events import Shutdown
 from launch.substitutions import Command, FindExecutable, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -64,6 +66,9 @@ def launch_setup(context, *args, **kwargs):
         name="robot_state_publisher",
         output="screen",
         parameters=[{"robot_description": description, "use_sim_time": use_sim_time}],
+        # nav2 mode: the costmaps place the sensors with these transforms, so the stack goes down with this node
+        on_exit=EmitEvent(event=Shutdown(reason="robot_state_publisher exited"))
+        if LaunchConfiguration("critical").perform(context) == "true" else None,
     )
     return [rsp]
 
@@ -78,5 +83,6 @@ def generate_launch_description():
         DeclareLaunchArgument("source", default_value="sim", choices=list(SOURCES),
                               description="sim | webots | hw: which robot.yaml profile supplies the sensor poses"),
         DeclareLaunchArgument("use_sim_time", default_value="false", description="true when a simulator publishes /clock"),
+        DeclareLaunchArgument("critical", default_value="false", description="true: shut the launch down if the publisher exits"),
         OpaqueFunction(function=launch_setup),
     ])

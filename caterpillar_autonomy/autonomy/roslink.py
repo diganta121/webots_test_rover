@@ -279,6 +279,7 @@ class Peer:
         self._sock = None
         self._run = False
         self.dropped = 0
+        self.errors = 0
 
     @property
     def connected(self):
@@ -333,7 +334,15 @@ class Peer:
                     item = self._pop()
                     if item is None:
                         continue
-                    c.sendall(item() if callable(item) else item)
+                    if callable(item):
+                        try:
+                            item = item()                    # encode here: a failed frame is skipped, never the end of the sender
+                        except Exception as e:               # noqa: BLE001 (cv2.error and friends are not ValueError)
+                            self.errors += 1
+                            if self.errors <= 3 or self.errors % 100 == 0:
+                                print(f"link {self.port}: encoding a frame failed ({self.errors} so far): {e!r}", flush=True)
+                            continue
+                    c.sendall(item)
             except (OSError, ValueError):
                 pass
             self._drop(c)

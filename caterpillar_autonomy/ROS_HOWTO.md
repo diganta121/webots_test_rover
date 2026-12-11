@@ -54,6 +54,9 @@ through a stop file, waits, then kills the process tree, then stops the WSL side
 
 **Logs:** `up hw` also writes the motor board's serial lines to `logs\ros_run\motor_lines.txt`.
 
+**From WSL:** `bash scripts/rover.sh up webots` also works: it starts Webots on Windows and stops it again on Ctrl+C or `down`.
+(`up hw` and `up sim` from WSL run the hardware host inside WSL, which has no access to the COM ports: use `rover.ps1` for the real rover.)
+
 **Linux / Jetson:** `bash scripts/rover.sh up sim|hw|webots|monitor [--nav nav2] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]`.
 `up sim|hw` starts `io_server.py` itself unless `--no-server` (it then runs elsewhere). Ctrl+C or `bash scripts/rover.sh down` stops all.
 Not verified on a native Linux machine or a Jetson (section 11).
@@ -141,6 +144,9 @@ If the imu, lidar or camera node dies, the rover **stops and stays stopped**: th
 
 ## 8. Real rover checklist (in this order)
 
+0. **Before the rover ever drives on the floor: measure it** (longest and widest points, arm lowered) and set
+   `profiles.hardware.robot.length_m` / `width_m` in `config/robot.yaml`. They are unmeasured placeholders (0.5 x 0.45 m); the CAD model
+   is 0.86 x 0.51 m and the project notes say about 1.5 x 0.75 m. Every stop and turn decision uses these two numbers.
 1. Wheels raised **or** motor power off. A power cut-off within reach.
 2. `.\scripts\rover.ps1 check` passes.
 3. Start at low power: `.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51`.

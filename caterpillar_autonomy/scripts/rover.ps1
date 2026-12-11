@@ -32,7 +32,7 @@
   Ctrl+C in the window stops the ROS nodes (rover.sh traps it) and the finally block stops the hardware host.
 #>
 param(
-    [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'build', 'up', 'status', 'down')] [string]$Command = 'check',
+    [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'build', 'up', 'status', 'down', 'webots-start', 'webots-stop')] [string]$Command = 'check',
     [Parameter(Position = 1)] [ValidateSet('sim', 'webots', 'hw', 'monitor')] [string]$Mode = 'sim',
     [ValidateSet('native', 'nav2')] [string]$Nav = 'native',
     [switch]$NoRviz,
@@ -163,6 +163,30 @@ function Invoke-Check {
     return $bad
 }
 
+function Start-WebotsHost {
+    # Webots with the controller in io-server mode; also what `rover.sh up webots` calls from inside WSL (command webots-start)
+    if (-not (Test-Path $RunDir)) { New-Item -ItemType Directory -Path $RunDir | Out-Null }
+    $script = Join-Path $Stack 'tools\webots_run.py'
+    $argText = "`"$script`" --world lunar_arena --keep-open --realtime --env CATERPILLAR_IO_SERVER=1"
+    if (-not $Headless) { $argText += ' --render' }
+    if ($Stage -ge 0) { $argText += " --stage $Stage" }
+    $prefix = (Get-PythonPrefix) -join ' '
+    $allArgs = ($prefix + ' ' + $argText).Trim()
+    # Through cmd.exe with its own redirection, started WITHOUT -Redirect*: those hand our output pipe to the child, and a caller in WSL
+    # would then wait until Webots closes it. The recorded PID is cmd's; Stop-Tree takes Python and Webots with it.
+    $log = Join-Path $RunDir 'webots.log'
+    $line = "`"$($PyCmd[0])`" $allArgs > `"$log`" 2>&1"
+    $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/s /c `"$line`"" -WorkingDirectory $Stack -WindowStyle Hidden -PassThru
+    Set-Content -Path $WebotsPidFile -Value $p.Id -Encoding ascii
+    Write-Host "Webots started (io-server mode), PID $($p.Id), log logs\ros_run\webots.log. Keyboard in the 3D view: X = e-stop, C = clear."
+}
+
+function Stop-WebotsHost {
+    $id = Read-Pid $WebotsPidFile
+    if ($null -ne $id) { Stop-Tree $id; Write-Host "Webots stopped (PID $id)" }
+    if (Test-Path $WebotsPidFile) { Remove-Item $WebotsPidFile -Force }
+}
+
 function Invoke-Up {
     if (-not (Test-Path $RunDir)) { New-Item -ItemType Directory -Path $RunDir | Out-Null }
     if (Test-Path $StopFile) { Remove-Item $StopFile -Force }            # a stop file left by an old run would stop the new one at once
@@ -180,16 +204,7 @@ function Invoke-Up {
             Set-Content -Path $IoPidFile -Value $p.Id -Encoding ascii
             Write-Host "hardware host (io_server.py --source $Mode) started, PID $($p.Id)"
         }
-        if ($Mode -eq 'webots') {
-            $script = Join-Path $Stack 'tools\webots_run.py'
-            $argText = "`"$script`" --world lunar_arena --keep-open --realtime --env CATERPILLAR_IO_SERVER=1"
-            if (-not $Headless) { $argText += ' --render' }
-            $prefix = (Get-PythonPrefix) -join ' '
-            $allArgs = ($prefix + ' ' + $argText).Trim()
-            $p = Start-Process -FilePath $PyCmd[0] -ArgumentList $allArgs -WorkingDirectory $Stack -NoNewWindow -PassThru
-            Set-Content -Path $WebotsPidFile -Value $p.Id -Encoding ascii
-            Write-Host "Webots started (io-server mode), PID $($p.Id). Keyboard in the 3D view: X = e-stop, C = clear."
-        }
+        if ($Mode -eq 'webots') { Start-WebotsHost }
         $roverArgs = @('up', $Mode, '--no-server', '--nav', $Nav)
         if ($NoRviz) { $roverArgs += '--no-rviz' }
         if ($NoGui) { $roverArgs += '--no-gui' }
@@ -231,4 +246,6 @@ switch ($Command) {
     'up'     { Invoke-Up; exit 0 }
     'status' { Invoke-Status; exit 0 }
     'down'   { exit (Invoke-Down) }
+    'webots-start' { Start-WebotsHost; exit 0 }
+    'webots-stop'  { Stop-WebotsHost; exit 0 }
 }

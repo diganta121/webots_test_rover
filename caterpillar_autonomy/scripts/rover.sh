@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -13,7 +13,7 @@
 # Modes:
 #   sim      kinematic simulator: io_server.py --source sim, then the ROS nodes (bringup, source:=sim)
 #   hw       the real rover: io_server.py --source hw (wheels up, power cut-off in reach; see ROVER_DAY.md)
-#   webots   the ROS nodes only; the Webots controller runs the io server (start Webots with CATERPILLAR_IO_SERVER=1)
+#   webots   starts Webots on Windows (through rover.ps1; the controller is the hardware host), then the ROS nodes here
 #   monitor  no robot: RViz with rover.rviz and the operator window
 # --no-server: do not start io_server.py here (hw/sim: it runs elsewhere, e.g. on the Windows host).
 #
@@ -189,8 +189,10 @@ recorded_groups() {
   awk '{print $2}' "$PIDS_FILE"
 }
 
-cleanup() {
+cleanup() {                                   # $1 = what made us stop
   trap - INT TERM HUP EXIT
+  echo "rover.sh: stopping (${1:-end})"
+  if [ "${STARTED_WEBOTS:-false}" = true ]; then STARTED_WEBOTS=false; win_rover webots-stop; fi
   if [ ${#CHILD_PGS[@]} -gt 0 ]; then
     echo; echo "Stopping the ROS run (SIGINT, then SIGKILL after 8 s) ..."
     stop_groups "${CHILD_PGS[@]}"
@@ -198,17 +200,28 @@ cleanup() {
   rm -f "$PIDS_FILE"
 }
 
+# ------------------------------------------------------------------ Webots lives on Windows: reach it from WSL through rover.ps1
+WEBOTS_PID_FILE="$STACK_DIR/logs/ros_run/webots.pid"
+powershell_exe() {
+  command -v powershell.exe 2>/dev/null || { [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ] && echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; }
+}
+win_rover() {   # run scripts/rover.ps1 on the Windows side
+  local ps; ps="$(powershell_exe)"; [ -n "$ps" ] || return 1
+  "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$STACK_DIR/scripts/rover.ps1")" "$@" < /dev/null
+}
+
 # ------------------------------------------------------------------ up
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai=""
+  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
       --no-rviz) rviz=false; shift ;;
       --no-gui) gui=false; shift ;;
       --no-server) server=false; shift ;;
+      --headless) headless=true; shift ;;           # webots: no 3D view
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
@@ -231,7 +244,11 @@ cmd_up() {
     rm -f "$PIDS_FILE"
   fi
   mkdir -p "$RUN_DIR"; : > "$PIDS_FILE"
-  trap cleanup INT TERM HUP EXIT
+  # a signal must END the script after the cleanup (a plain `trap cleanup` would carry on, with no traps left)
+  trap 'cleanup INT; exit 130' INT
+  trap 'cleanup TERM; exit 143' TERM
+  trap 'cleanup HUP; exit 129' HUP
+  trap 'cleanup EXIT' EXIT
   local rc=0
 
   if [ "$mode" = monitor ]; then
@@ -251,8 +268,16 @@ cmd_up() {
     [ -n "$maxpwm" ] && io_args+=(--max-pwm "$maxpwm")
     echo "Starting the hardware host: ${io_args[*]}"
     start_group io_server "${io_args[@]}"
-  elif [ "$mode" = webots ]; then
-    echo "Webots: start the world with CATERPILLAR_IO_SERVER=1 (the controller then runs the io server on this machine's network)."
+  elif [ "$server" = true ] && [ "$mode" = webots ]; then
+    if [ -n "$(powershell_exe)" ]; then
+      local wa=(webots-start)
+      [ "$headless" = true ] && wa+=(-Headless)
+      [ -n "$stage" ] && wa+=(-Stage "$stage")
+      STARTED_WEBOTS=true
+      win_rover "${wa[@]}" || die "could not start Webots on Windows"
+    else
+      warn "no Windows side here: start Webots yourself with CATERPILLAR_IO_SERVER=1 (the controller then runs the io server)."
+    fi
   fi
 
   if [ -n "$ai" ]; then start_group ai ros2 run caterpillar_ros ai_advisor_node --ros-args -p source:="$mode" -p model:="$ai"; fi
@@ -299,6 +324,7 @@ cmd_down() {
     stop_groups "${pgs[@]}"
   fi
   rm -f "$PIDS_FILE"
+  [ -f "$WEBOTS_PID_FILE" ] && win_rover webots-stop
   local p
   for p in "${NAME_PATTERNS[@]}"; do pkill -f -- "$p" 2>/dev/null || true; done
   sleep 1

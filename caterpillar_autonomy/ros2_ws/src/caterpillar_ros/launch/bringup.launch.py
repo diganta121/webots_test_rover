@@ -9,7 +9,9 @@ use_sim_time is true for sim and webots (the /clock comes from the source), fals
 
 Nodes: base, lidar, imu, camera, depth_cloud, brain (always); the robot description (caterpillar_description, when it is installed);
 RViz and the operator GUI (ros.gui, run from the stack folder); nav == native: a costmap for RViz only + its lifecycle manager;
-nav == nav2: nav2.launch.py and mission_node. If the base, the brain or (nav2) the mission node exits, the whole launch shuts down.
+nav == nav2: nav2.launch.py and mission_node. If the base or the brain node exits, the whole launch shuts down; in nav2 mode also when the mission node, depth_cloud, the robot
+state publisher or any Nav2 server exits. A dead lidar / imu / camera node is caught by the hardware host (motors stop at once). RViz,
+its display costmap and the GUI are viewers: their death does not stop an autonomy run.
 
 The stack folder is taken from the CATERPILLAR_STACK environment variable (the start script exports it).
 """
@@ -60,14 +62,14 @@ def build(context):
     actions.append(device_node("lidar_node", "lidar_node", [common]))
     actions.append(device_node("imu_node", "imu_node", [common]))
     actions.append(device_node("camera_node", "camera_node", [common]))
-    actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common]))
+    actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=nav == "nav2"))   # Nav2 sees through it
     actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav)], shutdown_on_exit=True))
 
     desc = share_of("caterpillar_description")
     if desc is not None:
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(desc, "launch", "description.launch.py")),
-            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower()}.items()))
+            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(nav == "nav2").lower()}.items()))
     else:
         actions.append(LogInfo(msg="caterpillar_description is not installed: no robot model in RViz or TF from the model"))
 

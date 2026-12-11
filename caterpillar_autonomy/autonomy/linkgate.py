@@ -30,6 +30,7 @@ class MotorGate:
         self.cfg, self.lc, self.clock, self.mask = cfg, lc, clock, mask
         self.sup = SafetySupervisor(gate_config(cfg, lc))
         self.estop_local = False
+        self.lost = set()                      # sensor nodes whose connection dropped: no motion until they are back
         self.cmd = None
         self.cmd_estop = False
         self._cmd_wall = self._cmd_t = None
@@ -63,6 +64,8 @@ class MotorGate:
         why = ""
         if estop:
             why = "estop"
+        elif self.lost:
+            why = "sensor node lost: " + ", ".join(sorted(self.lost))
         elif self.cmd is None:
             why = "no command"
         elif age is not None and age > float(self.lc["cmd_timeout_s"]):
