@@ -34,8 +34,9 @@ class DepthProcessor:
     def __init__(self, cfg):
         self.cfg = cfg
         self.c = cfg["depth"]
+        floor_fit = self.c.get("floor_fit") or {}
         self._frames = 0
-        self._fits = deque(maxlen=max(1, int(self.c["floor_fit"]["window"])))      # accepted live fits: (z_m, pitch_deg)
+        self._fits = deque(maxlen=max(1, int(floor_fit.get("window", 5))))          # accepted live fits: (z_m, pitch_deg)
         self._live = None                                                           # (z_m, pitch_deg) in use, None = the configured one
 
     def _geom(self):
@@ -45,8 +46,8 @@ class DepthProcessor:
 
     def _update_floor(self, fr):
         """Re-fit the floor every depth.floor_fit.every_n frames; accept only a plausible, flat plane near the configured mount."""
-        ff = self.c["floor_fit"]
-        if not ff["enabled"]:
+        ff = self.c.get("floor_fit") or {}
+        if not ff.get("enabled", False):
             self._live = None
             return
         self._frames += 1
@@ -191,7 +192,7 @@ class DepthProcessor:
         th = math.radians(prior_pitch_deg) if prior_pitch_deg is not None else None
         n_prior = np.array([0.0, -math.cos(th), -math.sin(th)]) if th is not None else None      # level floor, camera pitched down by th
         cos_max = math.cos(math.radians(max_angle_deg))
-        for _ in range(self.c["floor_fit"]["ransac_iters"]):
+        for _ in range((self.c.get("floor_fit") or {}).get("ransac_iters", 200)):
             i = rs.choice(len(P), 3, replace=False)
             n = np.cross(P[i[1]] - P[i[0]], P[i[2]] - P[i[0]])
             if np.linalg.norm(n) < 1e-9:

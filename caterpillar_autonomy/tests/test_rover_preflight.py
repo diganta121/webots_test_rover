@@ -132,9 +132,15 @@ class GoNoGoTests(unittest.TestCase):
         self.assertFalse(rep.go)
         self.assertEqual(rep.exit_code(), 1)
         self.assertEqual(status(rep, "motor board"), [rp.FAIL])
-        self.assertEqual(status(rep, "sensor board"), [rp.FAIL])
+        self.assertEqual(status(rep, "sensor board"), [rp.INFO])  # RPLIDAR is the hardware default; no sensor ESP32 is required
         self.assertIn("RESULT: NO-GO", rep.render())
         self.assertEqual(w.opened, [])                           # no ports, nothing opened
+
+    def test_stage5_with_rplidar_only_needs_motor_board(self):
+        rep, _ = run_pf(["--stage", "5", "--mode", "debug"], World({"COM_M": motor}))
+        self.assertTrue(rep.go, rep.render())
+        self.assertEqual(status(rep, "motor board"), [rp.OK])
+        self.assertEqual(status(rep, "sensor board"), [rp.INFO])
 
     def test_stage0_needs_no_board(self):
         w = World({})

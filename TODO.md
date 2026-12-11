@@ -17,7 +17,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] 🟡 Brain in WSL has no `ultralytics`: YOLO rock/crater detection is OFF in the ROS stack (main_real.py has it).
 - [x] T22-T23 `ROS_HOWTO.md` + READMEs; full suite 2026-12-11: 1207 tests, 7 failures, none new (6 reproduced identically on 4328342, `test_arena` depth_and_yolo is on the known list); `colcon test` 28/28.
 - [x] T24 merge `integration/2026-12-10` into `main` and push (owner's choice 2026-12-11).
-- [ ] 🔴 Pre-existing: `test_terrain_cloud` / `test_terrain_scan` (3) fail with `KeyError: 'floor_fit'` (`autonomy/depth.py:38` needs the key the 2026-12-10 port added); `test_rover_preflight.test_no_go_without_any_board` still expects the sensor board to be required (RPLIDAR is the default now).
+- [x] Fixed pre-existing compatibility issues: `DepthProcessor` accepts minimal configs without `floor_fit`; preflight tests now reflect RPLIDAR hardware needing only the motor board at stage 5.
 - [ ] 🔴 **Before any floor driving:** measure the rover and set `profiles.hardware.robot.length_m` / `width_m` (placeholders 0.5 x 0.45; CAD model 0.86 x 0.51 with the arm down; notes say ~1.5 x 0.75). The safety stops use them.
 - [ ] 🟡 ROS 2 on the rover, wheels raised: motor direction / speed scale; then driving on the floor.
 - [ ] 🟡 `ros_bridge/rviz/caterpillar.rviz` camera display probably wrong (`.../compressed` + transport hint); not verified on screen.
