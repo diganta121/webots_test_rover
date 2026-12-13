@@ -53,10 +53,12 @@ def brain_yolo_env(stack):
     return {"PYTHONPATH": os.pathsep.join(paths)}
 
 
-def device_node(name, exe, params, shutdown_on_exit=False, additional_env=None):
+def device_node(name, exe, params, shutdown_on_exit=False, additional_env=None, respawn=False, respawn_delay=1.0):
     kw = dict(package="caterpillar_ros", executable=exe, name=name, output="screen", parameters=params)
     if shutdown_on_exit:
         kw["on_exit"] = EmitEvent(event=Shutdown(reason=f"{name} exited: the rover's ROS stack is down"))
+    if respawn:
+        kw.update(respawn=True, respawn_delay=float(respawn_delay))
     if additional_env:
         kw["additional_env"] = additional_env
     return Node(**kw)
@@ -78,8 +80,8 @@ def build(context):
     actions = [LogInfo(msg=f"caterpillar: source {source}, nav {nav}, stage {stage}, use_sim_time {use_sim}")]
 
     actions.append(device_node("base_node", "base_node", [common], shutdown_on_exit=True))
-    actions.append(device_node("lidar_node", "lidar_node", [common]))
-    actions.append(device_node("imu_node", "imu_node", [common]))
+    actions.append(device_node("lidar_node", "lidar_node", [common], respawn=True, respawn_delay=1.0))
+    actions.append(device_node("imu_node", "imu_node", [common], respawn=True, respawn_delay=1.0))
     actions.append(device_node("camera_node", "camera_node", [common]))
     actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=nav == "nav2"))   # Nav2 sees through it
     web = LaunchConfiguration("dashboard").perform(context) == "true"

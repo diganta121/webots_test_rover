@@ -1,5 +1,21 @@
 # Claude Log
 
+## 2026-12-12 (2) — Emergency: motor ESP32 link kept disconnecting; encoders end to end
+- Root cause: `LineLink` sets `alive=False` on any read/write error and never recovers; `MotorEsp32._sender` then skipped silently; `io_server` connects once. Only the ROS socket peers reconnected. So `link_ok=False` held the rover at zero until restart.
+- `adapters/hardware.py`: `_open_motor`, `supervise_motor` (called first in `read_frame`, so `main_real` and `io_server` both get it), `_reconnect_motor` (background thread, remembered port, backoff `motor_reconnect_s` .. `motor_reconnect_max_s`, `motor_boot_s` wait, re-handshake, `ENCRATE` again, new encoder baseline, old link closed AFTER the swap). `health()["motor"]` gains `link_alive / link_error / reconnects / reconnecting`. `disconnect("motor")` forgets the port (no resurrecting).
+- `config/robot.yaml`: `hardware.motor_boot_s / motor_reconnect_s / motor_reconnect_max_s` + preflight limit ranges.
+- Tests: `tests/test_motor_reconnect.py` (8), ROS encoder passthrough in `tests/test_roslink.py`; 93 tests OK with test_encoders_hw, test_robustness, test_rover_preflight.
+- Decision: `sender_t` (motor heartbeat) is NOT made stale on a dead link: the watchdog treats a stale motor as CRITICAL and would fault the mission for good, defeating the reconnect. The link problem is reported in health instead.
+- Invariant: the supervisor never adds motion, reopens only the remembered port, never sends a non-zero DRIVE. Firmware protocol untouched.
+- Not verified (needs the rover, wheels raised): real COM re-enumeration after unplug, v2 firmware flashed, `counts_per_rev` (still null/CALIBRATE).
+- Docs: `ROS_HOWTO.md` troubleshooting rows. Not committed.
+
+## 2026-12-12 — Navigation overhaul: plan only (no code)
+- Webots logs showed hill read as lethal wall, wrong-confidence start pose, AVOID/back-off livelock. Owner chose scope (slope-aware map, AVOID rewrite, terrain planner steers, global localisation, depth fixes) and said "don't write code, only plan".
+- Wrote `docs/NAVIGATION_V11_PLAN.md` (phases 0-5: what each requires, how to do it, tests, risks); indexed in `docs/README.md`; TODO entry added.
+- Earlier same day (uncommitted): look-around recovery (`recovery.py` kind `stuck`), `tests.test_recovery` 14 OK.
+- Open: which sim the owner means (assumed Webots stage 6 + kinematic sim); concrete depth failure list. Implementation waits for the owner's go.
+
 ## 2026-12-10 — AI panel and editable server address (v10/ai)
 - **Owner brief (`briefs/ai.md`):** make the AI outputs visible, editable server address (any machine can run the model), wire check with the mock backend.
 - **Added:** dashboard AI tab (`autonomy/web/ai.js`): last questions with thumbnail, prompt, raw answer, parsed result drawn on the picture, latency, outcome (used / ignored with reason / error / too old), counters; settings form (backend, server URL, model, timeout, on/off), Apply (live, only the advisor is rebuilt, persisted per profile), Test connection (one probe, changes nothing). `autonomy/ai/control.py` (URL validation table, settings mapping, plain-words errors, probe). Config: `ai.history`, `ai.thumb_px`, `ai.thumb_quality`, `ai.test_timeout_s`.
@@ -220,3 +236,9 @@
 - `roslink.Endpoint.stop()`: per-thread `join(timeout=join_timeout_s)` (2 s) and a log line, so a stuck publisher callback cannot hang shutdown.
 - Tests: new `tests/test_depth_chunk_floor.py` (flat, slope, rock beside floor, reference equality, empty input, speed, crater threshold), new `test_endpoint_stop_gives_up_on_a_stuck_callback`. Run OK: those + test_roslink, terrain_scan, avoid_hold, rover_preflight, depth_slam, sim_terrain, tagdepth, terrain_runtime. Full suite not run.
 - Left uncommitted on purpose: my earlier hardware/IMU/GUI work and files the owner changed (index.html, gui_model.py, README.md ...).
+
+## 2026-12-12 — look-around recovery (stuck near an obstacle / lost pose)
+- Diagnosis from logs `20261212_1122..1130_stage6_webots.jsonl`: LiDAR hill = lethal wall (known back-off livelock), pose reset on rebuild (~1 m / 40 deg off, claimed sure).
+- `autonomy/recovery.py`: kind `stuck` (AVOID back-offs repeating at one spot), `_look_around` (guarded spin, stops at first tag, re-plans), look-around on `no_path` rung 1; bounded by `look_around_max`.
+- `config/robot.yaml` `autonomy:` +5 keys. `tests/test_recovery.py::LookAround`. `RECOVERY.md` updated.
+- Not done: pose reset on rebuild; LiDAR slope handling. Simulator only; not committed.

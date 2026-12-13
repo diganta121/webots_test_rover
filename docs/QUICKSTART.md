@@ -118,6 +118,57 @@ Quit with Ctrl+C in both (the GUI prints a `KeyboardInterrupt` traceback: that i
 **Limit:** this Windows ROS has no RealSense library and no YOLO, so there is no IMU and the rover **holds still** even after Start. Use it
 only to check the boards and the operator window. For real runs use A or B.
 
+### Just the motors, from Windows
+
+Only the motor board needs to be plugged in. No camera, LiDAR or WSL.
+
+```powershell
+cd C:\Users\dutta\projects\webots_test_int\caterpillar_autonomy
+py -3 tools\run_part.py motors
+```
+
+Open http://127.0.0.1:8765, **hold** a button on the drive pad to move, let go to stop. **E-STOP** stops. Ctrl+C quits. It must print
+`motor ESP32 on COMx`; if not, another program has the port. Check once, wheels raised, that forward / back / left / right turn the wheels
+the right way.
+
+### How Windows and WSL talk (way B)
+
+```
+motor board, LiDAR, RealSense  --USB-->  Windows: io_server.py  <--TCP 127.0.0.1:8780-8783-->  WSL cac-jazzy: ROS nodes and the brain
+```
+
+WSL never opens a USB device. The brain sends the drive command back over the same link, and the Windows side writes it to the motor board
+(and zeroes it if the link goes quiet). `rover.ps1 up hw` starts both sides; each motor line is logged in `logs\ros_run\motor_lines.txt`.
+
+### Directly on Linux (later, no Windows)
+
+Ubuntu 24.04 with ROS 2 Jazzy. Everything runs on one machine, so the same TCP link stays inside it. **Not yet run on a native Linux
+machine**: only inside WSL without devices (host, nodes and brain start and connect).
+
+Once:
+
+```bash
+git clone https://github.com/diganta121/webots_test_rover.git && cd webots_test_rover && git checkout integration/2026-12-10 && cd caterpillar_autonomy
+sudo apt install python3-pip python3-numpy python3-yaml python3-serial python3-pil python3-pil.imagetk python3-tk
+sudo apt install ros-jazzy-desktop ros-jazzy-navigation2 ros-jazzy-nav2-bringup ros-jazzy-spatio-temporal-voxel-layer ros-jazzy-xacro \
+                 python3-colcon-common-extensions
+python3 -m pip install --user --break-system-packages --no-deps pyrealsense2 pupil-apriltags     # --no-deps keeps ROS's numpy
+sudo usermod -aG dialout $USER                                                                  # then log out and in
+bash scripts/rover.sh fix-opencv
+bash scripts/rover.sh build
+```
+
+The RealSense also needs Intel's udev rules (`99-realsense-libusb.rules` from the librealsense project, into `/etc/udev/rules.d/`, then
+replug). Then, every time:
+
+```bash
+bash scripts/rover.sh check                                    # warns about missing ports, group or modules
+bash scripts/rover.sh up hw --stage 5 --max-pwm 51 --no-rviz   # Ctrl+C to stop
+```
+
+`main_real.py` also works on Linux (`python3 main_real.py --stage 5 --mode debug --camera-source realsense --depth`) after
+`export PYTHONPATH=$HOME/.local/share/caterpillar-pylib` (the newer OpenCV).
+
 ### If something is wrong
 
 | You see | Do this |
@@ -125,8 +176,9 @@ only to check the boards and the operator window. For real runs use A or B.
 | `could not open port` / motor board not found | Another program holds it: close the other PowerShell windows, run `.\scripts\rover.ps1 down`, replug the USB |
 | `running scripts is disabled on this system` | Once: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
 | `port 8765` busy | An old run is still alive: close its window, or `.\scripts\rover.ps1 down` |
+| **`obstacle ahead` / `obstacle behind` / `pivot blocked`** and no motion | Something is close to the LiDAR. Clear about 1 m around the rover. This is the safety stop working |
 | Page says **tilt** and the rover will not move | The camera (its IMU) is not level. Mount it level; if it still says tilt, run the IMU mounting self-test on the page (way A) |
-| `IMU fused: bno055 not streaming` | Normal while the BNO055 sensor board is unplugged: the RealSense IMU is used |
+| `IMU fused: bno055 not streaming` | Only appears with your own LiDAR/IMU board connected (an RPLIDAR has no IMU): check the BNO055 wiring on it |
 | Rover will not move, page says manual | CH5 on the transmitter is up: flip it down |
 | You are not sure what is happening | **Cut motor power**, then Ctrl+C |
 

@@ -35,13 +35,13 @@ META = {
     "lidar_rate": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Check the LiDAR motor supply and the baud rate / link; fewer than the minimum scans per second makes SLAM and the safety corridor unreliable."),
     "lidar_axes": dict(deps=["lidar_rate"], mode="adjust", quick=False, passive=False, est_s=40, todo="Put ONE clear object in front, then to the left, at 0.5-1.5 m, nothing else near the rover, and repeat."),
     "selfmask": dict(batch="late", deps=["lidar_rate"], mode="adjust", quick=True, passive=True, est_s=6, todo="Clear everything but the rover from the 1.2 m around the LiDAR (people, boxes, walls) and repeat; with 'pivot' the step also proves that the masked returns move with the rover."),
-    "imu": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Let the rover sit still while it measures; calibrate the BNO055 (IMU calibration step) if the heading wanders."),
-    "imu_board": dict(deps=["imu"], mode="check", quick=False, passive=False, est_s=3, todo="Flash firmware/lidar_imu_esp32 (IMUPLUS mode, magnetometer off) and check the BNO055 wiring."),
-    "imu_cal": dict(deps=["imu_board"], mode="adjust", quick=False, passive=False, est_s=40, todo="Keep still for the gyro, then tilt slowly through all orientations for the accelerometer until the flags reach 3."),
+    "imu": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Let the rover sit still while it measures. The active BNO055 or RealSense IMU is checked; use the drift step for a stillness measurement."),
+    "imu_board": dict(deps=["imu"], mode="check", quick=False, passive=False, est_s=3, todo="BNO055 only: connect the sensor board and check its IMUPLUS mode and wiring. This step is skipped for a RealSense-only setup."),
+    "imu_cal": dict(deps=["imu_board"], mode="adjust", quick=False, passive=False, est_s=40, todo="BNO055 only: keep still for the gyro, then tilt slowly through all orientations until the calibration flags improve."),
     "imu_mount": dict(deps=["imu"], mode="adjust", quick=False, passive=False, est_s=15, todo="Rest the rover level, then push / drive it straight forward when asked; a rotated or tilted IMU needs this before any heading is trusted."),
     "imu_axes": dict(deps=["imu_mount"], mode="adjust", quick=False, passive=False, est_s=20, todo="Turn the rover counter-clockwise by hand about 45 degrees; keep it level."),
     "gyro_scale": dict(deps=["imu_axes"], mode="adjust", quick=False, passive=False, est_s=15, todo="Re-run on a flat floor; the ratio must be 1.00 (rad/s) or 57.3 (deg/s)."),
-    "imu_drift": dict(deps=["imu"], mode="adjust", quick=False, passive=True, est_s=20, todo="Keep the rover completely still (no vibration, motors idle). Drift above the limit: re-calibrate the BNO055 and let it warm up for 5 minutes."),
+    "imu_drift": dict(deps=["imu"], mode="adjust", quick=False, passive=True, est_s=20, todo="Keep the rover completely still (no vibration, motors idle). Repeat after the selected IMU has warmed up if the measured drift is unsteady."),
     "camera": dict(deps=["links"], mode="adjust", quick=False, passive=False, est_s=10, todo="Clean the lens, check the light and the USB port (a 480p fallback or < 15 fps is a USB2 port / hub)."),
     "cam_focal": dict(deps=["camera"], mode="adjust", quick=False, passive=False, est_s=90, todo="Measure the PRINTED tag and the three distances with a tape, tag facing the camera squarely."),
     "cam_intrinsics": dict(deps=["camera"], mode="adjust", quick=False, passive=False, est_s=120, todo="Hold a flat printed chessboard at many positions and angles, sharp, filling the frame."),
@@ -99,6 +99,9 @@ def nearest_object_deg(angles, dist_mm, lo=150.0, hi=1800.0):
     return circ_mean_deg(a[sel]), float(np.median(d[sel]))
 
 
+NO_BNO_TEXT = "No BNO055 board is connected; the BNO055 board and calibration checks do not apply. The selected IMU stream is checked separately."
+
+
 class SelfTest:
     STEPS = [
         ("links", "Connections", "Motor ESP32, LiDAR stream, camera, IMU lines, mechanism board.", None),
@@ -107,9 +110,9 @@ class SelfTest:
         ("lidar_rate", "LiDAR rate and coverage", "Scans per second, points per scan, angular coverage.", "lidar"),
         ("lidar_axes", "LiDAR axes (front / left, mirror)", "Place an object in front, then to the left. Fixes lidar.yaw_deg and lidar.mirror.", "lidar"),
         ("selfmask", "Self-detection mask (LiDAR + depth)", "Rover standing still, nothing else within 1.2 m: returns of the rover's own arm / mast / cables are stored as a mask and never become obstacles. Optional pivot proves it.", "lidar"),
-        ("imu", "IMU stream", "Rate, calibration flags, stillness noise.", "imu"),
-        ("imu_board", "BNO055 on the sensor board", "Is the BNO055 present, in IMUPLUS mode (magnetometer OFF), with a stored calibration?", "imu"),
-        ("imu_cal", "BNO055 calibration", "Keep still (gyro), then tilt gently (accelerometer); stores the offsets on the board (IMU_SAVE).", "imu"),
+        ("imu", "IMU stream", "Rate, active source, calibration flags and stillness noise for the selected IMU.", "imu"),
+        ("imu_board", "BNO055 board (if connected)", "Is the BNO055 present, in IMUPLUS mode (magnetometer OFF), with a stored calibration?", "imu"),
+        ("imu_cal", "BNO055 calibration (BNO055 only)", "Keep still (gyro), then tilt gently (accelerometer); stores the offsets on the board (IMU_SAVE).", "imu"),
         ("imu_mount", "IMU mounting orientation", "Rest, then a short push / drive forward: finds how the IMU is mounted on the rover. Sets imu.mount_matrix.", "imu"),
         ("imu_axes", "IMU turn direction", "Turn the rover counter-clockwise by hand; yaw must increase. Fixes imu.yaw_sign.", "imu"),
         ("gyro_scale", "Gyro units", "Compares the gyro rate with the attitude change during a turn. Fixes imu.gyro_scale (rad/s vs deg/s).", "imu"),
@@ -966,11 +969,13 @@ class SelfTest:
         return lvl, r["text"], info
 
     def t_imu(self, s):
-        h = self.health["lidar"]
+        health = self.health
+        h = health.get("lidar") or {}
+        ih = health.get("imu") or {}
         fr = self.app.last_frame
         if fr is None or (fr.imu_yaw is None and fr.imu is None):
-            return WARN, ("no IMU data. Flash firmware/lidar_imu_esp32 (LiDAR + BNO055) or check the BNO055 wiring. "
-                          "Without it the rover runs LiDAR-only / dead reckoning. Use Disable to hide this."), {}
+            return WARN, ("no live IMU samples. Check the RealSense IMU stream or the BNO055 sensor-board connection; "
+                          "without an IMU the rover uses LiDAR / dead reckoning. Use Disable to hide this."), {}
         ys = []
         for _ in range(30):
             y = self.yaw_now()
@@ -979,12 +984,23 @@ class SelfTest:
             self.sleep(0.1)
         sd = math.degrees(float(np.std(np.unwrap(ys)))) if len(ys) > 5 else 99
         imu = self.app.io.raw_imu() or {}
-        info = dict(rate_hz=h.get("imu_hz"), noise_deg=round(sd, 2), cal=[imu.get(k) for k in ("sys", "gyro", "accel", "mag")])
+        src = ((fr.aux or {}).get("imu_src") or imu.get("src") or ih.get("source") or "")
+        driver = ih.get("driver") or ((fr.aux or {}).get("imu_fusion") or {}).get("base")
+        rate_hz = h.get("imu_hz")
+        if src == "realsense" or (src == "fused" and driver == "realsense"):
+            rates = (ih.get("realsense") or {}).get("rates_hz")
+            if isinstance(rates, (list, tuple)) and len(rates) > 1:
+                rate_hz = rates[1]              # gyro rate; accel can run at a different rate
+        source_label = {"realsense": "RealSense", "bno055": "BNO055", "bno085": "BNO085"}.get(src, src or "IMU")
+        if src == "fused":
+            source_label = f"fused IMU ({'RealSense' if driver == 'realsense' else driver or 'primary'})"
+        info = dict(source=src or None, rate_hz=rate_hz, noise_deg=round(sd, 2),
+                    cal=[imu.get(k) for k in ("sys", "gyro", "accel", "mag")])
         if sd > float((self.app.cfg.get("calibration") or {}).get("imu_noise_warn_deg", 1.0)):
-            return WARN, f"yaw wanders {sd:.1f} deg while still (let it sit, or calibrate the BNO055)", info
-        if h.get("imu_hz", 50) and h.get("imu_hz", 50) < 15:
-            return WARN, f"IMU rate low ({h.get('imu_hz')} Hz)", info
-        return PASS, f"IMU alive, noise {sd:.2f} deg", info
+            return WARN, f"{source_label} yaw wanders {sd:.1f} deg while still; repeat after warm-up or run the IMU drift step", info
+        if rate_hz is not None and rate_hz < 15:
+            return WARN, f"{source_label} IMU rate low ({rate_hz} Hz)", info
+        return PASS, f"{source_label} IMU alive, noise {sd:.2f} deg", info
 
     def t_imu_axes(self, s):
         if self.yaw_now() is None:
@@ -1001,11 +1017,18 @@ class SelfTest:
         self.fix("imu.yaw_sign", -float(self.app.cfg["imu"]["yaw_sign"]))
         return PASS, f"yaw went {d:.0f} deg (wrong sign). imu.yaw_sign flipped and applied.", {}
 
-    # ------------------------------------------------------------------ IMU (BNO055) steps
+    # ------------------------------------------------------------------ BNO055 board-specific steps
+    def _no_bno_by_design(self):
+        """No connected source can provide a BNO055, so BNO-specific checks do not apply."""
+        has = getattr(self.app.io, "has_bno_board", None)
+        return has is not None and not has()
+
     def t_imu_board(self, s):
         if not self.is_hw:
             return SKIPPED, "simulator / Webots: no sensor board"
         io = self.app.io
+        if self._no_bno_by_design():
+            return SKIPPED, NO_BNO_TEXT
         if io.sensor_link is None:
             return FAIL, "no sensor board connected (Connections tab)"
         io.sensor_cmd("HELLO,1")
@@ -1029,6 +1052,8 @@ class SelfTest:
         if not self.is_hw:
             return SKIPPED, "simulator / Webots: the simulated IMU is always calibrated"
         io = self.app.io
+        if self._no_bno_by_design():
+            return SKIPPED, NO_BNO_TEXT
         if io.sensor_link is None or not io.stream.imu_present:
             return FAIL, "no IMU data from the sensor board"
 

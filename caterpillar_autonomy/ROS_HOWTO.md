@@ -214,6 +214,8 @@ Ports on the laptop on 2026-12-11: LiDAR COM4, motor ESP32 COM9. Your ports may 
 | port already in use | An earlier run still holds a port | `.\scripts\rover.ps1 down`, then start again |
 | The system is slow or runs out of memory | WSL, Webots and VS Code together use several GB | Close Webots or VS Code, or use `-Headless` |
 | The rover stopped and will not move | An imu, lidar or camera node died (not restarted) | Stop the run, start it again |
+| `motor link lost on COMx (...): reconnecting` | The motor ESP32 serial link broke (cable, brownout, USB reset). The host reopens the SAME port by itself (waits 1 s, then 2, 4, 8 s; the board resets on open, ~1.6 s boot wait), repeats the handshake and asks for encoders again | Wait. The rover stays stopped meanwhile and never moves by itself when the link returns. If it never comes back, the port number changed: replug and restart the host |
+| Encoder state `uncalibrated` / no wheel angles | `encoders.counts_per_rev` is still `null` (CALIBRATE), or the stage is below 3, or the board runs v1 firmware (no `ENC` lines) | Set the stage to 3 or more on the host AND the brain, measure the counts per wheel turn, flash the v2 firmware |
 | `exit -11` from the native costmap while stopping | Known. Harmless, happens only at shutdown | Nothing |
 | Processes left after Ctrl+C | Not expected (checked). | `.\scripts\rover.ps1 down` |
 

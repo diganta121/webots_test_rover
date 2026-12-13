@@ -139,6 +139,30 @@ class MapTests(unittest.TestCase):
         self.assertAlmostEqual(GM.heading_vec(0)[0], 1.0)
 
 
+class RosGraphTests(unittest.TestCase):
+    def test_snapshot_sorts_nodes_topics_and_endpoint_names(self):
+        graph = GM.ros_graph_snapshot(
+            [("brain", "/"), ("lidar", "/rover"), ("brain", "/")],
+            [
+                ("/scan", ["sensor_msgs/msg/LaserScan"], [("lidar_node", "/rover")], [("brain", "/")]),
+                ("/clock", ["rosgraph_msgs/msg/Clock"], [], [("brain", "/")]),
+            ],
+        )
+        self.assertEqual(graph["nodes"], ["/brain", "/rover/lidar"])
+        self.assertEqual([row["name"] for row in graph["topics"]], ["/clock", "/scan"])
+        scan = graph["topics"][1]
+        self.assertEqual(scan["publishers"], ["/rover/lidar_node"])
+        self.assertEqual(scan["subscribers"], ["/brain"])
+
+    def test_empty_namespace_and_duplicate_endpoints_are_normalised(self):
+        graph = GM.ros_graph_snapshot(
+            [("camera", "")],
+            [("/image", ["sensor_msgs/msg/Image"], [("camera", ""), ("camera", "/")], [])],
+        )
+        self.assertEqual(graph["nodes"], ["/camera"])
+        self.assertEqual(graph["topics"][0]["publishers"], ["/camera"])
+
+
 class TextTests(unittest.TestCase):
     def test_fmt_unknowns(self):
         self.assertEqual(GM.fmt(None), "--")

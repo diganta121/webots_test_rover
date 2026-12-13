@@ -45,20 +45,20 @@ INFO = {
         proposes="selfmask.mask (the stored mask). Never applied by the quick check or the full self-test: run the step on its own to store it. "
                  "Refused when the mask would hide the world (more than calibration.mask_max_deg of the LiDAR or mask_max_depth_frac of the depth image)."),
     "imu": dict(
-        does="Checks the IMU stream: rate, calibration flags and how much the heading wanders while the rover is still.",
+        does="Checks the selected IMU stream (BNO055 or RealSense): rate, calibration status and how much the heading wanders while the rover is still.",
         needs="Rover sitting still on the floor for a few seconds. Nothing is touched.",
-        measures="IMU rate (Hz), yaw wander in degrees while still, calibration flags.",
-        proposes="Nothing. The warning means: let it sit, or calibrate the BNO055 (step 'BNO055 calibration')."),
+        measures="Selected IMU source and rate (Hz), yaw wander in degrees while still, calibration status.",
+        proposes="Nothing. Repeat after warm-up or run the IMU drift step if the heading wanders."),
     "imu_board": dict(
-        does="Checks the BNO055 on the sensor board: present, in IMUPLUS mode (magnetometer OFF, as the rulebook requires), with a stored calibration.",
-        needs="Sensor board connected. Nothing moves.",
+        does="Checks the BNO055 on the sensor board: present, in IMUPLUS mode (magnetometer OFF, as the rulebook requires), with a stored calibration. Skipped when no BNO055 source is connected.",
+        needs="A BNO055-capable sensor board connected. Nothing moves.",
         measures="Board version (HELLO_ACK), BNO055 present (imu=1), operating mode, calibration status.",
-        proposes="Nothing. Wrong mode is a firmware fault: flash firmware/lidar_imu_esp32."),
+        proposes="Nothing. This board-specific check does not apply to a RealSense-only IMU setup."),
     "imu_cal": dict(
-        does="Calibrates the BNO055: gyro first (rover completely still), then accelerometer (tilts). The offsets are stored on the board.",
-        needs="Gyro: rover COMPLETELY STILL for a few seconds. Accelerometer: operator tilts it gently about 30 degrees in several directions. Wheels free to tilt.",
+        does="Calibrates the BNO055: gyro first (rover completely still), then accelerometer (tilts). Skipped when no BNO055 source is connected; RealSense has no sensor-board IMU_SAVE command.",
+        needs="A BNO055-capable sensor board. Gyro: rover COMPLETELY STILL for a few seconds. Accelerometer: operator tilts it gently about 30 degrees in several directions. Wheels free to tilt.",
         measures="Calibration flags sys / gyro / accel (0 to 3 each), time taken, whether IMU_SAVE stored them.",
-        proposes="Stores the calibration on the board (IMU_SAVE). Nothing is written to the config."),
+        proposes="Stores the BNO055 calibration on its board (IMU_SAVE). Nothing is written to the config."),
     "imu_mount": dict(
         does="Finds how the IMU is mounted on the rover: rest level, then a short forward push (or drive) and a turn by hand.",
         needs="Rover LEVEL and still for 2.5 s; then a firm push forward about 20 cm, or the rover drives forward 0.3 m by itself (wheels free). "

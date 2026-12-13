@@ -290,7 +290,9 @@ class MotorEsp32:
 
     @property
     def link_ok(self):
-        return self.link.alive and (time.time() - self.tele_t) < self.cfg["safety"]["link_timeout_s"]
+        # RC is the motor board's periodic heartbeat. ACKs can keep tele_t fresh even if the
+        # unsolicited RC stream has stopped, so they must not mask a dead telemetry stream.
+        return self.link.alive and self.rc_t > 0 and (time.time() - self.rc_t) < self.cfg["safety"]["link_timeout_s"]
 
     def set_pwm(self, left, right):
         self.target = (clamp(left, -255, 255), clamp(right, -255, 255), time.time())
@@ -342,7 +344,7 @@ class MotorEsp32:
         while time.time() - t0 < timeout:
             self.link.write_line("HELLO,1")
             time.sleep(0.25)
-            if self.tele_t:
+            if self.rc_t:
                 return True
         return False
 
@@ -580,6 +582,23 @@ class HardwareIO:
         self.only = None                    # set of parts to connect (part tools), None = everything the stage needs
         self._imu_last = None
         self._imu_src = None                # source of _imu_last: "realsense" | "bno055"
+        # motor link supervision (supervise_motor): the port is remembered so a lost link is reopened, never re-scanned
+        self.motor_link_factory = lambda port, baud: SerialLink(port, baud).start()     # a seam: tests open fake firmware here
+        self._motor_port = None             # set by connect_motor, cleared by a deliberate disconnect("motor")
+        self._rc_thread = None
+        self._rc_next = 0.0                 # monotonic time of the next reconnect try
+        self._rc_fails = 0
+        self._rc_lost_t = None              # monotonic time the link was first seen dead (None = healthy)
+        self.motor_reconnects = 0
+        self.sensor_link_factory = lambda spec, baud: open_link(spec, baud)   # a seam for silent sensor-link recovery tests
+        self._sensor_spec = None             # resolved serial port or tcp:// endpoint; never re-scan on recovery
+        self._sensor_connected_t = 0.0
+        self._sensor_thread = None
+        self._sensor_next = 0.0
+        self._sensor_fails = 0
+        self._sensor_lost_t = None
+        self._sensor_generation = 0
+        self.sensor_reconnects = 0
 
     @property
     def h(self):
@@ -629,28 +648,97 @@ class HardwareIO:
         return found
 
     # ------------------------------------------------------------ connect, one device at a time
+    def _open_motor(self, port):
+        """Open `port`, wait for the board to boot, handshake and ask for encoders. Returns a MotorEsp32, or None when the board does not
+        answer. Raises when the port cannot be opened. Used by the first connect AND by the reconnect (the same steps both times)."""
+        h = self.h
+        link = self.motor_link_factory(port, h["motor_baud"])
+        try:
+            time.sleep(float(h.get("motor_boot_s", 1.6)))   # opening a port usually resets an ESP32 dev board
+            link.tap.data_prefixes = ("ENC,",)               # 50 Hz of counts: counted, not stored
+            m = MotorEsp32(link, self.cfg)
+            if m.handshake(1.5):
+                if self.cfg["features"].get("encoders"):
+                    m.request_encoders(self.cfg["encoders"].get("rate_hz", 0))
+                return m
+            m._run = False
+        except Exception:
+            link.close()
+            raise
+        link.close()
+        return None
+
     def connect_motor(self, port="auto"):
         self.disconnect("motor")
         cands = [port] if port not in (None, "", "auto") else [p for p in self.list_ports() if p not in self.used.values()]
         for p in cands:
             try:
-                link = SerialLink(p, self.h["motor_baud"]).start()
-                time.sleep(1.6)                              # opening a port usually resets an ESP32 dev board
-                link.tap.data_prefixes = ("ENC,",)                 # 50 Hz of counts: counted, not stored
-                m = MotorEsp32(link, self.cfg)
-                if m.handshake(1.5):
-                    if self.cfg["features"].get("encoders"):
-                        m.request_encoders(self.cfg["encoders"].get("rate_hz", 0))
-                    self.motor, self.used["motor"] = m, p
+                m = self._open_motor(p)
+                if m is not None:
+                    self.motor, self.used["motor"], self._motor_port = m, p, p
+                    self._rc_lost_t, self._rc_fails = None, 0
                     self.log(f"motor ESP32 on {p}")
                     self._clear("motor")
                     return True
-                m._run = False
-                link.close()
             except Exception as e:
                 self.log(f"  {p}: {e!r}")
         self._problem("motor ESP32 not found (pick its port in the Connections tab, or check USB)", "motor")
         return False
+
+    # ------------------------------------------------------------ motor link supervision
+    def supervise_motor(self):
+        """Call every control cycle; never blocks. Reopen the SAME port when the reader dies or the periodic RC heartbeat goes stale.
+
+        Retries run in a background thread with a growing wait. The old handle is closed before reopening the port; a new link starts at
+        zero PWM, so reconnecting never adds motion."""
+        m, port = self.motor, self._motor_port
+        if m is None or port is None:
+            return
+        now = time.monotonic()
+        h = self.h
+        if m.link_ok:
+            if self._rc_lost_t is not None and (self._rc_thread is None or not self._rc_thread.is_alive()):
+                self._rc_lost_t, self._rc_fails = None, 0
+                self._clear("motor link lost")
+            return
+        if self._rc_lost_t is None:
+            self._rc_lost_t = now
+            self._rc_next = now + float(h.get("motor_reconnect_s", 1.0))
+            why = m.link.error or ("RC heartbeat timed out" if m.link.alive else "reader stopped")
+            self._problem(f"motor link lost on {port} ({why}): reconnecting", "motor link lost")
+            self.log(f"motor link lost on {port}: {why}")
+        if (self._rc_thread is not None and self._rc_thread.is_alive()) or now < self._rc_next:
+            return
+        self._rc_thread = threading.Thread(target=self._reconnect_motor, args=(m, port), daemon=True, name="motor-reconnect")
+        self._rc_thread.start()
+
+    def _reconnect_motor(self, old, port):
+        if self.motor is not old or self._motor_port != port:
+            return
+        old._run = False
+        old.link.close()                         # a live-but-silent pySerial handle still owns the COM port
+        h = self.h
+        err = ""
+        try:
+            new = self._open_motor(port)
+            err = "no HELLO_ACK from the board" if new is None else ""
+        except Exception as e:
+            new, err = None, repr(e)
+        if new is not None and (self.motor is not old or self._motor_port != port):      # disconnected meanwhile: do not resurrect it
+            new._run = False
+            new.link.close()
+            return
+        if new is None:
+            self._rc_fails += 1
+            wait = min(float(h.get("motor_reconnect_s", 1.0)) * 2 ** self._rc_fails, float(h.get("motor_reconnect_max_s", 8.0)))
+            self._rc_next = time.monotonic() + wait
+            self._problem(f"motor link lost on {port} ({err}): retry in {wait:.1f} s", "motor link lost")
+            return
+        self.motor_reconnects += 1                          # bookkeeping first: whoever sees the new motor sees a finished reconnect
+        self._rc_lost_t, self._rc_fails = None, 0
+        self._clear("motor link lost")
+        self.motor = new
+        self.log(f"motor link restored on {port} (reconnect {self.motor_reconnects})")
 
     def connect_sensor(self, spec="auto"):
         """LiDAR (+ BNO055) ESP32: serial port at lidar_baud, or tcp://host:8888. Found by HELLO_ACK or by its traffic."""
@@ -660,18 +748,19 @@ class HardwareIO:
             return self._connect_rplidar(spec)
         try:
             if spec and str(spec).startswith("tcp://"):
-                self.sensor_link = open_link(spec, 0)
+                self.sensor_link = self.sensor_link_factory(spec, 0)
                 self.stream = make_lidar_stream(cfg)
                 self.sensor_link.on_line = lambda s: self.stream.feed_line(s)
                 self.sensor_link.write_line("HELLO,1")
                 self.used["sensor"] = spec
+                self._sensor_spec = spec
+                self._sensor_connected_t = time.monotonic()
                 self._clear("LiDAR")
                 return True
             cands = [spec] if spec not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
             for p in cands:
-                link = SerialLink(p, self.h["lidar_baud"])
+                link = self.sensor_link_factory(p, self.h["lidar_baud"])
                 link.tap.data_prefixes = SENSOR_DATA_PREFIXES
-                link.start()
                 probe = Delta2CStream(cfg)
                 link.on_line = lambda s, pr=probe: pr.feed_line(s)
                 time.sleep(1.8)
@@ -680,6 +769,8 @@ class HardwareIO:
                 if probe.hello or (probe.lines > 5 and (probe.cur or probe.last_scan is not None or probe.status or probe.stat)):
                     self.sensor_link = link
                     self.used["sensor"] = p
+                    self._sensor_spec = p
+                    self._sensor_connected_t = time.monotonic()
                     self.stream = probe
                     link.on_line = lambda s: self.stream.feed_line(s)
                     imu = probe.caps.get("imu")
@@ -713,6 +804,114 @@ class HardwareIO:
                 self.log(f"  {p}: {e!r}")
         self._problem("LiDAR: no RPLIDAR found (set hardware.lidar_port, check rplidar.baud, or pyserial is missing)", "LiDAR")
         return False
+
+    def _open_sensor_stream(self, spec):
+        """Open one remembered Delta2C ESP32 endpoint and wait briefly for its handshake or stream."""
+        link = self.sensor_link_factory(spec, self.h["lidar_baud"])
+        probe = Delta2CStream(self.cfg)
+        link.on_line = probe.feed_line
+        deadline = time.monotonic() + float(self.h.get("sensor_handshake_s", 3.0))
+        next_hello = 0.0
+        while time.monotonic() < deadline:
+            if not link.alive:
+                link.close()
+                return None, None
+            if probe.hello or (probe.lines > 5 and (probe.cur or probe.last_scan is not None or probe.status or probe.stat)):
+                return link, probe
+            now = time.monotonic()
+            if now >= next_hello:
+                link.write_line("HELLO,1")
+                next_hello = now + 0.25
+            time.sleep(0.02)
+        link.close()
+        return None, None
+
+    # ------------------------------------------------------------ sensor link supervision
+    def supervise_sensor(self):
+        """Recover a silent Delta2C serial/TCP stream, or a BNO055 stream the ESP32 advertised but stopped sending.
+
+        Reopening and handshaking run off the control thread. RPLIDAR and RealSense-only paths do not use this supervisor."""
+        if str(self.cfg["lidar"].get("kind", "delta2c")).lower() != "delta2c":
+            return
+        spec = self._sensor_spec
+        link = self.sensor_link
+        if spec is None:
+            return
+        now = time.monotonic()
+        reason = ""
+        if link is None or not getattr(link, "alive", False):
+            reason = f"sensor link lost on {spec} ({getattr(link, 'error', '') or 'reader stopped'})"
+        else:
+            rx_t = float(getattr(self.stream, "last_rx", 0.0) or 0.0)
+            quiet_s = max(1.5, 3.0 * float(self.cfg["lidar"].get("max_scan_age_s", 0.5)))
+            if rx_t and now - rx_t > quiet_s:
+                reason = f"sensor stream silent on {spec} for {now - rx_t:.1f} s"
+            elif not self.imu_link and self.has_bno_board():
+                source = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
+                caps = getattr(self.stream, "caps", {})
+                imu_expected = source in ("bno055", "fused", "auto") and caps.get("imu") != "0"
+                imu_seen = bool(getattr(self.stream, "imu_times", ()))
+                imu_expected = imu_expected and (caps.get("imu") == "1" or imu_seen)
+                if imu_expected:
+                    times = getattr(self.stream, "imu_times", ())
+                    imu_t = times[-1] if times else self._sensor_connected_t
+                    imu_quiet_s = max(8.0, 10.0 * float(self.cfg["imu"].get("max_age_s", 0.3)))
+                    if imu_t and now - imu_t > imu_quiet_s:
+                        reason = f"BNO055 stream silent on {spec} for {now - imu_t:.1f} s"
+        if not reason and self._sensor_lost_t is None:
+            return
+        if reason and self._sensor_lost_t is None:
+            self._sensor_lost_t = now
+            self._sensor_next = now + float(self.h.get("sensor_reconnect_s", 1.0))
+            self._problem(reason + ": reconnecting", "sensor link lost")
+            self.log(reason)
+        if not reason and self._sensor_lost_t is not None and (self._sensor_thread is None or not self._sensor_thread.is_alive()):
+            if link is not None and getattr(link, "alive", False):
+                self._sensor_lost_t, self._sensor_fails = None, 0
+                self._clear("sensor link lost")
+                return
+        if self._sensor_thread is not None and self._sensor_thread.is_alive():
+            return
+        if now < self._sensor_next:
+            return
+        generation = self._sensor_generation
+        self._sensor_thread = threading.Thread(target=self._reconnect_sensor, args=(link, spec, generation),
+                                               daemon=True, name="sensor-reconnect")
+        self._sensor_thread.start()
+
+    def _reconnect_sensor(self, old, spec, generation):
+        if self._sensor_generation != generation or self._sensor_spec != spec or self.sensor_link is not old:
+            return
+        if old is not None:
+            old.close()                         # release the remembered serial port before reopening it
+        self.sensor_link = None
+        err = ""
+        try:
+            new, stream = self._open_sensor_stream(spec)
+            if new is None:
+                err = "no ESP32_SENSOR handshake or stream"
+        except Exception as e:
+            new, stream, err = None, None, repr(e)
+        if self._sensor_generation != generation or self._sensor_spec != spec:
+            if new is not None:
+                new.close()
+            return
+        if new is None:
+            self._sensor_fails += 1
+            wait = min(float(self.h.get("sensor_reconnect_s", 1.0)) * 2 ** self._sensor_fails,
+                       float(self.h.get("sensor_reconnect_max_s", 8.0)))
+            self._sensor_next = time.monotonic() + wait
+            self._problem(f"sensor link lost on {spec} ({err}): retry in {wait:.1f} s", "sensor link lost")
+            return
+        self.sensor_link, self.stream = new, stream
+        new.on_line = lambda s: self.stream.feed_line(s)
+        self.used["sensor"] = spec
+        self._sensor_connected_t = time.monotonic()
+        self._sensor_lost_t, self._sensor_fails = None, 0
+        self.sensor_reconnects += 1
+        self._clear("sensor link lost")
+        self._clear("LiDAR")
+        self.log(f"sensor stream restored on {spec} (reconnect {self.sensor_reconnects})")
 
     def connect_bno085(self):
         """BNO085 on the Jetson I2C pins. Missing library / bus / chip -> a problem line with the reason, the IMU stays off."""
@@ -770,14 +969,21 @@ class HardwareIO:
     def disconnect(self, kind):
         attr = {"motor": "motor", "mechanism": "mech", "camera": "cam", "sensor": "sensor_link", "imu": "imu_link"}.get(kind)
         o = getattr(self, attr, None) if attr else None
-        if o is None:
-            return
-        try:
-            o.close()
-        except Exception:
-            pass
-        setattr(self, attr, None)
+        if o is not None:
+            try:
+                o.close()
+            except Exception:
+                pass
+            setattr(self, attr, None)
         self.used.pop(kind, None)
+        if kind == "motor":
+            self._motor_port = None                 # a deliberate disconnect: the supervisor must not bring it back
+            self._rc_lost_t, self._rc_fails = None, 0
+        elif kind == "sensor":
+            self._sensor_generation += 1             # cancel any in-flight background reopen
+            self._sensor_spec = None
+            self._sensor_lost_t, self._sensor_fails = None, 0
+            self._sensor_next = 0.0
 
     def connect(self):
         h, cfg = self.h, self.cfg
@@ -803,6 +1009,8 @@ class HardwareIO:
     # ------------------------------------------------------------ frame
     def read_frame(self):
         cfg = self.cfg
+        self.supervise_motor()                  # reopen a dead motor link (non-blocking); every front end (main_real, ROS host) reads frames
+        self.supervise_sensor()                 # recover a silent sensor/IMU ESP32 stream without blocking this frame
         f = SensorFrame(t=time.monotonic())
         cam = self.cam
         if cam is not None and hasattr(cam, "depth_on"):
@@ -860,8 +1068,12 @@ class HardwareIO:
             fz = self._fuser()
             batch, other = fz.feed({"realsense": rs_batch, self._fusion_second: b85 if self._fusion_second == "bno085" else bno_batch}, now=f.t), []
             f.aux["imu_fusion"] = fz.status()
-            for ev in fz.take_events():
-                self._problem(ev, "IMU fusion")
+            events = fz.take_events()
+            if self._fusion_second == "bno055" and not self.has_bno_board():
+                self._clear("IMU fusion")                              # one IMU only: nothing is fused, _imu_problems says if it is silent
+            else:
+                for ev in events:
+                    self._problem(ev, "IMU fusion")
         elif src == "bno085":
             b85 = self.bno.take_all() if self.bno is not None else []
             batch, other = b85, (rs_batch or bno_batch)
@@ -908,9 +1120,10 @@ class HardwareIO:
             f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
 
     def imu_source(self, now=None):
-        """Which IMU feeds frame.imu: imu.source realsense | bno055 | auto (= the D435i IMU while it streams, else the BNO055 of the
-        sensor ESP32). Missing key = bno055: the core needs the RealSense mount / units wiring before auto may be the default."""
+        """Which IMU feeds frame.imu: use RealSense as a live fallback when no BNO055 source is connected."""
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
+        cam = self.cam
+        rs_alive = cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive(now)
         if want in ("realsense", "rs", "d435i"):
             return "realsense"
         if want in ("bno085", "bno08x"):
@@ -918,8 +1131,9 @@ class HardwareIO:
         if want == "fused":
             return "fused"
         if want == "auto":
-            cam = self.cam
-            return "realsense" if (cam is not None and hasattr(cam, "imu_alive") and cam.imu_alive(now)) else "bno055"
+            return "realsense" if rs_alive else "bno055"
+        if not self.has_bno_board() and rs_alive:
+            return "realsense"
         return "bno055"
 
     def _fuser(self):
@@ -1012,8 +1226,12 @@ class HardwareIO:
         return dict(
             motor=dict(connected=m is not None, link_ok=bool(m and m.link_ok), ch5=m.rc[0] if m else None, rc_valid=bool(m and m.rc_valid),
                        manual=bool(m and m.manual), sent_pwm=list(m.sent) if m else None, acks=m.acks if m else 0, errs=m.errs if m else 0,
-                       last_err=m.last_err if m else "", port=self.used.get("motor")),
-            lidar=dict(connected=sl is not None, port=self.used.get("sensor"), **self.stream.health(lb),
+                       last_err=m.last_err if m else "", port=self.used.get("motor"),
+                       link_alive=bool(m and m.link.alive), link_error=(m.link.error if m else ""), reconnects=getattr(self, "motor_reconnects", 0),
+                       reconnecting=getattr(self, "_rc_lost_t", None) is not None),
+            lidar=dict(connected=sl is not None, port=self.used.get("sensor"), link_alive=bool(sl and getattr(sl, "alive", False)),
+                       link_error=getattr(sl, "error", "") if sl else "", reconnects=getattr(self, "sensor_reconnects", 0),
+                       reconnecting=getattr(self, "_sensor_lost_t", None) is not None, **self.stream.health(lb),
                        status=self.stream.status[-3:], net=self.stream.net[-2:]),
             camera=dict(connected=cam is not None, ok=bool(cam and cam.ok), kind=(cam.__class__.__name__ if cam else None),
                         index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None),
@@ -1037,6 +1255,22 @@ class HardwareIO:
         _, st = m.wheel_angles(self.cfg["encoders"])
         return dict(source="motor" if m.enc_n else None, firmware_enc=m.enc_fw, lines=m.enc_n, bad_lines=m.enc_bad, counts=list(m.enc) if m.enc else None, **st)
 
+    def has_bno_board(self):
+        """Whether a connected adapter can provide a BNO055 sample.
+
+        A Delta2C board that explicitly reports ``imu=0`` and an RPLIDAR cannot
+        provide one. In those configurations a live RealSense IMU is sufficient.
+        """
+        if getattr(self, "imu_link", None) is not None:
+            return True
+        sl = getattr(self, "sensor_link", None)
+        if sl is None or isinstance(sl, RPLidarDevice):
+            return False
+        caps = getattr(getattr(self, "stream", None), "caps", None) or {}
+        if isinstance(caps, dict) and str(caps.get("imu", "")).strip().lower() in ("0", "false", "no", "off"):
+            return False
+        return True
+
     def _fused_view(self):
         """The fuser, when imu.source is fused and it has been built (None otherwise). Decided by the config, so a switch away from
         fused does not keep showing the fuser's old state."""
@@ -1055,24 +1289,33 @@ class HardwareIO:
     def _imu_lines(self, now):
         """Health of each IMU on its own, for the status dict and the Sensors tab: {name: {alive, age_s, why}}. In fused mode the
         fuser's own view (its alive / why, the time of its last sample); otherwise the BNO055 of the sensor board and the D435i.
-        A line is alive when its last sample is younger than imu.max_age_s."""
+        A line is alive when its last sample is younger than imu.max_age_s. No bno055 line without a board that could carry one."""
         fz = self._fused_view()
         if fz is not None:
-            return {n: _imu_line(v["alive"], v["t_last"], v["why"], now) for n, v in fz.status().items() if isinstance(v, dict)}
+            lines = {n: _imu_line(v["alive"], v["t_last"], v["why"], now) for n, v in fz.status().items() if isinstance(v, dict)}
+            if not self.has_bno_board():
+                lines.pop("bno055", None)
+            return lines
         max_age = float(self.cfg["imu"].get("max_age_s", 0.3))
         cam = self.cam
         bno_t = self.stream.imu.t if self.stream.imu is not None else None
         rs_t = getattr(cam, "imu_last_t", None) if cam is not None else None
-        return {"bno055": _imu_line(bno_t is not None and now - bno_t <= max_age, bno_t, "", now),
-                "realsense": _imu_line(rs_t is not None and now - rs_t <= max_age, rs_t, "", now)}
+        lines = {"realsense": _imu_line(rs_t is not None and now - rs_t <= max_age, rs_t, "", now)}
+        if self.has_bno_board():
+            lines["bno055"] = _imu_line(bno_t is not None and now - bno_t <= max_age, bno_t, "", now)
+        return lines
 
     def _imu_problems(self):
+        if not self.cfg["features"].get("imu", True):               # e.g. tools/run_part.py motors: no IMU wanted, none missing
+            return []
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
         cam = self.cam
         if want == "fused":
             # one line per silent IMU; when both are silent the watchdog holds the rover (heartbeat "imu" goes stale)
             lines = self._imu_lines(time.monotonic())
             dead = [n for n, ln in lines.items() if not ln["alive"]]
+            if list(lines) == ["realsense"]:
+                return ["IMU: the RealSense IMU is not streaming: no heading, the rover holds until it streams again"] if dead else []
             if len(dead) == len(lines):
                 return [f"IMU fused: both IMUs not streaming ({', '.join(dead)}): no heading, the rover holds until one streams again"]
             return [f"IMU fused: {n} not streaming ({lines[n]['why'] or 'no samples'}): the other IMU carries the heading" for n in dead]

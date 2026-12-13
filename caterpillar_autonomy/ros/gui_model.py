@@ -9,6 +9,31 @@ import math
 from . import messages as M
 
 
+def ros_graph_snapshot(nodes, topics):
+    """Normalise ROS graph discovery into sorted node and topic rows for the operator view.
+
+    `nodes` contains (name, namespace) pairs. `topics` contains
+    (name, types, publisher_pairs, subscriber_pairs) tuples, where endpoint
+    pairs use the same (name, namespace) shape.
+    """
+    def endpoint_fqn(pair):
+        name, namespace = pair
+        namespace = str(namespace or "/").rstrip("/")
+        return f"{namespace}/{name}" if namespace else f"/{name}"
+
+    node_rows = sorted({endpoint_fqn(n) for n in nodes})
+    topic_rows = []
+    for name, types, publishers, subscribers in topics:
+        topic_rows.append({
+            "name": str(name),
+            "type": ", ".join(sorted({str(t) for t in types})),
+            "publishers": sorted({endpoint_fqn(p) for p in publishers}),
+            "subscribers": sorted({endpoint_fqn(s) for s in subscribers}),
+        })
+    topic_rows.sort(key=lambda row: row["name"])
+    return {"nodes": node_rows, "topics": topic_rows, "error": ""}
+
+
 class GuiState:
     def __init__(self, stale_s=2.0, rate_window_s=10.0):
         self.stale_s = float(stale_s)
@@ -16,6 +41,7 @@ class GuiState:
         self.tel = None
         self.world = None
         self.camera = None
+        self.ros_graph = {"nodes": [], "topics": [], "error": "waiting for ROS graph"}
         self.t_tel = self.t_world = self.t_cam = None
         self.acks = collections.deque(maxlen=60)
         self.hands_free = False                        # set by the GUI: an autonomy attempt is declared and the controls are locked

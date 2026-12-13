@@ -153,6 +153,20 @@ class RosIOTests(unittest.TestCase):
         self.assertIsNone(f.wheels)
         self.assertTrue(any("ROS link" in p for p in io.health()["problems"]))
 
+    def test_encoder_data_reaches_the_brain_and_is_dropped_when_stale(self):
+        """Wheel angles (rad) and the encoder health in aux come from the host through the state, unchanged."""
+        io = self.make()
+        enc = dict(state="ok", n=12)
+        io.on_state(5.0, self.state(wheels=[1.0, 2.0, 3.0, 4.0], wheel_pos=[0.5, 0.6], aux=dict(enc=enc)))
+        f = io.read_frame()
+        self.assertEqual(f.wheels, (1.0, 2.0, 3.0, 4.0))
+        self.assertEqual(f.wheel_pos, (0.5, 0.6))
+        self.assertEqual(f.aux["enc"]["state"], "ok")
+        self.now[0] += 2.0                                   # the host went quiet: old counts must not be used
+        f = io.read_frame()
+        self.assertIsNone(f.wheels)
+        self.assertIsNone(f.wheel_pos)
+
     def test_imu_batch_collects_every_sample(self):
         io = self.make()
         for i in range(5):

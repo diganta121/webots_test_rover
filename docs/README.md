@@ -10,6 +10,10 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
 | [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist, in order (debug mode first), every step with Run / Expect / If not; uses `tools/rover_preflight.py` and `main_real.py --mode`. |
 | [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` is the current code** (contains `rules-2026` + `calib-lab` + v7 + v8; on GitHub since 2026-12-06, not yet merged into `main`). |
+| [`../caterpillar_autonomy/ROS_HOWTO.md`](../caterpillar_autonomy/ROS_HOWTO.md) | Current node-based ROS 2 run guide (`scripts/rover.ps1`): modes, safety, commands, verification status. |
+| [`ROS2_DESIGN.md`](ROS2_DESIGN.md) | Design of the current ROS 2 node stack: nodes, ports and data flow. |
+| [`NAVIGATION_V11_PLAN.md`](NAVIGATION_V11_PLAN.md) | **Plan only (no code yet):** navigation overhaul in phases 0-5 (global localisation, slope-aware map, AVOID livelock rewrite, terrain planner steers, Webots acceptance); per phase what it requires and how to do it. |
+| [`../caterpillar_autonomy/ROS_ROUTES.md`](../caterpillar_autonomy/ROS_ROUTES.md) | ROS route overview and route selection. |
 
 | [`OVERVIEW.md`](OVERVIEW.md) | Short project purpose, repository areas and entry points. |
 | [`GRILL-ME.md`](GRILL-ME.md) | Interview-driven workflow for resolving plans and designs into shared understanding. |
@@ -116,6 +120,50 @@ Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7
 - Update docs in the same commit as the code change (`.CLAUDE/CLAUDE-COMMON.md` → Documentation Discipline).
 - Add every new document here and to `.CLAUDE/CLAUDE_INDEX.md`.
 - Two `CLAUDE.md` files exist on purpose: `.CLAUDE/CLAUDE.md` is the repo-wide AI brief; `caterpillar_autonomy/CLAUDE.md` is the stack's developer handover. The first points to the second; do not duplicate its invariants in the first.
-| `caterpillar_autonomy/ROS_HOWTO.md` | **How to run the node-based ROS 2 stack** (`scripts/rover.ps1`: modes, options, nodes, topics, safety, real rover checklist, troubleshooting, verified vs not verified). Rewritten 2026-12-11; replaces the older single-node guide. |
-| `docs/ROS2_DESIGN.md` | Design of the node-based ROS 2 stack (2026-12-11): nodes, ports, data flow. |
-| `caterpillar_autonomy/ROS_ROUTES.md` | Which ROS route to use when, and why |
+
+## README review (2026-12-11)
+
+This review covers every README-named file in the repository, including the vendored upstream note. Generated pytest cache notices are recorded separately because they are not project documentation.
+
+### Repository and autonomy stack
+
+- [`../README.md`](../README.md): the status paragraph is dated 2026-12-06 and describes work as paused and ROS as blocked, while newer docs describe merged work and a working ROS node stack. The quick start had mixed simulator, real hardware, and stale test counts. It now gives one safe simulator-first route; the status paragraph and stale references still need a single current source of truth.
+- [`../caterpillar_autonomy/README.md`](../caterpillar_autonomy/README.md): useful subsystem detail, but repeated document links and conflicting test totals (674 vs 319) obscure the current state. Historical v4-v8 feature claims dominate the entry path. Replace duplicated lists with a compact start section and move version history to a changelog/status page.
+- [`../caterpillar_autonomy/gazebo/README.md`](../caterpillar_autonomy/gazebo/README.md): unusually explicit about unverified behavior and placeholders. Still, it mixes precise geometry with guessed rule interpretation and has not been run in Gazebo; label inferred dimensions in the table itself and update the first-run checklist with actual results when available.
+- [`../caterpillar_autonomy/models/README.md`](../caterpillar_autonomy/models/README.md): records provenance, checksums, and model limitations well. The legal/licensing interpretation is stated too conclusively for a project README, while CUDA commands are hardware/version-specific and large downloads are easy to trigger. Link authoritative license texts and separate tested install instructions from examples.
+- [`../caterpillar_autonomy/ros/README.md`](../caterpillar_autonomy/ros/README.md): its opening note correctly says the node-based stack supersedes this route, but the rest is a long, stale first-run guide whose claims conflict with that note. Reduce it to an archive/compatibility notice and point all active usage to `ROS_HOWTO.md`.
+
+### Documentation index and ROS_LAB project
+
+- [`README.md`](README.md) (this file): the index repeats links and status descriptions, preserves stale branch dates/counts, and splits the “Start here” table into disconnected chunks. Consolidate it around a current start path and separate current docs from historical records.
+- [`../reference/ROS_LAB/README.md`](../reference/ROS_LAB/README.md): broad and helpful map, but the setup instructions do not show a concise first task, while five submodules and multiple experimental projects create a large first impression. Add a “first 15 minutes” path and distinguish required lab material from optional references.
+- [`../reference/ROS_LAB/learn/README.md`](../reference/ROS_LAB/learn/README.md): the learning tracks and sequence are clear. Several links and numbers are fragile as files move, and the guide assumes significant ROS/Linux context. Add prerequisites and periodically validate links and titles against actual files.
+- [`../reference/ROS_LAB/robot_calc/README.md`](../reference/ROS_LAB/robot_calc/README.md): detailed feature and extension guide. It mixes Windows and Unix setup, describes estimates as if they were ready for design use, and does not prominently warn that results are educational estimates. Add a short calculator limitation note near the top and explain input validation/units.
+- [`../reference/ROS_LAB/uno_car/readme.md`](../reference/ROS_LAB/uno_car/readme.md): only a product title; no indication of what this folder contains, how to wire/run it, or whether it has been tested. Replace with a project README or remove it if it is just an upstream placeholder.
+- [`../reference/ROS_LAB/waypoint_mission/README.md`](../reference/ROS_LAB/waypoint_mission/README.md): good on placeholders and unverified robot integration. The main mission command still relies on a generic distro placeholder, and the separate lab-tools sequence omits some safety gates from the primary run. Add one simulation-first end-to-end example and make robot prerequisites explicit.
+- [`../reference/ROS_LAB/waypoint_mission/tools/README.md`](../reference/ROS_LAB/waypoint_mission/tools/README.md): thorough runbook, but it embeds fixed IPs, account names, filesystem paths, and operational details for a specific lab robot. Move local configuration into an ignored example-based config; keep generic instructions here and clearly mark every hardware-only command.
+- [`../reference/ROS_LAB/tunnel_rig/README.md`](../reference/ROS_LAB/tunnel_rig/README.md): strong wiring, protocol, and test-status disclosure. The unauthenticated UDP link is acknowledged but the document still presents remote drive setup as a normal path. Put isolation and wheels-up checks before flash/run steps, and identify tested firmware/core versions.
+- [`../reference/ROS_LAB/tunnel_rig/pi/README.md`](../reference/ROS_LAB/tunnel_rig/pi/README.md): clearly says the Pi deployment is untested and documents wiring. Deployment uses a fixed host/user and manual copy commands with no rollback or service verification; parameterize the host and include a safe service status/stop check.
+- [`../reference/ROS_LAB/beetle_patrol/README.md`](../reference/ROS_LAB/beetle_patrol/README.md): valuable candid robot findings, but it prints robot IP/user/key-path details and combines stale test status, simulator instructions, and real-robot actions. Remove personal connection details, refresh status, and make a safe simulator route the default before any hardware command.
+- [`../reference/ROS_LAB/beetle_patrol/robot/README.md`](../reference/ROS_LAB/beetle_patrol/robot/README.md): compact and candid about unverified files. The “commands for the human” section puts deployment and launch commands close together and depends on machine-specific workspaces. Add an explicit prerequisite gate and a clear verify/rollback sequence.
+- [`../reference/ROS_LAB/beetle_patrol/sim/README.md`](../reference/ROS_LAB/beetle_patrol/sim/README.md): good description of simulated topics, isolation, and limits. The three-terminal procedure repeats environment setup and could be shorter; make one shared setup snippet and state the expected success signal before proceeding.
+- [`../reference/ROS_LAB/beetle_patrol/sim_gazebo/README.md`](../reference/ROS_LAB/beetle_patrol/sim_gazebo/README.md): useful result and known-limit reporting. It does not state Gazebo/ROS package versions or a clean-install prerequisite check, and the single run result can read like a general guarantee. Add tested environment details and label the result as one run.
+- [`../reference/ROS_LAB/docs/beetlebot/README.md`](../reference/ROS_LAB/docs/beetlebot/README.md): acts as a vendor-document index, but mostly reproduces marketing-level descriptions and gives no local status or distinction between original and verified material. Label it as upstream documentation and indicate which tutorials were checked against the lab robot.
+- [`../reference/ROS_LAB/docs/beetlebot/net/README.md`](../reference/ROS_LAB/docs/beetlebot/net/README.md): provenance and redaction notes are useful. The sample commands copy a config straight into `/etc/netplan`, a network-breaking action, and the filename is Wolf-branded. Require backup/console access, show validation/rollback, and explain the legacy names.
+- [`../reference/ROS_LAB/docs/ros-install/README.md`](../reference/ROS_LAB/docs/ros-install/README.md): appropriately says official ROS docs take precedence. It still recommends a script with `sudo` and a 15-minute estimate without pinning/checking the script revision; add provenance/version and a review-before-run warning.
+- [`../reference/ROS_LAB/docs/ros-install/UPSTREAM_README.md`](../reference/ROS_LAB/docs/ros-install/UPSTREAM_README.md): preserved source text, not a safe current guide. It recommends `apt upgrade`, `pip --break-system-packages`, editing `/etc/hosts`, and an outdated Ubuntu version label. Keep it clearly marked archival/unreviewed and route readers to the local wrapper README or official installation docs.
+- [`../reference/ROS_LAB/docs/wolf/README.md`](../reference/ROS_LAB/docs/wolf/README.md): useful vendor tutorial table, but it advertises ROS 2 Foxy on Ubuntu 20.04 without warning that this is legacy/EOL. Label the age and compatibility limits prominently.
+- [`../reference/ROS_LAB/docs/wolf/net/README.md`](../reference/ROS_LAB/docs/wolf/net/README.md): explains provenance and placeholders well. As with the BeetleBot network guide, applying a netplan file can cut off access; add backup, `netplan try`, and recovery guidance before `apply`.
+
+### Generated or empty README files
+
+- [`../caterpillar_autonomy/ros2_ws/build/caterpillar_ros/.pytest_cache/README.md`](../caterpillar_autonomy/ros2_ws/build/caterpillar_ros/.pytest_cache/README.md) and [`../caterpillar_autonomy/ros2_ws/src/caterpillar_ros/.pytest_cache/README.md`](../caterpillar_autonomy/ros2_ws/src/caterpillar_ros/.pytest_cache/README.md): generated pytest notices, not repo guidance. Their presence in the checkout suggests generated cache/build artifacts may be tracked or included; verify `.gitignore` and remove generated files from version control if tracked.
+- [`../caterpillar_autonomy/logs/tmp/movis/README.md`](../caterpillar_autonomy/logs/tmp/movis/README.md): empty file with no reader value. Remove it or replace it with a real explanation of the directory.
+
+### Cross-cutting fixes
+
+1. Establish one maintained status/test-count source and link to it; remove stale dated status paragraphs from entry-point READMEs.
+2. Give every active project a short “what this is / prerequisites / safest first run / expected result / stop” path before detailed reference material.
+3. Mark commands by host (Windows, WSL, Linux, robot) and clearly distinguish simulation, read-only checks, and actions that can move hardware or change network configuration.
+4. Remove personal infrastructure details from tracked guides; use example config files and ignored local settings.
+5. Validate internal links, code paths, command names, versions, and generated-file status when docs change. The repository's documented `scripts/doc_manager.py` harness is currently absent, so these checks are not automated here.

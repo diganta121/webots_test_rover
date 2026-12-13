@@ -93,6 +93,10 @@ it may matter when tags are not visible for long (stage 1-3, a hidden-tag search
 
 * `profiles.hardware.imu.source` is `fused`: the D435i IMU and the BNO055 on the sensor ESP32 both drive the yaw rate. The webots and
   simulator profiles keep `bno055`. Set `source: bno055` (or `realsense`) to go back to one IMU.
+* **No BNO055 board, no BNO055 reporting** (2026-12-11): a BNO055 is expected only while the custom LiDAR/IMU ESP32 or an IMU board on
+  `hardware.imu_port` is connected (`HardwareIO.has_bno_board()`). With an RPLIDAR there is no `bno055` health line, no
+  `bno055 not streaming` or `IMU fusion:` problem, and the BNO055 self-test steps are skipped; the RealSense IMU alone drives the heading
+  (the routing is unchanged). If it stops: `IMU: the RealSense IMU is not streaming...` and the rover holds.
 * Routing lives in `adapters/hardware.py: HardwareIO._route_imu(f)` (called by `read_frame`), so it can be tested without a device.
 * Health, in the status dict (`health()["imu"]`): `driver` = the IMU that drives the heading right now (the fuser's base); `lines` = one
   line per IMU, `{bno055: {...}, realsense: {...}}`, each `alive`, `age_s` (since its last sample, None = never) and `why` (`stale`,

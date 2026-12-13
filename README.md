@@ -19,15 +19,23 @@ Code by the friend who built it (GitHub `diganta121`); taken over by kl mithunve
 
 ## Quick start (PowerShell)
 
+For the first run, use the native Windows simulator. This path does not need ROS, Webots,
+or rover hardware. Run the commands from the repository root:
+
 ```powershell
-cd caterpillar_autonomy
+cd .\caterpillar_autonomy
 python -m venv .venv ; .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-
-python main_sim.py                    # simulator + dashboard at http://127.0.0.1:8765
-python main_real.py                   # real rover, stage 1 (camera)
-python -m unittest discover -s tests  # ~300 tests, ~20-25 min, a few known failures
+python main_sim.py
 ```
+
+Open http://127.0.0.1:8765 for the simulator dashboard. Stop it with Ctrl+C in PowerShell.
+The simulator is the recommended first run; it does not connect to real motor hardware.
+
+For the ROS 2 node stack, follow [`caterpillar_autonomy/ROS_HOWTO.md`](caterpillar_autonomy/ROS_HOWTO.md).
+For a real rover, follow the hardware checklist in [`docs/QUICKSTART.md`](docs/QUICKSTART.md)
+and check its preflight result before starting. Do not use `main_real.py` and `rover.ps1 up hw`
+at the same time; both need the same device ports.
 
 ## ROS 2
 

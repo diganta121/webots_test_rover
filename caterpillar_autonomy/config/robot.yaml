@@ -571,6 +571,11 @@ autonomy:                      # recovery.py: what happens when something falls 
   stall_skip_after: 3
   rescan_deg: 360.0            # pose / target lost: rotate in place up to this much looking for a tag
   pose_skip_after: 2
+  look_around_deg: 360.0       # stuck / no path: spin on the spot up to this much looking for a marker (a tag fix corrects the pose); stops at the first tag
+  look_around_max: 2           # look-arounds per mission step; over it the ladders skip straight to stand-offs / skip
+  stuck_backoffs: 3            # this many AVOID back-offs within stuck_radius_m and stuck_window_s = "repeating the same moves near an obstacle"
+  stuck_radius_m: 0.6
+  stuck_window_s: 60.0
   reverse_speed_mps: 0.1
 faults: []                     # fault injection for the self-fix proof (adapters/fault_wrap.py, SELFFIX_WEBOTS.md). [] = the I/O is not touched at all.
                                # Times are SIMULATED seconds. One entry per fault, e.g.
@@ -705,6 +710,9 @@ preflight:
     hardware.pwm_max: [1, 255]
     hardware.cmd_hz: [5, 100]
     hardware.deadman_s: [0.05, 0.28]         # the motor firmware stops by itself after 300 ms without DRIVE
+    hardware.motor_boot_s: [0.0, 5.0]        # wait after opening the motor port (the ESP32 resets)
+    hardware.motor_reconnect_s: [0.1, 30.0]  # first wait before reopening a dead motor link
+    hardware.motor_reconnect_max_s: [0.5, 60.0]  # longest wait between reopen tries
     search.spin_cap_deg: [10, 720]           # hard limit 720
     runtime.control_hz: [10, 200]
   calibrate_marker: CALIBRATE  # comments in robot.yaml carrying this word mark placeholders; one still at its default = WARN
@@ -1231,6 +1239,10 @@ profiles:
       ramp_up_pwm_s: 700
       ramp_down_pwm_s: 1400
       motor_port: auto         # auto = scan serial ports for HELLO,1 -> HELLO_ACK,1,ESP32_ROVER,1
+      # A dead motor link (USB pulled, board reset) is reopened on the SAME port, in the background, while the rover is held at zero.
+      motor_boot_s: 1.6        # wait after opening the port: it resets an ESP32 dev board (first connect and every reconnect)
+      motor_reconnect_s: 1.0   # wait before the first reconnect try; doubles after each failed try
+      motor_reconnect_max_s: 8.0   # longest wait between tries
       mechanism_port: auto
       # LiDAR ESP32 (Delta2C-PRO_D_V001 sketch): COM port at 921600, or tcp://HOST:8888 over Wi-Fi.
       # NOTE: the sketch's own comment says USB 921600 baud; its point lines are ~36 bytes, so check bandwidth in the self-test.

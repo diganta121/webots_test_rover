@@ -5,7 +5,10 @@
 The ladders (full table in RECOVERY.md):
   turn      turn guard fired (wrong way / too far)   1: stop, re-measure, turn toward the goal in guarded <= 45 deg steps, retry
                                                       2: the same with slow ARCS (no pivots), 3: skip the target (come back later)
-  no_path   NO_PATH (blocked stand-off)               back off, then try another stand-off around the tag (+-30, +-60 deg, +0.3 m), then skip
+  no_path   NO_PATH (blocked stand-off)               back off, LOOK AROUND once (spin, a tag fix corrects the pose), then try another
+                                                      stand-off around the tag (+-30, +-60 deg, +0.3 m), then skip
+  stuck     AVOID back-offs repeating at one spot     back off, LOOK AROUND (one lap on the spot, stops at the first known tag), re-plan;
+                                                      at most autonomy.look_around_max per step, then the ladders below take over
   stall     wheel stalled / camera stall              1: reverse, retry   2: reverse, turn away 45 deg, replan   3: skip
   not_found target / pose lost                        1: stop, rotate in place (spin cap respected) until a tag shows, retry   2: skip
   watchdog  a critical worker went silent             hold, resume 2 s after every worker answers again; a LiDAR / IMU silent longer
@@ -24,7 +27,7 @@ from .mathutil import clamp, wrap
 from .turnguard import TurnGuard
 
 DEGRADABLE = ("lidar", "imu", "sensor")
-KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt")
+KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck")
 STOP = (0.0, 0.0, None, False, "recovery: stopped")
 
 
@@ -58,6 +61,8 @@ class Recovery:
         self._tilt_t = None
         self._gate_t = None
         self._auto_t = None
+        self._avoid_prev = False
+        self.avoid_spots = []             # (t, x, y) of every entry into AVOID (the "same moves near an obstacle" detector)
 
     def cancel(self):
         self.gen = None
@@ -68,6 +73,7 @@ class Recovery:
 
     def new_step(self):
         self.counts = {}
+        self.avoid_spots = []
 
     @property
     def active(self):
@@ -113,6 +119,8 @@ class Recovery:
         self._note(f"{kind} #{n} ({why[:120]}); recovery {self.total}/{a('max_recoveries')}", kind=kind, rung=n)
         if kind == "turn":
             return None if n >= int(a("turn_skip_after")) else self._m_turn(arcs=n >= 2)
+        if kind == "stuck":
+            return self._m_look_around(back=True) if self._looks_left() else None
         if kind == "no_path":
             return self._m_no_path(n) if n <= len(a("alt_standoff_deg")) + 1 else None
         if kind == "stall":
@@ -227,6 +235,8 @@ class Recovery:
         yield from self._hold(0.5)
         yield from self._back(float(self._a("backoff_m")))
         yield from self._hold(0.5)
+        if n == 1 and self._looks_left():
+            yield from self._look_around()                     # the pose may be the problem: look for a marker before blaming the map
         if n >= 2 and self.nav.kind == "tag" and isinstance(self.nav.target, int):
             offs = self.nav.offset
             ang = math.radians(float(self._a("alt_standoff_deg")[n - 2]))
@@ -239,6 +249,63 @@ class Recovery:
             self.nav.begin(self.nav.target, new)
             self.nav_begun = True
         return "resume"
+
+    # ------------------------------------------------------------------ look around (find a marker, correct the pose)
+    def _looks_left(self):
+        """True while this step has used fewer than autonomy.look_around_max look-arounds."""
+        return self.counts.get("look_around", 0) < int(self._a("look_around_max"))
+
+    def _look_around(self):
+        """Spin on the spot up to autonomy.look_around_deg in guarded chunks (spin cap respected). Stops at the first known tag:
+        the core's tag fix (IMU re-zero + pose) happens in the same cycles, so the route is planned from a corrected pose afterwards.
+        Returns True when a tag was seen."""
+        self.counts["look_around"] = self.counts.get("look_around", 0) + 1
+        yield from self._hold(float(self._a("turn_settle_s")))
+        total = math.radians(float(self._a("look_around_deg")))
+        chunk = math.radians(float(self._a("turn_chunk_deg")))
+        done = 0.0
+        self._note(f"look around: spinning up to {math.degrees(total):.0f} deg to find a marker and correct the pose")
+        while done < total:
+            if self.c.obs:
+                self._note(f"look around: tag {self.c.obs[0].id} seen after {math.degrees(done):.0f} deg: pose corrected")
+                return True
+            res = yield from self._turn_by(min(chunk, total - done))
+            yield from self._hold(0.3)
+            if res != "ok":
+                self._note(f"look around stopped ({res})")
+                return False
+            done += chunk
+        if self.c.obs:
+            return True
+        self._note("look around: no marker seen in a full lap")
+        return False
+
+    def _m_look_around(self, back=False):
+        yield from self._hold(0.5)
+        if back:
+            yield from self._back(float(self._a("backoff_m")))
+            yield from self._hold(0.5)
+        yield from self._look_around()
+        if self.nav.kind == "tag" and isinstance(self.nav.target, int):
+            self.nav.begin(self.nav.target, self.nav.offset)   # plan again from the (possibly corrected) pose
+            self.nav_begun = True
+        return "resume"
+
+    def _watch_repeats(self, t):
+        """Entries into AVOID at (nearly) the same spot, autonomy.stuck_backoffs times within autonomy.stuck_window_s -> kind 'stuck'."""
+        ms, nav = self.mission, self.nav
+        now = nav.mode == nv.AVOID and ms.state == ms.GOTO
+        entered, self._avoid_prev = now and not self._avoid_prev, now
+        if not entered or self.core is None:
+            return
+        x, y = float(self.core.ekf.x[0]), float(self.core.ekf.x[1])
+        win, rad = float(self._a("stuck_window_s")), float(self._a("stuck_radius_m"))
+        self.avoid_spots = [q for q in self.avoid_spots if t - q[0] <= win]
+        self.avoid_spots.append((t, x, y))
+        near = [q for q in self.avoid_spots if math.hypot(q[1] - x, q[2] - y) <= rad]
+        if len(near) >= int(self._a("stuck_backoffs")) and self._looks_left():
+            self.avoid_spots = []
+            self.engage("stuck", f"{len(near)} back-offs within {rad:g} m in {win:g} s", t)
 
     def _m_stall(self, n):
         yield from self._hold(0.5)
@@ -323,6 +390,8 @@ class Recovery:
     def monitor(self, t):
         if self.enabled and self.degraded and self.core is not None:
             self._restore(t)
+        if self.enabled and self.mission.running and not self.active:
+            self._watch_repeats(t)
 
     def gate(self, frame, tilt_now, t):
         """Extra safety.hold text (competition mode): the link / the tilt must be fine for a while before the rover moves again.

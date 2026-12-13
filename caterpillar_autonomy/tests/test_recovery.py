@@ -96,6 +96,39 @@ class Ladders(IsolatedTest):
         self.assertEqual(core.mission.state, "FAULT")
 
 
+class LookAround(IsolatedTest):
+    """Repeated AVOID back-offs at one spot -> spin to find a marker (kind "stuck"), bounded by autonomy.look_around_max."""
+
+    def _toggle_avoid(self, mode, times, extra=None):
+        """Every 0.4 s of sim time put the navigator into AVOID and back into MAP, `times` times (the rover barely moves meanwhile)."""
+        st = dict(n=0, next=4.0)
+
+        def hook(i, t, core, io):
+            if st["n"] < times and t >= st["next"] and core.mission.state == "GOTO" and core.nav.mode not in nv.END_MODES and core.nav.mode != nv.IDLE:
+                st["n"] += 1
+                st["next"] = t + 0.4
+                core.nav._go(nv.AVOID, "forced by the test")
+            elif core.nav.mode == nv.AVOID and core.mission.state == "GOTO" and t >= st["next"] - 0.3:
+                core.nav._go(nv.MAP, "forced by the test")
+        ov = dict(TOUR, autonomy=dict({"mode": mode}, **(extra or {})))
+        return _loop(120, front_of_cfg(1, 3.0), mode=mode, overrides=ov, hook=hook, stage=4)
+
+    def test_repeated_avoid_at_one_spot_triggers_a_look_around_and_the_tour_goes_on(self):
+        core, _, _ = self._toggle_avoid("competition", 3)
+        rec = core.mission.recovery
+        self.assertEqual(rec.by_kind.get("stuck"), 1, rec.history)
+        self.assertTrue(any("look around" in e for e in core.events))
+        self.assertEqual(core.mission.state, "DONE", core.mission.reason)
+
+    def test_look_around_is_bounded(self):
+        core, _, _ = self._toggle_avoid("competition", 12, extra={"look_around_max": 1})
+        self.assertLessEqual(core.mission.recovery.by_kind.get("stuck", 0), 1)
+
+    def test_debug_mode_does_not_recover(self):
+        core, _, _ = self._toggle_avoid("debug", 3)
+        self.assertEqual(core.mission.recovery.total, 0)
+
+
 class Sensors(IsolatedTest):
     def test_lidar_silence_is_dropped_continues_and_is_restored(self):
         silent = lambda t: {"imu": 0.05, "lidar": 9.0 if 3 < t < 25 else 0.05, "motor": 0.01}

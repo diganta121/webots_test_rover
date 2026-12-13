@@ -474,20 +474,42 @@ class ImuTests(_RS):
         self.assertEqual(f.aux["imu_src"], "bno055")
         self.assertIsNone(f.imu)                                # no BNO055 here: nothing, and never a held RealSense sample
 
-    def test_missing_key_keeps_the_bno055(self):
+    def test_missing_key_uses_realsense_when_no_bno_source_is_connected(self):
         cfg, io = self.io()
-        cfg["imu"].pop("source", None)
+        io.cfg["imu"].pop("source", None)
         self.assertTrue(self._ready(io))
         f = io.read_frame()
-        self.assertEqual(f.aux["imu_src"], "bno055")
+        self.assertEqual(f.aux["imu_src"], "realsense")
+        self.assertEqual(io.raw_imu()["src"], "realsense")
         self.assertIn("cam_gravity", f.aux)                     # the camera gravity is delivered whatever drives the heading
+
+    def test_bno_source_stays_selected_when_a_bno_capable_board_is_connected(self):
+        cfg, io = self.io()
+        io.cfg["imu"]["source"] = "bno055"
+        io.sensor_link = object()
+        self.assertTrue(self._ready(io))
+        self.assertEqual(io.imu_source(), "bno055")
+
+    def test_bno_source_falls_back_when_board_reports_no_imu(self):
+        cfg, io = self.io()
+        io.cfg["imu"]["source"] = "bno055"
+        io.sensor_link = object()
+        io.stream.caps["imu"] = "0"
+        self.assertTrue(self._ready(io))
+        self.assertEqual(io.imu_source(), "realsense")
 
     def test_realsense_imu_wanted_but_silent_is_a_problem(self):
         self.rs = fake_rs(imu_ok=False)
         sys.modules["pyrealsense2"] = self.rs
         cfg, io = self.io(imu_source="realsense")
+        io.cfg["imu"]["source"] = "realsense"
+        io.cfg["features"]["imu"] = True
         self.frames(io, 3)
-        self.assertTrue([p for p in io.health()["problems"] if "RealSense IMU" in p], io.health()["problems"])
+        health = io.health()
+        self.assertTrue([p for p in health["problems"] if "RealSense IMU" in p],
+                        dict(problems=health["problems"], cfg_source=io.cfg["imu"]["source"],
+                             feature=io.cfg["features"].get("imu"), imu_note=io.cam.imu_note,
+                             imu_alive=io.cam.imu_alive(), direct=io._imu_problems()))
         self.assertTrue(io.cam.ok)                              # the camera still works
 
     def test_imu_restarts_when_it_goes_silent(self):

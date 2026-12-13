@@ -11,7 +11,7 @@ const fmt = (v, d = 2) => v == null ? '-' : (typeof v === 'number' ? v.toFixed(d
 const kvRows = rows => rows.map(r => `<b>${r[0]}</b><span>${r[1]}</span>`).join('');
 const setParamText = (path, value) => post('/api/param', {path, value});
 function chip(el, txt, cls) { el.textContent = txt; el.className = 'chip ' + (cls || ''); }
-function openST() { $('st').classList.add('open'); }
+function openST() { $('st').classList.add('open'); stNeedScroll = true; }
 function closeST() { $('st').classList.remove('open'); }
 function setTour() { cmd('set_tour', $('tour').value); }
 function addTask() { const n = $('newTask').value.trim(); if (n && W) world({op: 'set_task', name: n, x: W.W / 2, y: W.H / 2, heading_deg: 0}); }
@@ -479,9 +479,10 @@ function renderConn(s) {
   chip($('cMech'), me.connected ? 'connected ' + (me.port || '') : 'not connected', me.connected ? 'ok' : '');
   $('motorKv').innerHTML = m.connected ? kvRows([['CH5', m.ch5 ?? '-'], ['RC valid', m.rc_valid], ['Manual', m.manual], ['Sent PWM L / R', (m.sent_pwm || []).join(' / ')], ['ACKs / errors', `${m.acks} / ${m.errs}`]]) : '';
   const is = l.imustat || {};
-  $('sensorKv').innerHTML = kvRows([['Scans', `${fmt(l.scan_hz, 1)} /s, ${l.pts_last || 0} points`], ['Link load', l.link_load != null ? Math.round(l.link_load * 100) + '% of ' + l.link_capacity_bps + ' B/s' : (l.bytes_per_s ? l.bytes_per_s + ' B/s' : '-')],
-    ['Handshake', l.hello ? 'HELLO_ACK ESP32_SENSOR' : 'none (original LiDAR-only sketch?)'], ['IMU', l.imu_present ? `present, ${fmt(l.imu_hz, 0)} Hz` : 'absent: LiDAR-only fallback'],
-    ['BNO055', is.mode ? `${is.mode} cal ${is.sys}/${is.gyro}/${is.accel}/${is.mag}, offsets saved: ${is.saved ? 'yes' : 'no'}, ${is.temp} °C` : '-'], ['Replies', (l.replies || []).join(' ') || '-']]);
+  const rows = [['Scans', `${fmt(l.scan_hz, 1)} /s, ${l.pts_last || 0} points`], ['Link load', l.link_load != null ? Math.round(l.link_load * 100) + '% of ' + l.link_capacity_bps + ' B/s' : (l.bytes_per_s ? l.bytes_per_s + ' B/s' : '-')]];
+  if (!l.rplidar) rows.push(['Handshake', l.hello ? 'HELLO_ACK ESP32_SENSOR' : 'none (original LiDAR-only sketch?)'], ['IMU', l.imu_present ? `present, ${fmt(l.imu_hz, 0)} Hz` : 'absent: LiDAR-only fallback'],
+    ['BNO055', is.mode ? `${is.mode} cal ${is.sys}/${is.gyro}/${is.accel}/${is.mag}, offsets saved: ${is.saved ? 'yes' : 'no'}, ${is.temp} °C` : '-'], ['Replies', (l.replies || []).join(' ') || '-']);    // BNO055 board rows: not for an RPLIDAR
+  $('sensorKv').innerHTML = kvRows(rows);
   $('connMsg').textContent = (s.connect && s.connect.msg) || ''; $('hwProblems').textContent = (h.problems || []).join('  |  ');
 }
 
@@ -567,7 +568,7 @@ function renderFull(t) {
 }
 // ================================================================ SELF TEST
 // All the logic (status, order, dependencies, blocking, proposals, "what to do" text, report) is computed in autonomy/selftest.py; this only draws it.
-let stSel = undefined, stCur = null, stLastPrompt = '';   // stSel: the step whose panel is open under its row (null = none, undefined = not chosen yet)
+let stSel = undefined, stCur = null, stLastPrompt = '', stNeedScroll = false, stPromptValue = '';   // stSel: the step whose panel is open under its row (null = none, undefined = not chosen yet)
 const ST_MODE = {check: ['reads only', ''], adjust: ['proposes settings', 'acc'], move: ['moves the rover', 'warn']};
 const fmtv = v => v == null ? '-' : (typeof v === 'number' ? +v.toFixed(4) : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
 function stDeps(x, byId) {
@@ -597,6 +598,8 @@ function stDetail(t, x, byId) {
   if (x.deps.length) h += `<div class="row">${stDeps(x, byId)}</div>`;
   h += sec('What it does', esc(d.does));
   h += sec('What it needs before you start', esc(d.needs));
+  const pr = t.prompt && t.prompt.step === x.id ? t.prompt : null;
+  if (pr) h += `<div class="prompt stprompt"><div class="small">Action needed for this step</div><div style="margin:4px 0 8px;font-size:15px">${esc(pr.text)}</div>${pr.number ? `<input id="pnum" type="number" step="0.01" placeholder="value" value="${esc(stPromptValue)}" oninput="stPromptValue=this.value"> ` : ''}${pr.options.map((o, i) => `<button class="acc" onclick="answer(${i})">${esc(o)}</button>`).join(' ')}</div>`;
   h += sec('What it measures', esc(d.measures));
   const lim = (d.limits || []).map(l => `<li>${esc(l)}</li>`).join('');
   const nums = (d.numbers || []).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(fmtv(v))}</td></tr>`).join('');
@@ -620,15 +623,16 @@ function stDetail(t, x, byId) {
 // A row click opens its panel under that row; a second click on the same row closes it. The panel follows the step that starts running.
 function stClick(id) {
   stSel = stSel === id ? null : id;
+  stNeedScroll = !!stSel;
   renderST(S.selftest);
-  if (stSel) { const el = $('stInline'); if (el) el.scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
 }
 function renderST(t) {
   if (!t) return;
   const byId = {}; t.steps.forEach(x => byId[x.id] = x);
   const cnt = k => t.steps.filter(x => x.status === k).length;
   $('stSum').textContent = `${cnt('pass')} pass, ${cnt('warn')} warn, ${cnt('fail')} fail, ${cnt('blocked')} blocked, ${cnt('pending')} to do` + (t.busy ? (t.mode === 'quick' ? ' - quick check running' : ' - running') : '');
-  if (t.current && t.current !== stCur) { stCur = t.current; stSel = t.current; }          // a step started: its panel opens
+  if (t.current && t.current !== stCur) { stCur = t.current; stSel = t.current; stNeedScroll = true; }          // a step started: its panel opens
+  if (t.prompt && t.prompt.step && stSel !== t.prompt.step) { stSel = t.prompt.step; stNeedScroll = true; }
   if (stSel && !byId[stSel]) stSel = null;
   $('steps').innerHTML = t.steps.map(x => {
     const mode = ST_MODE[x.mode] || ST_MODE.check;
@@ -644,10 +648,13 @@ function renderST(t) {
   $('stQuick').innerHTML = q ? `<div class="${q.status === 'pass' ? 'ok2' : 'todo'}" style="padding:8px;border-radius:8px;margin:6px 0;background:${q.status === 'pass' ? '#12372a' : '#3d3010'}"><b>Quick check ${q.when}: ${q.status.toUpperCase()}</b> - ${esc(q.msg)}. ${q.steps.filter(s => s.status !== 'pass').map(s => `<br>${esc(s.id)}: ${esc(s.msg)}`).join('')}</div>` : '';
   if (t.busy) $('stHelp').innerHTML = `Running. About ${Math.round(t.est_total_s)} s of rover time left for the steps still to do. <div class="stbar"><i style="width:${Math.round(100 * (1 - t.est_total_s / Math.max(1, t.steps.reduce((a, x) => a + x.est_s, 0))))}%"></i></div>`;
   const pr = t.prompt;
-  if (pr) { if (stLastPrompt !== pr.text) { stLastPrompt = pr.text;
-      $('prompt').innerHTML = `<div class="prompt"><div class="small">${esc(pr.step ? (byId[pr.step] || {}).title : '')}</div><div style="margin:4px 0 8px;font-size:15px">${esc(pr.text)}</div>${pr.number ? '<input id="pnum" type="number" step="0.01" placeholder="value"> ' : ''}${pr.options.map((o, i) => `<button class="acc" onclick="answer(${i})">${esc(o)}</button>`).join(' ')}</div>`;
-      window._opts = pr.options; openST(); } }
-  else { $('prompt').innerHTML = ''; stLastPrompt = ''; }
+  if (pr) { const key = `${pr.step || ''}:${pr.text}`; if (stLastPrompt !== key) { stLastPrompt = key; stPromptValue = ''; openST(); }
+    window._opts = pr.options; }
+  else { stLastPrompt = ''; stPromptValue = ''; }
+  if (stNeedScroll && stSel) {
+    stNeedScroll = false;
+    requestAnimationFrame(() => { const el = $('stInline'); if (el) el.scrollIntoView({block: 'nearest', behavior: 'smooth'}); });
+  }
   const fx = Object.entries(t.fixes || {}); $('fixes').textContent = fx.length ? 'Pending (applied live, not saved): ' + fx.map(([k, v]) => k + ' = ' + fmtv(v)).join(',  ') : 'No pending fixes'; $('saveBtn').disabled = !fx.length;
 }
 async function stReport() {
@@ -660,7 +667,7 @@ async function stReport() {
     <h4>Placeholders in robot.yaml (CALIBRATE)</h4><table class="tbl"><tr><th></th><th>setting</th><th>value now</th><th>measured / what it is</th></tr>${ph}</table>`;
   el.style.display = 'block'; $('steps').parentElement.style.display = 'none';
 }
-function answer(i) { const n = $('pnum'); const o = window._opts[i]; stPost('answer', null, (o === 'Submit' && n && n.value) ? n.value : o); }
+function answer(i) { const n = $('pnum'); const o = window._opts[i]; const value = (o === 'Submit' && n && n.value) ? n.value : o; stPost('answer', null, value); }
 
 async function tick() { try { const r = await fetch('/api/state'); S = await r.json(); render(S); } catch (e) { chip($('cLink'), 'dashboard offline', 'bad'); } setTimeout(tick, 300); }
 // Push updates (Server-Sent Events) when the server has /api/stream (the ground station); otherwise (and whenever the stream breaks) the 300 ms polling above.

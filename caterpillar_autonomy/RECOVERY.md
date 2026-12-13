@@ -14,7 +14,8 @@ recovered either (only GOTO faults and the watchdog / tilt waits).
 | Class | Trigger | Ladder |
 |---|---|---|
 | turn | turn guard (wrong sign / too far) | 1 stop 1 s, re-measure, turn toward the goal in guarded steps <= 45 deg, retry; 2 same with slow arcs (no pivots); 3 skip the target |
-| no_path | NO_PATH / blocked stand-off | reverse 0.4 m; then other stand-offs around the tag (+30, -30, +60, -60 deg, +0.3 m each), then skip (point targets: reverse + retry, then skip) |
+| no_path | NO_PATH / blocked stand-off | reverse 0.4 m; **look around once** (below); then other stand-offs around the tag (+30, -30, +60, -60 deg, +0.3 m each), then skip (point targets: reverse + retry, then skip) |
+| stuck | `stuck_backoffs` entries into AVOID within `stuck_radius_m` and `stuck_window_s` (the same moves near an obstacle) | reverse, then look around: spin up to `look_around_deg` in guarded chunks, stop at the first tag seen (the core's tag fix corrects the pose), re-plan the route. At most `look_around_max` per step, then the other ladders / the NO_PATH timeout take over |
 | stall | wheel stalled, camera stall | 1 reverse 0.3 m, retry; 2 reverse, turn away 45 deg, replan; 3 skip |
 | not_found | target / pose lost | stop, rotate in place (<= 360 deg, guarded chunks, spin cap respected) until a tag shows, retry; 2nd time skip |
 | watchdog | critical worker silent | hold; resume 2 s after all answer again; LiDAR / IMU silent > `sensor_dead_s` (3 s) is dropped for the run (LiDAR only if depth can guard), restored after 5 s healthy |
@@ -37,3 +38,7 @@ Untested on the rover: everything here was exercised on the kinematic simulator 
 the recovery turns under load (`search.turn_pwm`) and reversing without rear LiDAR (`mission.excavate.allow_retrace_reverse`) need a rover run.
 
 Fault injection and the Webots proof of every row above (except stall / not_found / manual): `SELFFIX_WEBOTS.md`; kinematic-sim tests of the same faults through the I/O: `tests/test_fault_wrap.py`.
+
+
+## Look around (2026-12-12)
+Found in a Webots run: the LiDAR read a hill as a wall, the rover back-and-forth'd at it, and after a rebuild the pose was ~1 m off while claiming certainty. `Recovery._look_around` spins on the spot (guarded turn chunks, spin cap respected, no safety override: a pivot the supervisor vetoes ends the look-around) and stops as soon as any known tag is in view. Settings: `autonomy.look_around_deg / look_around_max / stuck_backoffs / stuck_radius_m / stuck_window_s`. Competition mode only (debug mode still faults). Verified in the kinematic simulator only (`tests/test_recovery.py::LookAround`); not on the rover. Not covered: the pose reset on a rebuild, and how the LiDAR map treats slopes.

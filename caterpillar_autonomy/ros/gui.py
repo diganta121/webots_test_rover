@@ -66,6 +66,7 @@ class GuiNode(Node):
         self.create_subscription(String, M.topic(ns, M.TOPIC_ACK), self._on_ack, QOS["ack"])
         self.create_timer(1.0 / float(ros_cfg["heartbeat_hz"]), self._heartbeat)
         self.create_timer(0.2, self._repeat_estop)
+        self.create_timer(2.0, self._refresh_ros_graph)
 
     def _on_tel(self, m):
         with self.lock:
@@ -95,6 +96,21 @@ class GuiNode(Node):
         if want:
             self.send(M.CMD_ESTOP)
 
+    def _refresh_ros_graph(self):
+        try:
+            topics = []
+            for name, types in self.get_topic_names_and_types():
+                pubs = self.get_publishers_info_by_topic(name)
+                subs = self.get_subscriptions_info_by_topic(name)
+                topics.append((name, types,
+                               [(p.node_name, p.node_namespace) for p in pubs],
+                               [(s.node_name, s.node_namespace) for s in subs]))
+            graph = GM.ros_graph_snapshot(self.get_node_names_and_namespaces(), topics)
+        except Exception as e:  # graph discovery must never interfere with teleop / E-STOP
+            graph = {"nodes": [], "topics": [], "error": f"ROS graph query failed: {e}"}
+        with self.lock:
+            self.state.ros_graph = graph
+
     def send(self, cmd, **kw):
         self._seq += 1
         self.pub_cmd.publish(String(data=M.encode(dict(cmd=cmd, seq=self._seq, **kw))))
@@ -112,6 +128,8 @@ class Gui:
         self._was_driving = False
         self._photo = None
         self._seen_declaration = None
+        self._graph_snapshot = None
+        self._graph_node_filter = None
         root.title("Caterpillar operator")
         root.configure(bg=COLORS["bg"])
         self._build()
@@ -182,8 +200,28 @@ class Gui:
         nb.pack(fill="both", expand=True, pady=4)
         self.log = ScrolledText(nb, height=10, state="disabled", font=("TkFixedFont", 9))
         self.problems = ScrolledText(nb, height=10, state="disabled", font=("TkFixedFont", 9))
+        graph = tk.Frame(nb, bg=COLORS["bg"])
+        self.graph_status = tk.Label(graph, text="Discovering ROS graph…", bg=COLORS["bg"], anchor="w")
+        self.graph_status.pack(fill="x", padx=4, pady=(4, 2))
+        split = ttk.Panedwindow(graph, orient="horizontal")
+        split.pack(fill="both", expand=True, padx=4, pady=4)
+        nodes_frame = ttk.Labelframe(split, text="Nodes")
+        topics_frame = ttk.Labelframe(split, text="Topics (select a node to filter)")
+        split.add(nodes_frame, weight=1)
+        split.add(topics_frame, weight=3)
+        self.graph_nodes = ttk.Treeview(nodes_frame, columns=("node",), show="headings", selectmode="browse")
+        self.graph_nodes.heading("node", text="Node name")
+        self.graph_nodes.column("node", width=210, stretch=True)
+        self.graph_nodes.pack(fill="both", expand=True)
+        self.graph_nodes.bind("<<TreeviewSelect>>", self._graph_node_selected)
+        self.graph_topics = ttk.Treeview(topics_frame, columns=("topic", "type", "publishers", "subscribers"), show="headings")
+        for col, title, width in (("topic", "Topic", 190), ("type", "Type", 210), ("publishers", "Publishers", 150), ("subscribers", "Subscribers", 150)):
+            self.graph_topics.heading(col, text=title)
+            self.graph_topics.column(col, width=width, stretch=True)
+        self.graph_topics.pack(fill="both", expand=True)
         nb.add(self.log, text="Log / declarations")
         nb.add(self.problems, text="Problems / events")
+        nb.add(graph, text="ROS graph")
 
     # ------------------------------------------------------------------ actions
     def estop(self):
@@ -266,6 +304,7 @@ class Gui:
             locked = st.hands_free or st.attempt_active()
             acks = st.new_acks()
             rx = st.rx_kbps(now)
+            ros_graph = st.ros_graph
         self.link_lbl.config(text=text + f"  | rx {rx:.0f} kbps", bg=COLORS[colour])
         self.estop_lbl.config(text="E-STOP LATCHED" if latched else "")
         self.release_btn.config(state="normal" if latched else "disabled")
@@ -283,6 +322,41 @@ class Gui:
         self._draw_camera(cam, cam_t, connected)
         self._draw_map(world, tel if connected else None)
         self._update_log(tel, acks)
+        self._update_ros_graph(ros_graph)
+
+    def _graph_node_selected(self, _event=None):
+        selected = self.graph_nodes.selection()
+        self._graph_node_filter = selected[0] if selected else None
+        self._draw_graph_topics()
+
+    def _update_ros_graph(self, graph):
+        if graph == self._graph_snapshot:
+            return
+        if self._graph_node_filter not in (graph.get("nodes") or []):
+            self._graph_node_filter = None
+        self._graph_snapshot = graph
+        self.graph_status.config(text=(graph.get("error") or
+                                       f"{len(graph.get('nodes') or [])} nodes, {len(graph.get('topics') or [])} topics  ·  refreshes every 2 s"))
+        for item in self.graph_nodes.get_children():
+            self.graph_nodes.delete(item)
+        for node_name in graph.get("nodes") or []:
+            self.graph_nodes.insert("", "end", iid=node_name, values=(node_name,))
+        if self._graph_node_filter:
+            self.graph_nodes.selection_set(self._graph_node_filter)
+        self._draw_graph_topics()
+
+    def _draw_graph_topics(self):
+        graph = self._graph_snapshot or {}
+        for item in self.graph_topics.get_children():
+            self.graph_topics.delete(item)
+        selected = self._graph_node_filter
+        for index, row in enumerate(graph.get("topics") or []):
+            pubs, subs = row.get("publishers") or [], row.get("subscribers") or []
+            if selected and selected not in pubs and selected not in subs:
+                continue
+            iid = f"topic-{index}"
+            self.graph_topics.insert("", "end", iid=iid, values=(row.get("name", ""), row.get("type", ""),
+                                                                    ", ".join(pubs), ", ".join(subs)))
 
     def _draw_camera(self, data, t, connected):
         if Image is None:

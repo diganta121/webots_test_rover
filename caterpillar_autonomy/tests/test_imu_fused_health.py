@@ -67,7 +67,8 @@ def make_hw(source="fused"):
     hw.cam = FakeRealSense()
     hw.stream = FakeBnoStream(hw.cfg)
     hw.bno = None
-    hw.motor, hw.sensor_link, hw.mech, hw.only, hw.used = None, None, None, None, {}
+    hw.motor, hw.mech, hw.only, hw.used = None, None, None, {}
+    hw.sensor_link, hw.imu_link = object(), None                 # the custom LiDAR + BNO055 ESP32 is connected
     hw.problems = []
     hw._imu_last, hw._imu_src = None, None
     hw._fusion_second = "bno055"
@@ -179,6 +180,70 @@ class FusedHealthTests(unittest.TestCase):
         self.assertFalse(any(v["alive"] for v in lines.values()))
         self.assertTrue(all(v["why"] == "no samples yet" for v in lines.values()))
         self.assertIn("both IMUs not streaming", hw._imu_problems()[0])
+
+
+def make_rplidar_hw(source="fused"):
+    """An RPLIDAR on its own USB port: no board that could carry a BNO055."""
+    from autonomy.rplidar import RPLidarDevice
+    hw = make_hw(source)
+    hw.sensor_link = object.__new__(RPLidarDevice)
+    return hw
+
+
+class NoBnoBoardTests(unittest.TestCase):
+    def _run(self, hw, seconds=1.0):
+        feed = Feed(hw)
+        feed.bno_on = False
+        return feed, feed.run(seconds)
+
+    def test_rplidar_gives_no_bno055_warning_and_the_realsense_imu_drives(self):
+        hw = make_rplidar_hw()
+        feed, f = self._run(hw)
+        self.assertIsNotNone(f.imu)
+        self.assertEqual(hw._imu_problems(), [])
+        self.assertEqual(hw.problems, [])
+        self.assertEqual(list(hw._imu_lines(feed.t)), ["realsense"])
+
+    def test_rplidar_realsense_dropout_and_return_leave_no_fusion_warning(self):
+        hw = make_rplidar_hw()
+        feed, _ = self._run(hw)
+        feed.rs_on = False
+        f = feed.run(1.5)
+        self.assertIsNone(f.imu)
+        problems = hw._imu_problems()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("RealSense IMU is not streaming", problems[0])
+        self.assertIn("holds", problems[0])
+        self.assertNotIn("bno", problems[0].lower())
+        feed.rs_on = True
+        feed.run(0.5)
+        self.assertEqual(hw._imu_problems(), [])
+        self.assertEqual(hw.problems, [])
+
+    def test_no_sensor_link_at_all_expects_no_bno055(self):
+        hw = make_hw()
+        hw.sensor_link = None
+        feed, _ = self._run(hw)
+        self.assertEqual(hw._imu_problems(), [])
+
+    def test_a_separate_imu_port_still_expects_the_bno055(self):
+        hw = make_rplidar_hw()
+        hw.imu_link = object()
+        self._run(hw)
+        self.assertIn("bno055 not streaming", hw._imu_problems()[0])
+
+    def test_a_run_without_the_imu_feature_reports_no_imu_problem(self):
+        hw = make_rplidar_hw()
+        hw.cfg["features"]["imu"] = False                     # tools/run_part.py motors: no camera, no IMU wanted
+        feed, _ = self._run(hw)
+        feed.rs_on = False
+        feed.run(1.5)
+        self.assertEqual(hw._imu_problems(), [])
+
+    def test_non_fused_health_has_no_bno055_line_with_an_rplidar(self):
+        hw = make_rplidar_hw("realsense")
+        feed, _ = self._run(hw)
+        self.assertEqual(list(hw._imu_lines(feed.t)), ["realsense"])
 
 
 class HealthDictTests(unittest.TestCase):

@@ -2,6 +2,20 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## Navigation overhaul v11 (2026-12-12; plan `docs/NAVIGATION_V11_PLAN.md`; PLAN ONLY, waits for owner's go)
+- [ ] 🟡 Phase 0 reproduce in kinematic sim (`tests/test_nav_overhaul.py`, wrong-start harness option)
+- [ ] 🟡 Phase 1 global localisation (`localize.py`, LOCALIZE state, rebuild keeps pose)
+- [ ] 🟡 Phase 2 slope-aware LiDAR map (`lidar.slope_aware`; invariant 16 exception needs owner approval)
+- [ ] 🔴 Phase 3 AVOID / NO_PATH rewrite (livelock; `fsm_spec.py` in the same change)
+- [ ] 🟡 Phase 4 terrain planner steers (`terrain.steer`)
+- [ ] 🟡 Replace 2D occupancy-grid navigation with 3D terrain/voxel-map planning; classify floor, walls, slopes, and craters using height geometry.
+- [ ] 🟡 Phase 5 Webots acceptance + visual confirmation of marker 1 (debt item 12)
+
+## Motor link recovery + encoders (2026-12-12, emergency fix; uncommitted)
+- [x] Motor serial link reopens itself on the remembered port (`HardwareIO.supervise_motor`, backoff, re-handshake, `ENCRATE` again, fresh encoder baseline); `tests/test_motor_reconnect.py` (8) + ROS encoder passthrough test in `tests/test_roslink.py`.
+- [ ] 🟡 On the rover (wheels raised, cut-off reachable): unplug / replug the motor USB and confirm Windows gives the same COM number; send the last `io_server` log or `--tap-file` from a real disconnect.
+- [ ] 🟡 Measure `encoders.counts_per_rev` (still `null`, CALIBRATE); confirm v2 firmware is flashed; stage >= 3 on host AND brain.
+
 ## ROS 2 node-based stack (2026-12-11; design `docs/ROS2_DESIGN.md`; owner goal, branch `integration/2026-12-10`)
 - [ ] 🔴 Under ROS, RViz on this laptop makes the sensor streams drop out and stop the rover (use `-NoRviz`); try RViz on a second machine or a lighter RViz config.
 - [ ] 🟡 Wheels-raised motion test on hardware (Start, drive pad, `probe check` / `probe kill`); needs the owner at the rover.
@@ -130,6 +144,9 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [ ] **v9 RESUME POINT (owner stopped work 2026-12-07 ~15:00 IST):** `v9/int` (worktree `C:/Users/dutta/projects/v7wt/v9int`) holds merged ENV, WEB, SW, ROVER, FAULT, CALIB, SPLIT and the NO_PATH fix (`v9/dbg-nopath`). NOT merged: **VIZ** (`v9/viz` in `v7wt/v9viz`: 2 commits + 7 uncommitted files incl. `stvl.rviz`, `capture_window.py`, 3 screenshots in `docs/img/`; agent stopped mid-run, review before committing). Then: merge `v9/viz`, tidy duplicate P-lines in this file, merge `v9/int` into `v7-realsense-3d`, re-run `tools/webots_selffix.py` (about 25 min) to refresh SELFFIX_WEBOTS.md after the held-cycle fix, per-file test suite (one process at a time), integration check (Webots -> telemetry -> ROS -> RViz + ground station). Nothing pushed; push / PR need the owner's OK.
 
 ## Not Started
+- [ ] Rebuild resets the EKF to the layout start pose with high confidence (found 2026-12-12 in Webots): keep the last pose / widen the std
+- [ ] LiDAR map treats a hill/slope as a wall (soft-lock at start in Webots): slope-aware filtering
+- [x] Look-around recovery for stuck near obstacle / lost pose (2026-12-12, simulator only, uncommitted)
 
 ### 🟡 Calibration cross-check findings (v9 P9, `CALIB_CROSSCHECK.md` section 6)
 - [ ] **F3** `cam_mount` cannot separate camera pitch / height / forward offset (sim +-0.3 deg / 8 mm; a 10 deg tilted camera: +1.3 deg, +4 cm, -4 cm). Let `depth_floor` / the tape supply z and pitch, make `cam_mount` warn when it disagrees (> 1.5 cm, > 0.7 deg), optionally fit with z fixed. `depth_floor` is exact in the sim (0 mm, 0.01 deg).
