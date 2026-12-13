@@ -27,6 +27,17 @@ class ConfigTests(unittest.TestCase):
         w = load_config(profile="webots")
         self.assertEqual(w["stage"], 6)
         self.assertTrue(all(w["features"][k] for k in ("camera", "imu", "encoders", "ekf", "lidar", "mechanism")))
+        self.assertTrue(w["features"]["depth"])
+        self.assertTrue(w["terrain"]["enabled"])
+        self.assertEqual(w["terrain"]["limits"]["max_slope_deg"], 25.0)
+        self.assertEqual(w["terrain"]["limits"]["max_side_slope_deg"], 25.0)
+        hw = load_config(profile="hardware")
+        self.assertTrue(hw["features"]["depth"])
+        self.assertTrue(hw["terrain"]["enabled"])
+        self.assertTrue(hw["depth"]["sync_camera_pitch"])
+        for axis in ("x_m", "y_m", "z_m"):
+            self.assertEqual(hw["camera"][axis], hw["depth"][axis], axis)
+        self.assertEqual(hw["camera"]["y_m"], 0.30)
 
     def test_stage_features_are_cumulative(self):
         order = ["camera", "imu", "encoders", "ekf", "lidar", "mechanism"]

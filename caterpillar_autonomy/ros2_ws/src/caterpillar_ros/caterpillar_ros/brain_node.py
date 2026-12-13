@@ -48,10 +48,11 @@ MAP_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, durability=Durabili
                      history=HistoryPolicy.KEEP_LAST, depth=1)
 STEADY = Clock(clock_type=ClockType.STEADY_TIME)
 SCAN_FIELDS = ("x", "y", "z", "frac", "t_rel")
-HAZARD_PREFIXES = ("crater", "edge", "fence", "yolo", "monodepth")
+HAZARD_PREFIXES = ("crater", "depth", "edge", "fence", "yolo", "monodepth")
 HAZARD_Z_M = 0.2
 DETECT_MATCH_S = 1e-6          # a detection message and its image carry the same time (rounding of the stamp only)
 MAP_HZ, PLAN_HZ, MARKER_HZ, HAZARD_HZ, GUARD_HZ = 2.0, 2.0, 2.0, 5.0, 10.0
+TERRAIN_HZ = 1.0
 NAV2_GOAL_TTL_S = 0.4          # Nav2 cmd_vel: each command drives this long (the core's own clamp applies on top)
 
 
@@ -91,12 +92,31 @@ class Proxy:
 
     def __init__(self, app, publish_mission):
         self._command = app.command                  # the original: `app.command` is replaced by this object's method
+        self._app = app
         self._publish_mission = publish_mission
 
     def command(self, name, arg=None):
         if name in ("start", "retry"):
+            if self._app.core.estop or (self._app.last_frame is not None and self._app.last_frame.manual):
+                self._app.core._event("Nav2 start refused: manual control or E-stop is active", "WARN", "mission")
+                return False
             self._publish_mission("start")
-            return None
+            return True
+        if name == "drive_waypoint":
+            from autonomy.mission import validate_plan
+            waypoint = str(arg)
+            with self._app.lock:
+                c = self._app.core
+                fr = self._app.last_frame
+                if c.estop or (fr is not None and fr.manual):
+                    c._event(f"Nav2 waypoint {waypoint}: refused (manual control or E-stop is active)", "WARN", "mission")
+                    return False
+                errors = validate_plan(self._app.cfg, [dict(kind="goto_waypoint", target=f"w:{waypoint}")])
+                if errors:
+                    c._event(f"Nav2 waypoint {waypoint}: refused: " + "; ".join(e["msg"] for e in errors), "WARN", "mission")
+                    return False
+            self._publish_mission(f"waypoint:{waypoint}")
+            return True
         if name in ("stop", "estop"):
             self._publish_mission("stop")
         return self._command(name, arg)
@@ -140,12 +160,15 @@ class BrainNode(Node):
                         stream_timeouts=lc["stream_timeout_s"], log=lambda m: self.get_logger().info(m),
                         real_rover=self.source == "hw")
         self.app = App(cfg, self.io, profile=cfg["profile"], overrides=ov)
+        if self.nav == "nav2" and self.app.core.terrain is None:
+            raise RuntimeError("Nav2 requires the global terrain runtime; enable depth and terrain in the active profile")
         self._wire()
         self._start_dashboard(web)
         self.control = threading.Thread(target=self._control, daemon=True, name="control")
         self.control.start()
         self.get_logger().info(f"brain up: source {self.source}, nav {self.nav}, stage {self.cfg['stage']}; "
-                               f"waiting for the first state. Nothing moves until GUI Start.")
+                               f"depth {bool(self.cfg['features'].get('depth'))}, global terrain {'on' if self.app.core.terrain else 'off'}; "
+                               "waiting for the first state. Nothing moves until GUI Start.")
 
     def _start_dashboard(self, on):
         """The calibration / setup website of main_real.py, served from this process (WSL forwards 127.0.0.1 to Windows)."""
@@ -167,6 +190,9 @@ class BrainNode(Node):
         self.pub_drive = self.create_publisher(DriveCommand, "/drive_cmd", RELIABLE1)
         self.pub_odom = self.create_publisher(Odometry, "/odom", RELIABLE5)
         self.pub_map = self.create_publisher(OccupancyGrid, "/map", MAP_QOS)
+        self.pub_terrain_cost = self.create_publisher(OccupancyGrid, "/terrain/costmap", MAP_QOS)
+        self.pub_terrain_reason = self.create_publisher(OccupancyGrid, "/terrain/reason", MAP_QOS)
+        self.pub_terrain_surface = self.create_publisher(PointCloud2, "/terrain/elevation", RELIABLE2)
         self.pub_plan = self.create_publisher(Path, "/plan", RELIABLE5)
         self.pub_markers = self.create_publisher(MarkerArray, "/markers", RELIABLE5)
         self.pub_hazards = self.create_publisher(PointCloud2, "/hazards", RELIABLE2)   # reliable serves both kinds of subscriber (RViz, costmaps)
@@ -181,6 +207,8 @@ class BrainNode(Node):
         self.create_subscription(CameraInfo, "/camera/depth/camera_info", self._on_depth_info, qos_profile_sensor_data)
         self.create_subscription(String, "/ai/hint", self._on_hint, RELIABLE5)
         self.create_timer(1.0 / MAP_HZ, self._tick_map, clock=STEADY)
+        if self.nav == "nav2":
+            self.create_timer(1.0 / TERRAIN_HZ, self._tick_terrain, clock=STEADY)
         if self.nav == "native":                      # in nav2 mode /plan is Nav2's planner's
             self.create_timer(1.0 / PLAN_HZ, self._tick_plan, clock=STEADY)
         self.create_timer(1.0 / MARKER_HZ, self._tick_markers, clock=STEADY)
@@ -420,6 +448,38 @@ class BrainNode(Node):
         m.info.origin.orientation.w = 1.0
         m.data = data.tolist()
         self.pub_map.publish(m)
+
+    def _tick_terrain(self):
+        """Publish the world-frame elevation surface plus its graded Nav2 costmap overlay."""
+        from .nav2_terrain import elevation_points, terrain_costs, terrain_reasons
+        with self.app.lock:
+            terrain = getattr(self.app.core, "terrain", None)
+            if terrain is None:
+                return
+            emap = terrain.emap
+            data = terrain_costs(terrain)
+            reasons = terrain_reasons(terrain)
+            stride = int((self.cfg.get("ros_bridge") or {}).get("terrain_stride", 2))
+            points = elevation_points(emap, stride)
+            res, ox, oy, nx, ny = float(emap.res), float(emap.ox), float(emap.oy), int(emap.nx), int(emap.ny)
+        stamp = self.get_clock().now().to_msg()
+        m = OccupancyGrid()
+        m.header = Header(frame_id="map", stamp=stamp)
+        m.info.resolution = res
+        m.info.width, m.info.height = nx, ny
+        m.info.origin.position.x, m.info.origin.position.y = ox, oy
+        m.info.origin.orientation.w = 1.0
+        m.data = data.ravel().tolist()
+        self.pub_terrain_cost.publish(m)
+        r = OccupancyGrid()
+        r.header = Header(frame_id="map", stamp=stamp)
+        r.info.resolution = res
+        r.info.width, r.info.height = nx, ny
+        r.info.origin.position.x, r.info.origin.position.y = ox, oy
+        r.info.origin.orientation.w = 1.0
+        r.data = reasons.ravel().tolist()
+        self.pub_terrain_reason.publish(r)
+        self.pub_terrain_surface.publish(common.make_cloud(Header(frame_id="map", stamp=stamp), ("x", "y", "z"), points))
 
     def _tick_plan(self):
         with self.app.lock:

@@ -126,7 +126,7 @@ class SelfTest:
         ("cam_yaw", "Camera yaw offset", "A tag straight ahead on the rover's centre line: its bearing must be 0. Fixes camera.yaw_deg (a skewed camera makes the rover drive off to one side).", "camera"),
         ("filter_cal", "Pose filter calibration (tag scatter)", "Rover standing 1.5-3 m from a tag for 10 s: the scatter of its fixes is the tag measurement noise (ekf.tag_sigma_pos0 / yaw0); also shows each pose filter error against the tag.", "ekf"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
-        ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
+        ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane and sets depth height/pitch; when depth and colour share a mount, also updates camera.z_m and camera.pitch_deg. Restart ROS after saving to refresh its static transform.", "depth"),
         ("depth_tag", "Depth marker and field of view", "Tag range from the picture vs the depth camera at several distances: finds a wrong vision.tag_size_m, focal length (camera.hfov_rad) or depth scale. Optional pivot checks the field of view with the gyro.", "depth"),
         ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
         ("vo_check", "Visual odometry scale", "Drives 0.6 m forward and compares visual odometry with the reference distance.", "vo"),
@@ -1356,10 +1356,16 @@ class SelfTest:
                           "depth.z_m / pitch_deg by hand if the mount really changed. Not applied"), info
         self.fix("depth.z_m", z)
         self.fix("depth.pitch_deg", p)
+        shared_mount = bool(dc.get("sync_camera_pitch", False))
+        if shared_mount:
+            self.fix("camera.z_m", z)
+            self.fix("camera.pitch_deg", p)
         if spread > float(cal.get("floor_z_spread_m", 0.02)) or rms > float(cal.get("floor_rms_warn_m", 0.015)):
             return WARN, (f"floor plane: camera height {z} m, pitch {p} deg down, but the fits scatter ({spread * 1000:.0f} mm in height, {rms * 1000:.0f} mm RMS): "
-                          "a moving rover / uneven floor / bumpy depth. Applied; repeat on a flat floor to confirm"), info
-        return PASS, f"floor plane: camera height {z} m, pitch {p} deg down, flatness {rms * 1000:.0f} mm RMS, repeatable to {spread * 1000:.0f} mm. Applied.", info
+                          "a moving rover / uneven floor / bumpy depth. Applied; repeat on a flat floor to confirm" +
+                          (" Shared camera pitch applied; restart ROS to refresh its static camera TF." if shared_mount else "")), info
+        extra = " Shared camera pitch applied; restart ROS to refresh its static camera TF." if shared_mount else ""
+        return PASS, f"floor plane: camera height {z} m, pitch {p} deg down, flatness {rms * 1000:.0f} mm RMS, repeatable to {spread * 1000:.0f} mm. Applied.{extra}", info
 
     def t_filter_cal(self, s):
         """Stationary rover, tag in view: scatter of the tag fixes = measurement noise. Compares it with the configured tag sigma and fixes

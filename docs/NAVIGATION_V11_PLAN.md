@@ -1,6 +1,6 @@
 # Navigation overhaul (v11): plan, requirements and how-to
 
-Status: **PLAN ONLY. No code has been written for it.** Written 2026-12-12. Owner approved the scope; implementation starts only on the owner's "go".
+Status: **Superseded by `NAVIGATION_V12_PLAN.md`** on branch `nav/nav2-3d-terrain`. The owner has approved implementation of the revised plan.
 Branch base: `integration/2026-12-10` (the look-around recovery, `recovery.py` kind `stuck`, is already done there, uncommitted).
 
 ## 1. Why (what the logs showed)

@@ -35,7 +35,8 @@
 param(
     [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'build', 'up', 'status', 'down', 'webots-start', 'webots-stop')] [string]$Command = 'check',
     [Parameter(Position = 1)] [ValidateSet('sim', 'webots', 'hw', 'monitor')] [string]$Mode = 'sim',
-    [ValidateSet('native', 'nav2')] [string]$Nav = 'native',
+    [ValidateSet('native', 'nav2')] [string]$Nav = 'nav2',
+    [ValidatePattern('^[A-Za-z0-9_-]+$')] [string]$World = 'lunar_arena',
     [switch]$NoRviz,
     [switch]$NoGui,
     [int]$Stage = -1,
@@ -169,7 +170,7 @@ function Start-WebotsHost {
     # Webots with the controller in io-server mode; also what `rover.sh up webots` calls from inside WSL (command webots-start)
     if (-not (Test-Path $RunDir)) { New-Item -ItemType Directory -Path $RunDir | Out-Null }
     $script = Join-Path $Stack 'tools\webots_run.py'
-    $argText = "`"$script`" --world lunar_arena --keep-open --realtime --env CATERPILLAR_IO_SERVER=1"
+    $argText = "`"$script`" --world $World --keep-open --realtime --env CATERPILLAR_IO_SERVER=1"
     if (-not $Headless) { $argText += ' --render' }
     if ($Stage -ge 0) { $argText += " --stage $Stage" }
     $prefix = (Get-PythonPrefix) -join ' '

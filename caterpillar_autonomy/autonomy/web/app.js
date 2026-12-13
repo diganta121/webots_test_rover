@@ -186,7 +186,7 @@ function showSel() {
       <div class="row"><label class="small">heading (blank = any)</label><input id="f_wh" type="number" step="1" value="${w.heading_deg == null ? '' : Math.round(w.heading_deg)}" style="width:70px">${inp('tol', w.tol_m)}
       <label class="small"><input id="f_wpass" type="checkbox" ${w.pass_through ? 'checked' : ''}> pass-through (do not stop)</label></div>
       <div class="small">x, y in metres from the top-left corner (y down). Pass-through: the rover switches to the next waypoint when within the tolerance or past it.</div>
-      <button class="acc" onclick="selApply()">Apply</button> <button onclick="routeAddSel()">Add to route</button> <button onclick="world({op:'del_waypoint',name:'${id}'})">Delete</button>`; }
+      <button class="acc" onclick="selApply()">Apply</button> <button onclick="waypointDrive('${id}')">Dumb mode: go to exact point</button> <button onclick="routeAddSel()">Add to route</button> <button onclick="world({op:'del_waypoint',name:'${id}'})">Delete</button>`; }
   else if (t === 'obs') { const o = W.obstacles.find(o => o.uid == id); if (!o) return; h = `<b>${o.kind} #${id}</b><div class="row">${inp('x', o.x)}${inp('y', o.y)}${inp('r', o.r)}</div><button class="acc" onclick="selApply()">Apply</button> <button onclick="world({op:'del_obstacle',uid:${id}})">Delete</button>`; }
   $('selBox').innerHTML = h;
 }
@@ -231,6 +231,7 @@ function routeAddSel() { if (!ROUTE) { alert('Create a route first'); return; } 
 function routeMove(i, d) { const l = (W.routes[ROUTE] || []).slice(), j = i + d; if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; routeSave(l); }
 function routeRemove(i) { const l = (W.routes[ROUTE] || []).slice(); l.splice(i, 1); routeSave(l); }
 function routeDrive() { if (!ROUTE) return; if (confirm('Drive route ' + ROUTE + ' now? The rover will move (safety stays on; manual and E-STOP win). Needs stage 4+.')) cmd('drive_route', ROUTE); }
+function waypointDrive(name) { if (confirm('Drive directly to waypoint ' + name + ' at its saved exact coordinates using pathfinding? The rover will move; manual, E-STOP, and collision safety still win.')) cmd('drive_waypoint', name); }
 msc.addEventListener('contextmenu', e => { e.preventDefault(); if (!W) return; const [mx, my] = evPos(e), h = hit(mx, my); if (h && h[0] === 'wp') world({op: 'del_waypoint', name: h[1]}); });
 $('arenaSel').onchange = e => { if (confirm('Switch the arena layout to ' + e.target.value + '? The core is rebuilt (stop the rover first).')) world({op: 'arena', file: e.target.value}); };
 $('flipH').onclick = () => world({op: 'flip', h: !(S.flips && S.flips.h), v: !!(S.flips && S.flips.v)});

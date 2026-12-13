@@ -16,12 +16,14 @@
     - CAD mass, inertia and collision geometry are dropped (display only). Gazebo, sim and ros2_control blocks are dropped.
 
   Sensor frames are NOT in the CAD model. Their poses come from config/robot.yaml through the launch file
-  (launch/description.launch.py): laser (lidar_*), camera_link (cam_*), camera_optical and depth_optical (optical
-  convention, child of camera_link: the RealSense depth is aligned to colour), imu_link (at base_link).
+  (launch/description.launch.py): laser (lidar_*), camera_link (cam_*), camera_optical, depth_link (depth_*),
+  depth_optical (optical convention, child of depth_link), and imu_link (at base_link). For an aligned RealSense,
+  camera and depth config use the same mount; independent frames also support the Webots RangeFinder mount.
 
   Arguments (metres and radians; the launch file converts from robot.yaml's degrees):
     lidar_x lidar_y lidar_z lidar_yaw   laser frame, relative to base_link
     cam_x cam_y cam_z cam_pitch cam_yaw camera_link, relative to base_link (cam_pitch positive = nose down)
+    depth_x depth_y depth_z depth_pitch depth_yaw depth_link, relative to base_link (depth_pitch positive = nose down)
 -->
 <robot name="caterpillar_rover" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="lidar_x" default="0.02"/>
@@ -33,6 +35,11 @@
   <xacro:arg name="cam_z" default="0.199"/>
   <xacro:arg name="cam_pitch" default="0.0"/>
   <xacro:arg name="cam_yaw" default="0.0"/>
+  <xacro:arg name="depth_x" default="0.0"/>
+  <xacro:arg name="depth_y" default="0.011"/>
+  <xacro:arg name="depth_z" default="0.199"/>
+  <xacro:arg name="depth_pitch" default="0.0"/>
+  <xacro:arg name="depth_yaw" default="0.0"/>
 
   <xacro:property name="mesh_dir" value="package://caterpillar_description/meshes/cac_bot"/>
   <!-- CAD frame numbers: the ground plane (between the four wheel contacts) is at z = -0.15 in the CAD frame; the wheel axle is 0.0845 above it. -->
@@ -160,16 +167,22 @@
     <origin xyz="$(arg cam_x) $(arg cam_y) $(arg cam_z)" rpy="0 $(arg cam_pitch) $(arg cam_yaw)"/>
   </joint>
 
-  <!-- Optical frames: z forward, x right, y down (REP-103 camera convention). The depth frame is the colour frame (RealSense aligned depth). -->
+  <!-- Optical frames: z forward, x right, y down (REP-103 camera convention). -->
   <link name="camera_optical"/>
   <joint name="camera_optical_joint" type="fixed">
     <parent link="camera_link"/>
     <child link="camera_optical"/>
     <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
   </joint>
+  <link name="depth_link"/>
+  <joint name="depth_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="depth_link"/>
+    <origin xyz="$(arg depth_x) $(arg depth_y) $(arg depth_z)" rpy="0 $(arg depth_pitch) $(arg depth_yaw)"/>
+  </joint>
   <link name="depth_optical"/>
   <joint name="depth_optical_joint" type="fixed">
-    <parent link="camera_link"/>
+    <parent link="depth_link"/>
     <child link="depth_optical"/>
     <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
   </joint>

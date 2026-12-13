@@ -10,6 +10,7 @@ The sensor poses are NOT typed here: they come from the stack's config/robot.yam
     lidar.x_m, lidar.y_m, lidar.yaw_deg       laser frame
     ros_bridge.lidar_z_m                      laser height
     camera.x_m, camera.y_m, camera.z_m, camera.pitch_deg, camera.yaw_deg   camera_link
+    depth.x_m, depth.y_m, depth.z_m, depth.pitch_deg, depth.yaw_deg       depth_link
 The stack folder comes from the environment variable CATERPILLAR_STACK (scripts/rover.sh sets it).
 """
 import math
@@ -42,11 +43,13 @@ def stack_config(source):
 
 def sensor_arguments(cfg):
     """xacro arguments for the sensor frames (metres and radians)."""
-    lid, cam, rb = cfg["lidar"], cfg["camera"], cfg["ros_bridge"]
+    lid, cam, dep, rb = cfg["lidar"], cfg["camera"], cfg["depth"], cfg["ros_bridge"]
     pairs = [
         ("lidar_x", lid["x_m"]), ("lidar_y", lid["y_m"]), ("lidar_z", rb["lidar_z_m"]), ("lidar_yaw", math.radians(lid["yaw_deg"])),
         ("cam_x", cam["x_m"]), ("cam_y", cam["y_m"]), ("cam_z", cam["z_m"]),
         ("cam_pitch", math.radians(cam["pitch_deg"])), ("cam_yaw", math.radians(cam["yaw_deg"])),
+        ("depth_x", dep["x_m"]), ("depth_y", dep["y_m"]), ("depth_z", dep["z_m"]),
+        ("depth_pitch", math.radians(dep["pitch_deg"])), ("depth_yaw", math.radians(dep.get("yaw_deg", 0.0))),
     ]
     return " ".join(f"{name}:={float(value):.6f}" for name, value in pairs)
 

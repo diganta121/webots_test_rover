@@ -2,6 +2,18 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## Navigation rewrite v12 (IMMEDIATE PRIORITY; branch `nav/nav2-3d-terrain`)
+- [ ] 🔴 Make Nav2 the default ROS navigation stack and route mission goals through its planner/controller.
+- [ ] 🔴 Publish and plan from the global 3D elevation/traversability map; slopes steeper than 25° are lethal.
+- [ ] 🔴 Make the depth floor calibration update `depth.z_m` / `depth.pitch_deg` and the shared RealSense `camera.z_m` / `camera.pitch_deg` / ROS camera transform.
+- [ ] 🟡 Determine whether the elevated 2D LiDAR is useful against low obstacles; record the real mount and its approximately 250° visible sector. Mask unobserved sectors so they never clear map cells; use RealSense depth for low and blind-sector hazards.
+- [ ] 🟡 Set the real RealSense camera/depth/IMU transform to the reported +0.30 m left-of-center placement; verify the actual x/z/pitch before hardware use.
+- [ ] 🟡 Add exact-coordinate waypoint mode: dispatch a saved waypoint directly as a Nav2 goal, with pathfinding and failure at the requested target.
+- [ ] 🟡 Run the ROS/Nav2 stack in Webots on `v7_terrain_easy`, `v7_terrain_medium`, and `v7_terrain_hard`; record arrival, route, collision, terrain, and failure metrics per world.
+- [ ] 🔴 Reproduce competition starts: the rover's initial position and heading vary slightly every run. Apply the same bounded variation in simulation/autonomy benchmarks and record the per-run perturbation so localization is tested against the real setup.
+- [ ] 🔴 Filter RealSense IMU vibration: it is mounted on a cantilevered stick and has falsely triggered “turning the wrong way” twice. At 200 Hz, average a configurable sliding window of the last N samples, then tune additional filtering on captured traces to reject vibration without masking real turns; test turn-sign accuracy and response delay.
+- Plan: `docs/NAVIGATION_V12_PLAN.md`. No physical rover motion is included in this implementation.
+
 ## Navigation overhaul v11 (2026-12-12; plan `docs/NAVIGATION_V11_PLAN.md`; PLAN ONLY, waits for owner's go)
 - [ ] 🟡 Phase 0 reproduce in kinematic sim (`tests/test_nav_overhaul.py`, wrong-start harness option)
 - [ ] 🟡 Phase 1 global localisation (`localize.py`, LOCALIZE state, rebuild keeps pose)

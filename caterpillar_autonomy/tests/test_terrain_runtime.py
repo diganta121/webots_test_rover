@@ -12,6 +12,8 @@ import numpy as np  # noqa: E402
 
 from autonomy.config import load_config  # noqa: E402
 from autonomy.core import AutonomyCore  # noqa: E402
+from autonomy.terrain.runtime import _planner_traversability_cfg  # noqa: E402
+from autonomy.terrain.traversability import DEFAULTS as TRAVERSABILITY_DEFAULTS, merged  # noqa: E402
 from tests.harness import run_mission, test_overrides  # noqa: E402
 
 
@@ -24,6 +26,7 @@ class SwitchTests(unittest.TestCase):
     def test_off_by_default_and_when_disabled(self):
         ov = test_overrides()
         ov["depth"] = {"enabled": True}
+        ov["terrain"] = {"enabled": False}
         c = AutonomyCore(load_config(profile="webots", stage=6, overrides=ov))
         self.addCleanup(c.close)
         self.assertIsNone(c.terrain)
@@ -35,6 +38,17 @@ class SwitchTests(unittest.TestCase):
         c = AutonomyCore(load_config(profile="webots", stage=6, overrides=ov))
         self.addCleanup(c.close)
         self.assertIsNotNone(c.terrain)
+
+
+class PlannerShadowConfigTests(unittest.TestCase):
+    def test_shorter_hidden_drop_span_only_applies_to_global_planner(self):
+        cfg = {"terrain": {"planner_shadow_gap_m": 0.0}}
+        planner_cfg = _planner_traversability_cfg(cfg)
+        planner_params, _, _ = merged(planner_cfg["terrain"])
+        local_params, _, _ = merged(cfg["terrain"])
+        self.assertEqual(planner_params["shadow_gap_m"], 0.0)
+        self.assertEqual(local_params["shadow_gap_m"], TRAVERSABILITY_DEFAULTS["shadow_gap_m"])
+        self.assertEqual(cfg["terrain"]["planner_shadow_gap_m"], 0.0)
 
 
 class FlatFloorTests(unittest.TestCase):

@@ -43,6 +43,11 @@ class DetailTableTests(unittest.TestCase):
 
 
 class DetailContentTests(unittest.TestCase):
+    def test_shared_depth_floor_calibration_mentions_ros_camera_mount(self):
+        self.assertIn("camera.z_m", INFO["depth_floor"]["proposes"])
+        self.assertIn("camera.pitch_deg", INFO["depth_floor"]["proposes"])
+        self.assertIn("Restart ROS", INFO["depth_floor"]["proposes"])
+
     def test_limits_come_from_the_config_not_from_the_text(self):
         step = dict(id="lidar_rate", desc="", msg="", data={}, status="pass")
         d = detail_for(step, {"calibration": {"lidar_min_hz": 4.5, "lidar_warn_hz": 7.0, "lidar_min_points": 300}})

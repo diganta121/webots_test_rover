@@ -121,10 +121,10 @@ INFO = {
         measures="Bearing and range of the tag from the camera compared with the pole in the LiDAR scan.",
         proposes="lidar.yaw_deg (applied live). Range mismatch above 15 % is a warning: check vision.tag_size_m or the camera calibration."),
     "depth_floor": dict(
-        does="Fits the floor plane in front of the depth camera. Sets the depth camera's height and pitch (needed for crater detection).",
+        does="Fits the floor plane in front of the depth camera. Sets its height and pitch for crater detection; when depth and colour share a mount, also updates camera.z_m and camera.pitch_deg for the ROS camera transform.",
         needs="Clear flat floor 0.5-3 m in front of the depth camera, nothing standing on it, rover still.",
         measures="Camera height (m), pitch (deg), flatness (RMS of the fit, mm), repeatability of the height over several fits.",
-        proposes="depth.z_m and depth.pitch_deg (applied live). Refused when the plane is far from the mounted camera (a wall, not the floor)."),
+        proposes="depth.z_m and depth.pitch_deg (applied live), plus camera.z_m and camera.pitch_deg when depth.sync_camera_pitch is enabled. Restart ROS after saving to refresh its static camera transform. Refused when the plane is far from the mounted camera (a wall, not the floor)."),
     "depth_tag": dict(
         does="Compares the range of a flat tag from the picture with the depth camera at several distances: finds a wrong tag size, focal length or depth scale.",
         needs="Flat tag 1-3 m ahead facing the camera, rover still. Optional: the distance from the lens measured with a tape at each of 3 positions, "

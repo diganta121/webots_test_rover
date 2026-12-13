@@ -16,6 +16,7 @@ from sensor_msgs.msg import LaserScan, PointCloud2
 from std_msgs.msg import Header
 
 from . import common
+from .nav2_terrain import mask_blind_sectors
 
 RELIABLE5 = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=5)
 SCAN_FIELDS = ["x", "y", "z", "frac", "t_rel"]
@@ -37,7 +38,7 @@ def laser_scan_arrays(xy, lidar_cfg, bins, range_max):
     idx = np.rint((ang + math.pi) / inc).astype(int) % bins
     ranges = np.full(bins, np.inf)
     np.minimum.at(ranges, idx[ok], r[ok])
-    return ranges
+    return mask_blind_sectors(ranges, lidar_cfg.get("blind_sectors_deg") or [])
 
 
 def scan_cloud_arrays(scan):

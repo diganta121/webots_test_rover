@@ -693,6 +693,8 @@ class App:
                 return self.connect_async({"kind": "camera"})
             elif name == "drive_route":
                 return self.drive_route(str(arg))
+            elif name == "drive_waypoint":
+                return self.drive_waypoint(str(arg))
             elif name == "teleport":
                 ok = hasattr(self.io, "teleport") and self.io.teleport(float(arg["x"]), float(arg["y"]), float(arg["yaw"]))
                 c._event(f"teleport to ({arg['x']}, {arg['y']}) {'done' if ok else 'not available here'}", "INFO", "config")
@@ -952,6 +954,23 @@ class App:
         errs = validate_plan(self.cfg, plan)
         if errs:
             c._event(f"drive route {name}: refused: " + "; ".join(e["msg"] for e in errs), "WARN", "mission")
+            return False
+        c.mission.stop()
+        c.mission.plan_once = plan
+        c.start(c.t_prev or 0.0)
+        return True
+
+    def drive_waypoint(self, name):
+        """Drive directly to one saved waypoint, with the normal path planner and safety checks."""
+        c = self.core
+        fr = self.last_frame
+        if c.estop or (fr is not None and fr.manual):
+            c._event(f"direct waypoint {name}: refused (manual control or e-stop is active)", "WARN", "mission")
+            return False
+        plan = [dict(kind="goto_waypoint", target=f"w:{name}")]
+        errs = validate_plan(self.cfg, plan)
+        if errs:
+            c._event(f"direct waypoint {name}: refused: " + "; ".join(e["msg"] for e in errs), "WARN", "mission")
             return False
         c.mission.stop()
         c.mission.plan_once = plan

@@ -15,10 +15,13 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry
 from nav2_msgs.action import NavigateToPose
 from std_msgs.msg import String
+from caterpillar_interfaces.msg import RoverState
 
 from . import common
+from .nav2_goals import waypoint_goal
 
 RELIABLE5 = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=5)
 
@@ -59,9 +62,13 @@ class MissionNode(Node):
         self.goal_timeout = float(self.get_parameter("goal_timeout_s").value)
         self.server_wait = float(self.get_parameter("server_wait_s").value)
         self.goals = tour_goals(self.cfg)
+        self.current_yaw = 0.0
+        self.rover_state = None
         self.client = ActionClient(self, NavigateToPose, "navigate_to_pose")
         self.pub_state = self.create_publisher(String, "/mission/state", RELIABLE5)
         self.create_subscription(String, "/mission/command", self._on_command, RELIABLE5)
+        self.create_subscription(Odometry, "/odom", self._on_odom, RELIABLE5)
+        self.create_subscription(RoverState, "/rover/state", self._on_rover_state, RELIABLE5)
         self._lock = threading.Lock()
         self._run = None                       # the worker thread of the running tour
         self._stop = threading.Event()
@@ -79,10 +86,38 @@ class MissionNode(Node):
             self._start()
         elif cmd == "stop":
             self._cancel()
+        elif cmd.startswith("waypoint:"):
+            self._start_waypoint((msg.data or "").partition(":")[2].strip())
         else:
             self.get_logger().warn(f"unknown mission command {msg.data!r}")
 
+    def _on_odom(self, msg):
+        q = msg.pose.pose.orientation
+        self.current_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+    def _on_rover_state(self, msg):
+        self.rover_state = msg
+        reason = self._hold_reason()
+        if reason and self._run is not None and self._run.is_alive() and not self._stop.is_set():
+            self._cancel(f"HELD {reason}")
+
+    def _hold_reason(self):
+        state = self.rover_state
+        if state is None:
+            return "waiting for rover state"
+        if state.estop:
+            return "E-stop active"
+        if state.manual:
+            return "manual control active"
+        if not state.link_ok:
+            return "motor link unavailable"
+        return ""
+
     def _start(self):
+        reason = self._hold_reason()
+        if reason:
+            self._set_state(f"FAILED start refused: {reason}")
+            return
         with self._lock:
             if self._run is not None and self._run.is_alive():
                 return
@@ -90,13 +125,83 @@ class MissionNode(Node):
             self._run = threading.Thread(target=self._tour, daemon=True, name="tour")
             self._run.start()
 
-    def _cancel(self):
+    def _start_waypoint(self, name):
+        reason = self._hold_reason()
+        if reason:
+            self._set_state(f"FAILED WAYPOINT {name}: {reason}")
+            return
+        try:
+            goal = waypoint_goal(self.cfg, name, self.current_yaw)
+        except (KeyError, TypeError, ValueError) as exc:
+            self._set_state(f"FAILED WAYPOINT {name}: {exc}")
+            return
+        with self._lock:
+            if self._run is not None and self._run.is_alive():
+                self._set_state(f"FAILED WAYPOINT {name}: another mission is active")
+                return
+            self._stop.clear()
+            self._run = threading.Thread(target=self._go_waypoint, args=(goal,), daemon=True, name="direct-waypoint")
+            self._run.start()
+
+    def _go_waypoint(self, goal):
+        name, x, y, yaw = goal
+        if not self.client.wait_for_server(timeout_sec=self.server_wait):
+            self._set_state("FAILED WAYPOINT navigate_to_pose server not running")
+            return
+        self._set_state(f"GOTO WAYPOINT {name} ({x:.3f}, {y:.3f})")
+        request = NavigateToPose.Goal()
+        request.pose = goal_pose(x, y, yaw, self.get_clock().now().to_msg())
+        sent = self.client.send_goal_async(request)
+        if not self._wait(sent, self.server_wait) or not sent.result().accepted:
+            self._cancel_if_accepted(sent)
+            if not self._stop.is_set():
+                self._set_state(f"FAILED WAYPOINT {name}: goal rejected")
+            return
+        handle = sent.result()
+        with self._lock:
+            cancelled = self._stop.is_set()
+            if not cancelled:
+                self._handle = handle
+        if cancelled:
+            handle.cancel_goal_async()
+            return
+        result = handle.get_result_async()
+        if not self._wait(result, self.goal_timeout):
+            handle.cancel_goal_async()
+            with self._lock:
+                self._handle = None
+            if not self._stop.is_set():
+                self._set_state(f"FAILED WAYPOINT {name}: timed out")
+            return
+        with self._lock:
+            self._handle = None
+        if result.result().status == GoalStatus.STATUS_SUCCEEDED:
+            self._set_state(f"DONE WAYPOINT {name}")
+        elif not self._stop.is_set():
+            self._set_state(f"FAILED WAYPOINT {name}: Nav2 status {result.result().status}")
+
+    def _cancel(self, state="IDLE"):
         self._stop.set()
         with self._lock:
             h = self._handle
         if h is not None:
             h.cancel_goal_async()
-        self._set_state("IDLE")
+        self._set_state(state)
+
+    @staticmethod
+    def _cancel_if_accepted(future):
+        """Cancel a goal that is accepted after stop/timeout raced its response future."""
+        def cancel_when_ready(fut):
+            try:
+                response = fut.result()
+                if response is not None and response.accepted:
+                    response.cancel_goal_async()
+            except Exception:  # noqa: BLE001 - late action response must not revive a stopped mission
+                return
+        if future.done():
+            cancel_when_ready(future)
+        else:
+            future.add_done_callback(cancel_when_ready)
 
     def _wait(self, fut, timeout):
         """Waits for a future that the executor completes. False on timeout or stop."""
@@ -126,6 +231,7 @@ class MissionNode(Node):
             goal.pose = goal_pose(x, y, yaw, stamp_now())
             send = self.client.send_goal_async(goal)
             if not self._wait(send, self.server_wait):
+                self._cancel_if_accepted(send)
                 if not self._stop.is_set():
                     self._set_state(f"FAILED {tag}")
                 return
@@ -134,7 +240,12 @@ class MissionNode(Node):
                 return
             handle = send.result()
             with self._lock:
-                self._handle = handle
+                cancelled = self._stop.is_set()
+                if not cancelled:
+                    self._handle = handle
+            if cancelled:
+                handle.cancel_goal_async()
+                return
             res = handle.get_result_async()
             if not self._wait(res, self.goal_timeout):
                 handle.cancel_goal_async()

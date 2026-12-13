@@ -13,6 +13,7 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`../caterpillar_autonomy/ROS_HOWTO.md`](../caterpillar_autonomy/ROS_HOWTO.md) | Current node-based ROS 2 run guide (`scripts/rover.ps1`): modes, safety, commands, verification status. |
 | [`ROS2_DESIGN.md`](ROS2_DESIGN.md) | Design of the current ROS 2 node stack: nodes, ports and data flow. |
 | [`NAVIGATION_V11_PLAN.md`](NAVIGATION_V11_PLAN.md) | **Plan only (no code yet):** navigation overhaul in phases 0-5 (global localisation, slope-aware map, AVOID livelock rewrite, terrain planner steers, Webots acceptance); per phase what it requires and how to do it. |
+| [`NAVIGATION_V12_PLAN.md`](NAVIGATION_V12_PLAN.md) | Immediate-priority Nav2 rewrite plan: global elevation/traversability map, sensor placement and floor calibration, exact waypoint mode, and three Webots terrain benchmarks. |
 | [`../caterpillar_autonomy/ROS_ROUTES.md`](../caterpillar_autonomy/ROS_ROUTES.md) | ROS route overview and route selection. |
 
 | [`OVERVIEW.md`](OVERVIEW.md) | Short project purpose, repository areas and entry points. |

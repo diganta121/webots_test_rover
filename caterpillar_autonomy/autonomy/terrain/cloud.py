@@ -339,6 +339,12 @@ def cloud_for_frame(fr, cfg, frame=None, core=None):
     from . import terrain_cfg
     tc = terrain_cfg(cfg)
     mount = cfg["depth"]
+    # Use the accepted live floor plane for the global elevation map too. DepthProcessor already
+    # uses this fit for its obstacle/crater math; otherwise the map can put a flat floor at the
+    # wrong height until the operator saves the calibration.
+    live = getattr(getattr(core, "depth", None), "_live", None)
+    if live is not None:
+        mount = dict(mount, z_m=float(live[0]), pitch_deg=float(live[1]))
     c = depth_to_cloud(fr, mount, float(tc["voxel_m"]), (float(tc["min_range_m"]), float(tc["max_range_m"])), int(tc["stride"]))
     att = attitude_for(frame if frame is not None else fr, core, c, cfg, mount)
     return align_gravity(c, att.roll, att.pitch, att.src), att

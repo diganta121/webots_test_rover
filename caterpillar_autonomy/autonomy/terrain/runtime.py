@@ -19,6 +19,17 @@ LIMIT_DEFAULTS = {
 }
 
 
+def _planner_traversability_cfg(cfg):
+    """Use the planner-specific hidden-drop span without weakening local terrain safety."""
+    planner_cfg = dict(cfg or {})
+    terrain = dict(planner_cfg.get("terrain") or {})
+    planner_gap = terrain.pop("planner_shadow_gap_m", None)
+    if planner_gap is not None:
+        terrain["shadow_gap_m"] = float(planner_gap)
+    planner_cfg["terrain"] = terrain
+    return planner_cfg
+
+
 def _compose_inv(pose, delta):
     """World pose at capture time from the world pose NOW and the robot motion capture->now (expressed at capture)."""
     x, y, th = pose
@@ -39,7 +50,8 @@ class TerrainRuntime:
         self.limits = dict(LIMIT_DEFAULTS)
         try:                                                   # traversability (trav agent); optional until merged
             from .traversability import Traversability
-            self.trav, self.trav_local = Traversability(cfg, log=self.log), Traversability(cfg, log=self.log)
+            self.trav = Traversability(_planner_traversability_cfg(cfg), log=self.log)
+            self.trav_local = Traversability(cfg, log=self.log)
             self.limits = dict(self.trav.limits)
         except Exception as e:                                  # noqa: BLE001
             self.log(f"terrain: traversability not available ({e!r}): simple step / drop limits", "WARN", "terrain")

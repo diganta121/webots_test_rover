@@ -11,7 +11,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from autonomy.terrain import synth  # noqa: E402
-from autonomy.terrain.cloud import (Cloud, align_gravity, attitude_for, attitude_from_cam_gravity, depth_to_cloud,  # noqa: E402
+from autonomy.terrain.cloud import (Cloud, align_gravity, attitude_for, attitude_from_cam_gravity, cloud_for_frame, depth_to_cloud,  # noqa: E402
                                     fit_floor_plane, mount_rotation)
 from autonomy.types import DepthFrame, SensorFrame  # noqa: E402
 
@@ -60,6 +60,15 @@ class CloudGeometryTests(unittest.TestCase):
         self.assertEqual(old.shape, c.pts.shape)
         self.assertLess(float(np.abs(old - c.pts).max()), 1e-4)
         self.assertLess(float(np.abs(rng - c.rng).max()), 1e-6)
+
+    def test_global_cloud_uses_the_accepted_live_floor_mount(self):
+        from types import SimpleNamespace
+        actual = dict(MOUNT)
+        fr = render(synth.Scene(), actual)
+        cfg = {"depth": dict(actual, z_m=actual["z_m"] - 0.2, pitch_deg=actual["pitch_deg"] - 8.0), "terrain": {}}
+        core = SimpleNamespace(depth=SimpleNamespace(_live=(actual["z_m"], actual["pitch_deg"])), imu=None)
+        cloud, _att = cloud_for_frame(fr, cfg, core=core)
+        self.assertLess(float(np.abs(cloud.pts[:, 2]).max()), 0.001)
 
     def test_mount_roll_and_yaw_signs(self):
         R = mount_rotation(dict(yaw_deg=90.0))

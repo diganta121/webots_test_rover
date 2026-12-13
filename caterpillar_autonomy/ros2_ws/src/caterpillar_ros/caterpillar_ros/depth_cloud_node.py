@@ -1,6 +1,6 @@
 """depth_cloud_node: deprojects the depth image (16UC1 millimetres) into a point cloud for the costmaps (STVL) and RViz.
 
-Subscribes /camera/depth/image_rect_raw and /camera/depth/camera_info; publishes /depth/points (PointCloud2 x, y, z in camera_optical:
+Subscribes /camera/depth/image_rect_raw and /camera/depth/camera_info; publishes /depth/points (PointCloud2 x, y, z in depth_optical:
 x right, y down, z forward). Parameters: stride (4, every n-th pixel in each direction, on top of the camera node's own stride),
 max_range (5.0 m), min_range (0.15 m). Values come from the launch file, which reads them from robot.yaml's depth section.
 """
@@ -16,12 +16,12 @@ from std_msgs.msg import Header
 
 from . import common
 
-OPTICAL = "camera_optical"
+OPTICAL = "depth_optical"
 CLOUD_FIELDS = ["x", "y", "z"]
 
 
 def deproject(depth_mm, fx, fy, cx, cy, stride, min_range, max_range):
-    """uint16 millimetres (H, W) -> (N, 3) float32 camera_optical points. Invalid (0), NaN and out-of-range pixels are dropped."""
+    """uint16 millimetres (H, W) -> (N, 3) float32 optical-frame points. Invalid (0), NaN and out-of-range pixels are dropped."""
     mm = np.asarray(depth_mm)[::stride, ::stride].astype(np.float32)
     z = mm * 0.001
     v, u = np.nonzero(np.isfinite(z) & (z >= min_range) & (z <= max_range))

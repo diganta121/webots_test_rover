@@ -8,6 +8,12 @@ Code by the friend who built it (GitHub `diganta121`); taken over by kl mithunve
 
 ## Where things are
 
+## Current high-priority work
+
+- Competition starts vary slightly in the rover's position and heading from run to run. The simulator and autonomy benchmarks must apply the same bounded start variation so localization is tested under the same conditions; the variation must be recorded per run.
+- The RealSense IMU sits on a cantilevered stick and is vibration-prone. Vibration has falsely triggered “turning the wrong way” twice. Add a sliding average over a configurable number of samples at its 200 Hz polling rate, then tune additional filtering against real traces so it suppresses vibration without hiding or delaying a genuine turn.
+- Navigation rewrite v12 is in progress on `nav/nav2-3d-terrain`: Nav2, global 3D terrain costs, shared camera/depth calibration, direct waypoint mode, and the easy/medium/hard Webots benchmarks. See [`TODO.md`](TODO.md) and [`docs/NAVIGATION_V12_PLAN.md`](docs/NAVIGATION_V12_PLAN.md).
+
 | Path | Purpose |
 |------|---------|
 | [`caterpillar_autonomy/`](caterpillar_autonomy/) | **The stack — start here.** `README.md` (what/quick start), `CONTEXT.md` (status), `USAGE.md`, `CALIBRATION.md`, `FLOW.md`, `CLAUDE.md` (developer handover). |

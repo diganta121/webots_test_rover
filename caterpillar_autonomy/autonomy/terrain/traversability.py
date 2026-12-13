@@ -343,7 +343,7 @@ class Traversability:
         # ---- hard limits
         sl = np.nan_to_num(slope, nan=0.0)
         best_lim = max(s_lim, side_lim)
-        slope_c = known & fit_ok & (sl > best_lim)
+        slope_c = known & fit_ok & (sl > best_lim + 1e-6)   # numerical epsilon keeps an exact threshold slope nonlethal
         side_c = known & fit_ok & (sl > min(s_lim, side_lim)) & ~slope_c
         rough_c = known & fit_ok & (np.nan_to_num(rough, nan=0.0) > max_rough)
         pol = L["unknown"]

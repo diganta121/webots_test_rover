@@ -3,6 +3,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
@@ -58,6 +59,37 @@ class RealSenseSelfTestTests(unittest.TestCase):
         self.assertIn("RealSense", msg)
         self.assertEqual(data["source"], "realsense")
         self.assertEqual(data["rate_hz"], 200.0)
+
+    def _floor_calibration(self, sync_camera_pitch):
+        st = object.__new__(SelfTest)
+        cfg = {
+            "depth": {"z_m": 0.67, "pitch_deg": 0.0, "sync_camera_pitch": sync_camera_pitch},
+            "camera": {"z_m": 0.35, "pitch_deg": -10.0},
+            "calibration": {},
+        }
+        st.app = SimpleNamespace(cfg=cfg, core=SimpleNamespace(depth=object(), last_depth=object()))
+        st.ask = lambda *_args, **_kwargs: None
+        st.sleep = lambda _seconds: None
+        st.plot = lambda *_args, **_kwargs: None
+        fixes = []
+        st.fix = lambda path, value, **_kwargs: fixes.append((path, value))
+        fitted = SimpleNamespace(fit_floor=lambda _frame: {"z_m": 0.67, "pitch_deg": -9.25, "rms": 0.004})
+        with patch("autonomy.selftest.DepthProcessor", return_value=fitted):
+            result = st.t_depth_floor(None)
+        return result, fixes
+
+    def test_floor_calibration_updates_shared_camera_pitch_together_with_depth_pitch(self):
+        (status, msg, _data), fixes = self._floor_calibration(True)
+        self.assertEqual(status, PASS, msg)
+        self.assertIn(("depth.pitch_deg", -9.25), fixes)
+        self.assertIn(("camera.z_m", 0.67), fixes)
+        self.assertIn(("camera.pitch_deg", -9.25), fixes)
+        self.assertIn("restart ROS", msg)
+
+    def test_floor_calibration_does_not_change_a_separate_camera_pitch(self):
+        (_result, fixes) = self._floor_calibration(False)
+        self.assertIn(("depth.pitch_deg", -9.25), fixes)
+        self.assertNotIn("camera.pitch_deg", [path for path, _value in fixes])
 
 
 if __name__ == "__main__":

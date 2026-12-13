@@ -141,6 +141,13 @@ class TestImu:
 
 
 class TestDepth:
+    def test_depth_cloud_uses_the_depth_optical_frame(self):
+        assert camera_node.DEPTH_OPTICAL == "depth_optical"
+        assert depth_cloud_node.OPTICAL == "depth_optical"
+
+    def test_local_depth_obstacles_are_published_as_hazards(self):
+        assert "depth" in brain_node.HAZARD_PREFIXES
+
     def test_deproject_centre_pixel_is_on_axis(self):
         mm = np.full((4, 6), 2000, np.uint16)
         pts = depth_cloud_node.deproject(mm, fx=100.0, fy=100.0, cx=0.0, cy=0.0, stride=1, min_range=0.15, max_range=5.0)
@@ -184,6 +191,10 @@ class TestBrainHelper:
         sent, calls = [], []
 
         class App:
+            def __init__(self):
+                self.core = types.SimpleNamespace(estop=False, _event=lambda *_args, **_kwargs: None)
+                self.last_frame = None
+
             def command(self, name, arg=None):
                 calls.append(name)
         app = App()
@@ -229,6 +240,11 @@ class TestParams:
         glob = nav2["global_costmap"]["global_costmap"]["ros__parameters"]
         assert glob["width"] == 9 and glob["height"] == 5
         assert isinstance(glob["width"], int) and isinstance(glob["height"], int)   # Nav2 Jazzy: integer metres
+        assert glob["use_maximum"] is True
+        assert "use_maximum" not in glob["terrain_layer"]
+        planner = nav2["planner_server"]["ros__parameters"]["GridBased"]
+        assert planner["plugin"] == "nav2_smac_planner::SmacPlanner2D"
+        assert planner["max_iterations"] == 1000000
 
     def test_fill_refuses_a_missing_token(self):
         with pytest.raises(ValueError):

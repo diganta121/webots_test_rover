@@ -238,7 +238,7 @@ win_rover() {   # run scripts/rover.ps1 on the Windows side
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true
+  local nav=nav2 rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -246,6 +246,7 @@ cmd_up() {
       --no-gui) gui=false; shift ;;
       --no-server) server=false; shift ;;
       --headless) headless=true; shift ;;           # webots: no 3D view
+      --world) world="${2:-}"; shift 2 ;;          # webots world name (without .wbt)
       --no-dashboard) web=false; shift ;;           # no calibration website
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
@@ -298,6 +299,7 @@ cmd_up() {
     if [ -n "$(powershell_exe)" ]; then
       local wa=(webots-start)
       [ "$headless" = true ] && wa+=(-Headless)
+      [ -n "$world" ] && wa+=(-World "$world")
       [ -n "$stage" ] && wa+=(-Stage "$stage")
       STARTED_WEBOTS=true
       win_rover "${wa[@]}" || die "could not start Webots on Windows"

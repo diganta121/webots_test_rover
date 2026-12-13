@@ -42,12 +42,12 @@ Verified on 2026-12-11: `colcon build` clean, `colcon test` 28/28.
 | `up hw` | `io_server.py --source hw` (the **real** rover) and the ROS nodes with `source:=hw` | **yes, the real rover** |
 | `up monitor` | RViz and the operator window only. No robot | no |
 
-Options (any mode): `-Nav native|nav2` (default `native`), `-NoRviz`, `-NoGui`, `-Stage N`, `-MaxPwm N` (caps every PWM on the host), `-Headless` (webots: no 3D view), `-Ai <spec>` (for example `ollama:qwen2.5vl:3b` or `mock`).
+Options (any mode): `-Nav nav2|native` (default `nav2`; native remains available for compatibility), `-NoRviz`, `-NoGui`, `-Stage N`, `-MaxPwm N` (caps every PWM on the host), `-Headless` (webots: no 3D view), `-World <name>` (Webots world, default `lunar_arena`), `-Ai <spec>` (for example `ollama:qwen2.5vl:3b` or `mock`).
 
 ```powershell
 .\scripts\rover.ps1 up sim
 .\scripts\rover.ps1 up sim -Nav nav2
-.\scripts\rover.ps1 up webots -Headless
+.\scripts\rover.ps1 up webots -Headless -World v7_terrain_easy
 .\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51     # 51 = 20 % PWM
 .\scripts\rover.ps1 status                        # PIDs the script recorded, and the WSL run processes
 .\scripts\rover.ps1 down                          # from a second window: stops everything
@@ -150,10 +150,10 @@ If the imu, lidar or camera node dies, the rover **stops and stays stopped**: th
 | `/camera/image_raw/compressed` | CompressedImage | camera_node | JPEG, frame `camera_optical` |
 | `/camera/camera_info` | CameraInfo | camera_node | |
 | `/camera/factory_info` | CameraInfo | camera_node | only when the frame has intrinsics |
-| `/camera/depth/image_rect_raw` | Image | camera_node | 16UC1, millimetres |
-| `/camera/depth/camera_info` | CameraInfo | camera_node | |
+| `/camera/depth/image_rect_raw` | Image | camera_node | 16UC1, millimetres, frame `depth_optical` |
+| `/camera/depth/camera_info` | CameraInfo | camera_node | frame `depth_optical` |
 | `/camera/sim_detections` | String | camera_node | simulator and Webots only |
-| `/depth/points` | PointCloud2 | depth_cloud_node | camera_optical: x right, y down, z forward |
+| `/depth/points` | PointCloud2 | depth_cloud_node | depth_optical: x right, y down, z forward |
 | `/odom` | Odometry | brain_node | TF odom -> base_link |
 | `map` -> `odom` | TF | brain_node | pose-filter correction |
 | `/map` | OccupancyGrid | brain_node | |

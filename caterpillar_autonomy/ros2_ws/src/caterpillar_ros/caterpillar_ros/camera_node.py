@@ -3,9 +3,9 @@
 Publishes:
   /camera/sim_detections   std_msgs/String  {"t", "d"} first, only when the frame carries detections (simulator / Webots)
   /camera/image_raw/compressed  sensor_msgs/CompressedImage (jpeg, payload unchanged, frame camera_optical)
-  /camera/camera_info      CameraInfo (from the frame's intrinsics, else computed from camera.hfov_rad and the image size)
+  /camera/camera_info      CameraInfo (camera_optical; from the frame's intrinsics, else computed from camera.hfov_rad)
   /camera/factory_info     CameraInfo, ONLY when the frame carries intrinsics (the brain reads only this one as factory intrinsics)
-  /camera/depth/image_rect_raw  sensor_msgs/Image 16UC1 millimetres (frame camera_optical) and /camera/depth/camera_info
+  /camera/depth/image_rect_raw  sensor_msgs/Image 16UC1 millimetres (frame depth_optical) and /camera/depth/camera_info (depth_optical)
 """
 import array
 import json
@@ -25,6 +25,7 @@ from . import common
 RELIABLE2 = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=2)
 RELIABLE10 = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
 OPTICAL = "camera_optical"
+DEPTH_OPTICAL = "depth_optical"
 
 
 def hfov_intrinsics(width, height, hfov_rad):
@@ -33,10 +34,10 @@ def hfov_intrinsics(width, height, hfov_rad):
     return float(width), float(height), f, f, width / 2.0, height / 2.0
 
 
-def camera_info(stamp, w, h, fx, fy, cx, cy):
+def camera_info(stamp, w, h, fx, fy, cx, cy, frame=OPTICAL):
     """CameraInfo with K and P filled, no distortion (the stack undistorts itself, from its own calibration)."""
     msg = CameraInfo()
-    msg.header = Header(frame_id=OPTICAL, stamp=stamp)
+    msg.header = Header(frame_id=frame, stamp=stamp)
     msg.width, msg.height = int(w), int(h)
     msg.distortion_model = "plumb_bob"
     msg.d = [0.0] * 5
@@ -109,14 +110,14 @@ class CameraNode(Node):
         stamp = common.stamp(float(d.t) + self.offset)
         mm = depth_mm(d.depth)
         msg = Image()
-        msg.header = Header(frame_id=OPTICAL, stamp=stamp)
+        msg.header = Header(frame_id=DEPTH_OPTICAL, stamp=stamp)
         msg.height, msg.width = int(mm.shape[0]), int(mm.shape[1])
         msg.encoding = "16UC1"
         msg.is_bigendian = 0
         msg.step = 2 * msg.width
         msg.data = array.array("B", mm.tobytes())
         self.pub_depth.publish(msg)
-        self.pub_depth_info.publish(camera_info(stamp, msg.width, msg.height, d.fx, d.fy, d.cx, d.cy))
+        self.pub_depth_info.publish(camera_info(stamp, msg.width, msg.height, d.fx, d.fy, d.cx, d.cy, DEPTH_OPTICAL))
 
     def destroy_node(self):
         self.ep.stop()
