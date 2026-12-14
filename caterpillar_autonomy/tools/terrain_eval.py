@@ -261,6 +261,19 @@ def cycle_scenario(world, n):
     return f"C{n}", ((x, y, yaw), None, f"{n} full mission cycles (excavate, dump) from the world's start pose")
 
 
+def zones_for(world, args):
+    """mission.zones values for a world from --zones (a JSON object or a file: {"<world>" or "*": {"excavation": {x_m, y_m, tol_m}, "dump": {...}}}).
+    {} when --zones is not given (the tag-based cycle plan runs)."""
+    spec = getattr(args, "zones", None)
+    if not spec:
+        return {}
+    if os.path.isfile(spec):
+        with open(spec, encoding="utf-8") as fh:
+            spec = fh.read()
+    table = json.loads(spec)
+    return dict(table.get(world) or table.get("*") or {})
+
+
 def run_setup(world, cfg_name, configs, start, goal, args):
     """(stage, overrides) of one Webots / ROS run, the same for both backends. goal None = a cycle run: stage 6, mission cycle mode
     with args.cycles cycles, no waypoints or plan, lidar off (depth on, from the config). A goal run drives to the goal (tour of one)."""
@@ -271,10 +284,15 @@ def run_setup(world, cfg_name, configs, start, goal, args):
         ov["features"] = dict(ov.get("features") or {}, lidar=False)
         ov["mission"] = dict(ov.get("mission") or {}, mode="cycle", cycles_total=int(args.cycles))
         ov["mission"].pop("plan", None)
+        zc = zones_for(world, args)
+        if zc:                                            # zone mission: offsets from the start pose, no tag search
+            ov["mission"]["zones"] = dict(ov["mission"].get("zones") or {}, enabled=True, **zc)
     else:
         ov["waypoints"] = {"goal": dict(x=goal[0], y=goal[1], yaw=None, tol_m=args.goal_tol, pass_through=False)}
         ov.setdefault("mission", {})["plan"] = [dict(kind="goto_waypoint", target="w:goal")]
     ov.setdefault("depth", {})["sim_noise"] = [0.002, 0.001]
+    if getattr(args, "max_link_resumes", None) is not None:   # sim link stalls (rtabmap load) are not real motor losses
+        ov.setdefault("autonomy", {})["max_link_resumes"] = int(args.max_link_resumes)
     return stage, ov
 
 
@@ -658,7 +676,7 @@ def run_ros(world, scen_name, cfg_name, seed, args, configs, idx):
         ros_env = dict(os.environ, CATERPILLAR_OVERRIDES=overrides_json, CATERPILLAR_RTAB_DB=win_to_wsl(db_win),
                        WSLENV=_wslenv(os.environ.get("WSLENV"), (E.ENV_OVERRIDES, RTAB_DB_ENV)))
         ros = subprocess.Popen(["wsl", "-d", args.distro, "--", "bash", f"{stack_wsl}/scripts/rover.sh", "up", "webots", "--no-server",
-                                "--nav", "explorer", "--no-rviz", "--no-gui", "--stage", str(stage)],
+                                "--nav", "explorer", *([] if args.show else ["--no-rviz"]), "--no-gui", "--stage", str(stage)],
                                env=ros_env, stdout=ros_out, stderr=subprocess.STDOUT)
         poll = max(float(args.poll), 0.5)
         alive = lambda: ros.poll() is None                    # noqa: E731
@@ -915,6 +933,10 @@ def main():
     ap.add_argument("--probe", nargs="*", default=None, help="Webots depth probe of these worlds (SIM-02 RMS check)")
     ap.add_argument("--cycles", type=int, default=0, help="cycle mode: N full mission cycles per world (one scenario C<N>, no goal; needs --webots)")
     ap.add_argument("--world-suffix", default="", help="world file suffix, e.g. _tagoff (physical tags moved, internal map unchanged)")
+    ap.add_argument("--max-link-resumes", type=int, default=None, help="override autonomy.max_link_resumes for the run")
+    ap.add_argument("--show", action="store_true", help="watch it: Webots renders a 3D view and RViz opens (live 3D map); slower")
+    ap.add_argument("--zones", default="", help="cycle runs: zone mission (offsets from the start pose, no tag search). JSON or a file: "
+                    "{\"*\": {\"excavation\": {\"x_m\": 3, \"y_m\": 0, \"tol_m\": 0.5}, \"dump\": {\"x_m\": 0.5, \"y_m\": 2, \"tol_m\": 0.3}}}")
     ap.add_argument("--cycle-limit", type=float, default=1800.0, help="cycle runs: sim-time limit (s)")
     ap.add_argument("--cycle-wall", type=float, default=2400.0, help="cycle runs: wall-clock limit (s)")
     ap.add_argument("--randomize", action="store_true", help="Webots / ROS runs: a random start heading and moved rocks per run (needs --webots)")
@@ -924,6 +946,8 @@ def main():
                     help="--randomize: clearance (beyond the rock radius) of a moved rock from the start, the tasks, the tags, their stand-offs and other rocks")
     ap.add_argument("--rand-edge-m", type=float, default=0.3, help="--randomize: margin (beyond the rock radius) of a moved rock from the arena walls")
     a = ap.parse_args()
+    if a.show:
+        os.environ["WEBOTS_RENDER"] = "1"                  # webots_launch uses flags_render (a real 3D view)
     global WORLD_SUFFIX
     WORLD_SUFFIX = a.world_suffix
     a.out = os.path.abspath(a.out)
@@ -956,7 +980,7 @@ def main():
             name, scen = cycle_scenario(w, a.cycles)
             SCENARIOS[w] = {name: scen}
     a._layers = {w: truth_for(w, a)[2] for w in a.worlds}
-    jobs = [(w, s, c, seed, a, configs) for w in a.worlds for s in (a.scen or SCENARIOS[w]) if s in SCENARIOS[w]
+    jobs = [(w, s, c, seed, a, configs) for w in a.worlds for s in (a.scen or SCENARIOS.get(w, {})) if s in SCENARIOS.get(w, {})
             for seed in a.seeds for c in a.configs]
     print(f"{len(jobs)} runs -> {a.out}", flush=True)
     with open(os.path.join(a.out, "runs.jsonl"), "a") as fh:

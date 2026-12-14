@@ -2,10 +2,6 @@
 
 This file contains universal process and workflow rules that apply to **every project** using this library.
 
-When starting a new project:
-1. Copy the **Standard User Rules** section verbatim into that project's `CLAUDE.md` under `## User Rules`.
-2. Also copy the relevant sections from `PROJ_STARTER.md` (personal preferences) below those rules.
-3. Add project-specific overrides clearly labelled at the bottom.
 
 ---
 

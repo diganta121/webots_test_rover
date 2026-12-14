@@ -92,11 +92,17 @@ def main(argv=None):
     ap.add_argument("--status-s", type=float, default=5.0, help="print a status line this often (0 = never)")
     ap.add_argument("--stop-file", default=None, help="exit cleanly when this file appears (the start script's way to stop us)")
     ap.add_argument("--tap-file", default=None, help="log every motor board serial line here")
+    ap.add_argument("--log-file", default=None, help="also write every io_server log line here, with the wall time (a new file each run)")
+    ap.add_argument("--slow-cycle-s", type=float, default=0.2, help="log a cycle (read + publish + apply) that takes longer than this (0 = never)")
     ap.add_argument("--motor-port"), ap.add_argument("--lidar"), ap.add_argument("--imu-port"), ap.add_argument("--mech-port")
     args = ap.parse_args(argv)
 
+    log_file = open(args.log_file, "w", buffering=1, encoding="utf-8") if args.log_file else None
+
     def log(m):
         print(m, flush=True)
+        if log_file is not None:
+            print(f"{time.time():.3f} {m}", file=log_file)
 
     cfg, io, profile, stage, clock = build(args, log)
     if args.tap_file:
@@ -117,8 +123,13 @@ def main(argv=None):
         while not stop:
             if args.source == "sim":
                 io.advance(dt_sim)
+            t_cycle = time.monotonic()
             srv.step()
             now = time.monotonic()
+            if args.slow_cycle_s and now - t_cycle > args.slow_cycle_s:
+                tm = " ".join(f"{k} {v:.3f}" for k, v in srv.timing.items())
+                log(f"[io_server] slow cycle: {now - t_cycle:.3f} s ({tm}); the brain times the state out after "
+                    f"{srv.lc['state_timeout_s']:g} s")
             if args.status_s and now - last_status >= args.status_s:
                 span = now - last_status
                 rates = " ".join(f"{k} {(srv.counts[k] - last_counts[k]) / span:.1f}/s" for k in srv.counts)

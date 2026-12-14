@@ -36,8 +36,10 @@ def default_plan(cfg, mode=None, mech_on=None):
         mode = "cycle" if mech_on else "tour"
     if mode == "tour":
         return [dict(kind="goto", target=i) for i in mc["tour"]]
-    r = mc["roles"]       # each role: a tag id, or "p:<task point>" (see config/arena.yaml tasks / Setup tab)
     n = mc["cycles_total"] if mech_on else 1
+    if (mc.get("zones") or {}).get("enabled"):
+        return zone_plan(cfg, n, mech_on)
+    r = mc["roles"]       # each role: a tag id, or "p:<task point>" (see config/arena.yaml tasks / Setup tab)
     rl = r.get("relocalize")   # 2026 rules (no tags at the far zones): a spot that sees the start-zone tags, visited first and after each dump
     out = [dict(kind="goto", target=rl)] if rl not in (None, "") else []
     for _ in range(n):
@@ -45,6 +47,41 @@ def default_plan(cfg, mode=None, mech_on=None):
                 dict(kind="goto", target=r["dump"]), dict(kind="dump", target=r["dump"])]
         if rl not in (None, ""):
             out.append(dict(kind="goto", target=rl))
+    return out
+
+
+def dig_offset(zc, n):
+    """Sideways shift (m) of the dig spot in cycle n (0-based): 0, +s, -s, +2s, -2s ... clamped to +-dig_shift_max_m."""
+    s = float(zc.get("dig_shift_m", 0.0))
+    k = (n + 1) // 2
+    return max(-float(zc["dig_shift_max_m"]), min(float(zc["dig_shift_max_m"]), (k if n % 2 else -k) * s))
+
+
+def zone_waypoints(cfg, cycles):
+    """{name: waypoint} for the zone mission: z_dig_<n> (cycle n) and z_dump, from the start-relative offsets in mission.zones.
+    The dig spot shifts sideways (perpendicular to the start -> excavation line) each cycle."""
+    zc = cfg["mission"]["zones"]
+    sx, sy = float(cfg["start_pose"]["x"]), float(cfg["start_pose"]["y"])
+    ex, ey = sx + float(zc["excavation"]["x_m"]), sy + float(zc["excavation"]["y_m"])
+    d = math.hypot(ex - sx, ey - sy) or 1.0
+    px, py = -(ey - sy) / d, (ex - sx) / d            # unit vector, left of the travel direction
+    wps = {}
+    for n in range(max(1, int(cycles))):
+        o = dig_offset(zc, n)
+        wps[f"z_dig_{n}"] = dict(x=ex + px * o, y=ey + py * o, yaw=None, tol_m=max(0.05, float(zc["excavation"]["tol_m"])), pass_through=False)
+    wps["z_dump"] = dict(x=sx + float(zc["dump"]["x_m"]), y=sy + float(zc["dump"]["y_m"]), yaw=None,
+                         tol_m=max(0.05, float(zc["dump"]["tol_m"])), pass_through=False)
+    return wps
+
+
+def zone_plan(cfg, cycles, mech_on=True):
+    """Cycle plan from the zone offsets: go to the dig spot, excavate, go to the dump point, dump (no tag needed)."""
+    wps = zone_waypoints(cfg, cycles)
+    cfg.setdefault("waypoints", {}).update(wps)       # replaces earlier generated values (the start pose may have changed)
+    out = []
+    for n in range(max(1, int(cycles))):
+        out += [dict(kind="goto_waypoint", target=f"w:z_dig_{n}"), dict(kind="excavate"),
+                dict(kind="goto_waypoint", target="w:z_dump"), dict(kind="dump")]
     return out
 
 
@@ -639,9 +676,11 @@ class Mission:
                 self._set(SETTLE, t, "backed out")
             else:
                 out.v, out.retrace, out.reason = -ex["speed_mps"], ex["allow_retrace_reverse"], "excavate retreat"
+                out.reverse_long = True
         elif st == DUMP:
             f, done = self._mech("DUMP", mech, t, mc["dump"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
                 self._set(SETTLE, t, "dumped")
+        out.reverse_long = out.reverse_long or st in (RETREAT, DUMP, SETTLE, ARM_UP, ARM_DOWN)   # excavating / dumping: longer reverse allowed
         return out

@@ -23,6 +23,8 @@ class IoServer:
         self._next_image = self._next_depth = self._next_health = -1e18
         self._imu_sent_t = -1e18
         self._t_prev = None
+        self._health, self._health_busy = None, False
+        self.timing = dict(read=0.0, gate_apply=0.0, publish=0.0)    # seconds of the last cycle, for the slow-cycle log
         self._applied_nonzero = False
         self.counts = dict(state=0, image=0, depth=0, scan=0, imu=0, drive=0)
         token = auth.get_token(cfg.get("security"))
@@ -111,7 +113,9 @@ class IoServer:
             return None
 
     def _step(self):
+        t0 = time.monotonic()
         f = self.io.read_frame()
+        t1 = time.monotonic()
         dt = min(max(f.t - self._t_prev, 1e-3), 0.5) if self._t_prev is not None else 0.02
         self._t_prev = f.t
         with self.lock:
@@ -123,7 +127,10 @@ class IoServer:
             if self._applied_nonzero and not moving:
                 self._log_zero(self.gate.status["limit"] or cmd.reason or "commanded zero")
             self._applied_nonzero = moving
+        t2 = time.monotonic()
         self._publish(f)
+        t3 = time.monotonic()
+        self.timing = dict(read=t1 - t0, gate_apply=t2 - t1, publish=t3 - t2)
         return f
 
     def _publish(self, f):
@@ -170,11 +177,26 @@ class IoServer:
                   truth=None if f.truth is None else [float(x) for x in f.truth], gate=self.gate.status)
         if f.t >= self._next_health:
             self._next_health = f.t + 0.5
-            try:
-                st["health"] = self.io.health()
-            except Exception as e:
-                st["health"] = dict(problems=[repr(e)])
+            if self._health is None:
+                self._health = self._read_health()          # the first one is synchronous: the brain never sees a state without it
+            elif not self._health_busy:
+                self._health_busy = True
+                threading.Thread(target=self._refresh_health, daemon=True, name="io-health").start()
+            st["health"] = self._health
         return nan_to_none(_jsonable(st))
+
+    def _read_health(self):
+        try:
+            return _jsonable(self.io.health())
+        except Exception as e:
+            return dict(problems=[repr(e)])
+
+    def _refresh_health(self):
+        """health() may be slow (it asks every device): it runs here so a slow answer can never hold up the control loop and the state stream."""
+        try:
+            self._health = self._read_health()
+        finally:
+            self._health_busy = False
 
     def connected(self):
         return {r: p.connected for r, p in self.peers.items()}

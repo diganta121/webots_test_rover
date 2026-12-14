@@ -171,7 +171,7 @@ If the imu, lidar or camera node dies, the rover **stops and stays stopped**: th
 
 * **Nothing moves until Start** is pressed in the GUI. E-STOP latches. Release asks for confirmation.
 * The core's **SafetySupervisor** is the last step in the brain. The **motor gate** on the host is the second check (section 5).
-* A sensor stream that goes silent stops the rover: imu 0.3 s, lidar 0.35 s, camera 0.5 s (`ros.link.stream_timeout_s`). Base state silent for 0.5 s = link lost.
+* A sensor stream that goes silent stops the rover: imu 1.0 s, lidar 1.0 s, camera 1.5 s (`ros.link.stream_timeout_s`). Base state silent for 2.0 s = link lost (`state_timeout_s`). These were 0.3 / 0.35 / 0.5 and 0.5 until 2026-12-14, raised because the Windows -> WSL link flapped on the rover; the host's motor gate still stops the wheels 0.3 s after the last drive command. The host writes `logs/ros_run/io_server.log` (every line with the wall time, plus "slow cycle" lines).
   The LiDAR data also has a 0.6 s age limit in the gate (`gate_scan_age_s`).
 * If the **host is killed**, it cannot send STOP. The ESP32 firmware's own 300 ms timeout would then stop the motors. **Not tested.**
 * Nav2 never drives the motors directly. Its commands go through the brain.

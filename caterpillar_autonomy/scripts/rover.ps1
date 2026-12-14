@@ -200,6 +200,7 @@ function Invoke-Up {
             $argText = "`"$script`" --source $Mode --stop-file `"$StopFile`""
             if ($Stage -ge 0) { $argText += " --stage $Stage" }
             if ($MaxPwm -gt 0) { $argText += " --max-pwm $MaxPwm" }
+            $argText += " --log-file `"$(Join-Path $RunDir 'io_server.log')`""
             if ($Mode -eq 'hw') { $argText += " --tap-file `"$(Join-Path $RunDir 'motor_lines.txt')`"" }
             $prefix = (Get-PythonPrefix) -join ' '
             $allArgs = ($prefix + ' ' + $argText).Trim()

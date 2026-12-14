@@ -29,6 +29,17 @@ mission:
   plan: null                   # editable step list (dashboard Behaviour tab). null = generated from tour / roles / cycles_total.
                                # [{kind: goto, target: 1, distance_m: 1.0, lateral_m: 0.0, pause_s: 1.0, timeout_s: 0},
                                #  {kind: excavate, target: 2, advance_m: 0.3, retreat: true}, {kind: dump, target: 1}, {kind: pause, pause_s: 5}]
+  # ZONE MISSION (competition: the organisers give the excavation and dump zones as x, y offsets from the start origin; markers are
+  # visible only in the start zone). enabled: the cycle plan drives to those points (no tag search): excavation within tol_m (>= 0.5 m
+  # tolerance, so each cycle digs a little further along the zone: the dig spot moves dig_shift_m sideways per cycle, perpendicular to
+  # the start -> excavation line, alternating sides, clamped to +-dig_shift_max_m); dump is judged on distance alone (dump.tol_m).
+  # Offsets are in the ARENA frame (internal x right / y up) from the start pose position. Waypoints z_dig_<n> / z_dump are generated.
+  zones:
+    enabled: false
+    excavation: {x_m: 3.0, y_m: 0.0, tol_m: 0.5}      # CALIBRATE: from the organisers' brief
+    dump: {x_m: 0.5, y_m: 2.0, tol_m: 0.3}            # CALIBRATE
+    dig_shift_m: 0.4
+    dig_shift_max_m: 0.8
   arrival_tol_m: 0.12
   point_arrival_tol_m: 0.20     # map-point targets (no tag to refine against)
   heading_tol_deg: 6.0
@@ -651,6 +662,9 @@ safety:
   camera_stall_s: 3.0          # driving this long while every tag in view keeps its range = stuck (pushing a rock / wall): fault. 0 = off
   decel_mps2: 0.4              # CALIBRATE: measure real stopping distance on sand first (review stage 5 rule)
   stop_distance_table: null    # optional {speed_mps: stop_distance_m} measured on sand; overrides decel_mps2
+  reverse_max_m: 0.5           # a straight reverse run never exceeds this (no rear camera, little rear LiDAR). Pivots do not reset it
+  reverse_max_work_m: 2.0      # the same limit while the mission is excavating / dumping (retreat from the dig, dump)
+  reverse_reset_fwd_m: 0.2     # forward driving this far ends a reverse run (the budget is full again)
   accel_mps2: 0.6              # steep trapezoidal ramp up
   decel_ramp_mps2: 1.2         # steep ramp down (faster than up)
   alpha_rad_s2: 2.5
@@ -874,7 +888,7 @@ ros_bridge:
 webots_run:
   exe: C:/Program Files/Webots/msys64/mingw64/bin/webots.exe   # the launcher (it starts webots-bin.exe); the environment variable WEBOTS_EXE wins, then this, then `webots` on PATH
   flags: [--batch, --mode=fast, --no-rendering, --minimize, --stdout, --stderr]   # headless (R2025a); measured about 0.5x real time on this laptop
-  flags_render: [--batch, --mode=fast, --minimize, --stdout, --stderr]            # used when WEBOTS_RENDER is set (a real 3D view, slower)
+  flags_render: [--batch, --mode=fast, --stdout, --stderr]            # used when WEBOTS_RENDER is set (a real 3D view, slower)
   world: lunar_arena           # worlds/<name>.wbt of this folder (a copy is run: the original is never written)
   protos_search: [protos, "../webots-sim*/protos"]   # where Rosbot.proto is looked for, relative to this folder (it is not in this repo's protos/)
   host: 127.0.0.1              # telemetry / dashboard host the tools connect to AND the controller binds to (loopback: no firewall prompt, no exposure)
@@ -1219,8 +1233,8 @@ ros:
     ports: {base: 8780, lidar: 8781, imu: 8782, camera: 8783}
     io_hz: 50.0                # hardware host loop rate
     cmd_timeout_s: 0.3         # no drive command for this long = the motor gate outputs zero
-    state_timeout_s: 0.5       # brain: no state from the base node for this long = link lost
-    stream_timeout_s: {imu: 0.3, lidar: 0.35, camera: 0.5}   # brain: a sensor stream silent this long (its node died) = the rover holds
+    state_timeout_s: 2.0       # brain: no state from the base node for this long = link lost. TEMP 2026-12-14: was 0.5, which flapped on the Windows -> WSL link; the host's own motor gate (cmd_timeout_s) still stops the wheels in 0.3 s
+    stream_timeout_s: {imu: 1.0, lidar: 1.0, camera: 1.5}    # brain: a sensor stream silent this long (its node died) = the rover holds. TEMP 2026-12-14: were 0.3 / 0.35 / 0.5
     gate_margin_m: 0.03        # LiDAR hard-stop margin of the motor gate (smaller than safety.margin_m: the brain's supervisor acts first)
     gate_scan_age_s: 0.6       # motor gate: older LiDAR data (when lidar.required) = stop
     camera_hz: 15.0            # camera frames sent to ROS (JPEG)

@@ -250,3 +250,25 @@
 - `tools/terrain_eval.py` brought from `rescue/2026-12-10-sim` (all imports present here). Kinsim smoke easy/T1/D0: FAULT "no path around obstacle" after 3.6 m at 44.7 s.
 - Review note: two pose estimates (rtabmap vs core) -> plan gets a map-alignment gate (log rtabmap / core / truth; robot-relative goals; `align_err_m` per RX run).
 - Webots baseline D0 + D3 started -> `caterpillar_autonomy/logs/eval/baseline` (gitignored).
+
+## 2026-12-14 — hard RX4 run with tilt-escape fix; goal paused
+- Hard RX4 seed 2: 2/4 cycles at 1800 s (RECOVER back off), tilt escape not triggered, align err max 5.9 m. Details in caterpillar_autonomy/EXPLORER.md. Goal paused per owner; tilt-escape is a narrow exception to the tilt hold and needs owner approval.
+
+## 2026-12-14 — Zone-based mission
+- Added `mission.zones` config, `zone_plan` / `dig_offset` / `zone_waypoints` in `autonomy/mission.py`, `--zones` in `tools/terrain_eval.py`, `tests/test_zone_mission.py` (6 pass), `tools/zones_v7_terrain.json`.
+- Kinsim 2 cycles DONE in 78.6 s. Webots easy 4-cycle run started (RX4, seed 2); result pending. Not committed.
+
+## 2026-12-14 — Motor board "link lost" flapping on rover.ps1 hw (ROS path)
+- Finding: motor ESP32 and protocol are fine (COM9 traffic healthy). The flapping comes from the brain (WSL) timing out the host's state stream (`ros.link.state_timeout_s` 0.5 s) or a sensor stream; the "motor sender thread silent N s" error is a brain-side artifact of that stale state. Root cause of the stall not yet measured.
+- TEMP (owner request): raised `ros.link.state_timeout_s` 0.5 -> 2.0 and `stream_timeout_s` imu/lidar/camera 0.3/0.35/0.5 -> 1.0/1.0/1.5 in `config/robot.yaml`, same defaults in `autonomy/roslink.py`, `ROS_HOWTO.md`. The host's motor gate (`cmd_timeout_s` 0.3 s) is unchanged, so the wheels still stop quickly.
+- Diagnostics: `io_server.py --log-file` (wall-time copy of every log line; `scripts/rover.ps1` passes `logs/ros_run/io_server.log`) and a "slow cycle" line (> `--slow-cycle-s`, default 0.2 s) with read / gate_apply / publish seconds (`IoServer.timing`).
+- Speed-up: `io.health()` now runs on its own thread after the first call (`IoServer._refresh_health`); the control loop never waits for it. Image / depth encoding and socket sends were already on `Peer` threads, so multiprocessing was not added (no evidence it is needed).
+- Tests: `tests/test_roslink.py::HostCycleTests` (+ Codec / RosIO / Peer pass, 16 OK). Not committed. Hardware not touched.
+- Next: after a rover run read `logs/ros_run/io_server.log` for slow cycles; if none, the stall is in the WSL forwarding or the ROS nodes; then fix that and restore tighter timeouts.
+
+## 2026-12-15 — Straight reverse limit in the safety supervisor
+- Owner request: the rover (no rear camera, little rear LiDAR) must never reverse straight for more than 0.5 m, except while excavating / dumping (2 m).
+- `autonomy/safety.py`: `_limit_reverse` / `_track_reverse` in `SafetySupervisor.filter` (last step before the motors). A reverse run is integrated from the post-ramp command; speed is capped so the decel ramp stops inside the remaining distance; reason "reverse limit". Forward driving of `reverse_reset_fwd_m` ends the run; pivots and pauses do not.
+- `autonomy/types.py`: `DriveCommand.reverse_long`; `autonomy/mission.py`: set in RETREAT, DUMP, SETTLE, ARM_UP, ARM_DOWN. `config/robot.yaml` safety: `reverse_max_m` 0.5, `reverse_max_work_m` 2.0, `reverse_reset_fwd_m` 0.2.
+- Tests: new `tests/test_safety_reverse.py` (6 OK); `tests.test_arm` + `tests.test_sim_missions` 41 OK (547 s). Full suite and a Webots run not done. Not committed. Hardware not touched.
+- Watch: a navigator back-off that wants > 0.5 m now stops at 0.5 m; check the dither / back-off livelock case (TODO REGR) in Webots.

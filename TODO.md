@@ -2,6 +2,10 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## Motor link flapping on ROS hw (2026-12-14)
+- [ ] Read `logs/ros_run/io_server.log` after the next rover run (slow cycles?), find the real stall (host loop vs WSL forwarding vs a node), fix it and restore `ros.link.state_timeout_s` 0.5 / stream timeouts 0.3 / 0.35 / 0.5 (raised to 2.0 / 1.0 / 1.0 / 1.5 as a TEMP workaround).
+- [x] `--log-file`, slow-cycle timing, async `io.health()` in the host loop; tests `HostCycleTests`.
+
 ## RealSense explorer (2026-12-14; branch `nav/realsense-explorer`; rtabmap_ros + Nav2 drive, our mission decides)
 - [x] Phase 0: branch, `tools/terrain_eval.py` from `rescue/2026-12-10-sim`, gates logged; rtabmap_ros 0.23.13 installed in `cac-jazzy`
 - [ ] 🟡 Webots baseline D0 / D3 on v7_terrain easy / medium / hard (running)
@@ -221,3 +225,10 @@ Plan in full (goal, steps, files, success, risks per part): `caterpillar_autonom
 - [ ] Root `VERSION` (0.1) and `LICENSE` come from the Claude template; set real values for the rover.
 - [ ] Log file location: `CLAUDE-COMMON.md` says root `Claude_log.md`; this repo uses `.CLAUDE/CLAUDE-LOG.md` (recorded as a project override).
 - [ ] Consider migrating to `uv` (planned per `PROJ_STARTER.md`).
+
+- [ ] 4 cycles within 1800 s on medium and hard (best so far: easy 4/4 in 1728 s; hard 2/4, medium 1/4) — goal paused 2026-12-14
+- [ ] Owner approval for the tilt-escape safety exception (recovery.tilt_escape)
+
+- [ ] Zone mission (2026-12-14): Webots 4-cycle runs on easy/medium/hard with `--zones tools/zones_v7_terrain.json`; replace placeholder offsets with real ones. Implemented and unit-tested (`tests/test_zone_mission.py`).
+
+- [x] Straight reverse limit 0.5 m (2 m while excavating / dumping) in `SafetySupervisor` (2026-12-15, `tests/test_safety_reverse.py`) — verify in a visible Webots run (`tools/terrain_eval.py --webots --show`) that back-off / recovery still gets unstuck.

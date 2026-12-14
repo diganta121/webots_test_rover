@@ -262,3 +262,31 @@ GOTO at t=1800 s, 1 of 4 cycles, step 6/16, lethal_s 620 s (11 lethal entries), 
 - Fix: `autonomy.tilt_stuck_s` (8 s, 0 = off). `Recovery.gate` engages a `tilt` recovery after the stop has been held that long and sets `tilt_escape`; `core.py` then drops the tilt hold and clamps the command to REVERSE only (`v=min(v,0), w=0`). SafetySupervisor still runs last on that command (stale-LiDAR, e-stop, manual, dead link still zero it).
 - **Safety note for the owner:** this is a narrow exception to the tilt-stop hold (invariant 1 says safety outranks everything; the only previously authorised exception is `pivot_clear`). Needs the owner's say-so before merge. Tests: `tests/test_recovery.py::TiltStuck`.
 - Open: does `_m_back` finish with frozen odometry / high roll; does `tilt_skip_after` skip the step too early. Verify with a hard RX4 re-run.
+
+## Hard RX4 seed 2 with tilt-escape fix (2026-12-14, 1800 s limit)
+- Result: NOT done. 2 of 4 cycles (step 10 of 16) at 1800 s, ending in RECOVER "back off". Previous hard run: 1 cycle.
+- Better than before (1 -> 2 cycles), still short of 4 cycles in 30 min. The "tilt escape" text never appeared in the brain log, so the new escape was not exercised; the gain is probably run-to-run variation, not the fix. Unverified.
+- Pose drift (rtabmap vs truth): mean 1.17 m, max 5.9 m (worse than the earlier run's 0.38 / 2.0). 3D map: 306,096 points.
+- Goal PAUSED at the user's request after this run. No further runs or code changes. Open: 4 cycles in 1800 s on medium and hard, consistency, real-like world check, live 3D view, floor fit, owner approval of the tilt-escape exception.
+
+## Zone mission (2026-12-14)
+
+**Decision (owner):** organisers give the excavation and dump zones as x,y offsets from the start origin. The rover drives there as waypoints, with no tag search. Only the start zone has markers (localisation and heading). Excavation tolerance is 0.5 m or more, and the dig spot shifts sideways each cycle. Dump is judged on distance alone.
+
+**Design:**
+- `mission.zones` in `config/robot.yaml` (`enabled: false` by default; values are CALIBRATE placeholders).
+- `mission.default_plan` calls `zone_plan` when zones are enabled. `zone_plan` writes waypoints `z_dig_<n>` and `z_dump` into `cfg["waypoints"]`, then adds `goto_waypoint`, `excavate`, `goto_waypoint`, `dump` for each cycle.
+- It reuses the existing `goto_waypoint` path (`_begin_wp` → `nav.begin(point, point_tol)` → `_after_arrival`).
+- Dig offsets run 0, +s, -s, +2s, -2s…, clamped to ±`dig_shift_max_m`. The shift is perpendicular (left) to the start→excavation line.
+- Offsets are in the arena frame (x right, y up) from the start pose position. They are not rotated by the start yaw.
+- `app.py` overwrites `cfg["waypoints"]` from the world, so `zone_plan` re-injects its waypoints on every call.
+- Eval: `tools/terrain_eval.py --zones <json|file>` (`tools/zones_v7_terrain.json`, derived from the tag stand-offs, so placeholders).
+- Tests: `tests/test_zone_mission.py` (6 pass).
+
+**Progress:**
+- Kinsim, 2 cycles: DONE at 78.6 s sim time, with arrivals by point and no collision.
+- Webots easy RX4 seed 2, 4 cycles: running. Result not yet in.
+
+**Open:**
+- Replace the zone offsets with the organisers' real distances.
+- Run medium and hard, then repeat for consistency.

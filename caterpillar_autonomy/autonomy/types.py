@@ -111,3 +111,4 @@ class DriveCommand:
     pwm_override: Optional[int] = None   # raw PWM magnitude for pivot turns (hardware search turn knob)
     retrace: bool = False            # reversing over ground we just drove (allowed without rear LiDAR evidence)
     pivot_clear: bool = False        # the first full turn of a mission (SEARCH_SCAN): skip ONLY the pivot-clearance veto (safety.scan_pivot_override)
+    reverse_long: bool = False       # the mission is excavating / dumping: the longer reverse limit applies (safety.reverse_max_work_m)

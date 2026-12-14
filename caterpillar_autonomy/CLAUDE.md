@@ -125,6 +125,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 16. **Potential field**: the lethal set must never be smaller than the old inflation (`PotentialField.ensure` uses the same radius in whole cells); the safety supervisor does not depend on the field; the global route stays A* (no gradient descent to the goal: local minima); `grid.rev` must be bumped (`_dirty()`) by anything that changes the occupancy evidence, or the field is stale.
 17. **YOLO**: `YoloManager.submit` never waits and never raises (rate check + hand-over); a model that fails to load reports why and is skipped; results are moved to now with `core.hist` before they reach the map or the safety corridor; with `backend: sim` ONLY the simulated detector runs (tests, Webots).
 18. **Tests that build an `App` / call `set_param` write `user_overrides.yaml` into the TEMP config dir shared by the whole test process**: derive them from `tests.IsolatedTest` (fresh config dir per test) or settings leak into the next test (found with `tests/test_filters.py`).
+19. **Reverse limit**: a straight reverse run never exceeds `safety.reverse_max_m` (0.5 m); `reverse_max_work_m` (2 m) applies only while the mission sets `DriveCommand.reverse_long` (excavate retreat / dump). Enforced in `SafetySupervisor`; pivots do not reset the run, forward driving of `reverse_reset_fwd_m` does. Tests: `tests/test_safety_reverse.py`.
 
 ## Where to change things
 

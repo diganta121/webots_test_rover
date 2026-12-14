@@ -25,6 +25,8 @@ class SafetySupervisor:
         self.hold = ""                # non-empty = stop and say why (e.g. tilt)
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
         self.scan = None
+        self.back_m = 0.0             # length of the current straight reverse run (m); reset by real forward driving
+        self.fwd_m = 0.0              # forward distance driven since the run began
         # held = this cycle's command was zeroed whatever it asked for (E-STOP, manual, link lost, a hold such as tilt, a stale LiDAR):
         # the navigator must not read the standstill that follows as "no progress" (core.py passes it on as ctx.held)
         self.info = {"limit": "", "clearance": None, "blocked": False, "held": False}
@@ -43,6 +45,34 @@ class SafetySupervisor:
 
     def required_clear(self, v, scan_age):
         return v * (scan_age + self.sc["processing_delay_s"] + self.sc["cmd_delay_s"]) + self.stop_distance(v) + self.sc["margin_m"]
+
+    def reverse_limit(self, work):
+        return float(self.sc["reverse_max_work_m"] if work else self.sc["reverse_max_m"])
+
+    def _limit_reverse(self, v, work):
+        """Cap one continuous reverse run (the rover has no rear camera, the LiDAR sees little behind it). Returns the allowed v. The speed is
+        also limited so the decel ramp stops it inside the remaining distance."""
+        if v >= 0.0:
+            return v
+        remaining = self.reverse_limit(work) - self.back_m
+        if remaining <= 1e-3:
+            self.info.update(limit="reverse limit", blocked=True)
+            return 0.0
+        allowed = math.sqrt(2.0 * self.sc["decel_ramp_mps2"] * remaining)
+        if -v > allowed:
+            self.info["limit"] = "reverse limit"
+            return -allowed
+        return v
+
+    def _track_reverse(self, v, dt):
+        """Integrate the commanded (post-ramp) motion: reverse adds to the run, forward travel past reverse_reset_fwd_m ends it. Pivots do nothing."""
+        if v < 0.0:
+            self.back_m += -v * dt
+            self.fwd_m = 0.0
+        elif v > 0.0:
+            self.fwd_m += v * dt
+            if self.fwd_m >= self.sc["reverse_reset_fwd_m"]:
+                self.back_m = self.fwd_m = 0.0
 
     def set_scan(self, scan):
         self.scan = scan
@@ -133,13 +163,15 @@ class SafetySupervisor:
                         info["limit"] = "pivot clearance ignored (first full turn)"     # e-stop / manual / link / stale LiDAR / tilt still stop it
                     else:
                         w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+        v = self._limit_reverse(v, cmd.reverse_long)
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)
         # trapezoid: separate (steep) rates for speeding up and slowing down
         v = slew(self.v_prev, v, self.sc["accel_mps2"] if abs(v) > abs(self.v_prev) else self.sc["decel_ramp_mps2"], dt)
         w = slew(self.w_prev, w, self.sc["alpha_rad_s2"] if abs(w) > abs(self.w_prev) else self.sc["alpha_decel_rad_s2"], dt)
         self.v_prev, self.w_prev = v, w
+        self._track_reverse(v, dt)
         pwm = cmd.pwm_override if (abs(v) < 1e-3 and abs(w) > 1e-3) else None      # raw pivot PWM only for pure turns
         return DriveCommand(v=v, w=w, mech_action=cmd.mech_action, mech_seq=cmd.mech_seq, reason=info["limit"] or cmd.reason,
                             pwm_override=pwm, retrace=cmd.retrace, arm_servo=cmd.arm_servo, arm_speed_dps=cmd.arm_speed_dps,
-                            pivot_clear=cmd.pivot_clear)
+                            pivot_clear=cmd.pivot_clear, reverse_long=cmd.reverse_long)

@@ -8,6 +8,7 @@
 >
 > `CLAUDE-COMMON.md` is a shared file from another repo — do not edit it; tell the owner if a change is needed.
 
+
 ---
 
 ## Project Overview
@@ -174,6 +175,20 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 6. **Do not edit duplicated files** (`webots-sim1..4`, `components/`, `simulations/`) without the owner's say-so.
 7. **New branches are cut from `main`** (the friend's rule was "from cac-autonomy-v4"; `main` now contains it). Never push to `main` directly — use a PR.
 8. **Docs in the same commit as the code**, indexed in `docs/README.md` and `.CLAUDE/CLAUDE_INDEX.md`.
+
+---
+
+## Owner Directives for `nav/realsense-explorer` (binding, repeated by the owner; 2026-12-14)
+
+1. **No LiDAR anywhere.** Use depth camera, IMU, wheels, tags and a **real 3D map / 3D SLAM** (rtabmap + Nav2), then floor fit. A 2D lidar slice produced phantom walls (they were hills). Real arena walls are acrylic (not reliably seen by lidar or depth): be **less dependent on wall fit**.
+2. **Lost behaviour:** spin around and explore until a marker is found, then localise from it.
+3. **Dither detector:** going front/back in the same place with no task must switch to a different recovery mode and truly recover, hands-off.
+4. **Real-life sim assumptions:** high camera; many tiny obstacles and craters (smaller than the bot); no steep slopes; a crater deeper than about 30 cm is unrecoverable. Preset: `worlds/v7_terrain_real.wbt` (unverified). Human-placed tags are slightly shifted and rotated: test it.
+5. **Zone mission:** zones come as x,y offsets from the start origin; drive there as waypoints (no tag search); excavation tolerance 0.5 m or more and the dig spot shifts sideways each cycle; dump judged on distance alone; markers only in the start zone.
+6. **Hard limit: 4 full cycles (excavate then dump) DONE within 1800 s**, consistently, on v7_terrain easy, medium and hard, with a 3D map export. Randomise start orientation and rocks (`--randomize`).
+7. **Verify by watching the behaviour** in a visible run (`tools/terrain_eval.py --webots --show`), not only by tests. Keep `EXPLORER.md` current. Never commit unless asked.
+
+(Also saved in the Claude memory files `explorer-owner-directives` and `explorer-run-state`.)
 
 ---
 

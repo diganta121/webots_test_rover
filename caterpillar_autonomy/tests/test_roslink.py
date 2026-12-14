@@ -419,6 +419,52 @@ class LockStep:
         self.app.logger.close()
 
 
+class HostCycleTests(unittest.TestCase):
+    """The host loop must not wait for io.health() (it may ask every device) and must report where a cycle's time went."""
+
+    def _server(self, health):
+        from autonomy.ioserver import IoServer
+        from autonomy.sim.kinsim import SimIO
+        from tests.harness import test_overrides
+        cfg = load_config(profile="webots", stage=6, overrides=test_overrides(None))
+        sim = SimIO(cfg, seed=0)
+        sim.health = health
+        return sim, IoServer(sim, cfg, "sim", "webots", 6, clock="source", host="127.0.0.1", log=lambda m: None)
+
+    def test_slow_health_does_not_hold_the_cycle_and_the_first_state_has_it(self):
+        calls = []
+        gate = threading.Event()
+
+        def health():
+            calls.append(1)
+            if len(calls) > 1:
+                gate.wait(5)                          # every refresh after the first one is slow
+            return dict(problems=[], n=len(calls))
+
+        sim, srv = self._server(health)
+        try:
+            sim.advance(0.05)
+            f = sim.read_frame()
+            self.assertEqual(srv._state(f)["health"]["n"], 1)      # first one: synchronous
+            f.t += 1.0
+            t0 = time.monotonic()
+            st = srv._state(f)                                        # starts the slow refresh, does not wait for it
+            self.assertLess(time.monotonic() - t0, 0.5)
+            self.assertEqual(st["health"]["n"], 1)                    # the cached answer
+            f.t += 1.0
+            srv._state(f)
+            self.assertEqual(len(calls), 2)                           # no second refresh while one runs
+        finally:
+            gate.set()
+
+    def test_step_records_where_the_time_went(self):
+        sim, srv = self._server(lambda: dict(problems=[]))
+        sim.advance(0.05)
+        srv.step()
+        self.assertEqual(set(srv.timing), {"read", "gate_apply", "publish"})
+        self.assertTrue(all(v >= 0.0 for v in srv.timing.values()))
+
+
 class EndToEndTests(unittest.TestCase):
     def test_nothing_moves_before_start_and_a_silent_brain_stops_the_rover(self):
         from tests.harness import front_of_cfg, test_overrides
