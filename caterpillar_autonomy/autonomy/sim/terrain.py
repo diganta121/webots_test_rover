@@ -106,9 +106,35 @@ PRESETS = {
         {"type": "rock", "x": 3.8, "y": 4.0, "r": 0.18, "h": 0.2},
         {"type": "rock", "x": 7.6, "y": 3.6, "r": 0.15, "h": 0.18},
     ],
+    # "real": what the owner expects in the real arena (2026-12-14): NO steep slopes, many tiny obstacles (smaller than the rover), and
+    # craters 30 cm deep (cannot be recovered from: wall slope atan(2 * 0.30 / 0.30) = 63 deg). Use with acrylic walls and a high camera.
+    "real": [
+        {"type": "dunes", "amp": 0.012, "wavelength": 2.0, "yaw_deg": 15},
+        {"type": "noise", "amp": 0.004, "scale": 0.45},
+        {"type": "crater", "x": 3.0, "y": 1.6, "r": 0.30, "depth": 0.30, "rim_h": 0.03},
+        {"type": "crater", "x": 4.6, "y": 3.5, "r": 0.35, "depth": 0.30, "rim_h": 0.03},
+        {"type": "crater", "x": 5.8, "y": 1.2, "r": 0.28, "depth": 0.30, "rim_h": 0.03},
+        {"type": "crater", "x": 6.9, "y": 2.9, "r": 0.32, "depth": 0.30, "rim_h": 0.03},
+        {"type": "crater", "x": 2.6, "y": 3.2, "r": 0.25, "depth": 0.30, "rim_h": 0.02},
+        {"type": "crater", "x": 7.3, "y": 1.0, "r": 0.27, "depth": 0.30, "rim_h": 0.02},
+        {"type": "bump", "x": 3.9, "y": 2.4, "r": 0.20, "h": 0.04},
+        {"type": "bump", "x": 5.3, "y": 2.2, "r": 0.18, "h": 0.03},
+        {"type": "rock", "x": 2.5, "y": 2.3, "r": 0.07, "h": 0.10},
+        {"type": "rock", "x": 3.5, "y": 0.9, "r": 0.06, "h": 0.08},
+        {"type": "rock", "x": 3.7, "y": 3.9, "r": 0.09, "h": 0.12},
+        {"type": "rock", "x": 4.3, "y": 1.7, "r": 0.06, "h": 0.08},
+        {"type": "rock", "x": 4.9, "y": 4.1, "r": 0.08, "h": 0.10},
+        {"type": "rock", "x": 5.1, "y": 2.9, "r": 0.07, "h": 0.09},
+        {"type": "rock", "x": 5.6, "y": 0.6, "r": 0.06, "h": 0.08},
+        {"type": "rock", "x": 6.3, "y": 2.0, "r": 0.09, "h": 0.12},
+        {"type": "rock", "x": 6.4, "y": 3.9, "r": 0.07, "h": 0.10},
+        {"type": "rock", "x": 7.0, "y": 4.2, "r": 0.06, "h": 0.08},
+        {"type": "rock", "x": 7.5, "y": 2.0, "r": 0.08, "h": 0.10},
+        {"type": "rock", "x": 2.9, "y": 4.3, "r": 0.07, "h": 0.09},
+    ],
 }
 
-_JITTER = {"x": 0.08, "y": 0.08, "yaw_deg": 4.0}          # seed jitter of preset feature placements (m, deg)
+_JITTER ={"x": 0.08, "y": 0.08, "yaw_deg": 4.0}          # seed jitter of preset feature placements (m, deg)
 
 
 def deep_merge(a, b):
@@ -451,7 +477,7 @@ def lookup(layers, x, y, key="lethal"):
 # Named terrain worlds: the SAME overrides drive kinsim (tools/terrain_eval.py) and the Webots world generator
 # (tools/make_terrain_world.py -> worlds/v7_terrain_<name>.wbt). The layout's rocks / craters are left out (the preset places its
 # own); the flat start disc is FIXED at the layout start so a scenario that starts elsewhere still gets the same ground.
-WORLDS = {"easy": ("easy", 1), "medium": ("medium", 2), "hard": ("hard", 3)}
+WORLDS = {"easy": ("easy", 1), "medium": ("medium", 2), "hard": ("hard", 3), "real": ("real", 4)}
 LAYOUT_START = (0.9606, 4.1938)
 
 

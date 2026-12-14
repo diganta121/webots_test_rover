@@ -1,0 +1,41 @@
+# RTAB-Map for the rover in explorer mode (nav:=explorer), ROS 2 Jazzy, rtabmap_ros. A TEMPLATE: launch/explorer.launch.py fills every
+# upper-case token from robot.yaml (explorer.rtabmap.*, caterpillar_ros/params.py) and writes the result to a temp file.
+#
+# Ported from fazildgr8/realsense_explorer_bot (rtab_mapping.launch, ROS 1, MIT licence): the same RGB-D + external odometry idea with a
+# 2-D occupancy grid built from the depth camera (Grid/FromDepth, Grid/3D false), ray tracing to clear the free space, and the ground /
+# obstacle split by slope and height. Ported to ROS 2 rtabmap_ros; the parameter names are RTAB-Map's own.
+#
+# Frames: map (RTAB-Map, publishes map->odom and /map), odom (the brain's odometry, never jumps, /odom), base_link (the robot).
+# Inputs: the image registered to the depth (/camera/registered/image_raw, mono8, made by camera_node), the aligned depth image, and the odometry from the
+# brain. No LiDAR (subscribe_scan false). The grid is published on /map; the brain publishes its own core grid on /core/map instead.
+#
+# The token values are in robot.yaml explorer.rtabmap: CALIBRATE the ground angle and heights on the rover floor (sand, rocks).
+
+rtabmap:
+  ros__parameters:
+    use_sim_time: __USE_SIM_TIME__
+    frame_id: base_link
+    odom_frame_id: odom
+    map_frame_id: map
+    publish_tf: true                 # map -> odom (the brain does not publish it in explorer mode)
+    subscribe_depth: true
+    subscribe_rgb: true
+    subscribe_scan: false
+    approx_sync: true
+    approx_sync_max_interval: 0.05
+    queue_size: 20
+    # RTAB-Map parameters are strings (its own convention)
+    Grid/FromDepth: "true"
+    Grid/3D: "false"                  # 2-D grid for Nav2
+    Grid/RayTracing: "true"           # clear the free space between the camera and each obstacle
+    Grid/NormalsSegmentation: "true"  # ground / obstacle split by surface normal
+    Grid/CellSize: "__RTAB_CELL__"
+    Grid/RangeMax: "__RTAB_RANGE__"
+    Grid/MaxGroundAngle: "__RTAB_GROUND_ANGLE__"
+    Grid/MaxGroundHeight: "__RTAB_GROUND_H__"
+    Grid/MaxObstacleHeight: "__RTAB_OBST_H__"
+    Rtabmap/DetectionRate: "__RTAB_RATE__"
+    Reg/Force3DoF: "true"             # the rover is planar: x, y, yaw
+    RGBD/OptimizeMaxError: "3.0"
+    Mem/IncrementalMemory: "true"     # keep mapping (the database is deleted at start by the launch file's -d)
+    database_path: "__RTAB_DB__"      # the 3-D map is exported from this file after the run (terrain_eval); CATERPILLAR_RTAB_DB sets it

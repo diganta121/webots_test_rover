@@ -6,6 +6,10 @@ Publishes:
   /camera/camera_info      CameraInfo (from the frame's intrinsics, else computed from camera.hfov_rad and the image size)
   /camera/factory_info     CameraInfo, ONLY when the frame carries intrinsics (the brain reads only this one as factory intrinsics)
   /camera/depth/image_rect_raw  sensor_msgs/Image 16UC1 millimetres (frame camera_optical) and /camera/depth/camera_info
+  /camera/registered/image_raw  sensor_msgs/Image mono8 registered to the depth (same stamp and frame), and
+  /camera/registered/camera_info CameraInfo of that image. ONLY when the parameter registered_gray is true (nav:=explorer): RTAB-Map
+  needs an image of the depth's size ratio. The VIO gray image is used when its ratio matches the depth, else an image is synthesised
+  from the depth (common.registered_image; gray_range_m sets the scale).
 """
 import array
 import json
@@ -66,6 +70,14 @@ class CameraNode(Node):
         self.pub_factory = self.create_publisher(CameraInfo, "/camera/factory_info", RELIABLE10)
         self.pub_depth = self.create_publisher(Image, "/camera/depth/image_rect_raw", RELIABLE2)
         self.pub_depth_info = self.create_publisher(CameraInfo, "/camera/depth/camera_info", RELIABLE10)
+        self.declare_parameter("registered_gray", False)
+        self.declare_parameter("gray_range_m", 4.0)
+        self.registered_gray = bool(self.get_parameter("registered_gray").value)
+        self.gray_range_m = float(self.get_parameter("gray_range_m").value)
+        self.pub_reg = self.pub_reg_info = None
+        if self.registered_gray:
+            self.pub_reg = self.create_publisher(Image, "/camera/registered/image_raw", RELIABLE2)
+            self.pub_reg_info = self.create_publisher(CameraInfo, "/camera/registered/camera_info", RELIABLE10)
         from autonomy.roslink import Endpoint
         from autonomy import auth
         self.ep = Endpoint(self.port, self._on_frame, bind=lc["bind"], token=auth.get_token(self.cfg.get("security")),
@@ -105,7 +117,7 @@ class CameraNode(Node):
 
     def _on_depth(self, h, payload):
         from autonomy.roslink import unpack_depth
-        d, _gray = unpack_depth(h, payload)          # the VIO gray image is not forwarded yet
+        d, gray = unpack_depth(h, payload)           # gray: the VIO image when the frame carries one (else None)
         stamp = common.stamp(float(d.t) + self.offset)
         mm = depth_mm(d.depth)
         msg = Image()
@@ -117,6 +129,21 @@ class CameraNode(Node):
         msg.data = array.array("B", mm.tobytes())
         self.pub_depth.publish(msg)
         self.pub_depth_info.publish(camera_info(stamp, msg.width, msg.height, d.fx, d.fy, d.cx, d.cy))
+        if self.pub_reg is not None:
+            self._publish_registered(d, gray, stamp)
+
+    def _publish_registered(self, d, gray, stamp):
+        """mono8 image registered to the depth (same header as the depth image) + its CameraInfo, for RTAB-Map."""
+        img, (fx, fy, cx, cy) = common.registered_image(d.depth, d.fx, d.fy, d.cx, d.cy, gray=gray, range_m=self.gray_range_m)
+        msg = Image()
+        msg.header = Header(frame_id=OPTICAL, stamp=stamp)
+        msg.height, msg.width = int(img.shape[0]), int(img.shape[1])
+        msg.encoding = "mono8"
+        msg.is_bigendian = 0
+        msg.step = msg.width
+        msg.data = array.array("B", img.tobytes())
+        self.pub_reg.publish(msg)
+        self.pub_reg_info.publish(camera_info(stamp, msg.width, msg.height, fx, fy, cx, cy))
 
     def destroy_node(self):
         self.ep.stop()

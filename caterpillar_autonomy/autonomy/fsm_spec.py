@@ -163,6 +163,8 @@ def _edges():
           ["lidar.avoid_timeout_s"], "", "approach>NO_PATH"),
         E([nv.VISUAL, nv.MAP, nv.BLIND], nv.NO_PATH, "blocked {approach.blocked_cycles} times at the same spot with no progress toward the goal, further than {approach.blocked_arrive_m} m from it: the goal is blocked, the mission faults",
           ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>NO_PATH(cycle)"),
+        E(nv.MAP, nv.NO_PATH, "explorer mode (nav:=explorer): Nav2 failed this leg explorer.max_fails times, or sent no velocity for "
+          "explorer.silent_s after the goal: the mission faults, Retry continues", [], "", "explorer>NO_PATH"),
         # ---- closed-loop turn guard
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.SCAN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
           "turn guard: the measured rotation has the wrong sign (> 10 deg) or the pivot turned more than the goal + 45 deg", [], "guard", "turn_guard>TURN_FAULT"),

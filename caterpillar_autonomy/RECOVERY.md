@@ -20,6 +20,7 @@ recovered either (only GOTO faults and the watchdog / tilt waits).
 | not_found | target / pose lost | stop, rotate in place (<= 360 deg, guarded chunks, spin cap respected) until a tag shows, retry; 2nd time skip |
 | watchdog | critical worker silent | hold; resume 2 s after all answer again; LiDAR / IMU silent > `sensor_dead_s` (3 s) is dropped for the run (LiDAR only if depth can guard), restored after 5 s healthy |
 | link | motor link lost | safety holds; moves again 2 s after the link is stable; step time-outs do not run meanwhile; > `max_link_resumes` (5) faults |
+| dither | commanded v flips forward / back `dither_flips` times in `dither_window_s` (|v| >= `dither_min_v`) with net displacement < `dither_radius_m`, GOTO only (not excavate / dump / pause) | 1 stop `dither_hold_s`, turn +`dither_turn_deg` (120), drive `dither_clear_m` (0.5 m) forward; 2 the same turn -120; 3 look around; `dither_give_up_after` (4) and later: skip the target. Cooldown `dither_cooldown_s` after each trigger |
 | tilt | tilt stop | resume after level 3 s, backing out 0.3 m first |
 | manual | RC CH5 manual | resumes 1 s after CH5 is back on auto (operator handing control back) |
 | E-STOP | dashboard / RC | **never** auto-cleared |

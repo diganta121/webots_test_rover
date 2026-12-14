@@ -19,7 +19,7 @@
     webots           Webots world with the controller in io-server mode (CATERPILLAR_IO_SERVER=1), ROS nodes with source:=webots
     monitor          no robot: RViz and the operator window only
 
-  Options: -Nav native|nav2, -NoRviz, -NoGui, -Stage N (passed to the hardware host and the bringup), -MaxPwm N (bench: cap every PWM of the
+  Options: -Nav native|nav2|explorer, -World NAME (webots: the world, default lunar_arena), -NoRviz, -NoGui, -Stage N (passed to the hardware host and the bringup), -MaxPwm N (bench: cap every PWM of the
   Windows hardware host), -Distro cac-jazzy, -Headless (webots: no 3D view).
 
 .EXAMPLE
@@ -35,7 +35,8 @@
 param(
     [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'build', 'up', 'status', 'down', 'webots-start', 'webots-stop')] [string]$Command = 'check',
     [Parameter(Position = 1)] [ValidateSet('sim', 'webots', 'hw', 'monitor')] [string]$Mode = 'sim',
-    [ValidateSet('native', 'nav2')] [string]$Nav = 'native',
+    [ValidateSet('native', 'nav2', 'explorer')] [string]$Nav = 'native',
+    [string]$World = 'lunar_arena',
     [switch]$NoRviz,
     [switch]$NoGui,
     [int]$Stage = -1,
@@ -169,7 +170,7 @@ function Start-WebotsHost {
     # Webots with the controller in io-server mode; also what `rover.sh up webots` calls from inside WSL (command webots-start)
     if (-not (Test-Path $RunDir)) { New-Item -ItemType Directory -Path $RunDir | Out-Null }
     $script = Join-Path $Stack 'tools\webots_run.py'
-    $argText = "`"$script`" --world lunar_arena --keep-open --realtime --env CATERPILLAR_IO_SERVER=1"
+    $argText = "`"$script`" --world $World --keep-open --realtime --env CATERPILLAR_IO_SERVER=1"
     if (-not $Headless) { $argText += ' --render' }
     if ($Stage -ge 0) { $argText += " --stage $Stage" }
     $prefix = (Get-PythonPrefix) -join ' '

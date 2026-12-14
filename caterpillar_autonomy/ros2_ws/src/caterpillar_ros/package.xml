@@ -39,6 +39,8 @@
   <exec_depend>nav2_costmap_2d</exec_depend>
   <exec_depend>nav2_lifecycle_manager</exec_depend>
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
+  <exec_depend>nav2_dwb_controller</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

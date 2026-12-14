@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2|explorer] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -42,6 +42,7 @@ NAME_PATTERNS=(
   "ros\.gui"
   "rviz2 -d .*rover\.rviz"
   "planner_server"
+  "rtabmap"
   "controller_server"
   "bt_navigator"
   "behavior_server"
@@ -238,10 +239,11 @@ win_rover() {   # run scripts/rover.ps1 on the Windows side
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true
+  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
+      --world) world="${2:-}"; shift 2 ;;           # webots: the world name (worlds/<name>.wbt)
       --no-rviz) rviz=false; shift ;;
       --no-gui) gui=false; shift ;;
       --no-server) server=false; shift ;;
@@ -253,7 +255,7 @@ cmd_up() {
       *) die "unknown option: $1" ;;
     esac
   done
-  case "$nav" in native|nav2) ;; *) die "--nav must be native or nav2" ;; esac
+  case "$nav" in native|nav2|explorer) ;; *) die "--nav must be native, nav2 or explorer" ;; esac
   [ -d "$WS/src/caterpillar_description" ] || die "no workspace at $WS"
   if [ ! -f "$WS/install/setup.bash" ]; then
     echo "The workspace is not built yet: building it first."
@@ -296,7 +298,7 @@ cmd_up() {
     start_group io_server "${io_args[@]}"
   elif [ "$server" = true ] && [ "$mode" = webots ]; then
     if [ -n "$(powershell_exe)" ]; then
-      local wa=(webots-start)
+      local wa=(webots-start -World "$world")
       [ "$headless" = true ] && wa+=(-Headless)
       [ -n "$stage" ] && wa+=(-Stage "$stage")
       STARTED_WEBOTS=true

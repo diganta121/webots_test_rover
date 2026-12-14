@@ -17,6 +17,8 @@ The ladders (full table in RECOVERY.md):
   link      motor link lost                           (safety holds) resume 2 s after the link is stable, at most max_link_resumes times
   tilt      tilt stop                                 resume after level for 3 s, backing out first
   manual    RC manual switch                          mission resumes 1 s after CH5 is back to auto (an operator handing control back)
+  dither    commanded v flips forward/back on one spot  1: stop, turn +turn_deg, drive a short clear distance   2: the same turn -turn_deg
+                                                      3: look around   4: skip the target (only while the mission is in GOTO)
 NEVER auto-cleared: E-STOP.  A budget (autonomy.max_recoveries per run) ends it all: over it the mission faults as in debug mode.
 The safety supervisor stays the last step: recovery only changes what the mission asks for.
 """
@@ -27,8 +29,9 @@ from .mathutil import clamp, wrap
 from .turnguard import TurnGuard
 
 DEGRADABLE = ("lidar", "imu", "sensor")
-KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck")
+KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck", "dither", "lost")
 STOP = (0.0, 0.0, None, False, "recovery: stopped")
+DITHER_NO_TASK = ("excavate", "dump", "pause")      # mission steps where moving back and forth is part of the job (not a fault)
 
 
 class Recovery:
@@ -59,10 +62,16 @@ class Recovery:
         self._link_up_t = None
         self._tilt_seen = False
         self._tilt_t = None
+        self._tilt_on_t = None            # when the current tilt stop began (None = level)
+        self.tilt_escape = False          # True while a stuck-tilt back-out may move the rover (reverse only, see core)
         self._gate_t = None
         self._auto_t = None
         self._avoid_prev = False
         self.avoid_spots = []             # (t, x, y) of every entry into AVOID (the "same moves near an obstacle" detector)
+        self._dither_reset()
+        self._dither_quiet_t = -math.inf
+        self._lost_since = None
+        self._lost_quiet_t = -math.inf
 
     def cancel(self):
         self.gen = None
@@ -74,6 +83,8 @@ class Recovery:
     def new_step(self):
         self.counts = {}
         self.avoid_spots = []
+        # a step that was reached has made progress: give some of the run-wide budget back (a long multi-cycle run must not die of old trouble)
+        self.total = max(0, self.total - int(self._a("recovery_refund_per_step")))
 
     @property
     def active(self):
@@ -121,17 +132,49 @@ class Recovery:
             return None if n >= int(a("turn_skip_after")) else self._m_turn(arcs=n >= 2)
         if kind == "stuck":
             return self._m_look_around(back=True) if self._looks_left() else None
+        if kind == "dither":
+            if n >= int(a("dither_give_up_after")):
+                return None
+            if n == 3 and not self._looks_left():
+                return None
+            return self._m_dither(n)
         if kind == "no_path":
             return self._m_no_path(n) if n <= len(a("alt_standoff_deg")) + 1 else None
         if kind == "stall":
             return None if n >= int(a("stall_skip_after")) else self._m_stall(n)
         if kind == "not_found":
             return None if n >= int(a("pose_skip_after")) else self._m_rescan()
+        if kind == "lost":                                      # pose uncertain for a while: spin in place until a marker is seen (tag fix relocalises)
+            return None if n >= int(a("lost_skip_after")) else self._m_rescan()
         if kind == "watchdog":
             return self._m_watchdog()
         if kind == "tilt":
+            if n >= int(a("tilt_skip_after")):
+                return None
+            self._tilt_keepout(getattr(self, "t", 0.0))
             return self._m_back(a("tilt_backout_m"), "tilt")
         return None
+
+    def _tilt_keepout(self, t):
+        """Remember where the tilt happened (terrain too steep for the rover): a keep-out disc ahead of the rover that the
+        native planner avoids, and drive this leg with it (Nav2's costmap is built from depth and cannot see slope)."""
+        core = self.core
+        if core is None or getattr(core, "obstacles", None) is None:
+            return
+        a = self._a
+        x, y, yaw = (float(v) for v in core.ekf.x[:3])
+        d = float(a("tilt_keepout_ahead_m"))
+        it_x, it_y = x + d * math.cos(yaw), y + d * math.sin(yaw)
+        core.obstacles.observe("crater", it_x, it_y, float(a("tilt_keepout_r_m")), 1.0, t, "tilt")
+        for it in core.obstacles.items:
+            if it["src"] == "tilt":
+                it["hits"] = max(it["hits"], 1000)                # never expire through missed sightings
+        if getattr(core, "grid", None) is not None:          # no grid below the LiDAR / depth stages: the disc is kept, the planner has nothing to apply it to
+            core._refresh_blind()
+        nav = self.nav
+        if nav is not None and hasattr(nav, "_native_leg"):
+            nav._native_leg = nav.leg
+        self._note(f"tilt keep-out at ({it_x:.2f}, {it_y:.2f}), r {a('tilt_keepout_r_m')} m; native planner for this leg")
 
     # ------------------------------------------------------------------ running a maneuver (called by the mission in RECOVER)
     def step(self, c, t):
@@ -163,10 +206,41 @@ class Recovery:
         """Reverse `dist` m (the safety supervisor decides whether it may: no rear evidence -> it holds and the time-out ends this)."""
         v = float(self._a("reverse_speed_mps"))
         retrace = bool(self.cfg["mission"]["excavate"].get("allow_retrace_reverse", False))
-        done, t0 = 0.0, self.t
+        done, t0, vetoed_since = 0.0, self.t, None
         while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
             yield (-v, 0.0, None, retrace, f"recovery: {tag}")
             done += -self.c.ds
+            # the rear is blocked (a wall behind, by the pose or for real): reversing cannot free the rover, so stop trying early
+            if self._rear_blocked():
+                vetoed_since = self.t if vetoed_since is None else vetoed_since
+                if self.t - vetoed_since >= float(self._a("rear_blocked_s")):
+                    break
+            else:
+                vetoed_since = None
+        if done < 0.25 * dist and self._rear_blocked() and self._front_free():
+            self._note(f"{tag}: the rear is blocked, driving forward {dist:.2f} m instead")
+            yield from self._drive_forward(dist)
+            return True
+        return done >= 0.5 * dist
+
+    def _rear_blocked(self):
+        core = self.core
+        return core is not None and core.safety.info.get("limit") == "obstacle behind"
+
+    def _front_free(self):
+        """True when the safety supervisor is not vetoing forward motion (the last command's limit is not 'obstacle ahead')."""
+        core = self.core
+        return core is not None and core.safety.info.get("limit") != "obstacle ahead"
+
+    def _drive_forward(self, dist):
+        """Drive forward `dist` m at dither_clear_speed_mps (safety still decides; time-out as in _back)."""
+        v = float(self._a("dither_clear_speed_mps"))
+        done, t0 = 0.0, self.t
+        while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
+            yield (v, 0.0, None, False, "recovery: forward out of the rear block")
+            done += self.c.ds
+            if self.core is not None and self.core.safety.info.get("limit") == "obstacle ahead":
+                break
         return done >= 0.5 * dist
 
     def _m_back(self, dist, tag):
@@ -233,9 +307,18 @@ class Recovery:
 
     def _m_no_path(self, n):
         yield from self._hold(0.5)
-        yield from self._back(float(self._a("backoff_m")))
+        # each repeat backs out farther: a rover wedged inside the pivot-veto radius of an obstacle needs more than the first 0.4 m
+        yield from self._back(min(float(self._a("backoff_m")) * n, float(self._a("backoff_max_m"))))
         yield from self._hold(0.5)
-        if n == 1 and self._looks_left():
+        if n >= int(self._a("clear_map_after_n")):
+            # repeated no-path: the learned map near the rover may hold phantoms written while the pose was wrong; forget it
+            if self.core is not None:
+                r = float(self._a("clear_map_radius_m"))
+                removed, cells = self.core.clear_local_memory(r)
+                self._note(f"no path: forgot the learned map within {r:.1f} m ({removed} obstacles, {cells} cells)")
+            if self._looks_left():
+                yield from self._look_around()
+        elif n == 1 and self._looks_left():
             yield from self._look_around()                     # the pose may be the problem: look for a marker before blaming the map
         if n >= 2 and self.nav.kind == "tag" and isinstance(self.nav.target, int):
             offs = self.nav.offset
@@ -306,6 +389,86 @@ class Recovery:
         if len(near) >= int(self._a("stuck_backoffs")) and self._looks_left():
             self.avoid_spots = []
             self.engage("stuck", f"{len(near)} back-offs within {rad:g} m in {win:g} s", t)
+
+    # ------------------------------------------------------------------ dither: forward / back on one spot, no task
+    def _dither_reset(self):
+        self._dz = []                     # (t, x, y) samples inside the window
+        self._dflips = []                 # times of commanded-v sign flips inside the window
+        self._dsign = 0                   # sign of the last significant commanded v
+
+    def lost_sample(self, t, pos_std, tag_age_s):
+        """Called by the core every control cycle. Lost = pose std above autonomy.lost_std_m for autonomy.lost_hold_s while the mission
+        drives (GOTO) and no tag was seen within that time. Engages the 'lost' recovery = the rescan (spin on the spot until a tag is
+        seen; the tag fix then relocalises the pose)."""
+        ms = self.mission
+        busy = self.enabled and self.core is not None and ms.running and ms.state == ms.GOTO
+        if not busy or pos_std <= float(self._a("lost_std_m")):
+            self._lost_since = None
+            return
+        if self._lost_since is None:
+            self._lost_since = t
+        hold = float(self._a("lost_hold_s"))
+        if t - self._lost_since < hold or t < self._lost_quiet_t or tag_age_s < hold:
+            return
+        self._lost_quiet_t = t + float(self._a("lost_cooldown_s"))
+        self._lost_since = None
+        self.engage("lost", f"pose std {pos_std:.2f} m for {hold:g} s with no tag in view", t)
+
+    def dither_sample(self, t, v):
+        """Called by the core every control cycle with the navigator's commanded v (before safety). Dithering = at least
+        autonomy.dither_flips sign flips of v (|v| >= dither_min_v) within dither_window_s, while the net displacement over that
+        window stays below dither_radius_m. Only while the mission is in GOTO and the step is not excavate / dump / pause."""
+        ms = self.mission
+        busy = (self.enabled and self.core is not None and ms.running and ms.state == ms.GOTO
+                and ms.plan[ms.idx]["kind"] not in DITHER_NO_TASK)
+        if not busy:
+            self._dither_reset()
+            return
+        if abs(v) >= float(self._a("dither_min_v")):
+            s = 1 if v > 0 else -1
+            if self._dsign and s != self._dsign:
+                self._dflips.append(t)
+            self._dsign = s
+        x, y = float(self.core.ekf.x[0]), float(self.core.ekf.x[1])
+        self._dz.append((t, x, y))
+        cut = t - float(self._a("dither_window_s"))
+        self._dz = [q for q in self._dz if q[0] >= cut]
+        self._dflips = [q for q in self._dflips if q >= cut]
+        if len(self._dflips) < int(self._a("dither_flips")) or t < self._dither_quiet_t:
+            return
+        net = math.hypot(self._dz[-1][1] - self._dz[0][1], self._dz[-1][2] - self._dz[0][2])
+        if net >= float(self._a("dither_radius_m")):
+            return
+        why = f"{len(self._dflips)} forward/back flips of the commanded speed, net {net:.2f} m in {float(self._a('dither_window_s')):g} s"
+        self._dither_quiet_t = t + float(self._a("dither_cooldown_s"))
+        self._dither_reset()
+        self.engage("dither", why, t)
+
+    def _drive_clear(self):
+        """Drive forward dither_clear_m at dither_clear_speed_mps (the safety supervisor still decides; time-out as in _back)."""
+        v = float(self._a("dither_clear_speed_mps"))
+        dist = float(self._a("dither_clear_m"))
+        done, t0 = 0.0, self.t
+        while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
+            yield (v, 0.0, None, False, "recovery: clear the spot")
+            done += self.c.ds
+        return done >= 0.5 * dist
+
+    def _m_dither(self, n):
+        """Rung 1 / 2: stop, turn +dither_turn_deg / -dither_turn_deg to a new heading, drive a short clear distance on it.
+        Rung 3: look around (the same generator as the stuck ladder)."""
+        yield from self._hold(float(self._a("dither_hold_s")))
+        if n >= 3:
+            yield from self._m_look_around()
+            return "resume"
+        sign = 1.0 if n == 1 else -1.0
+        res = yield from self._turn_chunks(sign * math.radians(float(self._a("dither_turn_deg"))))
+        if res is not True:
+            self._note(f"dither: new-heading turn stopped ({res})")
+            return "escalate"
+        yield from self._drive_clear()
+        yield from self._hold(0.3)
+        return "resume"
 
     def _m_stall(self, n):
         yield from self._hold(0.5)
@@ -420,7 +583,19 @@ class Recovery:
                     self._note(f"motor link stable again: resumed ({self.link_resumes}/{self._a('max_link_resumes')})", "INFO")
         if tilt_now:
             self._tilt_seen, self._tilt_t = True, None
+            if self._tilt_on_t is None:
+                self._tilt_on_t = t
+            stuck_s = float(self._a("tilt_stuck_s"))
+            if stuck_s > 0 and t - self._tilt_on_t >= stuck_s and ms.running:
+                if not (self.active and self.kind == "tilt"):
+                    self.engage("tilt", f"tilt held {t - self._tilt_on_t:.0f} s: backing down the slope", t)
+                if self.active and self.kind == "tilt":
+                    self.tilt_escape = True                        # the core lets a REVERSE command through (never forward)
+                    return ""
+            self.tilt_escape = False
             return "tilt too large"
+        self._tilt_on_t = None
+        self.tilt_escape = False
         if self._tilt_seen:
             if self._tilt_t is None:
                 self._tilt_t = t

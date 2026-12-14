@@ -27,6 +27,7 @@ from .marker_memory import MarkerMemory
 from .ukf import make_pose_filter
 from .workers import VisionWorker
 from .encoders import FAULT, EncoderHealth, EncoderOdometry
+from .explorer import ExternalDrive
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
 from .lidar_proc import OccupancyGrid, corridor_clearance, filter_scan
@@ -220,6 +221,7 @@ class AutonomyCore:
         self.vparts = {}                      # EMA ms of the parts of one vision job (orient, tags, vo, gyro)
         self.narrative, self.narrative_key = "", ""
         self.override = None          # dashboard / tuner drive: (v, w, expires_t[, pwm_override])
+        self.ext = ExternalDrive(cfg) if (cfg.get("explorer") or {}).get("enabled") else None     # nav:=explorer (explorer.py)
         self.estop = False
         self._prev_state = "STOPPED"
         self._prev_nav = None
@@ -337,6 +339,20 @@ class AutonomyCore:
         discs = [(o["x"], o["y"], o["r"] + 0.04) for o in self.obstacles.confirmed()
                  if o["kind"] == "crater" and self.cfg["yolo"]["avoid_craters"]]
         self.grid.set_blind(discs)
+
+    def clear_local_memory(self, radius_m):
+        """Forget learned obstacles and grid evidence within radius_m of the rover (stale phantoms from pose drift that box the
+        rover in). Layout obstacles and prior layers stay. Returns (obstacles removed, grid cells cleared)."""
+        x, y = float(self.ekf.x[0]), float(self.ekf.x[1])
+        keep = [i for i in self.obstacles.items if i["src"] == "layout" or i["src"] == "tilt" or math.hypot(i["x"] - x, i["y"] - y) > radius_m]
+        removed = len(self.obstacles.items) - len(keep)
+        self.obstacles.items = keep
+        cells = 0
+        if self.grid is not None:
+            cells = self.grid.clear_near(x, y, radius_m, float(self.cfg["autonomy"].get("clear_map_free_logodds", 0.0)))
+            self._refresh_blind()
+        self._event(f"local map cleared within {radius_m:.1f} m: {removed} obstacles, {cells} grid cells", "WARN")
+        return removed, cells
 
     def clear_arena_memory(self, level):
         """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
@@ -949,6 +965,8 @@ class AutonomyCore:
         return dataclasses.replace(scan, xy=xy)
 
     def _lidar(self, frame, t):
+        if not self.f["lidar"]:
+            return                                   # LiDAR off = no LiDAR input at all (no mask watch, no wall check, no scan kept)
         sm = self.selfmask
         raw_scan = self._deskew(filter_scan(frame.lidar, self.cfg, sm if (sm is not None and sm.lidar_r is not None) else None), t)
         if sm is not None and sm.c.get("live_check", True):
@@ -973,8 +991,6 @@ class AutonomyCore:
                 self.pcheck.lidar(t, scan.xy, tuple(float(v) for v in self.ekf.x), self.ekf.pos_std)
             except Exception as e:
                 self._event_once("pcheck", f"pose plausibility (LiDAR walls) failed: {e!r}", "WARN", "ekf", 60.0)
-        if not self.f["lidar"]:
-            return                                   # still shown on the dashboard, not used for control
         self.safety.set_scan(raw_scan)
         if self.stvl is not None and self.ekf.initialised:
             try:
@@ -1089,6 +1105,9 @@ class AutonomyCore:
             self.safety.set_extra("terrain", t, self.terrain.step(frame.depth, frame, self, t))
             if self.grid is not None:
                 self.grid.set_terrain(self.terrain.planner_mask(self.grid))
+                if self.cfg["terrain"].get("clear_slope_walls", False):
+                    n = self.grid.clear_mask(self.terrain.walkable_mask(self.grid), float(self.cfg["terrain"].get("slope_clear_logodds", -0.4)))
+                    self.terrain_cleared = getattr(self, "terrain_cleared", 0) + n
             self.terrain_stats = self.terrain.status()
             self._toc("terrain")
         if self.stvl is not None:
@@ -1281,6 +1300,15 @@ class AutonomyCore:
         if bad:
             self._event_once("badinput:" + bad[0][:12], "sensor input ignored (not finite / impossible): " + ", ".join(bad), "WARN", "core", 5.0)
         return frame
+
+    def ext_cmd(self, v, w, t=None):
+        """Explorer mode: store the outside planner's (Nav2) velocity for the navigator. Called by brain_node (nav:=explorer) with
+        app.lock held. Returns False (and stores nothing) when explorer mode is off. t defaults to the last control time."""
+        if self.ext is None:
+            return False
+        now = (self.t_prev or 0.0) if t is None else float(t)
+        self.ext.set_cmd(v, w, now)
+        return True
 
     def step(self, frame: SensorFrame) -> DriveCommand:
         try:
@@ -1504,7 +1532,7 @@ class AutonomyCore:
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
-                        ai=self._ai_ctx(t))
+                        ai=self._ai_ctx(t), ext=self.ext)
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -1515,6 +1543,11 @@ class AutonomyCore:
             raw = DriveCommand(reason="stage 0: motion disabled")
         else:
             raw = self.mission.step(c, frame.mech, frame.manual, t)
+        self.mission.recovery.dither_sample(t, raw.v)            # the navigator's commanded v, before safety (recovery.py dither)
+        if self.ekf.initialised:
+            self.mission.recovery.lost_sample(t, self.ekf.pos_std, t - self.ekf.last_tag_t)   # lost pose: spin and find a marker (recovery.py lost)
+        if self.ext is not None:
+            self.ext.idle(t)             # no-op when the navigator delegated this tick
         self._toc("nav")
         self._ai_nav_note()
         self._collect(dt)
@@ -1527,8 +1560,12 @@ class AutonomyCore:
         # ---- safety (outranks everything) and trapezoidal ramps
         self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
         tilt_now = bool(f["imu"] and self.motion.valid and self.motion.tilt_stop)
-        self.safety.hold = (self.mission.recovery.gate(frame, tilt_now, t) or ("tilt too large" if tilt_now else
+        gate_hold = self.mission.recovery.gate(frame, tilt_now, t)
+        tilt_escape = bool(tilt_now and not gate_hold and self.mission.recovery.tilt_escape)
+        self.safety.hold = (gate_hold or ("tilt too large" if tilt_now and not tilt_escape else
                             (self.wd.text() if self.wd.critical else self._depth_stale(t))))
+        if tilt_escape:                      # stuck on a slope: only a REVERSE, no turn, passes (still through the safety filter below)
+            raw = DriveCommand(v=min(raw.v, 0.0), w=0.0, reason="tilt escape: reversing", mech_action=raw.mech_action, mech_seq=raw.mech_seq)
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
         fence = (self.edge.fence_points(self.ekf.x, self.ekf.pos_std, half_len=self.cfg["robot"]["length_m"] / 2.0)
@@ -1726,6 +1763,7 @@ class AutonomyCore:
                         spots=len(self.nav.spots), recoveries=self.nav.recoveries, plan=self.planner.last, seen=round(self.coverage.fraction, 3)),
             markers_learned=self.markers_mem.as_list(),
             trace=self._trace(),
+            explorer=(self.ext.status(t) if self.ext is not None else None),
             events=self.events[-12:])
         if self.logger:
             self.logger.sample(t, {k: v for k, v in self.status.items() if k not in ("events", "features")})

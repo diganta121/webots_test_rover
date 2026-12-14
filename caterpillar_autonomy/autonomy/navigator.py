@@ -75,7 +75,8 @@ class SpinGuard:
 def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
              blocked=False, held=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
-             retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None)
+             retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None,
+             ext=None)                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
     d.update(kw)
     return SimpleNamespace(**d)
 
@@ -187,6 +188,8 @@ class Navigator:
         self._node = IDLE             # the node id the timeline last saw
         self.reset()
         self.search = None
+        self.leg = 0                  # counts begin() calls: the explorer hands Nav2 a new goal per leg
+        self._native_leg = -1         # the leg the explorer gave up on (our own planner drives it)
 
     @property
     def tol(self):
@@ -254,6 +257,7 @@ class Navigator:
         self.target, self.offset, self.point = target, offset, point
         self.point_tol, self.pass_through = point_tol, bool(pass_through)
         self.kind = "point" if point is not None else "tag"
+        self.leg = getattr(self, "leg", 0) + 1
         self.scan_pending = bool(scan_first) and self.kind == "tag" and bool(self.s.get("scan_first", False))
         self.mode = DWELL
         self._sync(f"new target {target}" + (" (retry)" if retrying else ""))
@@ -538,6 +542,8 @@ class Navigator:
     def _approach(self, c, fresh):
         tr, a = self.tr, self.a
         d, beta = tr.dist, tr.beta
+        if self._delegate(c, fresh, d):
+            return self._external(c, d)
         # --- obstacle avoidance trigger (stage 5)
         if c.avoid_ok and c.pose is not None:
             S_w = c.pose.to_world(tr.S)
@@ -660,6 +666,34 @@ class Navigator:
                               f"not reversing blind, so there is no way out")
             self.log("avoid: blocked, and reversing would be blind: giving up (NO_PATH)", "WARN", "nav")
         return False
+
+    # ------------------------------------------------------------------ explorer mode (autonomy/explorer.py): Nav2 drives this leg
+    def _delegate(self, c, fresh, d):
+        """True when the outside planner drives: explorer on, the goal comes from the map / a point (not a tag in view: VISUAL stays
+        ours), not aligning, outside the arrival tolerance, and not a pass-through point already reached."""
+        if c.ext is None or c.pose is None or self.tr.src not in ("map", "point"):
+            return False
+        if self._native_leg == self.leg:       # the explorer gave up on this leg: our own planner drives it (explorer.native_fallback)
+            return False
+        if fresh or c.t - self._seen_t < self.a["hold_s"] or self.aligning or d < self.tol:
+            return False
+        return not (self.pass_through and self.kind == "point" and self.tr.S[0] < 0.0 and d < max(3.0 * self.tol, 0.6))
+
+    def _external(self, c, d):
+        tr = self.tr
+        self._go(MAP, lambda: self._pre() + "explorer: Nav2 drives to the goal our navigator chose (RTAB-Map grid from depth)")
+        yaw = None if (self.kind == "point" and self.point[2] is None) else wrap(tr.nh + math.pi)
+        (v, w), why = c.ext.drive(c.t, (self.target, self.leg), tr.S, yaw, c.pose, blocked=c.blocked, dt=c.dt)
+        if why and c.ext.c.get("native_fallback", False) and self._native_leg != self.leg:
+            self._native_leg = self.leg
+            self.log(f"explorer gave up on this leg ({why}): our own planner drives it now (explorer.native_fallback)", "WARN", "nav")
+            c.ext.fails = 0
+            return 0.0, 0.0
+        if why:
+            self._go(NO_PATH, f"explorer: {why}")
+            self.log(f"explorer gave up on this leg: {why}", "WARN", "nav")
+            return 0.0, 0.0
+        return v, w
 
     def _plan_avoid(self, c):
         S_w = c.pose.to_world(self.tr.S)

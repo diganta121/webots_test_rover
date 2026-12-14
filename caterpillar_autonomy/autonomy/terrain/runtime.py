@@ -108,19 +108,33 @@ class TerrainRuntime:
 
     def planner_mask(self, grid):
         """Global lethal terrain resampled onto the occupancy grid (bool, grid shape) or None."""
-        L = self.lethal_world
+        return self._to_grid(self.lethal_world, grid)
+
+    def walkable_mask(self, grid):
+        """Cells the 3D map has SEEN and judged traversable (known, not lethal, not 'unknown' reason): gentle hills, slopes below
+        max_slope_deg. A 2D range reading in such a cell is a slope seen edge-on (phantom wall), not an obstacle. None until known."""
+        tr = self.trav
+        if tr is None or self.lethal_world is None or getattr(tr, "known", None) is None:
+            return None
+        ok = np.asarray(tr.known, bool) & ~np.asarray(self.lethal_world, bool)
+        r = getattr(tr, "reason", None)
+        if r is not None:
+            ok &= (np.asarray(r) != 6)
+        return self._to_grid(ok, grid)
+
+    def _to_grid(self, L, grid):
         if L is None:
             return None
         e = self.emap
         if (e.nx, e.ny, round(e.res, 6), round(e.ox, 6), round(e.oy, 6)) == (grid.nx, grid.ny, round(grid.res, 6), round(grid.ox, 6), round(grid.oy, 6)):
-            return L.astype(bool)
+            return np.asarray(L).astype(bool)
         iy, ix = np.mgrid[0:grid.ny, 0:grid.nx]
         wx, wy = grid.ox + (ix + 0.5) * grid.res, grid.oy + (iy + 0.5) * grid.res
         ex = np.floor((wx - e.ox) / e.res).astype(int)
         ey = np.floor((wy - e.oy) / e.res).astype(int)
         ok = (ex >= 0) & (ex < e.nx) & (ey >= 0) & (ey < e.ny)
         out = np.zeros((grid.ny, grid.nx), bool)
-        out[ok] = L[ey[ok], ex[ok]]
+        out[ok] = np.asarray(L)[ey[ok], ex[ok]]
         return out
 
     def status(self):

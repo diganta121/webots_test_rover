@@ -4,12 +4,13 @@
     ros2 launch caterpillar_ros bringup.launch.py source:=webots              # Webots (its controller runs the IoServer)
     ros2 launch caterpillar_ros bringup.launch.py source:=hw stage:=5 nav:=nav2   # the REAL rover: wheels up, power cut-off in reach
 
-Arguments: source (sim | webots | hw, default sim), nav (native | nav2, default native), rviz (true), gui (true), stage (-1 = default).
+Arguments: source (sim | webots | hw, default sim), nav (native | nav2 | explorer, default native), rviz (true), gui (true), stage (-1 = default).
+    ros2 launch caterpillar_ros bringup.launch.py source:=sim nav:=explorer    # RTAB-Map maps, Nav2 drives, the brain picks the goals
 use_sim_time is true for sim and webots (the /clock comes from the source), false for hw. Every node gets it.
 
 Nodes: base, lidar, imu, camera, depth_cloud, brain (always); the robot description (caterpillar_description, when it is installed);
 RViz and the operator GUI (ros.gui, run from the stack folder); nav == native: a costmap for RViz only + its lifecycle manager;
-nav == nav2: nav2.launch.py and mission_node. If the base or the brain node exits, the whole launch shuts down; in nav2 mode also when the mission node, depth_cloud, the robot
+nav == nav2: nav2.launch.py and mission_node. nav == explorer: explorer.launch.py (RTAB-Map + Nav2), no mission_node. If the base or the brain node exits, the whole launch shuts down; in nav2 mode also when the mission node exits, and in nav2 and explorer mode when depth_cloud, the robot
 state publisher or any Nav2 server exits. A dead lidar / imu / camera node is caught by the hardware host (motors stop at once). RViz,
 its display costmap and the GUI are viewers: their death does not stop an autonomy run.
 
@@ -27,7 +28,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 SOURCES = ("sim", "webots", "hw")
-NAVS = ("native", "nav2")
+NAVS = ("native", "nav2", "explorer")
+DRIVEN_NAVS = ("nav2", "explorer")            # modes in which a planner (Nav2) drives the rover
 
 
 def share_of(package):
@@ -82,8 +84,10 @@ def build(context):
     actions.append(device_node("base_node", "base_node", [common], shutdown_on_exit=True))
     actions.append(device_node("lidar_node", "lidar_node", [common], respawn=True, respawn_delay=1.0))
     actions.append(device_node("imu_node", "imu_node", [common], respawn=True, respawn_delay=1.0))
-    actions.append(device_node("camera_node", "camera_node", [common]))
-    actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=nav == "nav2"))   # Nav2 sees through it
+    # explorer: RTAB-Map needs a colour-like image registered to the depth (/camera/registered/*), published only in that mode
+    actions.append(device_node("camera_node", "camera_node", [dict(common, registered_gray=(nav == "explorer"))]))
+    drives = nav in DRIVEN_NAVS                   # nav2 and explorer: a planner drives the rover, the depth cloud is its obstacle input
+    actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=drives))   # Nav2 sees through it
     web = LaunchConfiguration("dashboard").perform(context) == "true"
     actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav, dashboard=web)], shutdown_on_exit=True,
                                additional_env=brain_yolo_env(stack)))
@@ -92,7 +96,7 @@ def build(context):
     if desc is not None:
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(desc, "launch", "description.launch.py")),
-            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(nav == "nav2").lower()}.items()))
+            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(drives).lower()}.items()))
     else:
         actions.append(LogInfo(msg="caterpillar_description is not installed: no robot model in RViz or TF from the model"))
 
@@ -110,11 +114,15 @@ def build(context):
 
     if nav == "native":
         actions += native_costmap(source, stage, use_sim)
-    else:
+    elif nav == "nav2":
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share_of("caterpillar_ros"), "launch", "nav2.launch.py")),
             launch_arguments={"source": source, "stage": str(stage), "use_sim_time": str(use_sim).lower()}.items()))
         actions.append(device_node("mission_node", "mission_node", [common], shutdown_on_exit=True))   # Nav2 must not drive on without it
+    else:                                         # explorer: RTAB-Map + Nav2 drive; our brain picks the goals (no mission_node)
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(share_of("caterpillar_ros"), "launch", "explorer.launch.py")),
+            launch_arguments={"source": source, "stage": str(stage), "use_sim_time": str(use_sim).lower()}.items()))
     return actions
 
 
@@ -139,7 +147,7 @@ def native_costmap(source, stage, use_sim):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("source", default_value="sim", description="sim | webots | hw"),
-        DeclareLaunchArgument("nav", default_value="native", description="native | nav2"),
+        DeclareLaunchArgument("nav", default_value="native", description="native | nav2 | explorer"),
         DeclareLaunchArgument("rviz", default_value="true"),
         DeclareLaunchArgument("gui", default_value="true"),
         DeclareLaunchArgument("dashboard", default_value="true", description="the calibration website at http://127.0.0.1:8765"),

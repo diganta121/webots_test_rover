@@ -1,0 +1,67 @@
+"""Explorer navigation (nav:=explorer): RTAB-Map builds the 2-D map from the depth camera, Nav2 drives, and the brain decides the goals.
+
+    ros2 launch caterpillar_ros explorer.launch.py source:=sim        # normally included by bringup.launch.py with nav:=explorer
+
+Nodes: rtabmap (rtabmap_slam; grid on /map, map -> odom; its image is /camera/registered/image_raw, made by camera_node),
+and the Nav2 servers without a collision monitor (controller with DWB, planner, behaviours, BT navigator, velocity smoother, lifecycle
+manager). The Nav2 velocity goes cmd_vel_nav -> velocity_smoother -> /cmd_vel, which brain_node takes as the core's outside command.
+
+The parameter files are config/rtabmap_explorer.yaml and config/nav2_explorer.yaml, with their tokens filled from robot.yaml at launch
+time. Any exit of one of these nodes shuts the whole launch down (a planner or map that died must not leave the rover driving).
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+NAV2_NODES = ["controller_server", "planner_server", "behavior_server", "bt_navigator", "velocity_smoother"]
+
+
+def build(context):
+    from caterpillar_ros import params
+    from caterpillar_ros.common import load_for
+    source = LaunchConfiguration("source").perform(context)
+    stage = int(LaunchConfiguration("stage").perform(context))
+    use_sim = LaunchConfiguration("use_sim_time").perform(context) == "true"
+    cfg, _ov, _lc = load_for(source, stage)
+    vals = params.values(cfg, use_sim)
+    share = get_package_share_directory("caterpillar_ros")
+    nav2 = params.fill_file(os.path.join(share, "config", "nav2_explorer.yaml"), vals)
+    rtab = params.fill_file(os.path.join(share, "config", "rtabmap_explorer.yaml"), vals)
+    nodes = [
+        # RTAB-Map needs rgb and depth of the same size ratio, aligned. The rgb image is registered to the depth by construction: the
+        # camera node makes it from the depth (Webots: the colour camera is not registered to the depth in the v7_terrain worlds, its
+        # 640x480 colour and 53x30 RangeFinder fail RTAB-Map's size check) or uses the D435 IR / gray image registered to the depth.
+        Node(package="rtabmap_slam", executable="rtabmap", name="rtabmap", output="screen", parameters=[rtab], arguments=["-d"],
+             remappings=[("rgb/image", "/camera/registered/image_raw"), ("rgb/camera_info", "/camera/registered/camera_info"),
+                         ("depth/image", "/camera/depth/image_rect_raw"), ("depth/camera_info", "/camera/depth/camera_info"),
+                         ("odom", "/odom")]),
+        Node(package="nav2_controller", executable="controller_server", name="controller_server", output="screen",
+             parameters=[nav2], remappings=[("cmd_vel", "cmd_vel_nav")]),
+        Node(package="nav2_planner", executable="planner_server", name="planner_server", output="screen", parameters=[nav2]),
+        Node(package="nav2_behaviors", executable="behavior_server", name="behavior_server", output="screen", parameters=[nav2]),
+        Node(package="nav2_bt_navigator", executable="bt_navigator", name="bt_navigator", output="screen", parameters=[nav2]),
+        # no collision monitor in this mode: the smoother's output is the drive command itself
+        Node(package="nav2_velocity_smoother", executable="velocity_smoother", name="velocity_smoother", output="screen",
+             parameters=[nav2], remappings=[("cmd_vel", "cmd_vel_nav"), ("cmd_vel_smoothed", "/cmd_vel")]),
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_navigation", output="screen",
+             parameters=[{"use_sim_time": use_sim, "autostart": True, "node_names": NAV2_NODES}]),
+    ]
+    # Nothing in this chain may die and leave the rest driving: any exit takes the whole stack (and so the motors) down.
+    watchers = [RegisterEventHandler(OnProcessExit(target_action=n, on_exit=[EmitEvent(event=Shutdown(reason="an explorer node exited"))]))
+                for n in nodes]
+    return watchers + nodes
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument("source", default_value="sim"),
+        DeclareLaunchArgument("stage", default_value="-1"),
+        DeclareLaunchArgument("use_sim_time", default_value="false"),
+        OpaqueFunction(function=build),
+    ])

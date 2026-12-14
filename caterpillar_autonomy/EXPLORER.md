@@ -1,0 +1,264 @@
+# EXPLORER.md: RTAB-Map + Nav2 drive, our code decides (branch `nav/realsense-explorer`)
+
+Living document: plan, decisions, progress, failures. Updated while working. Newest progress at the bottom of "Progress log".
+
+## Goal (owner, 2026-12-14)
+Take the **mapping and navigation** of [fazildgr8/realsense_explorer_bot](https://github.com/fazildgr8/realsense_explorer_bot)
+(and the ROS 2 pattern of [AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2](https://github.com/AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2)),
+in a separate branch, and let **our code point where to go and decide what to do**. Compare against the current stack with the depth camera
+in Webots on `v7_terrain_easy / medium / hard`. Then test on the real D435i left connected to the PC.
+
+## What the two repos actually contain (recon 2026-12-14)
+| Repo | Licence | Mapping | Navigation | Code worth porting |
+|---|---|---|---|---|
+| realsense_explorer_bot | MIT | RTAB-Map (`rtabmap_ros`) 2D grid from the D435i depth (`rtab_mapping.launch`, mapping / localization switch) | ROS 1 `move_base`: one common costmap file shared by global + local costmap, base local planner (DWA family) | None: launch + YAML only. Exploration is "coming soon" (RRT in their other repo `ros_autonomous_slam`) |
+| AI-Geniuses ...ROS2 | none stated | slam_toolbox (online async, needs a laser scan) | Nav2 defaults | None: config only, ROS 2 Iron + Gazebo |
+
+So "stealing" = running the same packages (their ROS 2 successors), configured the way explorer_bot does it. Nothing was copied.
+
+## Decisions
+| # | Decision | Why | Who |
+|---|---|---|---|
+| D1 | Run the **real ROS 2 packages** (rtabmap_ros 0.23.13 + Nav2 Jazzy in WSL `cac-jazzy`), not a Python port | Owner's choice (question 1) | owner |
+| D2 | Branch `nav/realsense-explorer` from `integration/2026-12-10` @ 792b8b3 | Current code; `main` is older (comparing against it would mean nothing). Owner did not answer; default stated in the plan | Claude |
+| D3 | **Our Mission / Navigator choose every goal** and decide arrival, failure, search. Nav2 only drives approach legs (navigator mode MAP) | Owner: "make our code point where to go and decide what to do" | owner |
+| D4 | New nav mode `explorer` instead of the old `nav2` mode | `nav2` mode feeds Nav2's velocity in as a dashboard override, which SKIPS `mission.step` (core.py, the override branch): our code would decide nothing | Claude |
+| D5 | Nav2's velocity enters through `core.ext_cmd` -> `ExternalDrive` -> the navigator's own output -> **SafetySupervisor (last)** | Invariant 1 (safety last) and ROS invariant (d) (Nav2 never drives motors) | Claude |
+| D6 | Goals are **robot-relative**: the navigator's stand-off `S` (robot frame) is applied to RTAB-Map's `map->base_link` | Two pose estimates exist (RTAB-Map, core filter). A constant offset between the maps cannot shift a goal this way (review note) | Claude |
+| D7 | VISUAL (tag in view), ALIGN and all search states stay **native** | Tag approach / final heading / search are our decisions and need the camera; Nav2's goal checker yaw tolerance is set wide (3.14) | Claude |
+| D8 | Nav2 "succeeded" counts only when OUR navigator also sees the goal within tolerance; else retry after `explorer.retry_s`, give up after `explorer.max_fails` (NO_PATH, mission faults, Retry continues) | Our code decides arrival | Claude |
+| D9 | RTAB-Map uses **our `/odom`** (wheels + IMU + filter), no visual odometry, `Reg/Force3DoF` | Like explorer_bot (robot_localization odom); fair comparison: same odometry for both stacks | Claude |
+| D10 | Local planner DWB (`dwb_core`), the ROS 2 successor of move_base's DWA base local planner; global planner NavFn | explorer_bot's move_base layout | Claude |
+| D11 | Comparison harness `tools/terrain_eval.py` (from `rescue/2026-12-10-sim`), configs D0 / D3 (current, depth only) vs RX (explorer) | Same scenarios, truth scoring, limits | Claude |
+| D12 | Code written by Haiku sub-agents (max 2 at a time), design + review by the lead | Owner: "use a cheaper model to be light on tokens" | owner |
+| D13 | Packages installed in WSL as root (`wsl -u root`) | Owner: does not know the sudo password, said to use root | owner |
+| D16 | No LiDAR in the goal-2 runs: cycle runs set `features.lidar=False`, depth only (plus IMU, wheels, camera) | Owner note 2026-12-14 | owner |
+| D17 | Dither escape mode in `recovery.py`: >= `dither_flips` sign flips of commanded v within `dither_window_s` and net displacement < `dither_radius_m` (GOTO only, not on excavate / dump / pause) -> ladder turn +120 and drive clear, turn -120, look around, skip target; each rung counts toward `max_recoveries` (RECOVERY.md) | Owner: front-and-back near the same place with no task must switch to a recovery mode, hands off | owner |
+| D18 | `terrain_eval --randomize`: random start heading and rocks moved up to `--rand-move-m` per run (craters / bumps stay), seeded per (seed, world, scenario, run) and recorded (`rand_seed`, `start_yaw`, `moved`) | Owner request; tests consistency, not one lucky layout | owner |
+
+## How it works
+```
+ depth (Webots RangeFinder / D435i) --> camera_node --> /camera/registered/image_raw (+camera_info): mono image REGISTERED to the depth
+                                                        (real IR / gray when sent, else made from the depth; D14) -------------------\
+                                    \-> /camera/depth/image_rect_raw (+camera_info) -------------------------------------------------\
+ brain_node: /odom + TF odom->base_link (core odometry) ----------------------------------------------------> rtabmap (rtabmap_slam)
+                                                                                     /map (2D grid from depth) + TF map->odom
+ Nav2 (planner NavFn, controller DWB, global costmap = static /map + depth obstacles, local = depth obstacles) <-/
+   NavigateToPose goal <-- brain_node <-- core.ext.pending()  (goal = navigator's stand-off S, robot frame -> map frame via map->base_link)
+   /cmd_vel ------------> brain_node --> core.ext_cmd(v, w) --> Navigator._external (MAP mode) --> Mission --> SafetySupervisor --> /drive_cmd
+```
+Files: `autonomy/explorer.py` (ExternalDrive), `autonomy/navigator.py` (`_delegate`, `_external`, `leg`), `autonomy/core.py` (`self.ext`,
+`ext_cmd`, `status.explorer`), `autonomy/fsm_spec.py` (edge `explorer>NO_PATH`), `config/robot.yaml` `explorer:`,
+`ros2_ws/src/caterpillar_ros/caterpillar_ros/brain_node.py` (`nav:=explorer`, goal bridge, ALIGN log), `.../launch/explorer.launch.py`,
+`.../config/rtabmap_explorer.yaml`, `.../config/nav2_explorer.yaml`, `.../caterpillar_ros/params.py` (rtabmap tokens),
+`scripts/rover.ps1` (`-World`, `-Nav explorer`), `scripts/rover.sh` (`--world`, `--nav explorer`), `tests/test_explorer.py`.
+
+Run (Webots): `.\scripts\rover.ps1 up webots -World v7_terrain_medium -Nav explorer -Headless`, Start in the dashboard
+(http://127.0.0.1:8765). In the brain log, `ALIGN {"rtab": [...], "core": [...], "truth": [...]}` once a second.
+
+## Plan and status
+| Phase | What | Status |
+|---|---|---|
+| 0 | Gates, branch, harness, Webots baseline D0 / D3 (current code, depth only) | harness OK; baseline running |
+| 1 | rtabmap install + spike in Webots: map grows, **map-alignment check** (rtabmap vs core vs truth) | rtabmap installed; spike pending |
+| 2 | Wiring (explorer mode) | code written, unit tests pass, not yet run end-to-end |
+| 3 | Tests on the dev machine | `tests/test_explorer.py` 11 OK; `test_fsm` spec tests OK; full `test_fsm` + `test_recovery` to re-run alone |
+| 4 | RX comparison in Webots + `docs/EXPLORER_COMPARISON.md` | not started |
+| 5 | Real D435i on this PC (camera only, NO motors: no serial port exists on the PC) | not started |
+| later | Owner TODO: reconsider the state machine / a clearer decision tree for the autonomy | after the comparison |
+
+## Known limits / open questions
+- **Read the Webots comparison with this in mind**: in Webots RTAB-Map gets a picture MADE FROM THE DEPTH (D14), which has little texture, so
+  its loop closure ("I have been here before") rarely fires and its map follows the raw wheel odometry (1-1.6 m drift seen). On the real D435i
+  it gets the real IR / gray image. A weak RX result in sim is partly a sim limitation; RX2 (fused odometry) and the real-camera test check it.
+- Nav2 DWB numbers and the inflation (0.45 m / 3.0) are literal in `nav2_explorer.yaml` (not from robot.yaml): to move into `explorer:` if they get tuned.
+- `rgb/camera_info` uses `/camera/camera_info` (stamped like the image), not `/camera/factory_info` (published only when a frame carries intrinsics).
+- The Webots backend of terrain_eval does not compute `collided` (existing harness limit); lethal entries / terrain failures are scored from the generator truth.
+- The real-camera test runs with nobody moving the camera: it can show RTAB-Map + Nav2 working on real depth from one view, not mapping while driving.
+
+## Progress log
+- 2026-12-14 00:4x: branch cut, `terrain_eval.py` brought over, compute survey (16 cores, 15.7 GB RAM, ~1-3 GB free; RTX 4050, torch CPU build).
+  Kinsim smoke easy/T1/D0: **FAULT** "no path around obstacle" after 3.6 m (current code, kinsim).
+- Webots baseline D0 / D3 started (22 runs, about 4 min wall each). First results: easy/T1/D0 ARRIVED 126 s, 13.8 m path (goal 6.3 m away: a long detour);
+  easy/T1/D3 and easy/T3/D0 did not arrive in 150 s (RECOVER: recovery turns).
+- rtabmap_ros 0.23.13 installed in `cac-jazzy` as root (Nav2 incl. DWB, depthimage_to_laserscan, STVL were already there).
+- Explorer code written (lead: explorer.py + navigator seam + config; Haiku agents: core wiring + tests, ROS side). `colcon build` in WSL clean,
+  brain_node imports with nav `explorer`, templates fill and parse.
+- **Failure fixed**: the spec-completeness test (`tests/test_fsm.py`) scans string literals for state names; a log text "(NO_PATH)" in
+  `_external` looked like an unknown state. Text removed, no logic change.
+- **Stopped**: `tests.test_recovery` ran > 1 h on `ArenaAcceptance.test_cluttered_full_cycle...` while sharing the CPU with the Webots baseline;
+  killed, to be re-run alone (result unknown, not a pass).
+- Real D435i found on USB 3.2 (serial 239722073562); the PC has NO serial ports, so no motor board can be opened by a test.
+- **Spike 1 (Webots v7_terrain_easy, explorer, headless)**: stack came up (rtabmap took our params, Nav2 lifecycle active, brain
+  `nav explorer`). Three findings:
+  1. **Map frame offset confirmed** (the review note): ALIGN at start `rtab [0, 0, 0]`, `core [0.787, 4.207, -0.786]`, `truth [0.961, 4.194, -0.785]`.
+     RTAB-Map's `map` starts at the core odometry origin (the core's odometry starts at 0, not at the arena start pose). Goals are
+     robot-relative (D6), so they are not shifted; the comparison must compare DISPLACEMENTS from the start (rtab vs truth), not raw positions.
+     Side note: the core itself started 0.17 m off in x (start-pose sigma).
+  2. **Failure: no colour for RTAB-Map.** `image_transport republish` in Jazzy ignores positional `compressed raw`; it uses parameters
+     `in_transport` / `out_transport` and the input `in/compressed` (log showed `in_transport = raw`). Fixed in `explorer.launch.py`, then superseded by 3.
+  3. **Failure: RTAB-Map crashed** (`imageWidth/depthWidth == imageHeight/depthHeight not met [rgb=640x480 depth=53x30]`). In the v7_terrain
+     worlds the colour camera and the depth RangeFinder are not registered (different size and FOV), and depth reaches ROS strided to 53x30
+     (Webots `depth.stride` 4 x link `depth_stride` 2). The launch watchers then shut the whole stack down, as designed (a dead mapper must not
+     leave the rover driving).
+  **Decision D14**: RTAB-Map gets a mono image REGISTERED to the depth (`/camera/registered/*` from camera_node, param `registered_gray`):
+  the real D435 IR / gray image when the host sends one (real RealSense, kinsim), else an image made from the depth itself (Webots).
+  Same input type on every source. Cost: in Webots the visual features for loop closure come from a depth picture, not a camera picture.
+- **Spike 2** (registered image, D14): RTAB-Map runs at 2 Hz, no crash. Start through the brain dashboard API works. **The decision loop works
+  end to end**: our mission picks the goal -> Nav2 gets it -> Nav2 aborts -> our navigator gives up the leg (NO_PATH, `explorer.max_fails`)
+  -> our recovery (back off, guarded turn) -> new goal. **Failure**: Nav2 aborted EVERY goal: `Goal Coordinates ... was outside bounds`. The
+  global costmap was a rolling window the size of the arena (9 x 5 m) centred on the rover, so a goal 7 m away was outside it.
+  Fix: window side = 2 x arena diagonal (`__ROLL_M__` in params.py, 21 m for 9 x 5).
+  Side effect seen: the repeated recovery back-offs walked the rover into the arena corner (0.15, 4.91): the recovery does not check the wall
+  behind well enough in this mode (pre-existing back-off issue, CLAUDE.md "back-off livelock").
+- **Spike 3** (rolling costmap fix): **Nav2 drives for our mission** (`driving=True`, 0.33-0.35 m/s, goals seq 2-4, no aborts). Problems:
+  1. **Nav2 and our safety disagree**: at (2.45, 1.54) our SafetySupervisor held "obstacle ahead" for ~25 s while Nav2 kept commanding 0.31 m/s
+     forward: Nav2's costmap (depth points above 10 cm) did not contain what our safety stops for, and nothing replanned.
+     Fix (in progress): brain publishes our safety hazards (depth, depth_mem, terrain, stvl, map, crater, edge, fence) on /hazards in
+     `base_link` (RTAB-Map owns `map`), both Nav2 costmaps mark them; new `explorer.blocked_s` (8 s): blocked that long = a failure + a new goal.
+  2. At the very start the tag was in view, so the leg ran NATIVE (VISUAL, D7) and the native avoidance took over (AVOID -> RECOVER) before
+     Nav2 got its first goal. Hybrid by design; worth reconsidering in the state-machine TODO.
+  3. **Map alignment** (rtab vs truth, displacements; core vs truth), 164 ALIGN lines over ~170 s:
+     | sample | truth | rtab err | core err |
+     |---|---|---|---|
+     | 0 | (0.96, 4.19) | 0.00 | 0.17 (start-pose sigma) |
+     | 15 | (2.39, 4.27) | 0.44 | 0.69 |
+     | 60 | (2.46, 1.54) | 0.87 | 0.27 (tag fix) |
+     | 90 | (2.89, 1.15) | 1.04 | 0.47 |
+     | 165 | (0.62, 3.66) | 0.12 (loop closure) | 0.51 |
+     The core's odometry (wheels + IMU on sand) drifts ~0.5 m in the first 1.5 m; the core fixes itself with tags, RTAB-Map gets the same raw
+     odometry WITHOUT the tag fixes and drifts to ~1 m until a loop closure. Mean 0.75 m, max 1.08 m. Robot-relative goals (D6) keep goals in
+     place relative to the rover, but Nav2's map gets smeared obstacles while RTAB-Map is off. Idea (not done): give RTAB-Map the core's
+     tag-corrected pose (publish our map->odom as RTAB-Map's odometry guess) or let RTAB-Map use visual odometry.
+- terrain_eval RX backend written (Haiku agent): `run_ros` (world-file start pose, CATERPILLAR_OVERRIDES shared by brain and host via
+  WSLENV, start via the brain API, ALIGN parsing -> `align_err_mean_m / max_m`); 11 new unit tests pass. Not yet run.
+- Fixes from spike 3 done: (A) brain publishes our safety hazards on `/hazards` in `base_link` (explorer mode: RTAB-Map owns `map`), both
+  Nav2 costmaps mark them (`observation_sources: depth hazards`); (B) `explorer.blocked_s` 8 s: our safety holding Nav2's velocity that long
+  on one leg = a failure + the goal sent again (Nav2 replans). `tests/test_explorer.py` 14 OK, spec tests OK, WSL build OK.
+- First RX benchmark run started: `terrain_eval.py --webots --worlds easy --scen T1 --configs RX` -> `logs/eval/rx_try`.
+- **RX easy/T1: ARRIVED** 111.5 s, path 12.2 m, final error vs truth 0.08 m, 0 lethal entries (baseline D0: ARRIVED 126 s / 13.8 m;
+  D3: not arrived in 150 s). RTAB-Map drift: mean 1.18 m, max 2.12 m. Breakdown: RTAB-Map's HEADING is right within 1 deg all run (IMU), its
+  POSITION follows the raw wheel odometry (slip on sand) and grows to 1.6 m; the core (tag fixes) is 0.08-0.8 m. Arrival is still exact because
+  OUR core judges arrival (D8).
+- **Decision D15**: test a variant RX2 = RX + `explorer.odom_source: fused` (the core's tag-corrected pose as odom->base_link for RTAB-Map, so
+  its map frame is the arena frame). RX stays the "as explorer_bot does it" baseline. Both are reported.
+- Full RX run (11 scenarios) started -> `logs/eval/rx`.
+- **RX full pass 1 (11 scenarios, NOT a fair run)**: 1 / 11 arrived (easy/T3, 129 s, 18.6 m). NOT fair because it ran at the same time as
+  the baseline: RX runs in REAL time (ROS needs a live clock), the baseline runs lockstep (`--mode=fast`), so CPU contention hurts only RX.
+  Evidence: easy/T1 arrived alone (111.5 s) but not in this pass ("obstacle behind" at 150 s). Re-run alone after the baseline.
+  Mechanism of most failures (log counts per run): `controller_server: Failed to make progress` 1-7 times per run, every 15-20 s. Our
+  SafetySupervisor holds "obstacle ahead" (on slopes: depth points), Nav2's progress checker (0.15 m in 15 s) aborts, our navigator counts it
+  and re-sends, Nav2 plans the same way again. Nav2 and our safety still disagree about where it is safe, even with /hazards; hard-world runs
+  end after 2.6-3.2 m. `has died` lines are segfaults (-11) of base_node / depth_cloud_node DURING shutdown (end of log), not mid-run; to fix.
+- **Root cause of the disagreement found**: /hazards and the depth cloud were two sources of ONE costmap ObstacleLayer; the depth source clears
+  by ray tracing and erased the hazard cells every update, so Nav2 never kept what our safety saw. Fix: `hazard_layer` (its own
+  ObstacleLayer, source /hazards only, clearing only along its own rays) in both costmaps. Template fills and parses.
+- Plan from here: baseline finishes -> rebuild -> RX and RX2 ALONE (no other Webots running), same 11 scenarios, then the comparison doc.
+
+## Goal 2 (owner, 2026-12-14): 3D map + 4 consistent full cycles on each v7_terrain world
+Reading: "full cycle" = the stage-6 mission cycle (goto excavation tag 2 -> excavate -> goto dump tag 1 -> dump), `cycles_total: 4`, one run per
+world finishing DONE with no fault, on the explorer stack (depth only: LiDAR feature off); plus RTAB-Map's 3D map of each world
+(`rtabmap-export --cloud` from the run's own database -> .ply -> `tools/render_map3d.py` PNG). Each cycle crosses the arena (~7 m) twice.
+- Tooling being written (Haiku): `terrain_eval.py --cycles N` (start = the world file's robot pose, cycles_done in the record, per-run
+  RTAB-Map DB via CATERPILLAR_RTAB_DB, 3D export), `tools/render_map3d.py`.
+
+## 2026-12-14 — root cause of "never reaches the east half" (easy4-7)
+- easy6: no fault, but 0 cycles in 1200 s; Nav2 NavFn failed 74x to plan to tag-2 stand-offs (x 7.3-7.9) from the west half.
+- Hypothesis: RTAB-Map `Grid/MaxGroundAngle 20` / `MaxGroundHeight 0.06` turned the v7_terrain hills (0.15-0.3 m) into obstacles.
+- Fix: `explorer.rtabmap.max_ground_angle_deg 35`, `max_ground_height_m 0.15` (robot.yaml).
+- easy7 (same seed): path 100 m (was 33), reached tag 2, excavated, 1.4 cycles in 1200 s, still no fault. The time limit is now the cap
+  (~600-800 s per cycle), so easy8 runs with `--cycle-limit 4500 --cycle-wall 6000`. Many GOTO<->RECOVER loops toward the dump tag remain.
+- Still open: medium/hard runs, consistency repeats, 3D PNG per world, shutdown segfaults.
+
+## 2026-12-14 — cycle runs easy8-10, medium1 (seed 3), fixes
+- easy8: FAULT `no_path` (Nav2 gave up a leg). Fix: `explorer.native_fallback` (Navigator `_native_leg`): after `max_fails` Nav2 failures the
+  leg is driven by our own A* + PathFollower; the next `begin()` is a new leg, so Nav2 is used again.
+- easy9: FAULT "mechanism DUMP: timeout" (the one-tick mechanism command was lost on the link). Fix: `mission.mech_resend_s` 2.0 re-sends the
+  same seq until the mechanism reports it (`tests/test_recovery.py::MechResend`). **Open:** the real mechanism firmware's tolerance of a
+  repeated seq is unverified; restrict the resend to ROS/sim if it NACKs.
+- **easy10 (seed 2): DONE**, 22/22 steps, t 1728 s, path 133.9 m, 0 lethal entries, 391,221 map points; 3D map `map3d_easy_C4_RX2_seed2.png`.
+  One seed only: consistency not yet shown.
+- medium1 (seed 3): FAULT. Tilt recovery fired 11 times; each time the rover backed out 0.3 m and drove into the same slope again (neither
+  the depth costmap nor our A* knows slope), pose drift followed (RTAB-Map align error up to 1.61 m).
+- Fix (recovery tilt): `_tilt_keepout` puts a never-expiring `crater` item (src `tilt`, r `tilt_keepout_r_m` 0.5, `tilt_keepout_ahead_m` 0.6)
+  ahead of the rover, switches that leg to the native planner, and skips the step after `tilt_skip_after` (4) tilts. Bug found by the test:
+  `core.grid` is None below the LiDAR/depth stages (guarded). Tests: `TiltKeepOut`; recovery + dither + explorer suites 42 OK.
+- Harness note: `terrain_eval.py --report <dir>` only prints the table and exits; do not pass it when you want a run.
+- medium re-run (seed 3, `--cycle-limit 6000 --cycle-wall 7800`) started; result below when it finishes.
+
+## 2026-12-14 — medium seed 3 re-run FAULT, local-map clear
+- Result: FAULT at t=3538 s, step 16/26 (GOTO tag 2): "avoid: blocked, and reversing would be blind" -> NO_PATH -> no_path failed 6 times.
+- Root cause: RTAB-Map alignment drift (mean 0.354 m, max 1.657 m). The core believed "Position: outside the arena"; phantom walls/obstacles
+  learned at the drifted pose boxed the rover in, so every re-plan failed.
+- Fix: `core.clear_local_memory(r)` + `OccupancyGrid.clear_near`; from the 3rd no_path of a step (`autonomy.clear_map_after_n` 3,
+  `clear_map_radius_m` 2.5) recovery forgets learned obstacles/evidence near the rover (layout and tilt keep-outs stay), then looks around.
+  Tests: `tests/test_recovery.py::LocalMapClear`; `tests.test_recovery` 18 OK. Not yet verified in Webots.
+- Next: medium re-run (seed 3), then hard; consistency seeds after.
+
+## 2026-12-14 — second medium FAULT: the clear rung was never wired in
+
+- Medium seed 3 faulted again: wedged near (2.70, 0.83), safety stop "obstacle ahead 0.01 m". The AVOID back-off refused to reverse
+  because 11-15 % of the rear floor was not *known* free (`lidar.avoid_backoff_needs_known`), 12 s later NO_PATH, then
+  `no_path failed 6 times`.
+- Cause found: `clear_map_after_n` / `clear_map_radius_m` and `core.clear_local_memory` existed, but `recovery._m_no_path` never called
+  them. Now wired (3rd no_path clears phantom obstacles within the radius, keeps layout + tilt keep-outs).
+- Side effect avoided: cleared cells became "unknown" (L=0), which would make the back-off refuse to reverse again. New
+  `autonomy.clear_map_free_logodds: -0.4` marks them weakly known-free instead.
+- Tests: `tests/test_recovery.py::LocalMapClear` (17 OK). Webots verification: medium re-run started 09:07 (result below once known).
+
+## 2026-12-14 — real-like world, LiDAR off, lost trigger (in progress)
+- **LiDAR disabled everywhere** (`features.lidar=False`; `core._lidar` returns early). Depth pseudo-scan feeds SLAM/grid.
+- **`lost` recovery kind**: pose std > `autonomy.lost_std_m` for `lost_hold_s` with no tag -> rescan spin until a tag is seen (tests/test_recovery_lost.py).
+- **Slope-clear (RX3)**: `terrain.clear_slope_walls` erases 2D hits on cells the 3D map judges walkable (hills read as phantom walls). Not yet verified in Webots; medium RX3 seed 5 running.
+- **New world `v7_terrain_real`** (preset `real`, seed 4): no slopes, 12 tiny rocks (r 6-9 cm), 6 craters 30 cm deep (63 deg walls, unrecoverable), dunes 1.2 cm. Generated with `make_terrain_world.py --worlds real --acrylic --cam-z 0.6 --cam-pitch-deg 20`; `--acrylic` makes walls 95 % transparent (collide, but should not show in the depth image — UNVERIFIED that Webots' RangeFinder skips them). Brain config must set depth/camera z_m 0.6, pitch 20 to match.
+- TODO: verify acrylic walls invisible to depth; live 3D map view while building; less dependence on wall fit (PoseCheck / lidar_walls / arena fence from layout).
+
+### 2026-12-14 10:15 — RX3 medium seed 5 (4 cycles, randomised): FAULT
+- Reached mission step 17/28, FAULT `no_path failed 6 times`, t=2464 s, 314k map points (PNG `map3d_medium_C4_RX3.png`).
+- Cause chain: blocked by a slope at clearance 0.11 m (safety) -> Nav2 gave up (3 fails) -> native planner -> "not reversing: 100 % of the floor behind is not known free" -> NO_PATH. With the LiDAR off nothing sees behind the rover, so `lidar.avoid_backoff_needs_known` can never be satisfied.
+- Also: pose said "outside the arena", `align_err_max_m` 10.4 (RTAB-Map vs truth) - the pose/map drift is the second problem to chase.
+- Fix applied: RX3 overrides `lidar.avoid_backoff_needs_known: false`. Next: re-run RX3 medium.
+
+## 2026-12-14 10:50 — RX3 medium seed 6 (4 cycles, randomised): FAULT at step 17/26
+- `no_path failed 6 times` at t=3337 s (wall 3425 s); 3 full cycles done, 4th stuck going to tag 2 (excavation).
+- `avoid_backoff_needs_known: False` worked: no "reversing would be blind" fault this time. It got further (step 17 vs 17/28 before, but 3337 s vs 2464 s).
+- New cause: the Obstacle zone near tag 2. Safety says "obstacle ahead (clearance 0.06 m)" / "pivot blocked" for minutes; Nav2 gives up
+  (blocked_s 4 s, 3 tries), native A* has no path, recovery `no_path` #4..#6 (forget map, try stand-off ±60 deg) all fail.
+  `depth camera: floor drop-off 0.5-0.85 m ahead (platform edge)` fires repeatedly there: `depth.edge_detect` reads craters / hill
+  faces of the terrain world as the arena platform edge and feeds them to safety + grid as walls.
+- align_err mean 1.02 m, max 2.82 m (better than seed 5: 10.4 m).
+- Hypothesis to test next: `depth.edge_detect: false` for terrain-world evals (the acrylic-wall real arena wants it ON; craters are
+  already covered by `depth.craters`). Not yet tested. 3D map: `map3d_medium_C4_RX3.png` (407,054 points).
+
+## 2026-12-14 12:00 — HARD RULE from the owner: a run is 30 minutes
+- The final run (4 full cycles) must finish within **1800 s**. `--cycle-limit` default is now 1800.
+- Consequence: easy10 (1728 s) only just passes; RX4 medium seed 6 had already passed 2400 s with cycles left, so it does not count. I stopped it.
+- New success test = DONE with 4 cycles at t <= 1800 s, no fault. Speed matters now: time per cycle must be ~<=400 s (search/recovery time and speed caps are the levers).
+
+## 2026-12-14 — RX4 medium seed 6 under the 1800 s limit: NOT met
+GOTO at t=1800 s, 1 of 4 cycles, step 6/16, lethal_s 620 s (11 lethal entries), align err mean 0.89 m / max 2.7 m. Slow first legs on medium remain the blocker.
+
+## 2026-12-14 — Tag misplacement test (owner request)
+`make_terrain_world.py --tag-shift-m 0.3 --tag-yaw-deg 15 --tag-seed 1 --suffix _tagoff` moves only the physical tags (internal map nominal); `terrain_eval.py --world-suffix _tagoff`. Offsets: tag0 0.215 m/-10.7 deg, tag1 0.292 m/-2.3, tag2 0.273 m/+1.5. Run: easy, RX4, seed 2, 1800 s.
+
+### 2026-12-14 — Tag misplacement result (easy, RX4, seed 2, 1800 s)
+- Physical tags moved 0.22-0.29 m and turned -10.7/-2.3/+1.5 deg; internal map unchanged.
+- Result: NOT done in 1800 s. Not "completely off course": it still reached tag 1 (DUMP), excavated at tag 2 (index 0.46) and kept running, but it opened with 6x `no_path` at the first leg (look-around lap found no marker, stand-off retries at +-30/+-60 deg), skipped "go to tag 2" once, and later hit `stuck`. The mission was still in progress at the limit; the final recovery was a ROS publisher-context error at shutdown (t=1803).
+- Nominal easy run (seed 2) was DONE in 1728 s, so the offset costs time and recoveries rather than breaking navigation. `runs.jsonl` for this run was left empty by the harness (PNG only); numbers above come from the brain log.
+- Next: tag fixes should be gated against odometry/SLAM (reject a fix that disagrees by more than the placement tolerance) and stand-off targets should be re-derived from the seen tag, not the map tag.
+
+### 2026-12-14 — RX4 hard seed 2 under the 1800 s limit: NOT met
+- Ended GOTO at t=1800.5: 1 of 4 cycles, step 6/16, lethal_s 481.7, align err mean 0.375 m / max 2.01 m. 3D map `map3d_hard_C4_RX4.png` (257,710 points) rendered.
+- Same pattern as medium: ~1 cycle per 1800 s. Goal needs ~4x faster cycles; the lever is not recovery tuning but travel speed and time lost in stop/slow zones.
+
+### 2026-12-14 — Where the 1800 s goes (hard seed 2 log profile)
+- Mean travel speed is ~0.07 m/s (125 m of path in 1800 s) against v_max 0.30, so the legs are not speed-limited; time is lost standing still.
+- Events per 200 s bucket: `obstacle ahead` 117 (spread over the whole run, mostly t<1000), `pivot blocked` 60, `no path` 16, and from t=1200 a stretch of ~600 s with 1000 "tag 1 seen" lines plus 164 `tilt too large` stops (a slope near tag 1 where the rover keeps re-seeing the tag while the tilt stop holds it).
+- Explorer gave up on a leg after 3 tries blocked by our own safety (`explorer.blocked_s` 4 s, `max_fails` 3) and the native planner took over; the pose was reported "doubtful" (tag should be in view, not seen 18 s).
+- Suspects, in order: (1) tilt-stop/level loop near tag 1 on hard, (2) depth-corridor "obstacle ahead / pivot blocked" on hills, (3) stand-off retries after no_path. None fixed yet; the 30 min cap is NOT met on medium or hard.
+
+### 2026-12-14 — Tilt deadlock root cause + fix (unverified in Webots)
+- Hard RX4 seed 2 log: roll 25.5-26.5 deg from t=1323 to the end, pose frozen at (1.64, 3.22) vs truth (1.25, 3.30). `tilt_stop` (25 deg) set `safety.hold`, so the command was zero; the tilt back-out only engaged after the tilt cleared, which never happens while parked on the slope. ~520 s lost.
+- Fix: `autonomy.tilt_stuck_s` (8 s, 0 = off). `Recovery.gate` engages a `tilt` recovery after the stop has been held that long and sets `tilt_escape`; `core.py` then drops the tilt hold and clamps the command to REVERSE only (`v=min(v,0), w=0`). SafetySupervisor still runs last on that command (stale-LiDAR, e-stop, manual, dead link still zero it).
+- **Safety note for the owner:** this is a narrow exception to the tilt-stop hold (invariant 1 says safety outranks everything; the only previously authorised exception is `pivot_clear`). Needs the owner's say-so before merge. Tests: `tests/test_recovery.py::TiltStuck`.
+- Open: does `_m_back` finish with frozen odometry / high roll; does `tilt_skip_after` skip the step too early. Verify with a hard RX4 re-run.

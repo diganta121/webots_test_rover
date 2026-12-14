@@ -200,6 +200,7 @@ class Mission:
         self.t_state = 0.0
         self.seq = 0
         self._mech_pending = None
+        self.mech_resend_s = float(mc.get("mech_resend_s", 2.0))
         self._dist = 0.0
         self._was_manual = False
         self.cycle = 0
@@ -500,6 +501,10 @@ class Mission:
         if t - t0 > timeout:
             self.fault(f"mechanism {action}: timeout", t)
             self._mech_pending = None
+            return {}, False
+        if mech.seq != seq and t - t0 >= self.mech_resend_s:
+            # the mechanism never reported this seq: the one-tick command was lost on the way (ROS link): send it again
+            return {"mech_action": action, "mech_seq": seq}, False
         return {}, False
 
     def _arm_run(self, task, mech, t, out):

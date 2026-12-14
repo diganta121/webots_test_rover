@@ -120,6 +120,35 @@ class OccupancyGrid:
             self.extra = extra
             self._dirty()
 
+    def clear_mask(self, mask, value=0.0, below=None):
+        """Reset the occupied evidence (L > 0) inside a bool mask (grid shape) to `value` (the 3D map says the ground there is walkable:
+        a 2D range hit is a slope seen edge-on). Prior layers stay. Returns the number of cells cleared."""
+        if mask is None or mask.shape != self.L.shape:
+            return 0
+        hit = mask & (self.L > 0)
+        n = int(hit.sum())
+        if n:
+            self.L[hit] = float(value)
+            self._dirty()
+        return n
+
+    def clear_near(self, x, y, r, value=0.0):
+        """Forget the LiDAR / depth occupancy evidence within r metres of (x, y) (stale walls from pose drift). Prior layers stay.
+        value = log-odds the cleared cells get: 0 = unknown, a small negative = weakly known free (so the back-off may reverse; real
+        obstacles are re-marked by the next sensor hits)."""
+        cx, cy = self.world_to_cell(x, y)
+        rr = int(math.ceil(r / self.res))
+        iy0, iy1 = max(cy - rr, 0), min(cy + rr + 1, self.ny)
+        ix0, ix1 = max(cx - rr, 0), min(cx + rr + 1, self.nx)
+        if iy0 >= iy1 or ix0 >= ix1:
+            return 0
+        yy, xx = np.mgrid[iy0:iy1, ix0:ix1]
+        inside = (yy - cy) ** 2 + (xx - cx) ** 2 <= rr * rr
+        n = int(((self.L[iy0:iy1, ix0:ix1] > 0) & inside).sum())
+        self.L[iy0:iy1, ix0:ix1][inside] = float(value)
+        self._dirty()
+        return n
+
     def world_to_cell(self, x, y):
         return int((x - self.ox) / self.res), int((y - self.oy) / self.res)
 

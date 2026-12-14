@@ -2,6 +2,14 @@
 
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
+## RealSense explorer (2026-12-14; branch `nav/realsense-explorer`; rtabmap_ros + Nav2 drive, our mission decides)
+- [x] Phase 0: branch, `tools/terrain_eval.py` from `rescue/2026-12-10-sim`, gates logged; rtabmap_ros 0.23.13 installed in `cac-jazzy`
+- [ ] 🟡 Webots baseline D0 / D3 on v7_terrain easy / medium / hard (running)
+- [ ] 🟡 Explorer mode code: `autonomy/explorer.py`, navigator seam, core wiring, brain_node `nav:=explorer`, launch + templates, tests
+- [ ] 🟢 Phase 1 spike + map-alignment check (rtabmap vs core vs truth)
+- [ ] 🟢 RX comparison runs + `docs/EXPLORER_COMPARISON.md`
+- [ ] 🟢 AFTER the comparison (owner, 2026-12-14): reconsider the navigator / mission state machine and design a clearer decision tree that guides the autonomy (what to do next and why), using what the explorer comparison shows
+
 ## Navigation overhaul v11 (2026-12-12; plan `docs/NAVIGATION_V11_PLAN.md`; PLAN ONLY, waits for owner's go)
 - [ ] 🟡 Phase 0 reproduce in kinematic sim (`tests/test_nav_overhaul.py`, wrong-start harness option)
 - [ ] 🟡 Phase 1 global localisation (`localize.py`, LOCALIZE state, rebuild keeps pose)

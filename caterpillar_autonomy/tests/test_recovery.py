@@ -50,7 +50,7 @@ class ArenaAcceptance(IsolatedTest):
         self.assertEqual(r["state"], "DONE", r["reason"])
         self.assertFalse(r["collided"])
         self.assertEqual([m for _, m in r["mech"]], ["ARM_DOWN", "ARM_UP", "DUMP"])
-        self.assertGreaterEqual(r["core"].mission.recovery.total, 1)
+        self.assertGreaterEqual(sum(r["core"].mission.recovery.by_kind.values()), 1)   # total is net of the per-step refund
         d = run_mission(6, seed=4, secs=400, clutter=True, overrides=dict(ov, autonomy={"mode": "debug"}))
         self.assertEqual(d["state"], "FAULT")
         self.assertEqual(d["core"].mission.recovery.total, 0)
@@ -173,6 +173,107 @@ class Sensors(IsolatedTest):
         self.assertEqual(core.mission.state, "DONE")
         moving = [x for x in log if 5.0 < x[0] < 5.9 and abs(x[1]) > 0.02]
         self.assertEqual(moving, [])
+
+
+class TiltKeepOut(IsolatedTest):
+    """A tilt stop remembers a keep-out disc ahead of the rover (planner avoids it) and the step is skipped after tilt_skip_after."""
+
+    def test_tilt_registers_keepout_then_skips(self):
+        core, _, _ = _loop(4, front_of_cfg(1, 3.0), overrides=TOUR, stage=4)
+        rec = core.mission.recovery
+        skip = int(core.cfg["autonomy"]["tilt_skip_after"])
+        gen = rec._plan("tilt", 1, "test")
+        self.assertIsNotNone(gen)
+        tilt = [it for it in core.obstacles.items if it["src"] == "tilt"]
+        self.assertEqual(len(tilt), 1)
+        self.assertEqual(tilt[0]["kind"], "crater")
+        self.assertGreaterEqual(tilt[0]["hits"], 1000)
+        self.assertIsNone(rec._plan("tilt", skip, "test"))               # the Nth tilt skips the step
+
+
+class TiltStuck(IsolatedTest):
+    """A tilt stop that never clears (parked on a side slope) used to hold the rover for 500+ s: after tilt_stuck_s the back-out is
+    engaged and the hold is released for it (reverse only)."""
+
+    def test_persistent_tilt_engages_back_out_and_releases_hold(self):
+        core, _, _ = _loop(4, front_of_cfg(1, 3.0), overrides=TOUR, stage=4)
+        rec = core.mission.recovery
+        stuck = float(core.cfg["autonomy"]["tilt_stuck_s"])
+        self.assertGreater(stuck, 0)
+        frame = type("F", (), {"link_ok": True})()
+        t0 = 1000.0
+        self.assertEqual(rec.gate(frame, True, t0), "tilt too large")
+        self.assertFalse(rec.tilt_escape)
+        self.assertEqual(rec.gate(frame, True, t0 + stuck - 1.0), "tilt too large")
+        self.assertEqual(rec.gate(frame, True, t0 + stuck + 0.1), "")             # released for the back-out
+        self.assertTrue(rec.tilt_escape)
+        self.assertEqual(rec.kind, "tilt")
+        self.assertEqual(rec.gate(frame, False, t0 + stuck + 0.2), "tilt: waiting for level")   # level again: the flag goes
+        self.assertFalse(rec.tilt_escape)
+
+    def test_off_when_zero(self):
+        core, _, _ = _loop(4, front_of_cfg(1, 3.0), overrides=dict(TOUR, autonomy={"tilt_stuck_s": 0.0}), stage=4)
+        rec = core.mission.recovery
+        frame = type("F", (), {"link_ok": True})()
+        self.assertEqual(rec.gate(frame, True, 1000.0), "tilt too large")
+        self.assertEqual(rec.gate(frame, True, 1100.0), "tilt too large")
+        self.assertFalse(rec.tilt_escape)
+
+
+class LocalMapClear(IsolatedTest):
+    """The n-th no_path forgets the learned map near the rover (phantoms from pose drift) but keeps layout and tilt keep-outs."""
+
+    def test_clear_local_memory_forgets_phantoms_only_nearby(self):
+        core, _, _ = _loop(4, front_of_cfg(1, 3.0), overrides=TOUR, stage=5)
+        x, y = float(core.ekf.x[0]), float(core.ekf.x[1])
+        core.obstacles.observe("rock", x + 1.0, y, 0.3, 1.0, 1.0, "yolo")
+        core.obstacles.observe("rock", x + 6.0, y, 0.3, 1.0, 1.0, "yolo")
+        ix, iy = core.grid.world_to_cell(x + 1.0, y)
+        core.grid.L[iy, ix] = 5.0
+        removed, cells = core.clear_local_memory(2.5)
+        self.assertEqual(removed, 1)
+        self.assertGreaterEqual(cells, 1)
+        self.assertAlmostEqual(float(core.grid.L[iy, ix]), float(core.cfg["autonomy"]["clear_map_free_logodds"]), places=5)
+        self.assertLess(float(core.grid.L[iy, ix]), -1e-3)          # weakly free, so the avoid back-off may reverse
+        self.assertTrue(any(abs(i["x"] - (x + 6.0)) < 0.2 for i in core.obstacles.items))
+
+    def test_third_no_path_clears_then_resumes(self):
+        core, _, _ = _loop(4, front_of_cfg(1, 3.0), overrides=TOUR, stage=5)
+        rec = core.mission.recovery
+        x, y = float(core.ekf.x[0]), float(core.ekf.x[1])
+        core.obstacles.observe("rock", x + 1.0, y, 0.3, 1.0, 1.0, "yolo")
+        gen = rec._plan("no_path", 3, "test")
+        self.assertIsNotNone(gen)
+        from types import SimpleNamespace as NS
+        rec.c, rec.t = NS(ds=0.0, obs=[]), 0.0
+        for _ in range(4000):                       # drive the ladder (0.05 s per step) until the clear has happened
+            rec.t += 0.05
+            try:
+                next(gen)
+            except StopIteration:
+                break
+            if not any(abs(i["x"] - (x + 1.0)) < 0.2 for i in core.obstacles.items):
+                break
+        self.assertFalse(any(abs(i["x"] - (x + 1.0)) < 0.2 for i in core.obstacles.items), "the third no_path must forget the phantom")
+
+
+class MechResend(unittest.TestCase):
+    """A one-tick mechanism command lost on the link is sent again until the mechanism reports its seq."""
+
+    def test_lost_command_is_resent_and_then_completes(self):
+        from types import SimpleNamespace as NS
+        from autonomy.mission import Mission
+        m = NS(_mech_pending=None, mech_on=True, seq=0, mech_resend_s=2.0, faults=[])
+        m.fault = lambda why, t: m.faults.append(why)
+        idle = NS(seq=0, result=None)
+        out, done = Mission._mech(m, "DUMP", idle, 0.0, 15.0)
+        self.assertEqual(out, {"mech_action": "DUMP", "mech_seq": 1})
+        self.assertEqual(Mission._mech(m, "DUMP", idle, 1.0, 15.0), ({}, False))                 # too early to resend
+        out, done = Mission._mech(m, "DUMP", idle, 2.5, 15.0)                                    # first command was lost
+        self.assertEqual(out, {"mech_action": "DUMP", "mech_seq": 1})
+        self.assertEqual(Mission._mech(m, "DUMP", NS(seq=1, result=None), 3.0, 15.0), ({}, False))   # seen: no more resends
+        self.assertEqual(Mission._mech(m, "DUMP", NS(seq=1, result="DONE"), 4.0, 15.0), ({}, True))
+        self.assertEqual(m.faults, [])
 
 
 if __name__ == "__main__":

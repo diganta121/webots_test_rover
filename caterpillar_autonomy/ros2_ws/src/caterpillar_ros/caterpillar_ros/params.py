@@ -43,6 +43,40 @@ def collision_boxes(cfg):
     return stop, slow
 
 
+RTAB_KEYS = ("cell_m", "range_max_m", "max_ground_angle_deg", "max_ground_height_m", "max_obstacle_height_m", "detection_rate_hz")
+
+
+def rtab_values(cfg):
+    """RTAB-Map grid settings (explorer.rtabmap in robot.yaml) -> tokens of config/rtabmap_explorer.yaml. A missing key is a KeyError
+    that names it."""
+    block = (cfg.get("explorer") or {}).get("rtabmap")
+    if not isinstance(block, dict):
+        raise KeyError("robot.yaml has no explorer.rtabmap block (needed by config/rtabmap_explorer.yaml)")
+    missing = [k for k in RTAB_KEYS if k not in block]
+    if missing:
+        raise KeyError(f"robot.yaml explorer.rtabmap is missing {missing}")
+    return {
+        "__RTAB_CELL__": f"{float(block['cell_m']):.3f}",
+        "__RTAB_RANGE__": f"{float(block['range_max_m']):.2f}",
+        "__RTAB_GROUND_ANGLE__": f"{float(block['max_ground_angle_deg']):.1f}",
+        "__RTAB_GROUND_H__": f"{float(block['max_ground_height_m']):.3f}",
+        "__RTAB_OBST_H__": f"{float(block['max_obstacle_height_m']):.2f}",
+        "__RTAB_RATE__": f"{float(block['detection_rate_hz']):.2f}",
+    }
+
+
+RTAB_DB_ENV = "CATERPILLAR_RTAB_DB"          # set by terrain_eval (one database per run); unset = RTAB-Map's default folder
+RTAB_DB_DEFAULT = "~/.ros/rtabmap.db"        # RTAB-Map's own default database
+
+
+def rtab_database_path(environ=None):
+    """Where RTAB-Map keeps its database (the 3-D map is exported from it after the run). The environment value wins (a WSL path),
+    else RTAB-Map's default, with ~ expanded in this process (the launch runs inside WSL)."""
+    env = os.environ if environ is None else environ
+    given = (env.get(RTAB_DB_ENV) or "").strip()
+    return given if given else os.path.expanduser(RTAB_DB_DEFAULT)
+
+
 def values(cfg, use_sim_time):
     """Token -> replacement text for every template in config/."""
     hl, hw = half_sizes(cfg)
@@ -51,7 +85,7 @@ def values(cfg, use_sim_time):
     v_max = float(cfg["robot"]["v_max_mps"])
     w_max = float(cfg["robot"]["w_max_rad_s"])
     safety = cfg["safety"]
-    return {
+    out = {
         "__USE_SIM_TIME__": "true" if use_sim_time else "false",
         "__FOOTPRINT__": json.dumps(footprint_points(cfg), separators=(",", ":")),
         "__V_MAX__": f"{v_max:.3f}",
@@ -64,9 +98,17 @@ def values(cfg, use_sim_time):
         # Nav2 Jazzy declares the costmap width / height as INTEGERS (metres): a fractional value aborts the planner at start
         "__ARENA_W__": str(int(math.ceil(float(world.W)))),
         "__ARENA_H__": str(int(math.ceil(float(world.H)))),
+        # explorer's rolling global costmap (centred on the rover): 2 x the arena diagonal reaches every arena goal from anywhere inside
+        "__ROLL_M__": str(int(math.ceil(2.0 * math.hypot(float(world.W), float(world.H))))),
+        # explorer: inflate by OUR pivot-veto radius (SafetySupervisor: half diagonal + margin_m / 2) + explorer.inflation_margin_m, so Nav2
+        # keeps routes where our own vetoes ("pivot blocked") do not fire
+        "__INFLATION__": f"{math.hypot(hl, hw) + 0.5 * float(safety['margin_m']) + float((cfg.get('explorer') or {})['inflation_margin_m']):.2f}",
         "__STOP_POINTS__": json.dumps(stop, separators=(",", ":")),
         "__SLOW_POINTS__": json.dumps(slow, separators=(",", ":")),
     }
+    out.update(rtab_values(cfg))
+    out["__RTAB_DB__"] = rtab_database_path()
+    return out
 
 
 def fill(text, vals):

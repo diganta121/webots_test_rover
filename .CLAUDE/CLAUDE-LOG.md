@@ -242,3 +242,11 @@
 - `autonomy/recovery.py`: kind `stuck` (AVOID back-offs repeating at one spot), `_look_around` (guarded spin, stops at first tag, re-plans), look-around on `no_path` rung 1; bounded by `look_around_max`.
 - `config/robot.yaml` `autonomy:` +5 keys. `tests/test_recovery.py::LookAround`. `RECOVERY.md` updated.
 - Not done: pose reset on rebuild; LiDAR slope handling. Simulator only; not committed.
+
+## 2026-12-14 — RealSense-explorer branch (rtabmap_ros + Nav2 driven by our mission), Phase 0
+- Plan approved by owner: run the real ROS 2 packages (rtabmap_ros + Nav2 in WSL `cac-jazzy`); our Mission/Navigator choose goals; compare against the current native depth stack in Webots `v7_terrain_easy/medium/hard`. Source repos: fazildgr8/realsense_explorer_bot (MIT, ROS 1: rtabmap grid from depth + move_base; no code worth porting), AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2 (no licence, Nav2 + slam_toolbox config only; nothing copied).
+- Gates: (1) no hardware, no motor commands: Webots + WSL only. (2) invariants read; Nav2 cmd_vel keeps going through the core override -> SafetySupervisor last. (3) branch `nav/realsense-explorer` cut from `integration/2026-12-10` @ 792b8b3 (owner did not pick; `main` is older). (4) compute survey: 16 cores, 15.7 GB RAM but only 1.0 GB free at survey time, RTX 4050 (torch CPU-only build). (5) runs in Webots (headless) + WSL ROS 2 Jazzy; `cac-jazzy` exists (stopped).
+- Venv used: `../webots_test/caterpillar_autonomy/.venv` (Python 3.13.17); no venv in this worktree.
+- `tools/terrain_eval.py` brought from `rescue/2026-12-10-sim` (all imports present here). Kinsim smoke easy/T1/D0: FAULT "no path around obstacle" after 3.6 m at 44.7 s.
+- Review note: two pose estimates (rtabmap vs core) -> plan gets a map-alignment gate (log rtabmap / core / truth; robot-relative goals; `align_err_m` per RX run).
+- Webots baseline D0 + D3 started -> `caterpillar_autonomy/logs/eval/baseline` (gitignored).

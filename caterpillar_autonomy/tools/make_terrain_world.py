@@ -85,22 +85,30 @@ def elevation_node(T, res):
 '''
 
 
-def walls(T, hgt=0.5, th=0.05):
+def walls(T, hgt=0.5, th=0.05, acrylic=False):
+    """4 walls. acrylic=True: the real arena (2026) has clear acrylic walls the depth camera / LiDAR do not see reliably: the shape is
+    almost fully transparent (Webots range sensors skip transparent shapes) but the wall still blocks the rover (boundingObject)."""
+    look = "baseColor 0.8 0.9 1.0 transparency 0.95 roughness 0.1" if acrylic else "baseColor 0.55 0.55 0.6 roughness 1"
     out = []
     for name, cx, cy, sx, sy in (("wall_s", T.cx, T.y0 - th / 2, T.w + 2 * th, th), ("wall_n", T.cx, T.y1 + th / 2, T.w + 2 * th, th),
                                  ("wall_w", T.x0 - th / 2, T.cy, th, T.h), ("wall_e", T.x1 + th / 2, T.cy, th, T.h)):
-        out.append(f'Solid {{\n  translation {cx:.3f} {cy:.3f} {hgt / 2 - 0.1:.3f}\n  children [ Shape {{ appearance PBRAppearance {{ baseColor 0.55 0.55 0.6 '
-                   f'roughness 1 metalness 0 }} geometry Box {{ size {sx:.3f} {sy:.3f} {hgt + 0.2:.3f} }} }} ]\n  name "{name}"\n'
+        out.append(f'Solid {{\n  translation {cx:.3f} {cy:.3f} {hgt / 2 - 0.1:.3f}\n  children [ Shape {{ appearance PBRAppearance {{ {look} '
+                   f'metalness 0 }} geometry Box {{ size {sx:.3f} {sy:.3f} {hgt + 0.2:.3f} }} }} ]\n  name "{name}"\n'
                    f'  boundingObject Box {{ size {sx:.3f} {sy:.3f} {hgt + 0.2:.3f} }}\n  locked TRUE\n}}')
     return "\n".join(out) + "\n"
+
+
+def rock_z(T, o):
+    """Centre height of a rock node: 5 cm into the ground (it stands on a slope). Shared with terrain_eval's rock moves."""
+    h = float(o.get("h", 0.18)) + 0.05
+    return float(T.height(o["x"], o["y"])) - 0.05 + h / 2
 
 
 def rock_nodes(T, rocks):
     out = []
     for i, o in enumerate(rocks):
-        hg = float(T.height(o["x"], o["y"]))
-        h = float(o.get("h", 0.18)) + 0.05                                   # 5 cm into the ground (it stands on a slope)
-        out.append(f'Solid {{\n  translation {o["x"]:.3f} {o["y"]:.3f} {hg - 0.05 + h / 2:.4f}\n  children [ Shape {{ appearance PBRAppearance {{ '
+        h = float(o.get("h", 0.18)) + 0.05
+        out.append(f'Solid {{\n  translation {o["x"]:.3f} {o["y"]:.3f} {rock_z(T, o):.4f}\n  children [ Shape {{ appearance PBRAppearance {{ '
                    f'baseColor 0.45 0.43 0.40 roughness 1 metalness 0 }} geometry Cylinder {{ height {h:.3f} radius {o["r"]} }} }} ]\n'
                    f'  name "rock_{i}"\n  boundingObject Cylinder {{ height {h:.3f} radius {o["r"]} }}\n  locked TRUE\n}}')
     return "\n".join(out) + "\n"
@@ -132,7 +140,20 @@ def d435_robot(robot, cam_pitch_deg=None, cam_z=None, width=424, height=240):
     return robot
 
 
-def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None):
+def misplace_markers(markers, shift_m, yaw_deg, seed):
+    """Copies of the markers as a human would place them: each tag moved by a random vector of length <= shift_m and turned by a random
+    angle in +-yaw_deg (uniform, seeded: the same seed gives the same errors). The internal map (cfg["markers"]) is NOT touched."""
+    rng = np.random.default_rng(int(seed))
+    out = {}
+    for mid, mk in sorted(markers.items()):
+        r, a = shift_m * math.sqrt(float(rng.uniform())), float(rng.uniform(0.0, 2.0 * math.pi))
+        dyaw = math.radians(float(rng.uniform(-yaw_deg, yaw_deg)))
+        out[mid] = dict(mk, x=float(mk["x"]) + r * math.cos(a), y=float(mk["y"]) + r * math.sin(a), normal_yaw=float(mk["normal_yaw"]) + dyaw)
+        print(f"  tag {mid}: moved {r:.3f} m, turned {math.degrees(dyaw):+.1f} deg")
+    return out
+
+
+def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None, acrylic=False, tag_shift_m=0.0, tag_yaw_deg=0.0, tag_seed=0):
     cfg = load_config(profile="webots", overrides=world_overrides(name, seed))
     T = Terrain.from_config(cfg)
     ri = src_text.index("\nRobot {") + 1
@@ -154,8 +175,9 @@ def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None):
             '  contactProperties [\n    ContactProperties {\n      material1 "sand"\n      coulombFriction [ 0.45 ]\n      bounce 0\n'
             '      softERP 0.3\n      softCFM 0.002\n    }\n  ]\n}\n')
     _, eg = elevation_node(T, res)
-    tags = "".join(flat_node(mid, mk) for mid, mk in sorted(cfg["markers"].items()))
-    text = head + info + vp + bg + eg + walls(T) + robot + "\n" + tags + rock_nodes(T, list(cfg["sim"]["obstacles"]) + T.rocks)
+    placed = misplace_markers(cfg["markers"], tag_shift_m, tag_yaw_deg, tag_seed) if (tag_shift_m or tag_yaw_deg) else cfg["markers"]
+    tags = "".join(flat_node(mid, mk) for mid, mk in sorted(placed.items()))
+    text = head + info + vp + bg + eg + walls(T, acrylic=acrylic) + robot + "\n" + tags + rock_nodes(T, list(cfg["sim"]["obstacles"]) + T.rocks)
     if text.count("{") != text.count("}"):
         raise SystemExit("generated world has unbalanced braces - not written")
     return text, T, cfg
@@ -169,6 +191,10 @@ def main():
     ap.add_argument("--seed", type=int, default=None, help="override the world's seed (default: the WORLDS table)")
     ap.add_argument("--cam-pitch-deg", type=float, default=None)
     ap.add_argument("--cam-z", type=float, default=None, help="camera height above the ground (m)")
+    ap.add_argument("--acrylic", action="store_true", help="clear acrylic walls (not seen by the depth camera), as in the real arena")
+    ap.add_argument("--tag-shift-m", type=float, default=0.0, help="physical tags moved by up to this many m (internal map unchanged)")
+    ap.add_argument("--tag-yaw-deg", type=float, default=0.0, help="physical tags turned by up to +- this many degrees (internal map unchanged)")
+    ap.add_argument("--tag-seed", type=int, default=0)
     ap.add_argument("--suffix", default="")
     ap.add_argument("--outdir", default=os.path.join(ROOT, "worlds"))
     a = ap.parse_args()
@@ -177,7 +203,7 @@ def main():
     if not os.path.exists(tex):
         sand_texture(tex)
     for name in a.worlds:
-        text, T, cfg = build(name, src, a.res, a.seed, a.cam_pitch_deg, a.cam_z)
+        text, T, cfg = build(name, src, a.res, a.seed, a.cam_pitch_deg, a.cam_z, a.acrylic, a.tag_shift_m, a.tag_yaw_deg, a.tag_seed)
         out = os.path.join(a.outdir, f"v7_terrain_{name}{a.suffix}.wbt")
         if os.path.basename(out) in ("lunar_arena.wbt", "catterpillar-rover.wbt"):
             raise SystemExit("refusing to overwrite an owner world")
