@@ -154,7 +154,8 @@ class SelfTest:
         self.fixes = {}
         self.rebuild_needed = False
         self.worker = None
-        self._cancel = False
+        self._cancel_all = False         # stop the whole run
+        self._skips = set()              # step ids the operator skipped while they ran: only that step stops, the run goes on
         self._cur = None
         self._tl = threading.local()     # per step thread: the step id, batch (no prompts) flag
         self.cv = threading.Condition()  # notified by every control tick: waits are event driven instead of polling
@@ -164,7 +165,17 @@ class SelfTest:
         self.mode = None                 # "all" | "quick" | "step" while running
         self.auto_answer = None          # tests: callable(text, options) -> answer, answers every prompt automatically
         self.allow_small = False         # full self-test: may the unattended steps pivot the rover by 20-35 degrees (see MOTION_ANSWERS)
+        self.last_refusal = ""           # why the last run / full request was not started ("" = it was)
         self.full_result = None          # last full self-test report (full_report())
+
+    @property
+    def _cancel(self):
+        """True when the whole run is cancelled OR the step running in THIS thread was skipped (every step's own checks use this)."""
+        return self._cancel_all or (getattr(self._tl, "cur", None) in self._skips)
+
+    @_cancel.setter
+    def _cancel(self, v):
+        self._cancel_all = bool(v)
 
     @property
     def current(self):
@@ -206,13 +217,17 @@ class SelfTest:
     def step(self, sid):
         return next(s for s in self.steps if s["id"] == sid)
 
-    def run(self, sid="all", quick=False):
+    def run(self, sid="all", quick=False, resume=False):
+        """resume=True (guided run of everything): steps that already PASSED in this session are not repeated (saves the time of a
+        re-run after a skip, a failed step or a cancel); a failed / skipped / pending step runs again."""
         if self.worker and self.worker.is_alive():
+            self.last_refusal = "a self-test is already running: cancel it first"
             return False
+        self.last_refusal = ""
         self._cancel = False
         self.mode = "quick" if quick else ("all" if sid == "all" else "step")
         self.app.core.stop()
-        self.worker = threading.Thread(target=self._run, args=(sid, quick), daemon=True, name="selftest")
+        self.worker = threading.Thread(target=self._run, args=(sid, quick, False, bool(resume)), daemon=True, name="selftest")
         self.worker.start()
         return True
 
@@ -224,7 +239,9 @@ class SelfTest:
         """Full self-test without hands: the quick check plus every UNATTENDED step, in dependency order. Nothing is applied: the proposals
         are listed in full_report() and applied only by apply_proposals() (one confirmed button). Zero motion unless allow_small."""
         if self.worker and self.worker.is_alive():
+            self.last_refusal = "a self-test is already running: cancel it first"
             return False
+        self.last_refusal = ""
         self._cancel = False
         self.mode = "full"
         self.allow_small = bool(allow_small)
@@ -242,9 +259,13 @@ class SelfTest:
             self.full_result = self.full_report()
 
     def skip(self, sid):
+        """Skip ONE step. A running step stops (its own checks see the skip flag); the rest of the run continues."""
         s = self.step(sid)
-        if self.current == sid:
-            self.cancel()
+        if s["status"] in (RUNNING, WAITING):
+            self._skips.add(sid)
+            self.app.raw_pwm = None
+            self.app.core.override = None
+            self._ev.set()
         s["status"], s["msg"] = SKIPPED, "skipped by operator"
 
     def disable(self, sid):
@@ -393,6 +414,10 @@ class SelfTest:
             if not batch:
                 self.app.raw_pwm = None
                 self.app.core.override = None
+        if s["id"] in self._skips:                               # skipped while running: keep that result, forget the flag
+            self._skips.discard(s["id"])
+            s["status"], s["msg"] = SKIPPED, "skipped by operator"
+        self._tl.cur = None                                      # the run loop thread must not look like the finished step
         self._finish(s, t0, w0)
 
     def _finish(self, s, t0, w0):
@@ -429,7 +454,7 @@ class SelfTest:
         for t in ths:
             t.join()
 
-    def _run(self, sid, quick=False, full=False):
+    def _run(self, sid, quick=False, full=False, resume=False):
         self.readonly = bool(quick or full)             # quick check and full self-test: proposals are recorded, nothing is applied
         try:
             for s in self.steps:                        # full self-test: the steps that need the operator are listed as skipped, not run
@@ -438,7 +463,8 @@ class SelfTest:
                     s["status"], s["msg"], s["data"], s["changes"], s["todo"] = SKIPPED, "skipped: needs you. " + META[s["id"]]["todo"], {}, [], ""
                     s["ran_at"] = None
             order = [s for s in self.steps if (sid == "all" or s["id"] == sid) and (not (quick or full) or s["quick"] or s["id"] in UNATTENDED)
-                     and not s["needs_you"] and not (s["status"] in (SKIPPED, DISABLED) and sid == "all")]
+                     and not s["needs_you"] and not (s["status"] in (SKIPPED, DISABLED) and sid == "all")
+                     and not (resume and sid == "all" and s["status"] == PASS)]
             groups = {}                                           # passive steps share one capture window per group (guided run only)
             if sid == "all":
                 for s in order:
@@ -449,7 +475,7 @@ class SelfTest:
             trigger = {id(g[-1] if k == "late" else g[0]): g for k, g in groups.items()}
             member = {id(x) for g in groups.values() for x in g}
             for s in order:
-                if self._cancel:
+                if self._cancel_all:
                     break
                 if id(s) in trigger:
                     live = [x for x in trigger[id(s)] if not self._blocked_by(x) or (quick or full)]
@@ -1132,7 +1158,13 @@ class SelfTest:
         self.fix("imu.mount_matrix", R.tolist())
         self.app.core.set_imu_mount(R)
         ang = math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(R) - 1) / 2))))
-        return PASS, f"mount found (rotation {ang:.0f} deg from 'x forward, z up'); peak push {res['peak_acc']:.2f} m/s^2. Applied.", dict(R=R.tolist())
+        msg = (f"mount found (rotation {ang:.0f} deg from 'x forward, z up'); peak push {res['peak_acc']:.2f} m/s^2, "
+               f"push straightness {res['straightness']:.2f} ({res['push_samples']} samples). Applied.")
+        data = dict(R=R.tolist(), straightness=res["straightness"])
+        straight_min = float((self.app.cfg.get("calibration") or {}).get("mount_straight_warn", 0.8))
+        if res["straightness"] < straight_min:                      # applied, but a sideways wobble in the push may tilt the forward axis
+            return WARN, msg + " Push was not straight: repeat with a straighter push for a better result.", data
+        return PASS, msg, data
 
     def t_gyro_scale(self, s):
         c = self.app.core

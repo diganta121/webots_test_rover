@@ -1532,7 +1532,7 @@ class AutonomyCore:
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
-                        ai=self._ai_ctx(t), ext=self.ext)
+                        ai=self._ai_ctx(t), ext=self.ext, trail=self.trail)
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -1543,7 +1543,7 @@ class AutonomyCore:
             raw = DriveCommand(reason="stage 0: motion disabled")
         else:
             raw = self.mission.step(c, frame.mech, frame.manual, t)
-        self.mission.recovery.dither_sample(t, raw.v)            # the navigator's commanded v, before safety (recovery.py dither)
+        self.mission.recovery.dither_sample(t, raw.v, raw.w)     # the navigator's commanded v, w, before safety (recovery.py dither)
         if self.ekf.initialised:
             self.mission.recovery.lost_sample(t, self.ekf.pos_std, t - self.ekf.last_tag_t)   # lost pose: spin and find a marker (recovery.py lost)
         if self.ext is not None:

@@ -32,22 +32,50 @@ def filter_scan(scan, cfg, mask=None):
     return LidarScan(scan.t, pts[keep], scan.n_raw, frac[keep] if frac is not None else None, t0)
 
 
+def _rear_cells(grid, pose, length_m, width_m, dist_m, lateral_frac, step_m):
+    """Yield the log-odds of every sampled grid cell behind the tail (None = outside the grid)."""
+    hl, hw = 0.5 * length_m, 0.5 * width_m * lateral_frac
+    for d in np.arange(hl, hl + dist_m + 1e-9, step_m):
+        for y in (-hw, 0.0, hw):
+            wx, wy = pose.to_world((-float(d), float(y)))
+            ix, iy = grid.world_to_cell(wx, wy)
+            yield float(grid.L[iy, ix]) if (0 <= ix < grid.nx and 0 <= iy < grid.ny) else None
+
+
+def rear_on_trail(trail, pose, length_m, dist_m, tol_m=0.3, step_m=0.1):
+    """True when every sample of the strip behind the rover (from the rear bumper to dist_m beyond it) lies within tol_m of the trail
+    the rover itself drove (core.trail): floor it drove over is known free even where no sensor sees it (the LiDAR is blind behind)."""
+    if not trail or pose is None:
+        return False
+    d = 0.5 * float(length_m)
+    while d <= 0.5 * float(length_m) + dist_m + 1e-9:
+        x, y = pose.x - d * math.cos(pose.yaw), pose.y - d * math.sin(pose.yaw)
+        if min(math.hypot(x - tx, y - ty) for tx, ty in trail) > tol_m:
+            return False
+        d += step_m
+    return True
+
+
 def rear_known_free(grid, pose, length_m, width_m, dist_m, lateral_frac=0.8, step_m=0.05):
     """True only when the floor a reversing rover would sweep (behind its tail, dist_m long, the body width wide) has been OBSERVED free.
     A grid cell with log-odds exactly 0 was never seen by any sensor: reversing there is driving blind (found on the rover: the avoid
     back-off reversed into unexplored floor because nothing there looked like an obstacle). Returns (ok, unknown_fraction)."""
     if grid is None or pose is None:
         return False, 1.0
-    hl, hw = 0.5 * length_m, 0.5 * width_m * lateral_frac
     n_total = n_unknown = 0
-    for d in np.arange(hl, hl + dist_m + 1e-9, step_m):
-        for y in (-hw, 0.0, hw):
-            wx, wy = pose.to_world((-float(d), float(y)))
-            ix, iy = grid.world_to_cell(wx, wy)
-            n_total += 1
-            if not (0 <= ix < grid.nx and 0 <= iy < grid.ny) or not (grid.L[iy, ix] < -1e-3) or grid.L[iy, ix] > grid.thresh:
-                n_unknown += 1                      # outside the grid, never seen (0), or seen occupied: not known free
+    for L in _rear_cells(grid, pose, length_m, width_m, dist_m, lateral_frac, step_m):
+        n_total += 1
+        if L is None or not (L < -1e-3) or L > grid.thresh:
+            n_unknown += 1                          # outside the grid, never seen (0), or seen occupied: not known free
     return n_unknown == 0, (n_unknown / n_total if n_total else 1.0)
+
+
+def rear_seen_blocked(grid, pose, length_m, width_m, dist_m, lateral_frac=0.8, step_m=0.05):
+    """True when any floor cell behind the tail (same footprint as rear_known_free) was SEEN occupied, or the footprint leaves the grid.
+    Unknown floor is NOT blocked here: this is the test for a short blind reverse (a rover without LiDAR never sees the floor behind)."""
+    if grid is None or pose is None:
+        return True
+    return any(L is None or L > grid.thresh for L in _rear_cells(grid, pose, length_m, width_m, dist_m, lateral_frac, step_m))
 
 
 def corridor_clearance(pts, direction, half_width, max_dist, min_points=1, start=0.0):

@@ -364,7 +364,16 @@ class Mission:
             grp.append(self.plan[j])
             j += 1
         if id(self.plan[i]) in self._retried:
-            return self.fault(f"{why}; skipped before and still failing", t)
+            more = j < len(self.plan) or bool(self.deferred)
+            if more and self.cfg["autonomy"].get("give_up_target", False):
+                self.recovery._note(f"giving up {self.step_text(i)} for good ({why}); carrying on with the rest of the plan", "ERROR")
+                self.idx = j - 1
+                return self._next(t, "target given up")
+            # owner directive 2026-12-16: never give up; a failing target goes to the back of the queue again
+            self.deferred.append([dict(g) for g in grp])
+            self.recovery._note(f"{self.step_text(i)} failed again ({why}); queued again, the rest of the plan goes first", "WARN")
+            self.idx = j - 1
+            return self._next(t, "target re-queued")
         self.deferred.append([dict(g) for g in grp])
         self.recovery._note(f"skipping {self.step_text(i)} for now ({why}); it comes back at the end of the plan", "WARN")
         self.idx = j - 1

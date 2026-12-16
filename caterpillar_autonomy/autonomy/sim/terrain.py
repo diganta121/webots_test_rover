@@ -78,6 +78,41 @@ PRESETS = {
         {"type": "bump", "x": 6.8, "y": 1.9, "r": 0.4, "h": -0.04},
         {"type": "rock", "x": 4.8, "y": 3.7, "r": 0.15, "h": 0.18},
     ],
+    # easy2 (owner 2026-12-16): "easy" with the same difficulty but a different layout and sizes: wide low swell, a 45 deg cross hill,
+    # longer dune wavelength, four rocks of different size. Zone points (7.9, 2.5) and (1.1, 0.75) and the start disc stay clear.
+    "easy2": [
+        {"type": "dunes", "amp": 0.020, "wavelength": 2.4, "yaw_deg": -20},
+        {"type": "noise", "amp": 0.003, "scale": 0.60},
+        {"type": "hill", "x": 4.2, "y": 1.8, "yaw_deg": 0, "height": 0.10, "angle_deg": 5, "top_m": 1.4, "width_m": 2.2, "side_deg": 6},
+        {"type": "hill", "x": 6.2, "y": 3.2, "yaw_deg": 45, "height": 0.12, "angle_deg": 8, "top_m": 0.6, "width_m": 0.9, "side_deg": 8},
+        {"type": "bump", "x": 3.2, "y": 3.1, "r": 0.50, "h": 0.05},
+        {"type": "bump", "x": 5.6, "y": 1.0, "r": 0.30, "h": 0.04},
+        {"type": "bump", "x": 7.1, "y": 3.9, "r": 0.40, "h": -0.05},
+        {"type": "rock", "x": 3.4, "y": 2.0, "r": 0.12, "h": 0.15},
+        {"type": "rock", "x": 5.0, "y": 2.9, "r": 0.18, "h": 0.20},
+        {"type": "rock", "x": 6.8, "y": 1.4, "r": 0.10, "h": 0.12},
+        {"type": "rock", "x": 2.6, "y": 3.7, "r": 0.14, "h": 0.16},
+    ],
+    # easy3 (owner 2026-12-16): "easy" with many small things: short dunes, a hill across the middle, five small bumps / dips, eight small rocks.
+    "easy3": [
+        {"type": "dunes", "amp": 0.030, "wavelength": 1.4, "yaw_deg": 40},
+        {"type": "noise", "amp": 0.006, "scale": 0.35},
+        {"type": "hill", "x": 4.8, "y": 3.0, "yaw_deg": 90, "height": 0.18, "angle_deg": 9, "top_m": 0.5, "width_m": 1.0, "side_deg": 9},
+        {"type": "hill", "x": 3.2, "y": 1.6, "yaw_deg": 20, "height": 0.10, "angle_deg": 7, "top_m": 1.0, "width_m": 1.2, "side_deg": 7},
+        {"type": "bump", "x": 2.4, "y": 2.2, "r": 0.28, "h": 0.04},
+        {"type": "bump", "x": 5.9, "y": 1.7, "r": 0.25, "h": 0.04},
+        {"type": "bump", "x": 6.6, "y": 3.6, "r": 0.30, "h": -0.04},
+        {"type": "bump", "x": 4.0, "y": 4.1, "r": 0.26, "h": -0.03},
+        {"type": "bump", "x": 7.2, "y": 0.9, "r": 0.28, "h": 0.04},
+        {"type": "rock", "x": 2.2, "y": 2.9, "r": 0.09, "h": 0.12},
+        {"type": "rock", "x": 3.0, "y": 3.5, "r": 0.11, "h": 0.14},
+        {"type": "rock", "x": 3.9, "y": 0.9, "r": 0.08, "h": 0.10},
+        {"type": "rock", "x": 4.4, "y": 2.2, "r": 0.10, "h": 0.12},
+        {"type": "rock", "x": 5.5, "y": 3.9, "r": 0.09, "h": 0.11},
+        {"type": "rock", "x": 6.1, "y": 2.3, "r": 0.12, "h": 0.14},
+        {"type": "rock", "x": 6.6, "y": 1.0, "r": 0.08, "h": 0.10},
+        {"type": "rock", "x": 7.2, "y": 3.3, "r": 0.10, "h": 0.12},
+    ],
     "medium": [  # 15 deg ramp, 8 cm step, real craters, a side slope
         {"type": "dunes", "amp": 0.035, "wavelength": 1.6, "yaw_deg": 25},
         {"type": "noise", "amp": 0.005, "scale": 0.45},
@@ -477,7 +512,7 @@ def lookup(layers, x, y, key="lethal"):
 # Named terrain worlds: the SAME overrides drive kinsim (tools/terrain_eval.py) and the Webots world generator
 # (tools/make_terrain_world.py -> worlds/v7_terrain_<name>.wbt). The layout's rocks / craters are left out (the preset places its
 # own); the flat start disc is FIXED at the layout start so a scenario that starts elsewhere still gets the same ground.
-WORLDS = {"easy": ("easy", 1), "medium": ("medium", 2), "hard": ("hard", 3), "real": ("real", 4)}
+WORLDS = {"easy": ("easy", 1), "medium": ("medium", 2), "hard": ("hard", 3), "real": ("real", 4), "easy2": ("easy2", 5), "easy3": ("easy3", 6)}
 LAYOUT_START = (0.9606, 4.1938)
 
 

@@ -272,3 +272,25 @@
 - `autonomy/types.py`: `DriveCommand.reverse_long`; `autonomy/mission.py`: set in RETREAT, DUMP, SETTLE, ARM_UP, ARM_DOWN. `config/robot.yaml` safety: `reverse_max_m` 0.5, `reverse_max_work_m` 2.0, `reverse_reset_fwd_m` 0.2.
 - Tests: new `tests/test_safety_reverse.py` (6 OK); `tests.test_arm` + `tests.test_sim_missions` 41 OK (547 s). Full suite and a Webots run not done. Not committed. Hardware not touched.
 - Watch: a navigator back-off that wants > 0.5 m now stops at 0.5 m; check the dither / back-off livelock case (TODO REGR) in Webots.
+
+## 2026-12-16 — Navigation robustness phase 1 (never FAULT, never reverse blind)
+- Owner directive: never give up, never move backwards when lost / uncertain. `lidar_proc.rear_on_trail`, `Recovery._back` / `_may_reverse` gate reverses on seen-free floor or the driven trail; `lidar.avoid_backoff_blind_m` default 0; `skip_target` re-queues instead of faulting; `autonomy.max_renewals`, `link_blip_s`, `trail_tol_m`, `give_up_target`.
+- Self-test: skipping a step no longer stops the run, resume, refusal feedback.
+- Tests adapted: permanently inverted turn no longer FAULTs; blocked stand-off needs 360 s (DONE with 1-3 no_path); debug half asserts no recovery engaged. Plan doc `docs/NAV_ROBUSTNESS_PLAN.md`.
+- Open: phases 2 and 3, Webots visible run. Not committed.
+
+## 2026-12-16 — Two more easy terrain variants
+- `autonomy/sim/terrain.py`: presets `easy2` (wide swell, 45 deg cross hill, 4 rocks) and `easy3` (short dunes, 9 deg middle hill, 5 bumps / dips, 8 small rocks), `WORLDS` seeds 5 and 6. Arena stays 9 x 5 (markers and start pose are tied to it). Medium / hard untouched.
+- `tools/terrain_eval.py`: `SCENARIOS` T1/T3/T6 and probe poses for both. Generated `worlds/v7_terrain_easy2.wbt`, `v7_terrain_easy3.wbt`. Test `tests/test_easy_variants.py` (4 OK).
+- Not yet run in Webots. Not committed.
+
+## 2026-12-16 — IMU mount calibration accuracy (before a rover test)
+- Cause of the 10.13 deg error (`test_imu_mount_calibration_on_a_rotated_imu`, limit 8 deg kept): the up axis was exact; the FORWARD axis took the linear-acceleration bias and the cruise / curve sideways acceleration.
+- `autonomy/imu.py` `MountCalibrator`: rest-phase linear-acceleration bias subtracted from the push; forward axis = dominant eigenvector over the speeding-up phase only (sign from the first 0.35 s); returns `straightness`, `push_samples`. Sim error now 3.14 deg, deterministic.
+- `autonomy/selftest.py` `t_imu_mount`: message shows straightness; below `calibration.mount_straight_warn` (0.8, new in robot.yaml) it applies and WARNs "repeat with a straighter push".
+- Tests: test_tools + test_imu + test_selftest_skip 31 OK. Not committed.
+
+## 2026-12-16 — Navigation robustness phase 2 (lost explore, pivot dither, tilt keep-out age)
+- `autonomy/recovery.py`: `_m_rescan` = up to `rescan_rounds` laps (`_rescan_lap`); between laps turn toward the nearest marker stand-off (`_marker_bearing`, `mission.target_xy`) and drive forward `rescan_explore_m` (`_drive_forward(..., stop_on_tag=True)`); never reverses, ends in resume. `dither_sample(t, v, w)`: w sign flips while |v| < dither_min_v and |w| >= `dither_min_w` count. `expire_keepouts` (every cycle) drops tilt discs older than `tilt_keepout_ttl_s`; `engage` sets `self.t` so the disc is stamped with the trigger time.
+- `autonomy/core.py`: passes `raw.w` to `dither_sample`. `config/robot.yaml`: `rescan_rounds` 4, `rescan_explore_m` 0.8, `dither_min_w` 0.15, `tilt_keepout_ttl_s` 120.
+- Tests: new `tests/test_recovery_phase2.py` (11), with dither / lost 27 OK. Not committed; not yet watched in Webots.

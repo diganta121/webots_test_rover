@@ -6,7 +6,13 @@ const getj = u => fetch(u).then(r => r.json());
 const cmd = (name, arg) => post('/api/cmd', {name, arg});
 const world = a => post('/api/cmd', {name: 'world', arg: a});
 const conn = (kind, spec) => post('/api/cmd', {name: 'connect', arg: {kind, spec}});
-const stPost = (action, step, value) => post('/api/selftest', {action, step, value});
+// a refused / failed request is shown (it used to be silent: "the auto self test does nothing")
+const stPost = (action, step, value) => post('/api/selftest', {action, step, value}).then(r => { stShowRefusal(r, action); return r; });
+function stShowRefusal(r, action) {
+  if (!r || !Object.keys(r).length) alert('Self-test: the server did not answer (' + action + ').');
+  else if (r.ok === false && r.msg) alert('Self-test ' + action + ' not started: ' + r.msg);
+  else if (r.error) alert('Self-test ' + action + ': ' + r.error);
+}
 const fmt = (v, d = 2) => v == null ? '-' : (typeof v === 'number' ? v.toFixed(d) : v);
 const kvRows = rows => rows.map(r => `<b>${r[0]}</b><span>${r[1]}</span>`).join('');
 const setParamText = (path, value) => post('/api/param', {path, value});
@@ -531,7 +537,7 @@ async function arenaReset(level) {
 function stFullRun(boxId) {
   const small = !!($(boxId) && $(boxId).checked);
   if (small && !confirm('Small motions are ALLOWED: the rover may pivot about 20-35 degrees by itself (depth-tag check).\n\nWheels on the floor, nothing within 1.5 m, power cut-off in reach. Start?')) return;
-  post('/api/selftest', {action: 'full', allow_small: small});
+  post('/api/selftest', {action: 'full', allow_small: small}).then(r => stShowRefusal(r, 'full'));
   openST();
 }
 async function stFullApply() {

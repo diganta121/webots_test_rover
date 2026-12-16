@@ -94,6 +94,16 @@ SCENARIOS = {
         "T3": ((1.8, 1.45, 0.0), (5.6, 1.45), "along the 8 deg flank of the hill (side slope) past bumps"),
         "T6": ((3.2, 4.0, 0.0), (6.6, 4.4), "rock on uneven ground, over the 10 deg cross hill"),
     },
+    "easy2": {
+        "T1": ((1.5, 2.5, 0.0), (7.8, 2.5), "straight over the wide swell and past four rocks"),
+        "T3": ((1.8, 1.45, 0.0), (5.6, 1.45), "along the low swell and around a bump"),
+        "T6": ((3.2, 4.0, 0.0), (6.6, 4.4), "past the 45 deg cross hill to the north"),
+    },
+    "easy3": {
+        "T1": ((1.5, 2.5, 0.0), (7.8, 2.5), "straight through eight small rocks and short dunes"),
+        "T3": ((1.8, 1.45, 0.0), (5.6, 1.45), "over the low hill, between small bumps"),
+        "T6": ((3.2, 4.0, 0.0), (6.6, 4.4), "across the 9 deg middle hill and a dip"),
+    },
     "medium": {
         "T1": ((1.5, 2.5, 0.0), (7.9, 2.9), "straight over the 15 deg hill (climbable), crater near the goal line"),
         "T3": ((3.9, 3.3, 0.0), (8.0, 3.4), "along the 12 deg flank of the north bank (side slope)"),
@@ -753,7 +763,8 @@ def probe_webots(world, out, poses=None, timeout=240):
     from webots_calib_check import WEBOTS
     cfg = load_config(profile="webots", overrides=world_overrides(world))
     T = Terrain.from_config(cfg)
-    poses = poses or {"easy": [(2.4, 2.5, 0.0), (5.5, 2.0, 1.2)], "medium": [(2.6, 2.5, 0.0), (4.6, 0.9, 0.0), (1.8, 1.3, 0.0)],
+    poses = poses or {"easy": [(2.4, 2.5, 0.0), (5.5, 2.0, 1.2)], "easy2": [(2.4, 2.5, 0.0), (5.5, 2.0, 1.2)],
+                      "easy3": [(2.4, 2.5, 0.0), (5.5, 2.0, 1.2)],"medium": [(2.6, 2.5, 0.0), (4.6, 0.9, 0.0), (1.8, 1.3, 0.0)],
                       "hard": [(2.2, 2.6, 0.0), (1.8, 1.1, 0.0), (5.0, 1.2, 0.0)]}[world]
     d = tempfile.mkdtemp(prefix=f"terprobe_{world}_")
     os.makedirs(os.path.join(d, "worlds"))

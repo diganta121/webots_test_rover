@@ -585,17 +585,25 @@ lidar:
   avoid_backoff_m: 0.25
   avoid_backoff_needs_known: true   # the back-off reverses ONLY over floor that was seen free (grid log-odds < 0); unknown floor behind = hold instead of reversing blind
   avoid_backoff_margin_m: 0.15      # ... and a little further than the back-off itself
+  avoid_backoff_blind_m: 0.0        # rear UNKNOWN (no LiDAR) but not seen blocked: reverse only this far instead of holding until NO_PATH; 0 = never reverse blind
+  avoid_backoff_blind_max: 3        # at most this many blind reverses in a row ...
+  avoid_backoff_blind_renew_s: 30.0 # ... the count starts again after this long without one
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
 autonomy:                      # recovery.py: what happens when something falls apart
   mode: competition            # competition = bounded recovery ladders, never stop for a human (interventions cost points) | debug = fault and wait (old behaviour)
   max_recoveries: 20           # in use at once (run total minus refunds); over it the mission faults as in debug mode
+  max_renewals: 3              # budget spent: renew it (clear per-step counters + tilt keep-outs) this many times per run before the mission faults; 0 = fault at once
+  reverse_needs_known: true    # recovery reverses only over floor SEEN free; else forward / pivot (owner 2026-12-16: never back up when uncertain)
+  trail_tol_m: 0.3             # floor within this of the rover's own driven trail counts as known free for a reverse
+  give_up_target: false        # true = a step skipped before and failing again is dropped for good; false (default, owner 2026-12-16) = it is re-queued at the back, never dropped, never a FAULT
   recovery_refund_per_step: 5  # each newly entered mission step gives this many recoveries back (0 = a fixed budget for the whole run)
   sensor_dead_s: 3.0           # LiDAR / IMU silent this long -> dropped for the run (LiDAR only when the depth camera can guard); restored below
   sensor_restore_s: 5.0        # a dropped sensor must answer this long before it is used again
   watchdog_stable_s: 2.0       # every critical worker must answer this long before the mission resumes
   wait_max_s: 90.0             # waiting for a silent worker longer than this -> fault
   max_link_resumes: 5          # motor-board link losses survived per run
+  link_blip_s: 1.0             # a link outage shorter than this (stream stall, not a serial drop) is not counted against max_link_resumes; 0 = count all
   link_stable_s: 2.0           # link must be back this long before the rover moves again
   tilt_level_s: 3.0            # level this long after a tilt stop before resuming
   tilt_backout_m: 0.3          # ... and back out this far first
@@ -614,9 +622,12 @@ autonomy:                      # recovery.py: what happens when something falls 
   alt_standoff_deg: [30.0, -30.0, 60.0, -60.0]   # no path: other stand-off points around the tag, tried in this order
   alt_standoff_extra_m: 0.3    # ... each this much farther out
   stall_reverse_m: 0.3
+  tilt_keepout_ttl_s: 120.0    # a tilt keep-out disc is forgotten after this long (depth cannot see slope, so missed sightings never clear it); 0 = keep forever
   stall_turn_deg: 45.0
   stall_skip_after: 3
   rescan_deg: 360.0            # pose / target lost: rotate in place up to this much looking for a tag
+  rescan_rounds: 4             # ... laps per rescan; between laps with no tag it turns toward the nearest marker stand-off and drives FORWARD (owner: lost = spin + explore)
+  rescan_explore_m: 0.8        # ... forward distance between laps (>= search.spot_reset_m so the spin cap counts a new spot; the safety supervisor still decides)
   pose_skip_after: 2
   look_around_deg: 360.0       # stuck / no path: spin on the spot up to this much looking for a marker (a tag fix corrects the pose); stops at the first tag
   clear_map_after_n: 3         # no path: from the n-th failure at a step, forget the learned map near the rover (stale phantoms from pose drift) and look around
@@ -629,6 +640,7 @@ autonomy:                      # recovery.py: what happens when something falls 
   dither_window_s: 20.0        # dither: look back this far for forward / back flips of the commanded speed (GOTO only)
   dither_flips: 6              # sign flips of the commanded v (|v| >= dither_min_v) within the window that count as dithering
   dither_min_v: 0.05           # m/s: commands slower than this are ignored (creep and zero crossings do not count)
+  dither_min_w: 0.15           # rad/s: left / right flips of the commanded turn rate while |v| < dither_min_v also count as dither flips (pivot see-saw)
   dither_radius_m: 0.5         # ... and it is dithering only when the net displacement over the window is below this
   dither_cooldown_s: 10.0      # after a trigger the detector stays quiet this long
   dither_hold_s: 1.0           # stop this long before the dither maneuver
@@ -1124,6 +1136,7 @@ calibration:
   lidar_warn_hz: 5.0
   lidar_min_points: 150        # points per scan: warn below
   imu_noise_warn_deg: 1.0      # IMU yaw wander while still
+  mount_straight_warn: 0.8     # IMU mount step: push straightness (1 = all acceleration on one axis) below this = applied but WARN, repeat the push
   drift_warn_deg_min: 3.0      # heading drift while still: warn above, fail above drift_fail_deg_min
   drift_fail_deg_min: 10.0
   drift_halves_ratio: 0.5      # the two 10 s halves of the drift measurement may differ by this share (repeatability) before it is called unsteady

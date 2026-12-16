@@ -8,7 +8,7 @@ Frames: robot x forward, y left, yaw counter-clockwise positive.
 import math
 from types import SimpleNamespace
 
-from .lidar_proc import PathFollower, astar, line_free, rear_known_free
+from .lidar_proc import PathFollower, astar, line_free, rear_known_free, rear_on_trail, rear_seen_blocked
 from .mathutil import Pose2D, clamp, wrap
 from .turnguard import EXTRA_DEG, SIGN_MESSAGE, WRONG_DEG, stop_lead
 
@@ -76,7 +76,7 @@ def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
              blocked=False, held=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
              retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None,
-             ext=None)                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
+             ext=None, trail=None)                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
     d.update(kw)
     return SimpleNamespace(**d)
 
@@ -575,7 +575,7 @@ class Navigator:
                         return 0.0, 0.0
                     self.avoid_t = 0.0
                     self._go(AVOID, f"blocked {self.blocked_t:.1f} s and no path from here: backing off first, then planning again")
-                    self.backoff, self.backoff_t0, self.block_t = lc.get("avoid_backoff_m", 0.25), 0.0, 0.0
+                    self.backoff, self.backoff_t0, self.block_t = self.backoff_len(lc), 0.0, 0.0
                     self.follower.set_path([])
                     self.log("avoid: blocked and no path from here; backing off, then replanning", "INFO", "nav")
         if self.mode == NO_PATH:                                   # _may_reverse gave up in this cycle
@@ -649,8 +649,14 @@ class Navigator:
             return True
         rb = self.cfg["robot"]
         ok, unk = rear_known_free(c.grid, c.pose, rb["length_m"], rb["width_m"], float(lc.get("avoid_backoff_m", 0.25)) + float(lc.get("avoid_backoff_margin_m", 0.15)))
+        if not ok and rear_on_trail(c.trail, c.pose, rb["length_m"], float(lc.get("avoid_backoff_m", 0.25)),
+                                    float(self.cfg["autonomy"].get("trail_tol_m", 0.3))):
+            ok = True                               # the rover drove over this floor itself: known free without a sensor
         if ok:
             self._noreverse_t0 = None
+            self._backoff_len = float(lc.get("avoid_backoff_m", 0.25))
+            return True
+        if self._blind_backoff_allowed(c, lc, rb):
             return True
         if c.t - getattr(self, "_rear_warn_t", -1e9) > 10.0:
             self._rear_warn_t = c.t
@@ -666,6 +672,31 @@ class Navigator:
                               f"not reversing blind, so there is no way out")
             self.log("avoid: blocked, and reversing would be blind: giving up (NO_PATH)", "WARN", "nav")
         return False
+
+    def _blind_backoff_allowed(self, c, lc, rb):
+        """No LiDAR means the floor behind is never "known free", which used to end in NO_PATH. A short blind reverse
+        (lidar.avoid_backoff_blind_m, at most lidar.avoid_backoff_blind_max in a row, renewed after avoid_backoff_blind_renew_s) is allowed
+        while nothing behind was SEEN occupied. The safety supervisor's reverse limits still apply on top."""
+        blind_m = float(lc.get("avoid_backoff_blind_m", 0.0))
+        if blind_m <= 0.0 or c.grid is None or c.pose is None:
+            return False
+        if c.t - getattr(self, "_blind_t", -1e9) > float(lc.get("avoid_backoff_blind_renew_s", 30.0)):
+            self._blind_n = 0
+        if getattr(self, "_blind_n", 0) >= int(lc.get("avoid_backoff_blind_max", 3)):
+            return False
+        if rear_seen_blocked(c.grid, c.pose, rb["length_m"], rb["width_m"], blind_m + float(lc.get("avoid_backoff_margin_m", 0.15))):
+            return False
+        self._blind_n = getattr(self, "_blind_n", 0) + 1
+        self._blind_t = c.t
+        self._backoff_len = blind_m
+        self._noreverse_t0 = None
+        self.log(f"avoid: floor behind is unknown but not seen blocked: blind reverse {self._blind_n} of "
+                 f"{int(lc.get('avoid_backoff_blind_max', 3))}, {blind_m:g} m (lidar.avoid_backoff_blind_m)", "INFO", "nav")
+        return True
+
+    def backoff_len(self, lc):
+        """Distance of the next back-off: set by _may_reverse (blind = short), else lidar.avoid_backoff_m."""
+        return getattr(self, "_backoff_len", float(lc.get("avoid_backoff_m", 0.25)))
 
     # ------------------------------------------------------------------ explorer mode (autonomy/explorer.py): Nav2 drives this leg
     def _delegate(self, c, fresh, d):
@@ -799,7 +830,7 @@ class Navigator:
             return -0.08, 0.0
         self.block_t = self.block_t + c.dt if c.blocked else 0.0
         if self.block_t > lc.get("avoid_backoff_after_s", 1.5) and self._may_reverse(c):
-            self.block_t, self.backoff, self.backoff_t0 = 0.0, lc.get("avoid_backoff_m", 0.25), self.avoid_t
+            self.block_t, self.backoff, self.backoff_t0 = 0.0, self.backoff_len(lc), self.avoid_t
             c.grid.set_extra(min(c.grid.extra + lc["avoid_extra_step_m"], lc["avoid_extra_max_m"]))
             self.log("avoid: blocked at close range, backing off and replanning", "INFO", "nav")
             return -0.08, 0.0

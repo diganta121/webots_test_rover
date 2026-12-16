@@ -1,5 +1,14 @@
 # TODO
 
+## Navigation robustness (2026-12-16; plan `docs/NAV_ROBUSTNESS_PLAN.md`)
+- [x] Phase 2: rescan explores forward toward the markers between laps, pivot see-saw dither, tilt keep-out TTL (`tests/test_recovery_phase2.py`); [ ] breadcrumb / RTAB-Map fallback; [ ] visible Webots check
+- [x] IMU mount calibration 10.13 -> 3.14 deg in the simulator (bias removal + speed-up-phase axis fit, straightness warning); [ ] verify on the rover
+- [x] Easy variants `easy2`, `easy3` (presets, worlds, scenarios, test); [ ] visible Webots run on each (`tools/terrain_eval.py --webots --show --worlds easy2 easy3 --configs RX4 --seeds 1 --cycles 4 --zones tools/zones_v7_terrain.json`)
+- [x] Phase 1: renewable recovery budget, link blips, no blind reverse, re-queue instead of FAULT, self-test skip / resume
+- [ ] 🟡 Phase 2: rescan loop + retrace fallback, no marker search in zone mode, yaw-flip dither counter
+- [ ] 🟡 Phase 3: stand-still profile, wire `terrain.planner.plan`, tilt keep-out expiry, literals to config
+- [ ] 🟡 Easy-map variant (start marker only + zone positions); IMU mount estimator quality; visible Webots run on easy only (owner: no medium / hard)
+
 Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 
 ## Motor link flapping on ROS hw (2026-12-14)

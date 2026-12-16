@@ -91,7 +91,7 @@ class Ladders(IsolatedTest):
         self.assertTrue(any("skipping" in h for h in rec.history), rec.history)
 
     def test_budget_over_faults_like_debug(self):
-        core, _, _ = _loop(60, front_of_cfg(1, 3.0), overrides=dict(TOUR, autonomy={"max_recoveries": 0}), stage=4,
+        core, _, _ = _loop(60, front_of_cfg(1, 3.0), overrides=dict(TOUR, autonomy={"max_recoveries": 0, "max_renewals": 0}), stage=4,
                            hook=lambda i, t, core, io: core.nav._go(nv.NO_PATH, "forced") if t > 3 and core.nav.mode not in nv.END_MODES and core.mission.state == "GOTO" else None)
         self.assertEqual(core.mission.state, "FAULT")
 
@@ -149,6 +149,10 @@ class Sensors(IsolatedTest):
         core, _, log = _loop(60, front_of_cfg(1, 5.0), beats=lambda t: {"imu": 2.5 if 3 < t < 4.5 else 0.05, "lidar": 0.05, "motor": 0.01}, overrides=TOUR)
         self.assertNotIn("FAULT", {x[3] for x in log})
         self.assertEqual(core.mission.state, "DONE")
+
+    def test_short_link_blip_is_not_counted(self):
+        core, _, _ = _loop(20, front_of_cfg(1, 5.0), link=lambda t: not (3 < t < 3.5), overrides=TOUR)
+        self.assertEqual(core.mission.recovery.link_resumes, 0)
 
     def test_link_loss_resumes_after_it_is_stable(self):
         core, _, log = _loop(60, front_of_cfg(1, 5.0), link=lambda t: not (3 < t < 6), overrides=TOUR)

@@ -455,7 +455,7 @@ def api_post(app, path, body):
     if path == "/api/selftest":
         st, a = app.selftest, body.get("action")
         if a == "run":
-            r = st.run(body.get("step", "all"))
+            r = st.run(body.get("step", "all"), resume=bool(body.get("resume", False)))
         elif a == "skip":
             r = st.skip(body["step"]) or True
         elif a == "disable":
@@ -479,6 +479,8 @@ def api_post(app, path, body):
             return 200, {"ok": bool(r.get("ok")), "result": r}
         else:
             r = False
+        if not r and a in ("run", "quick", "full"):
+            return 200, {"ok": False, "msg": st.last_refusal or "not started"}
         return 200, {"ok": r}
     return 404, {"error": "not found"}
 

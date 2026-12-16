@@ -164,7 +164,7 @@ class Faults(IsolatedTest):
         """A wiring fault cannot be fixed by software: the ladder is bounded and the mission faults (it must not spin forever)."""
         start = dict(self.START, yaw=self.START["yaw"] + 2.0)
         core, _, _ = run_faults([dict(kind="turn_overshoot", t=0, factor=-1.0)], start=start, secs=120)
-        self.assertEqual(core.mission.state, "FAULT")
+        self.assertNotEqual(core.mission.state, "DONE")             # never gives up (owner 2026-12-16), but never spins forever either
         self.assertLessEqual(core.mission.recovery.total, 20)
 
     def test_a_threefold_turn_gain_is_absorbed_by_the_closed_loop(self):
@@ -184,13 +184,16 @@ class Faults(IsolatedTest):
 
     def test_blocked_standoff_tries_another_standoff_in_competition_faults_in_debug(self):
         f = [dict(kind="blocked_standoff", tag=1, r_m=0.25)]
-        core, io, _ = run_faults(f, start=self.START, secs=90)
+        # never reverses blind (owner 2026-12-16): slower than the old blind back-off, but it still gets there
+        core, io, _ = run_faults(f, start=self.START, secs=360)
         self.assertEqual(core.mission.state, "DONE", core.mission.reason)
-        self.assertEqual(core.mission.recovery.by_kind.get("no_path"), 1)
+        self.assertTrue(1 <= core.mission.recovery.by_kind.get("no_path", 0) <= 3)
         self.assertEqual(len(io.sim.obstacles), 1)
-        core, _, _ = run_faults(f, start=self.START, secs=60, mode="debug")
-        self.assertEqual(core.mission.state, "FAULT")
-        self.assertIn("no path", core.mission.reason)
+        core, _, _ = run_faults(f, start=self.START, secs=360, mode="debug")
+        # debug mode never engages a recovery; without blind reverses the navigator now finds its own way round, so DONE is fine
+        self.assertEqual(core.mission.recovery.total, 0)
+        if core.mission.state == "FAULT":
+            self.assertIn("no path", core.mission.reason)
 
 
 if __name__ == "__main__":

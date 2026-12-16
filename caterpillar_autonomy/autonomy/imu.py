@@ -99,17 +99,24 @@ class MountCalibrator:
 
     def __init__(self):
         self.rest, self.push, self.turn = [], [], []
+        self.rest_lin = []            # linear acceleration while still = its bias (removed from the push, 2026-12-16)
 
     def add_rest(self, s):
         if s.acc is not None:
             self.rest.append(np.asarray(s.acc, float))
+        if s.lin is not None:
+            self.rest_lin.append(np.asarray(s.lin, float))
 
     def add_push(self, t, s):
         lin = s.lin
-        if lin is None and s.acc is not None and self.rest:
+        if lin is not None:
+            lin = np.asarray(lin, float)
+            if self.rest_lin:
+                lin = lin - np.mean(self.rest_lin, axis=0)
+        elif s.acc is not None and self.rest:
             lin = np.asarray(s.acc, float) - np.mean(self.rest, axis=0)
         if lin is not None:
-            self.push.append((t, np.asarray(lin, float)))
+            self.push.append((t, lin))
 
     def add_turn(self, s):
         if s.gyro is not None:
@@ -132,14 +139,32 @@ class MountCalibrator:
         if peak < 0.25:
             raise ValueError(f"push too gentle (peak horizontal acceleration {peak:.2f} m/s^2): push or drive a bit harder")
         i0 = int(np.argmax(mag > 0.4 * peak))
-        sel = (ts >= ts[i0]) & (ts <= ts[i0] + 0.35)                # the speeding-up part of the push
-        fwd = H[sel].sum(axis=0)
-        if np.linalg.norm(fwd) < 1e-6:
+        sel = (ts >= ts[i0]) & (ts <= ts[i0] + 0.35)                # the speeding-up part of the push: gives the SIGN only
+        early = H[sel].sum(axis=0)
+        if np.linalg.norm(early) < 1e-6:
             raise ValueError("could not find the forward direction")
+        # The AXIS comes from the whole speeding-up phase: from the first strong sample until the acceleration along the push stays low
+        # (cruise / braking / a slight curve add sideways acceleration). Dominant eigenvector of sum(h h^T) over it (2026-12-16).
+        along = H @ (early / np.linalg.norm(early))
+        end = len(H)
+        for k in range(i0 + 2, len(H) - 1):
+            if along[k] < 0.25 * peak and along[k + 1] < 0.25 * peak:
+                end = k
+                break
+        strong = H[i0:end]
+        w, V = np.linalg.eigh(strong.T @ strong)
+        fwd = V[:, int(np.argmax(w))]
+        if fwd @ early < 0:
+            fwd = -fwd
+        w = np.sort(w)[::-1]
+        straightness = float(1.0 - w[1] / w[0]) if w[0] > 0 else 0.0    # 1 = purely along one axis, 0 = no clear direction
+        if straightness < 0.5:                                      # no clear axis: fall back to the speeding-up sum
+            fwd = early
+        fwd = fwd - (fwd @ up) * up
         fwd = fwd / np.linalg.norm(fwd)
         left = np.cross(up, fwd)
         R = np.vstack([fwd, left / np.linalg.norm(left), up])        # rows: robot axes in the sensor frame = R_rs
-        out = dict(R=R, peak_acc=peak, rest_samples=len(self.rest))
+        out = dict(R=R, peak_acc=peak, rest_samples=len(self.rest), straightness=straightness, push_samples=len(self.push))
         if self.turn:
             gz = float(np.mean(np.array(self.turn) @ up))
             out["gyro_up_mean"] = gz
