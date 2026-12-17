@@ -79,6 +79,8 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 
 **Motor link recovery (2026-12-12)**: `HardwareIO.supervise_motor` (first line of `read_frame`) reopens a dead motor serial link on the REMEMBERED port in a background thread (`hardware.motor_boot_s / motor_reconnect_s / motor_reconnect_max_s`), repeats the handshake, asks for `ENCRATE` again and starts a fresh encoder baseline. Invariants: it never adds motion (the new link only gets the normal stop/zero traffic); `disconnect("motor")` is final; the motor heartbeat `sender_t` is deliberately NOT made stale on a dead link (watchdog CRITICAL would fault the mission permanently), the problem shows in `health()["motor"]` and `io.problems`. Seam for tests: `HardwareIO.motor_link_factory`. Tests: `tests/test_motor_reconnect.py`.
 
+**v11 phase 3 / 4 (docs/NAVIGATION_V11_PLAN.md "Status"; 2026-12-16)**: navigator mode `ESCAPE` (`_start_escape / _escape / _escape_replan / _next_rung / _free_side / _mark_block / _apply_marks`, config `lidar.escape.*`, defaults `navigator.ESCAPE_DEFAULTS`) replaces the back-off when the corridor blocks and A* has no path: pivot toward the freer side, creep forward, replan, alternate sides, NO_PATH after `rungs`. It never reverses. The block spot becomes a disc in `OccupancyGrid.marks` (`set_marks`, part of `occupied()`, bumps `rev`) for `escape.cooldown_s`; `Navigator.marks` lives across targets. `ctx.clearance` = last safety corridor clearance. Phase 4: `Navigator._plan_route` (terrain planner when `terrain.steer` and `ctx.trav` (`core._steer_trav`), A* fallback, A* keeps the leg after a failure: `_steer_off_leg`, `planner_used`). Tests: `tests/test_escape.py`. Invariants: ESCAPE commands no reverse; the marks layer only adds lethal cells (invariant 16 holds); safety stays last.
+
 ## Frames and units (most bugs come from here)
 
 * Internal: x right, **y up**, yaw CCW radians, metres. Robot frame: x forward, y left. Webots == internal (after
@@ -136,6 +138,8 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | per-section timing / rates | `core._tic/_toc` -> `status.timing`; `runtime.control_hz`; `vision.quad_decimate / nthreads` |
 | approach control | `Navigator._approach` (PID on bearing, D on measured yaw rate) |
 | avoidance / planner | `Navigator._plan_avoid/_avoid`, `lidar_proc.astar`, `PathFollower` |
+| blocked with no path (escape ladder, block marks) | `Navigator._start_escape / _escape / _next_rung`, `lidar.escape.*`, `OccupancyGrid.set_marks` |
+| which planner routes (terrain vs A*) | `Navigator._plan_route`, `terrain.steer`, `core._steer_trav`, `terrain/planner.py` |
 | mission sequence | `mission.py` (`_build_plan`, `step`) |
 | which odometry drives the filter | `AutonomyCore._odometry` |
 | slip / stall / tilt logic | `imu_motion.py` |

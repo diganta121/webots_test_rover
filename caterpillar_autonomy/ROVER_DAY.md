@@ -117,6 +117,35 @@ What each tool does to the rover, so nothing surprises you:
 - **Run:** `python main_real.py --stage 6 --mode competition --record` (the "COMPETITION mode" switch in the dashboard does the same live and persists to `user_overrides.yaml`; the flag only sets the start-up value and wins over the saved one).
   **Expect:** the banner says `mode: competition`; recovery rungs appear in the Log tab. **If not:** it keeps faulting instead of recovering = go back to step 6 and read the fault.
 
+## 8. ROS stack, every option on except YOLO (2026-12-16)
+Settings for this test are in the `hardware:` block of `config/user_overrides.yaml` (backup of the old file: `config/user_overrides.backup_2026-12-16.yaml`;
+copy it back to undo; neither file is committed): YOLO off (too many false positives), depth, VO (used for odometry), SLAM, STVL, terrain map,
+tag passes `vision.pass_mode: fallback` (one pass per frame, the extra passes on a miss: measured on this laptop at 1280x720, `all` = 69 ms per frame = ~14 fps,
+`fallback` = 12 ms; at 640x480 31 / 8 ms) and the AI advisor (`ai.backend: ground_station`; the model runs in `ai_advisor_node`) on. Recovery mode as saved
+(competition recommended). Camera frames to ROS: 30 fps (`ros.link.camera_hz`, was 15).
+
+Before the first run:
+- [ ] **RealSense on a USB 3 port (blue) with a USB 3 cable.** The 2026-12-14 log shows colour at 640x480: on USB 2 the D435i cannot give 1280x720 at 30 fps with depth.
+  **Expect:** no "RealSense is on USB 2" line in the problems list; the health panel shows `usb` 3.x and `color_size` [1280, 720].
+- [ ] Ollama answers from WSL: `wsl -d cac-jazzy -- curl -s -o /dev/null -w "%{http_code}" http://172.29.80.1:11434/api/tags` prints 200. **If not:** the Windows host IP changed after a reboot:
+  `wsl -d cac-jazzy -- ip route` (the `default via` address) goes into `ai.ground_station.url`; Ollama must listen beyond 127.0.0.1 (`OLLAMA_HOST=0.0.0.0`).
+- [ ] Optional, if tags blur while turning: `depth.realsense.color_exposure: 80` (8 ms, D435 RGB units of 100 us; CHECK the picture is not too dark, raise `color_gain` if it is), reconnect the camera.
+
+Runs (one at a time, wheels lifted for the first, then on the floor; hand on E-STOP; each ends with Ctrl+C and `.\scripts\rover.ps1 down`):
+
+| Run | Command | Watch |
+|---|---|---|
+| A native | `.\scripts\rover.ps1 up hw -Nav native -Ai ollama:qwen2.5vl:3b` | our A* + follower |
+| B nav2 | `.\scripts\rover.ps1 up hw -Nav nav2 -Ai ollama:qwen2.5vl:3b` | Nav2 on our map |
+| C explorer | `.\scripts\rover.ps1 up hw -Nav explorer -Ai ollama:qwen2.5vl:3b` | RTAB-Map + Nav2 |
+
+In every run note: camera fps in the health panel (expect ~30, was 15), tags seen (Log tab, cat `vision`: "tag N seen at ..."), recoveries (cat `recovery`,
+especially "reverse limit is used up ... driving forward" = the 2026-12-16 fix), "ai hints are arriving and accepted" in the ROS log, and the time the rover
+stands still. Logs: `logs/<date>_stage6_hardware.jsonl` per run.
+Run A only (our own navigator): blocked in front with no way around now shows the Behaviour node **ESCAPE** (cat `nav`: "escape: ... pivot 45 deg left
+(freer side), then creep forward and replan; never reversing"). Expect pivots and short forward creeps, **no reversing**, then AVOID (a way opened) or
+NO_PATH after 4 rungs (the recovery takes over). Switch it off with `lidar.escape.enabled: false` if it misbehaves. `terrain.steer` stays off for this test.
+
 ## Optional
 - [ ] VLM hints from the laptop (`AI_LAN.md`, port 8771): marker task only.
 - [ ] Ground station: rover `python main_real.py --telemetry --telemetry-host 0.0.0.0 --no-dashboard`, laptop `python ground_station.py --rover <rover-ip>:8770` (`GUI_SPLIT.md`). Set `CATERPILLAR_TOKEN` on both machines before binding 0.0.0.0 (AUTH; browser: open `/?token=...` once).

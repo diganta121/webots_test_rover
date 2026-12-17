@@ -1023,8 +1023,11 @@ class HardwareIO:
             f.image_t = getattr(cam, "frame_t", None) or None
             sh = getattr(cam.frame, "shape", None)
             if sh is not None and (sh[1], sh[0]) != (cfg["camera"]["width"], cfg["camera"]["height"]):
+                usb = str(getattr(cam, "usb", "") or "")
+                fix = (f"the RealSense is on USB {usb}: plug it into a USB 3 port (blue) with a USB 3 cable" if usb.startswith("2")
+                       else "tag ranges will be wrong (set them to what the camera gives)")
                 self._problem(f"camera delivers {sh[1]}x{sh[0]} but camera.width/height are {cfg['camera']['width']}x"
-                              f"{cfg['camera']['height']}: tag ranges will be wrong (set them to what the camera gives)", "camera delivers")
+                              f"{cfg['camera']['height']}: {fix}", "camera delivers")
             pack = getattr(cam, "pack", None)                         # RealSense: (id, depth, intr, capture t, VIO gray) in one piece
             if pack is None and getattr(cam, "depth", None) is not None:
                 pack = (cam.depth_id, cam.depth, cam.depth_intr, None, None)

@@ -240,7 +240,7 @@ class Recovery:
             return False
         v = float(self._a("reverse_speed_mps"))
         retrace = bool(self.cfg["mission"]["excavate"].get("allow_retrace_reverse", False))
-        done, t0, vetoed_since = 0.0, self.t, None
+        done, t0, vetoed_since, capped_since = 0.0, self.t, None, None
         while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
             yield (-v, 0.0, None, retrace, f"recovery: {tag}")
             done += -self.c.ds
@@ -251,8 +251,17 @@ class Recovery:
                     break
             else:
                 vetoed_since = None
-        if done < 0.25 * dist and self._rear_blocked() and self._front_free():
-            self._note(f"{tag}: the rear is blocked, driving forward {dist:.2f} m instead")
+            # the reverse run is used up (safety.reverse_max_m): the supervisor holds every reverse, so waiting for the time-out only
+            # stands still (profiling 2026-12-16: 22-34 s stalls). Give up and go forward instead.
+            if self._reverse_capped():
+                capped_since = self.t if capped_since is None else capped_since
+                if self.t - capped_since >= float(self._a("reverse_veto_s")):
+                    break
+            else:
+                capped_since = None
+        if done < 0.25 * dist and (self._rear_blocked() or self._reverse_capped()) and self._front_free():
+            why = "the reverse limit is used up" if self._reverse_capped() else "the rear is blocked"
+            self._note(f"{tag}: {why} (safety: {self.core.safety.info.get('limit')}), driving forward {dist:.2f} m instead")
             yield from self._drive_forward(dist)
             return True
         return done >= 0.5 * dist
@@ -274,6 +283,11 @@ class Recovery:
     def _rear_blocked(self):
         core = self.core
         return core is not None and core.safety.info.get("limit") == "obstacle behind"
+
+    def _reverse_capped(self):
+        """True when the safety supervisor holds reverse motion because the straight reverse run is used up (invariant 19)."""
+        core = self.core
+        return core is not None and core.safety.info.get("limit") == "reverse limit"
 
     def _front_free(self):
         """True when the safety supervisor is not vetoing forward motion (the last command's limit is not 'obstacle ahead')."""
@@ -426,9 +440,10 @@ class Recovery:
         return "resume"
 
     def _watch_repeats(self, t):
-        """Entries into AVOID at (nearly) the same spot, autonomy.stuck_backoffs times within autonomy.stuck_window_s -> kind 'stuck'."""
+        """Entries into AVOID / ESCAPE (one family: ESCAPE -> AVOID is not a new entry) at (nearly) the same spot, autonomy.stuck_backoffs
+        times within autonomy.stuck_window_s -> kind 'stuck'."""
         ms, nav = self.mission, self.nav
-        now = nav.mode == nv.AVOID and ms.state == ms.GOTO
+        now = nav.mode in (nv.AVOID, nv.ESCAPE) and ms.state == ms.GOTO
         entered, self._avoid_prev = now and not self._avoid_prev, now
         if not entered or self.core is None:
             return

@@ -370,7 +370,8 @@ depth:
                                # A guess, so it is not a solid hit: free-space rays (LiDAR, depth pseudo-scan) lower it by lidar.free_logodds each, like any stale hit
   required: auto               # auto = hold the rover when depth is stale and it is the ONLY range sensor (LiDAR feature off); true / false
   stale_s: 1.0                 # depth older than this counts as stale (a RealSense restart after a USB drop takes ~2-3 s)
-  realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: "", stride: 2}   # depth stream size; colour runs at camera.width/height
+  realsense: {width: 640, height: 480, fps: 30, color_too: true, serial: "", stride: 2,   # depth stream size; colour runs at camera.width/height
+              color_exposure: null, color_gain: null}   # null = automatic colour exposure. A number = manual, device units (D435 RGB: 1 = 100 us, so 80 = 8 ms; CHECK on the rover): less motion blur while turning. Applied at connect (reconnect the camera after a change). 1280x720 colour at 30 fps with depth needs USB 3 (the problems list says when it is on USB 2)
 
 # ---------------------------------------------------------------- visual odometry (optional)
 vo:
@@ -397,6 +398,9 @@ vo:
 terrain:
   enabled: false               # build the 3D terrain map from the depth camera (elevation mesh in /mesh, terrain safety points)
   risk: 0.3                    # traversability caution: 0 cautious .. 1 only the hard limits (bends and scales SOFT costs; hard limits never move)
+  steer: false                 # v11 phase 4: the navigator's obstacle routes come from the terrain planner (slope / roughness costs, heading limits)
+                               # instead of plain A*. Falls back to A* (and keeps A* for the rest of that leg) when the terrain planner finds no
+                               # path, raises, or routes through an occupied cell. Needs enabled: true. UNVERIFIED in Webots / on the rover.
   trav_hz: 2.0                 # traversability update rate (Hz)
   safety_half_m: 1.5           # half size of the square around the rover whose lethal cells become safety points (m)
   clear_slope_walls: false     # 2D range hits (depth pseudo-scan) in cells the 3D map saw and judged walkable (hills / gentle slopes) are erased: they are slopes seen edge-on, not walls
@@ -416,7 +420,7 @@ explorer:
   native_fallback: true        # after max_fails / silence / blocked on one leg, our own A* + follower drives that leg instead of NO_PATH (new leg = Nav2 again)
   silent_s: 6.0               # goal sent but no Nav2 velocity for this long = NO_PATH (Nav2 not driving)
   blocked_s: 4.0             # our safety stopped Nav2's velocity this long on one leg = a failure + a new goal (Nav2 replans)
-  inflation_margin_m: 0.15     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.53 m, was a fixed 0.45)
+  inflation_margin_m: 0.25     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.63 m, was a fixed 0.45). 0.15 -> 0.25 (2026-12-16): profiling showed our safety stopping Nav2 "obstacle ahead" ~110 s per run and 6 legs given up; wider keeps its paths outside our corridor. UNVERIFIED until the next easy run
   goal_hz: 10.0                # brain_node (ROS): how often the goal hand-over to Nav2 is checked
   align_log_hz: 1.0            # brain_node (ROS): rate of the "ALIGN" log line (RTAB-Map pose vs core pose vs simulator truth)
   rtabmap:                     # filled into ros2_ws/src/caterpillar_ros/config/rtabmap_explorer.yaml at launch
@@ -588,6 +592,22 @@ lidar:
   avoid_backoff_blind_m: 0.0        # rear UNKNOWN (no LiDAR) but not seen blocked: reverse only this far instead of holding until NO_PATH; 0 = never reverse blind
   avoid_backoff_blind_max: 3        # at most this many blind reverses in a row ...
   avoid_backoff_blind_renew_s: 30.0 # ... the count starts again after this long without one
+  escape:                      # v11 phase 3 (docs/NAVIGATION_V11_PLAN.md): blocked by the safety corridor with NO A* path from here. Replaces the
+                               # back-off (owner 2026-12-16: never reverse blind). Rungs: pivot toward the freer side, creep forward, replan; the sides
+                               # alternate and the pivot grows (+a, -a, +2a, -2a from the heading at the start); NO_PATH when all rungs are used up.
+    enabled: true              # false = the old back-off / hold (reverse only onto known-free floor, avoid_backoff_*)
+    pivot_deg: 45.0            # first pivot; rung k pivots to (1 + k // 2) * pivot_deg off the starting heading
+    pivot_rate_rad_s: 0.5      # commanded turn rate of a rung pivot (hardware: search.turn_pwm power override, like every pivot)
+    forward_m: 0.3             # creep this far after a pivot (stops early when the corridor blocks)
+    forward_speed_mps: 0.08    # slow: the depth camera must see what the creep drives into
+    rungs: 4                   # pivot + creep pairs before NO_PATH (the mission's recovery takes over then)
+    blocked_s: 0.6             # the safety corridor holding a rung this long ends it
+    rung_timeout_s: 8.0        # one rung never takes longer than this
+    look_m: 1.0                # free-side choice: count blocked grid cells within this radius, 20-160 deg left vs right of the heading
+    tie_frac: 0.05             # blocked fractions closer than this = a tie: turn toward the goal
+    cooldown_s: 20.0           # the spot where the corridor stopped the rover stays a grid obstacle this long (planner + line checks avoid it); 0 = off
+    mark_r_m: 0.15             # radius of that mark
+    mark_max_m: 0.6            # no mark when the corridor clearance was larger than this (not a close block)
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
 autonomy:                      # recovery.py: what happens when something falls apart
@@ -619,6 +639,7 @@ autonomy:                      # recovery.py: what happens when something falls 
   backoff_m: 0.4               # no path: reverse this far first (the n-th no_path recovery of a step reverses n x this, capped below)
   backoff_max_m: 1.2           # ... cap of the growing no_path back-off
   rear_blocked_s: 0.8          # a back-off whose rear is vetoed ("obstacle behind") this long gives up and drives FORWARD instead (a wall behind by the pose)
+  reverse_veto_s: 0.5          # a back-off held by the safety "reverse limit" (safety.reverse_max_m used up) this long gives up and drives FORWARD instead (profiling 2026-12-16: it used to wait out the time-out, 22-34 s per stall)
   alt_standoff_deg: [30.0, -30.0, 60.0, -60.0]   # no path: other stand-off points around the tag, tried in this order
   alt_standoff_extra_m: 0.3    # ... each this much farther out
   stall_reverse_m: 0.3
@@ -1250,7 +1271,7 @@ ros:
     stream_timeout_s: {imu: 1.0, lidar: 1.0, camera: 1.5}    # brain: a sensor stream silent this long (its node died) = the rover holds. TEMP 2026-12-14: were 0.3 / 0.35 / 0.5
     gate_margin_m: 0.03        # LiDAR hard-stop margin of the motor gate (smaller than safety.margin_m: the brain's supervisor acts first)
     gate_scan_age_s: 0.6       # motor gate: older LiDAR data (when lidar.required) = stop
-    camera_hz: 15.0            # camera frames sent to ROS (JPEG)
+    camera_hz: 30.0            # camera frames sent to ROS (JPEG). 15 -> 30 (2026-12-16): the rover log of 2026-12-14 showed the brain capped at exactly 15 fps while tag detection took 12-21 ms; tags were missed while turning
     jpeg_quality: 90           # JPEG quality of those frames (tag detection reads them)
     depth_hz: 15.0             # depth frames sent to ROS
     depth_stride: 2            # send every n-th depth pixel in each direction

@@ -8,6 +8,8 @@ Frames: robot x forward, y left, yaw counter-clockwise positive.
 import math
 from types import SimpleNamespace
 
+import numpy as np
+
 from .lidar_proc import PathFollower, astar, line_free, rear_known_free, rear_on_trail, rear_seen_blocked
 from .mathutil import Pose2D, clamp, wrap
 from .turnguard import EXTRA_DEG, SIGN_MESSAGE, WRONG_DEG, stop_lead
@@ -20,13 +22,18 @@ AIM, SWEEP, RETRACE = "SEARCH_AIM", "SEARCH_SWEEP", "RETRACE"
 SCAN = "SEARCH_SCAN"            # the first look-around of a mission: ONE FULL TURN before anything else (search.scan_first)
 GOTO_SPOT, MOVE_TURN, START = "GOTO_SPOT", "MOVE_TURN", "START"
 # Node ids of the Behaviour tab (fsm_spec.py). The navigator is in exactly one of them at any time; `Navigator.node()` says which:
-#   mode      IDLE VISUAL BLIND MAP ALIGN AVOID ARRIVED NO_PATH NOT_FOUND TURN_FAULT   (the approach and the end states)
+#   mode      IDLE VISUAL BLIND MAP ALIGN AVOID ESCAPE ARRIVED NO_PATH NOT_FOUND TURN_FAULT   (the approach and the end states)
 #   search    RETRACE SEARCH_SCAN SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT   (self.search["state"])
 #   START     a target was just given (begin()) and nothing has been decided yet
 AI_AIM = "AI_AIM"               # ai branch: a vision-language model says a marker board is in view at a bearing: turn there, drive a leg
+ESCAPE = "ESCAPE"               # v11 phase 3: blocked by the safety corridor with no A* path from here: pivot toward free space / creep forward,
+                                # replan after each rung, NO_PATH when the rungs are used up. Never reverses (owner directive 2026-12-16)
 SEARCH_NODES = (RETRACE, SCAN, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT, AI_AIM)
 END_MODES = (ARRIVED, NOT_FOUND, NO_PATH, TURN_FAULT)
 RECOVERY_OPTIONS = ("vantage", "open_space", "explore", "step_move")      # search.recovery_order: tried in this order
+# lidar.escape (config/robot.yaml documents every key; the yaml wins key by key)
+ESCAPE_DEFAULTS = dict(enabled=True, pivot_deg=45.0, pivot_rate_rad_s=0.5, forward_m=0.3, forward_speed_mps=0.08, rungs=4, blocked_s=0.6,
+                       rung_timeout_s=8.0, look_m=1.0, tie_frac=0.05, cooldown_s=20.0, mark_r_m=0.15, mark_max_m=0.6)
 
 
 class SpinGuard:
@@ -76,7 +83,9 @@ def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
              blocked=False, held=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
              retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None,
-             ext=None, trail=None)                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
+             ext=None, trail=None,                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
+             clearance=None,                        # safety corridor clearance (m from the bumper) of the last command, None = not measured
+             trav=None)                             # terrain.traversability.Traversability when terrain.steer is on (phase 4), else None
     d.update(kw)
     return SimpleNamespace(**d)
 
@@ -190,6 +199,9 @@ class Navigator:
         self.search = None
         self.leg = 0                  # counts begin() calls: the explorer hands Nav2 a new goal per leg
         self._native_leg = -1         # the leg the explorer gave up on (our own planner drives it)
+        self.marks = []               # (x, y, r, t_expire): where the safety corridor stopped the rover (ESCAPE cooldown); survives new targets
+        self._steer_off_leg = -1      # phase 4: the leg on which the terrain planner failed (A* plans the rest of that leg: no chatter)
+        self.planner_used = ""        # "terrain" | "astar": who planned the last path
 
     @property
     def tol(self):
@@ -245,6 +257,7 @@ class Navigator:
         self.next_plan = None         # what the next look-around spot would be (narrative / behaviour tab)
         self.goal = None              # the look-around spot being driven to
         self._plan_t = -1e9           # last obstacle-avoid plan attempt (rate limit)
+        self.esc = None               # ESCAPE ladder state: rung, phase (pivot | forward), side, goal, turned, moved, t0, blocked_t
 
     def begin(self, target, offset, keep_hint=True, point=None, point_tol=None, pass_through=False, retrying=False, scan_first=False):
         """target = tag id (int), or a name like 'p:dump' / 'w:wp1' together with point=(x, y, yaw) in the world frame (yaw None = any
@@ -457,6 +470,12 @@ class Navigator:
               [(float(lc["avoid_timeout_s"]), "avoid_timeout_s")],
               text=(f"backing off, {self.backoff:.2f} m to go" if self.backoff > 0 else f"blocked at close range {self.block_t:.1f} s (back off after "
                     f"{lc.get('avoid_backoff_after_s', 1.5):g} s)"))
+        es, ec = self.esc, self._ec()
+        gauge("escape", "approach", "Escape rung", (es["rung"] + 1) if (es and self.mode == ESCAPE) else 0, float(ec["rungs"]), "", (ESCAPE,),
+              [(float(ec["rungs"]), "lidar.escape.rungs")],
+              text=(f"{es['phase']}: " + (f"turned {D(abs(es['turned'])):.0f} of {D(abs(es['goal'])):.0f} deg" if es["phase"] == "pivot"
+                                         else f"crept {es['moved']:.2f} of {float(ec['forward_m']):.2f} m") if (es and self.mode == ESCAPE)
+                    else f"{len(self.marks)} block mark(s) in the map (cooldown {float(ec['cooldown_s']):g} s)"))
         pv_goal = D(self._pv_goal)
         gauge("guard", "approach", "Turn guard (rotation of this pivot)", D(self._pv_tot) if self._pv_sign else 0.0,
               max(pv_goal + EXTRA_DEG, 60.0), "deg", (VISUAL, MAP, BLIND, ALIGN), [(pv_goal + EXTRA_DEG, "cap: goal + 45")],
@@ -497,6 +516,7 @@ class Navigator:
     def _step(self, c):
         tr = self.tr
         self._t_now = c.t
+        self._apply_marks(c)
 
         if self.kind == "point":
             if c.map_ok and c.pose is not None:
@@ -561,13 +581,18 @@ class Navigator:
             lc = self.cfg["lidar"]
             if self._nopath_expired(c):
                 return 0.0, 0.0
-            if self.mode != AVOID and self.blocked_t > lc["avoid_trigger_s"] and c.t - self._plan_t >= 0.2:     # A* at most 5 Hz
+            if self.mode not in (AVOID, ESCAPE) and self.blocked_t > lc["avoid_trigger_s"] and c.t - self._plan_t >= 0.2:     # A* at most 5 Hz
                 self._plan_t = c.t
                 if self._plan_avoid(c):
                     if self._blocked_cycle(c, S_w):
                         return 0.0, 0.0
                     self.avoid_t = 0.0
                     self._go(AVOID, f"path to the stand-off blocked for {self.blocked_t:.1f} s (lidar.avoid_trigger_s {lc['avoid_trigger_s']:g}): planned a way around")
+                elif c.blocked and self.mode != NO_PATH and self.blocked_t > lc.get("avoid_backoff_after_s", 1.5) and self._escape_on():
+                    # nose inside an obstacle's safety margin, no path from here: work free FORWARDS (pivot / creep), never reverse
+                    if self._blocked_cycle(c, S_w):
+                        return 0.0, 0.0
+                    self._start_escape(c, f"blocked {self.blocked_t:.1f} s by the safety corridor and no path from here")
                 elif c.blocked and self.mode != NO_PATH and self.blocked_t > lc.get("avoid_backoff_after_s", 1.5) and self._may_reverse(c):
                     # nose inside an obstacle's safety margin: A* cannot start from here. Back off first, then plan again
                     # (before v4 the rover could stand here forever)
@@ -580,6 +605,8 @@ class Navigator:
                     self.log("avoid: blocked and no path from here; backing off, then replanning", "INFO", "nav")
         if self.mode == NO_PATH:                                   # _may_reverse gave up in this cycle
             return 0.0, 0.0
+        if self.mode == ESCAPE:
+            return self._escape(c)
         if self.mode == AVOID:
             return self._avoid(c)
 
@@ -726,9 +753,195 @@ class Navigator:
             return 0.0, 0.0
         return v, w
 
+    def _plan_route(self, c, start, goal):
+        """Global route: the terrain planner when terrain.steer is on and its traversability exists (phase 4), else A*. The terrain
+        planner's path is never trusted over the grid: an empty result, an exception or a path through a lethal cell falls back to A*,
+        and A* keeps the rest of that leg (hysteresis: two planners must not take turns near a hill edge). Returns a path or None."""
+        tc = self.cfg.get("terrain") or {}
+        if tc.get("steer", False) and c.trav is not None and self._steer_off_leg != self.leg:
+            why = ""
+            try:
+                from .terrain.planner import plan as terrain_plan
+                path, _cost, why = terrain_plan(c.grid, c.trav, None, start, goal, self.cfg)
+            except Exception as e:                       # the planner is advisory: A* always takes over
+                path, why = [], f"terrain planner error {e!r}"
+            if path and not self._path_hits_lethal(c.grid, path):
+                self._planner_note("terrain", c)
+                return path
+            self._steer_off_leg = self.leg
+            self.log(f"terrain planner gave no usable path ({why or 'path crosses a lethal cell'}): A* plans the rest of this leg", "WARN", "nav")
+        path = astar(c.grid, start, goal)
+        if path is not None:
+            self._planner_note("astar", c)
+        return path
+
+    def _planner_note(self, who, c):
+        if who != self.planner_used:
+            self.planner_used = who
+            self.log(f"route planned by {'the terrain planner (terrain.steer)' if who == 'terrain' else 'A* on the occupancy grid'}", "INFO", "nav")
+
+    @staticmethod
+    def _path_hits_lethal(grid, path):
+        """True when a waypoint between the first and the last lies in an OCCUPIED cell (the planner must never route through what the grid
+        calls an obstacle; the start and the goal disc may lie inside a margin, as in astar)."""
+        occ = grid.occupied()
+        for x, y in path[1:-1]:
+            ix, iy = grid.world_to_cell(x, y)
+            if 0 <= ix < grid.nx and 0 <= iy < grid.ny and occ[iy, ix]:
+                return True
+        return False
+
+    # ------------------------------------------------------------------ escape (v11 phase 3, docs/NAVIGATION_V11_PLAN.md)
+    def _ec(self):
+        return dict(ESCAPE_DEFAULTS, **(self.cfg["lidar"].get("escape") or {}))
+
+    def _escape_on(self):
+        return bool(self._ec()["enabled"])
+
+    def _start_escape(self, c, why):
+        """Blocked by the corridor with no path from here (the old answer: reverse, or hold until NO_PATH). Rungs: pivot toward the freer
+        side, creep forward if the front is clear, replan; the sides alternate and the pivot grows (+a, -a, +2a, -2a from the heading at
+        the start). Never reverses. The blocking spot becomes a temporary mark in the grid so MAP / VISUAL do not drive straight back in."""
+        e = self._ec()
+        self.follower.set_path([])
+        self.backoff = 0.0
+        if c.grid is not None:
+            c.grid.set_extra(0.0)
+        self._mark_block(c)
+        self._apply_marks(c)
+        side = self._free_side(c)
+        a = float(e["pivot_deg"])
+        self.esc = dict(rung=0, side0=side, phase="pivot", t0=c.t, turned=0.0, net=0.0, moved=0.0, blocked_t=0.0, goal=side * math.radians(a))
+        self._go(ESCAPE, f"{why}: escaping forwards, rung 1 of {int(e['rungs'])}: pivot {a:g} deg to the {'left' if side > 0 else 'right'} (the freer side)")
+        self.log(f"escape: {why}; pivot {a:g} deg {'left' if side > 0 else 'right'} (freer side), then creep forward and replan; never reversing", "INFO", "nav")
+
+    def _free_side(self, c):
+        """+1 (left) or -1 (right): the side with fewer blocked cells (grid.inflated(), out of the map counts as blocked) within
+        lidar.escape.look_m, in the sector 20-160 deg off the heading. A near tie turns toward the goal."""
+        e = self._ec()
+        g, p = c.grid, c.pose
+        toward = 1.0 if (not self.tr.valid or self.tr.beta >= 0.0) else -1.0
+        if g is None or p is None:
+            return toward
+        k = max(int(float(e["look_m"]) / g.res), 1)
+        cx, cy = g.world_to_cell(p.x, p.y)
+        yy, xx = np.mgrid[cy - k:cy + k + 1, cx - k:cx + k + 1]
+        inside = (xx >= 0) & (xx < g.nx) & (yy >= 0) & (yy < g.ny)
+        blocked = np.ones(xx.shape, bool)
+        inf = g.inflated()
+        blocked[inside] = inf[yy[inside], xx[inside]]
+        dx, dy = (xx - cx) * g.res, (yy - cy) * g.res
+        r = np.hypot(dx, dy)
+        rel = np.arctan2(dy, dx) - p.yaw
+        rel = (rel + math.pi) % (2.0 * math.pi) - math.pi
+        ring = (r > 0.5 * g.res) & (r <= k * g.res)
+        lo, hi = math.radians(20.0), math.radians(160.0)
+        left, right = ring & (rel > lo) & (rel < hi), ring & (rel < -lo) & (rel > -hi)
+        fl = float(blocked[left].mean()) if left.any() else 1.0
+        fr = float(blocked[right].mean()) if right.any() else 1.0
+        if abs(fl - fr) < float(e["tie_frac"]):
+            return toward
+        return 1.0 if fl < fr else -1.0
+
+    def _mark_block(self, c):
+        """Remember where the corridor stopped the rover: a disc (escape.mark_r_m) just past the measured clearance, for escape.cooldown_s."""
+        e = self._ec()
+        cool, r = float(e["cooldown_s"]), float(e["mark_r_m"])
+        if c.pose is None or c.clearance is None or cool <= 0.0 or float(c.clearance) > float(e["mark_max_m"]):
+            return
+        d = 0.5 * float(self.cfg["robot"]["length_m"]) + max(float(c.clearance), 0.0) + r
+        x, y = c.pose.x + d * math.cos(c.pose.yaw), c.pose.y + d * math.sin(c.pose.yaw)
+        self.marks = [m for m in self.marks if math.hypot(m[0] - x, m[1] - y) > r] + [(x, y, r, c.t + cool)]
+
+    def _apply_marks(self, c):
+        if self.marks:
+            self.marks = [m for m in self.marks if m[3] > c.t]
+        g = c.grid
+        if g is not None and hasattr(g, "set_marks") and (self.marks or getattr(g, "_marks_key", ())):
+            g.set_marks([(x, y, r) for x, y, r, _ in self.marks])
+
+    def _escape(self, c):
+        e, s = self._ec(), self.esc
+        if s is None or c.pose is None or c.grid is None:
+            self.esc = None
+            self._go(VISUAL, "escape needs the trusted pose and the map: handing the decision back to the approach")
+            return 0.0, 0.0
+        if c.t - s.get("t_last", c.t) > 1.0:            # a search ran in between (target lost, then found again): this rung is stale
+            self.esc = None
+            self._go(VISUAL, "escape interrupted by a search: back to the approach (blocked again = a fresh escape)")
+            return 0.0, 0.0
+        s["t_last"] = c.t
+        self._go(ESCAPE, lambda: self._pre() + "escape goes on")     # records search -> ESCAPE when a short search ran in between; else no-op
+        if self.nopath_t0 is not None:
+            self.nopath_t0 += c.dt                      # the no-path clock waits while the ladder works (its rungs bound the time)
+        el = c.t - s["t0"]
+        s["blocked_t"] = s["blocked_t"] + c.dt if c.blocked else 0.0
+        if s["phase"] == "pivot":
+            s["turned"] += c.dth
+            bad = self._turn_bad(s, c, s["goal"])
+            if bad:
+                self.esc = None
+                return self._turn_fault(bad, c, requested=abs(s["goal"]), turned=abs(s["turned"]))
+            done = abs(s["turned"]) >= abs(s["goal"]) - self._lead(c)
+            stopped = s["blocked_t"] > float(e["blocked_s"])
+            if done or stopped or el > float(e["rung_timeout_s"]):
+                why = "pivot done" if done else ("pivot blocked by the safety corridor" if stopped else "pivot timed out")
+                out = self._escape_replan(c, why)
+                if out is not None:
+                    return out
+                if stopped:
+                    return self._next_rung(c, why)
+                s.update(phase="forward", t0=c.t, moved=0.0, blocked_t=0.0)
+                return 0.0, 0.0
+            self.pwm_override = self._turn_pwm()
+            return 0.0, math.copysign(float(e["pivot_rate_rad_s"]), s["goal"])
+        s["moved"] += abs(c.ds)                        # forward creep
+        stopped = s["blocked_t"] > float(e["blocked_s"])
+        if s["moved"] >= float(e["forward_m"]) or stopped or el > float(e["rung_timeout_s"]):
+            why = (f"crept {s['moved']:.2f} m" if not stopped else "forward blocked by the safety corridor")
+            if stopped:
+                self._mark_block(c)
+            out = self._escape_replan(c, why)
+            if out is not None:
+                return out
+            return self._next_rung(c, why)
+        return float(e["forward_speed_mps"]), 0.0
+
+    def _escape_replan(self, c, why):
+        """After a rung: a path now -> AVOID follows it; the straight way free -> back to the approach; else None (next rung)."""
+        if self._plan_avoid(c):
+            self.esc = None
+            self.avoid_t, self.replan_t, self.block_t = 0.0, 0.0, 0.0
+            self._go(AVOID, f"escape: {why}, and a way around opened up: following it")
+            return 0.0, 0.0
+        S_w = c.pose.to_world(self.tr.S)
+        if not c.blocked and line_free(c.grid, (c.pose.x, c.pose.y), S_w, skip_start=0.3, skip_end=0.3):
+            self.esc = None
+            self.blocked_t = 0.0
+            self._go(VISUAL, f"escape: {why}; the straight way to the goal is free: back to the approach")
+            return 0.0, 0.0
+        return None
+
+    def _next_rung(self, c, why):
+        e, s = self._ec(), self.esc
+        n = int(e["rungs"])
+        s["net"] += s["turned"]
+        k = s["rung"] + 1
+        if k >= n:
+            self.esc = None
+            self.follower.set_path([])
+            self._go(NO_PATH, f"escape: all {n} rungs tried (pivots both ways, forward creeps), still blocked with no path: the mission's recovery takes over")
+            self.log(f"escape: {n} rungs tried, still no way out ({why}); giving up on this leg (no path)", "WARN", "nav")
+            return 0.0, 0.0
+        side = s["side0"] if k % 2 == 0 else -s["side0"]
+        a = float(e["pivot_deg"]) * (1 + k // 2)
+        s.update(rung=k, phase="pivot", t0=c.t, turned=0.0, moved=0.0, blocked_t=0.0, goal=side * math.radians(a) - s["net"])
+        self.log(f"escape rung {k + 1} of {n} ({why}): pivot to {a:g} deg {'left' if side > 0 else 'right'} of the starting heading", "INFO", "nav")
+        return 0.0, 0.0
+
     def _plan_avoid(self, c):
         S_w = c.pose.to_world(self.tr.S)
-        path = astar(c.grid, (c.pose.x, c.pose.y), S_w)
+        path = self._plan_route(c, (c.pose.x, c.pose.y), S_w)
         if path is None:
             if self.nopath_t0 is None:
                 self.nopath_t0 = c.t
@@ -829,6 +1042,14 @@ class Navigator:
                 self.backoff, self.replan_t = 0.0, 9.9
             return -0.08, 0.0
         self.block_t = self.block_t + c.dt if c.blocked else 0.0
+        if self.block_t > lc.get("avoid_backoff_after_s", 1.5) and self._escape_on():
+            self.block_t = 0.0
+            # counted like a hand-over from the approach: a goal inside a margin always 'has' a path (the goal disc is free), so
+            # AVOID -> ESCAPE -> AVOID would cycle at the same spot for ever (tests/test_livelock.py BlockedStandoffTests)
+            if self._blocked_cycle(c, c.pose.to_world(self.tr.S)):
+                return 0.0, 0.0
+            self._start_escape(c, f"blocked {lc.get('avoid_backoff_after_s', 1.5):g} s at close range while going around")
+            return self._escape(c)
         if self.block_t > lc.get("avoid_backoff_after_s", 1.5) and self._may_reverse(c):
             self.block_t, self.backoff, self.backoff_t0 = 0.0, self.backoff_len(lc), self.avoid_t
             c.grid.set_extra(min(c.grid.extra + lc["avoid_extra_step_m"], lc["avoid_extra_max_m"]))
@@ -1266,7 +1487,7 @@ class Navigator:
             x, y, why, face = spot
             path = None
             if c.grid is not None and c.pose is not None:
-                path = astar(c.grid, (c.pose.x, c.pose.y), (x, y))
+                path = self._plan_route(c, (c.pose.x, c.pose.y), (x, y))
             if path is None:
                 path = [(pose.x, pose.y), (x, y)]
             self.follower.set_path(path)

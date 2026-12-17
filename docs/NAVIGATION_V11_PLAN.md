@@ -151,6 +151,18 @@ Phases 1, 2 and 3 are independent of each other after Phase 0 and can be done in
 ### Risks
 - Pivoting inside the spin cap near a wall can still hit the corner: the safety corridor must remain the arbiter; `pivot_clear` is not extended (invariant 1).
 
+### Status (2026-12-16, in code, not committed)
+- New navigator mode **`ESCAPE`** (`navigator.py` `_start_escape` / `_escape` / `_escape_replan` / `_next_rung` / `_free_side`), config `lidar.escape.*` (on by default; `enabled: false` = the old back-off / hold).
+- It replaces the back-off in both places: the approach trigger (blocked `avoid_backoff_after_s` with no A* path) and `_avoid` (blocked at close range while following a path).
+- **Deviation from step 3.2 (owner directive 2026-12-16, never reverse blind):** the ladder never reverses. Each rung pivots toward the freer side, then creeps forward `forward_m` if the corridor allows, then replans. The sides alternate and the pivot grows (+a, -a, +2a, -2a from the starting heading). After `rungs` rungs it goes to NO_PATH, and the mission's recovery takes over.
+- A path after a rung hands over to AVOID. The straight way free hands back to the approach. The no-path clock is paused while the ladder runs (the rungs bound its time).
+- **Blocked-spot memory, in place of step 4's per-cell `_blocked_cycle`:** the spot where the corridor stopped the rover becomes a disc in a new grid layer, `OccupancyGrid.marks` (`set_marks`, ORed into `occupied()`, bumps `rev`), for `escape.cooldown_s`. A* and `line_free` route around it, so MAP / VISUAL do not drive straight back in.
+- `_blocked_cycle` now also counts the AVOID→ESCAPE hand-over. Without it, a stand-off inside a rock's margin always "has" a path (A* treats the goal disc as free), and the rover cycled AVOID→ESCAPE→AVOID at one spot for 80 s (`test_livelock.BlockedStandoffTests`). It now ends after 3 tries: ARRIVED (arrived_by blocked) within `blocked_arrive_m`, else NO_PATH. The spec has edges AVOID→ARRIVED(blocked) and AVOID→NO_PATH(cycle).
+- FSM: node ESCAPE, with edges approach→ESCAPE, AVOID→ESCAPE, search→ESCAPE, ESCAPE→AVOID / VISUAL / NO_PATH / TURN_FAULT, and the lost edges. The escape thresholds are in `NAV_PARAMS` (Behaviour tab), and there is an `escape` gauge in `Navigator.live()`.
+- Also wired: the recovery stuck detector (counts AVOID / ESCAPE entries as one family), `narrate`, `runlog`, `web/app.js`.
+- Tests: `tests/test_escape.py` (scripted world: a wall across the grid → ESCAPE, no reverse command, both sides tried, NO_PATH within the bounded time, every change an edge; the free-side choice; marks expire; a gap opening → AVOID; switch off).
+- Not done: the visible Webots check.
+
 ---
 
 ## Phase 4: the terrain planner steers the navigator
@@ -172,6 +184,15 @@ Phases 1, 2 and 3 are independent of each other after Phase 0 and can be done in
 
 ### Risks
 - Two planners disagreeing near the hill edge produce chatter: add a hysteresis (keep the planner chosen for the current leg).
+
+### Status (2026-12-16, in code, not committed)
+- `terrain.steer` (default false).
+- `Navigator._plan_route` is used by `_plan_avoid` (AVOID and the escape replans) and by the look-around spot route. It calls `terrain.planner.plan` with the core's `TerrainRuntime.trav` (handed in as `ctx.trav` by `core._steer_trav` only when steer is on).
+- It falls back to A* on an exception, an empty path, or a waypoint inside an occupied cell. A* then keeps the rest of that leg (hysteresis: `_steer_off_leg`; a new `begin()` tries the terrain planner again). The planner used is logged (category `nav`) once per change and kept in `nav.planner_used`.
+- The 5 Hz rate limit is the existing one of the avoid trigger.
+- **Phase 2 is not done** (slope-aware grid, invariant 16 exception, needs the owner's approval), so the terrain planner uses its own soft costs and heading limits on top of today's grid.
+- Tests: `tests/test_escape.py::TerrainSteerTests`.
+- Not done: the "medium / hard tour with steer on" exit test (owner 2026-12-16: easy only for now) and a visible Webots run with `terrain.steer: true`.
 
 ---
 

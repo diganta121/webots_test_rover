@@ -110,6 +110,8 @@ def narrate(n):
         return pre + "Arrived.", "arrived"
     if mode == "AVOID":
         return pre + "Driving around an obstacle (planned path).", "avoid"
+    if mode == "ESCAPE":
+        return pre + "Blocked with no way around from here: turning toward open floor and creeping forward to find one (never reversing).", "escape"
     if mode in ("SEARCH_SCAN", "SEARCH_DWELL", "SEARCH_SWEEP", "SEARCH_TURN", "SEARCH_AIM", "RETRACE", "RECOVER_MOVE", "GOTO_SPOT"):
         sp, cap = sr.get("spin_deg", 0), sr.get("spin_cap", 720)
         nxt = _plan_text(sr)

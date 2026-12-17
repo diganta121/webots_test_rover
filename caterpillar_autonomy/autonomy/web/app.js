@@ -986,7 +986,7 @@ B.renderNav = () => {
 
 // ---------------------------------------------------------------- the search sub-diagram with live values
 const SV_ENTRY = {id: 'ENTRY', x: 500, y: 34, w: 330, h: 32, label: 'target not usable: from START / the approach', pill: true, bend: 0};
-const SV_PILLS = {P_AP: {id: 'P_AP', x: 935, y: 215, w: 110, h: 44, label: 'back to the approach', pill: true, ids: ['VISUAL', 'MAP', 'ALIGN', 'ARRIVED', 'AVOID']},
+const SV_PILLS = {P_AP: {id: 'P_AP', x: 935, y: 215, w: 110, h: 44, label: 'back to the approach', pill: true, ids: ['VISUAL', 'MAP', 'ALIGN', 'ARRIVED', 'AVOID', 'ESCAPE']},
                   P_NF: {id: 'P_NF', x: 935, y: 345, w: 110, h: 36, label: 'NOT_FOUND', pill: true, ids: ['NOT_FOUND']},
                   P_TF: {id: 'P_TF', x: 935, y: 440, w: 110, h: 36, label: 'TURN_FAULT', pill: true, ids: ['TURN_FAULT']}};
 const SV_FRAME = {id: 'FRAME', x: 440, y: 280, w: 830, h: 430, fixed: true};
@@ -995,7 +995,7 @@ B.renderSearch = () => {
   const inSearch = id => (byId[id] || {}).group === 'search', sub = id => { const n = byId[id]; return {id, x: n.sx, y: n.sy, w: 128, h: 46}; };
   const at = (id, role) => {
     if (inSearch(id)) return sub(id);
-    if (role === 'from') return ['START', 'VISUAL', 'MAP', 'BLIND', 'ALIGN', 'AVOID'].includes(id) ? SV_ENTRY : null;
+    if (role === 'from') return ['START', 'VISUAL', 'MAP', 'BLIND', 'ALIGN', 'AVOID', 'ESCAPE'].includes(id) ? SV_ENTRY : null;
     return Object.values(SV_PILLS).find(p => p.ids.includes(id)) || null;
   };
   // an arrow that leaves the search is drawn from the frame (it can start in any search state)

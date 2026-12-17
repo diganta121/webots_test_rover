@@ -55,6 +55,10 @@ DEFAULTS = {
                                                       # frames alternate: depth from the ON frames (half rate), the VIO gray image
                                                       # from the OFF frames = no dot pattern; measured: 100 % of IR1 corners sit on dots)
     "laser_power": 150,                               # mW, 0..360 step 30 (presets change it: set explicitly); None = leave it
+    "color_exposure": None,                           # colour sensor: None = automatic exposure (unchanged); a number = manual exposure
+                                                      # in DEVICE units (D435 RGB: librealsense range 1..10000, 1 unit = 100 us, so 80
+                                                      # = 8 ms; CHECK on the rover) to cut motion blur while turning
+    "color_gain": None,                               # colour sensor gain with a manual exposure (None = leave it); raise it in dim light
     "filters": {
         "decimation": 2,                              # 0 / 1 = off; 2 -> 424x240
         "decimation_mode": "stride",                  # stride = every k-th pixel in numpy (nearest: never mixes near and far; 0.1 ms) |
@@ -392,6 +396,44 @@ def set_sensor_options(rs, sensor, c):
     return bad
 
 
+def set_color_options(rs, device, c):
+    """Manual colour exposure / gain (c.color_exposure / color_gain; None = leave the device on automatic). Returns what could not be set."""
+    exp, gain = c.get("color_exposure"), c.get("color_gain")
+    if exp is None and gain is None:
+        return []
+    try:
+        sensor = device.first_color_sensor()
+    except Exception as e:
+        return [f"colour sensor: {e}"]
+    bad = []
+    steps = ([("enable_auto_exposure", 0.0), ("exposure", float(exp))] if exp is not None else []) + \
+            ([("gain", float(gain))] if gain is not None else [])
+    for name, v in steps:
+        try:
+            sensor.set_option(getattr(rs.option, name), v)
+        except Exception as e:
+            bad.append(f"colour {name} {v:g}: {e}")
+    return bad
+
+
+def usb_type(rs, device):
+    """The USB connection the device reports ("3.2", "2.1", ...) or "" when it does not say."""
+    try:
+        key = rs.camera_info.usb_type_descriptor
+        return str(device.get_info(key)) if device.supports(key) else ""
+    except Exception:
+        return ""
+
+
+def usb2_problem(usb, got, want):
+    """The problems-list sentence when the camera is on USB 2.x (None on USB 3 / unknown). got / want = (w, h) of the colour stream."""
+    if not usb.startswith("2"):
+        return None
+    lost = f": colour runs at {got[0]}x{got[1]} instead of {want[0]}x{want[1]}" if tuple(got) != tuple(want) else ""
+    return (f"RealSense is on USB {usb}{lost}. Plug it into a USB 3 port (blue) with a USB 3 cable: small or far tags are missed "
+            f"at the lower size")
+
+
 # ----------------------------------------------------------------------------- the camera
 class RealSenseCamera:
     def __init__(self, cfg):
@@ -485,8 +527,11 @@ class RealSenseCamera:
         ci = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
         self.intr = (int(ci.width), int(ci.height), float(ci.fx), float(ci.fy), float(ci.ppx), float(ci.ppy))
         self.color_intr = (ci.fx, ci.fy, ci.ppx, ci.ppy, ci.width, ci.height)
+        dev = prof.get_device()
+        self.usb = usb_type(rs, dev)
+        self.option_errors = list(self.option_errors) + set_color_options(rs, dev, c)
         self.actual = dict(width=int(ci.width), height=int(ci.height), fps=int(fps), fourcc="BGR8", depth=bool(depth),
-                           depth_size=[int(c["width"]), int(c["height"])] if depth else None, ir=bool(ir))
+                           depth_size=[int(c["width"]), int(c["height"])] if depth else None, ir=bool(ir), usb=self.usb)
 
     def reconfigure(self, cfg):
         """Live changes (adapter.rebind after a dashboard edit / core rebuild): filters, preset, emitter, laser power, VIO image kind.
@@ -800,6 +845,9 @@ class RealSenseCamera:
         """A sentence for the problems list (None when fine)."""
         if self.error:
             return f"RealSense: {self.error}"
+        usb = usb2_problem(self.usb, (self.actual["width"], self.actual["height"]), (self.cc["width"], self.cc["height"]))
+        if usb:
+            return usb
         if self.depth_on and not self.has_depth:
             return self.note
         if self.option_errors:
@@ -815,7 +863,8 @@ class RealSenseCamera:
                     filters=([f"stride{self.fast[0]}_numpy"] + (["threshold_numpy"] if self.fast[1] is not None else [])) if self.fast
                     else [n for n, _ in self.chain],
                     depth_shape=list(self.depth.shape) if self.depth is not None else None,
-                    vio_image=self.gray[3] if self.gray is not None else None, imu=self.imu_status(), restarts=self.restarts)
+                    vio_image=self.gray[3] if self.gray is not None else None, imu=self.imu_status(), restarts=self.restarts,
+                    usb=self.usb, color_size=[self.actual["width"], self.actual["height"]])
 
     def close(self):
         self._run = False

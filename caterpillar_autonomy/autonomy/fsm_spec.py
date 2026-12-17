@@ -37,6 +37,11 @@ NAV_PARAMS = {
     "lidar.avoid_timeout_s": ("No path this long = NO_PATH", 2, 60, 1, "s"),
     "lidar.avoid_backoff_after_s": ("Blocked this long while avoiding: back off", 0.5, 10, 0.1, "s"),
     "lidar.avoid_backoff_m": ("Back-off distance", 0.05, 1.0, 0.05, "m"),
+    "lidar.escape.pivot_deg": ("Escape: first pivot toward the freer side", 15, 90, 5, "deg"),
+    "lidar.escape.forward_m": ("Escape: forward creep after each pivot", 0.05, 1.0, 0.05, "m"),
+    "lidar.escape.rungs": ("Escape: pivot + creep rungs before NO_PATH", 1, 8, 1, ""),
+    "lidar.escape.blocked_s": ("Escape: the corridor holding a rung this long ends it", 0.2, 3.0, 0.1, "s"),
+    "lidar.escape.rung_timeout_s": ("Escape: one rung at most", 2, 30, 1, "s"),
     "approach.blocked_cycles": ("Blocked this many times at one spot = stop the cycle (0 = off)", 0, 10, 1, ""),
     "approach.blocked_arrive_m": ("... and count as arrived this close to the stand-off", 0, 1.5, 0.05, "m"),
     "search.look_s": ("Look pause after aiming", 0, 2, 0.05, "s"),
@@ -71,7 +76,7 @@ RECOVERY_LABELS = {
 
 # ---------------------------------------------------------------------------------------------------------------- navigator
 SEARCH_IDS = list(nv.SEARCH_NODES)                                   # RETRACE SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT
-APPROACH_IDS = [nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AVOID]
+APPROACH_IDS = [nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AVOID, nv.ESCAPE]
 END_IDS = [nv.ARRIVED, nv.NO_PATH, nv.NOT_FOUND, nv.TURN_FAULT]
 NAV_IDS = [nv.IDLE, nv.START] + APPROACH_IDS + END_IDS + SEARCH_IDS
 GROUPS = {"@ANY": NAV_IDS, "@SEARCH": SEARCH_IDS, "@APPROACH": APPROACH_IDS}
@@ -91,7 +96,12 @@ _NODES = [
      "Inside the arrival tolerance of the stand-off point: the rover turns on the spot until it faces the tag squarely."),
     (nv.ARRIVED, "ARRIVED", "end", 905, 110, None, None, "Stand-off reached with the heading inside the tolerance. The mission goes on (hold, then the next step)."),
     (nv.AVOID, "AVOID", "approach", 650, 255, None, None,
-     "Something blocks the way. The rover follows a path around it (A* on the LiDAR map); if its nose is inside an obstacle's safety margin it backs off first."),
+     "Something blocks the way. The rover follows a path around it (A* on the occupancy grid, or the terrain planner with terrain.steer); "
+     "blocked at close range with no path: ESCAPE (or, with lidar.escape off, a back-off onto floor seen free)."),
+    (nv.ESCAPE, "ESCAPE", "approach", 650, 360, None, None,
+     "Blocked by the safety corridor and no path from here. Never reverses: pivot toward the freer side (lidar.escape.pivot_deg), creep forward "
+     "(forward_m) if the front is clear, replan; the sides alternate and the pivot grows; the blocking spot stays a grid obstacle for "
+     "cooldown_s. A path -> AVOID, the straight way free -> the approach, all rungs used -> NO_PATH (the mission's recovery)."),
     (nv.NO_PATH, "NO_PATH", "end", 905, 255, None, None,
      "No path to the goal for lidar.avoid_timeout_s (the goal point is inside an obstacle, or the rover is walled in): the mission faults, Retry once it is clear. Before the fix the rover cycled MAP -> AVOID -> 'went around' forever (fuzz case 28)."),
     (nv.TURN_FAULT, "TURN_FAULT", "end", 905, 360, None, None,
@@ -151,28 +161,39 @@ def _edges():
           ["mission.heading_tol_deg", "search.pivot_stall_s"]),
         E(nv.ALIGN, [nv.VISUAL, nv.MAP, nv.BLIND], "pushed away: distance > 2 x {mission.arrival_tol_m} m, aligning stops and the approach goes on", ["mission.arrival_tol_m"], "", "ALIGN>approach"),
         E([nv.VISUAL, nv.MAP, nv.BLIND], nv.ARRIVED, "pass-through waypoint reached or passed (no stop, the mission switches to the next one at once)", [], "", "approach>ARRIVED"),
-        E([nv.VISUAL, nv.MAP, nv.BLIND], nv.ARRIVED, "stand-off point blocked by an obstacle: blocked {approach.blocked_cycles} times at the same spot with no progress, within {approach.blocked_arrive_m} m of it: stop here (arrived_by 'blocked')",
+        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.AVOID], nv.ARRIVED, "stand-off point blocked by an obstacle: blocked {approach.blocked_cycles} times at the same spot with no progress, within {approach.blocked_arrive_m} m of it: stop here (arrived_by 'blocked')",
           ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>ARRIVED(blocked)"),
         # ---- avoidance
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN], nv.AVOID, "path blocked for {lidar.avoid_trigger_s} s (LiDAR map / safety corridor): plan a way around; or blocked {lidar.avoid_backoff_after_s} s with no path: back off, then plan",
           ["lidar.avoid_trigger_s", "lidar.avoid_backoff_after_s", "lidar.avoid_backoff_m"], "", "approach>AVOID"),
         E(S, nv.AVOID, "target found again while the way ahead is blocked (blocked time kept from before)", [], "", "search>AVOID"),
         E(nv.AVOID, nv.VISUAL, "path finished, or avoid time over 4 x {lidar.avoid_timeout_s} s, or the pose / map is lost: back to the approach", ["lidar.avoid_timeout_s"]),
+        # ---- escape (v11 phase 3): blocked at close range with no path, forwards only
+        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN], nv.ESCAPE, "blocked {lidar.avoid_backoff_after_s} s by the safety corridor and no A* path from here "
+          "(lidar.escape.enabled): pivot toward the freer side, then creep forward", ["lidar.avoid_backoff_after_s", "lidar.escape.pivot_deg", "lidar.escape.forward_m"],
+          "", "approach>ESCAPE"),
+        E(nv.AVOID, nv.ESCAPE, "blocked {lidar.avoid_backoff_after_s} s at close range while following the path: escape forwards instead of backing off",
+          ["lidar.avoid_backoff_after_s"]),
+        E(S, nv.ESCAPE, "target found again while an escape was under way (the ladder goes on)", [], "", "search>ESCAPE"),
+        E(nv.ESCAPE, nv.AVOID, "after a rung (pivot or forward creep) a path around opened up: follow it"),
+        E(nv.ESCAPE, nv.VISUAL, "after a rung the straight way to the goal is free, or the pose / map is lost, or the escape was interrupted: back to the approach"),
+        E(nv.ESCAPE, nv.NO_PATH, "all {lidar.escape.rungs} rungs tried (pivots both ways, forward creeps), still blocked with no path: the mission's recovery takes over",
+          ["lidar.escape.rungs", "lidar.escape.blocked_s", "lidar.escape.rung_timeout_s"]),
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AVOID], nv.NO_PATH,
           "no A* path to the goal for {lidar.avoid_timeout_s} s, counted across back-offs and replans (the goal is inside an obstacle or walled in): the mission faults, Retry continues",
           ["lidar.avoid_timeout_s"], "", "approach>NO_PATH"),
-        E([nv.VISUAL, nv.MAP, nv.BLIND], nv.NO_PATH, "blocked {approach.blocked_cycles} times at the same spot with no progress toward the goal, further than {approach.blocked_arrive_m} m from it: the goal is blocked, the mission faults",
+        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.AVOID], nv.NO_PATH, "blocked {approach.blocked_cycles} times at the same spot with no progress toward the goal (hand-overs to AVOID / ESCAPE), further than {approach.blocked_arrive_m} m from it: the goal is blocked, the mission faults",
           ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>NO_PATH(cycle)"),
         E(nv.MAP, nv.NO_PATH, "explorer mode (nav:=explorer): Nav2 failed this leg explorer.max_fails times, or sent no velocity for "
           "explorer.silent_s after the goal: the mission faults, Retry continues", [], "", "explorer>NO_PATH"),
         # ---- closed-loop turn guard
-        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.SCAN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
+        E([nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.ESCAPE, nv.SCAN, nv.AIM, nv.SWEEP, nv.TURN, nv.MOVE_TURN, nv.AI_AIM], nv.TURN_FAULT,
           "turn guard: the measured rotation has the wrong sign (> 10 deg) or the pivot turned more than the goal + 45 deg", [], "guard", "turn_guard>TURN_FAULT"),
         # ---- target lost: a new search starts
-        E([nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID], nv.RETRACE,
+        E([nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID, nv.ESCAPE], nv.RETRACE,
           "target lost for good (not seen for {approach.hold_s} s and the blind limits are used up) and it was seen on this leg: retrace the breadcrumbs ({search.retrace})",
           ["approach.hold_s", "approach.max_blind_s", "approach.max_blind_dist_m", "search.retrace"], "", "lost>RETRACE"),
-        E([nv.START] + [nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID], nv.AIM,
+        E([nv.START] + [nv.VISUAL, nv.BLIND, nv.ALIGN, nv.AVOID, nv.ESCAPE], nv.AIM,
           "no usable target; the map / memory says where the tag is: aim there first, then sweep", ["approach.hold_s"], "", "lost>SEARCH_AIM"),
         E(nv.START, nv.SCAN, "first tag of the mission and search.scan_first is on: turn one full circle before anything else", ["search.scan_first", "search.scan_first_deg", "search.sweep_rate_rad_s"], "", "START>SEARCH_SCAN"),
         E(nv.SCAN, nv.AIM, "full turn done (or the spot's turning budget used up) and the map / memory now says where the target is: aim there first", ["search.scan_first_deg", "search.spin_cap_deg"], "", "SCAN>SEARCH_AIM"),
@@ -269,8 +290,10 @@ APPROACH_FLOW = [
                    dict(node=nv.BLIND, text="not seen for hold_s: dead reckoning, up to max_blind_s"),
                    dict(node="SEARCH", text="nothing usable: search")], gauges=["src"]),
     dict(id="avoid", title="2. Is the way blocked?",
-         text="LiDAR map and safety corridor. Blocked for avoid_trigger_s: plan a path around (A*, at most 5 per second). Nose inside a margin: back off first.",
-         branches=[dict(node=nv.AVOID, text="blocked: go around / back off"), dict(node=None, text="clear: continue")], gauges=["blocked", "avoid"]),
+         text="Occupancy grid and safety corridor. Blocked for avoid_trigger_s: plan a path around (A* or the terrain planner, at most 5 per second). "
+              "Nose inside a margin with no path: ESCAPE forwards (pivot toward the freer side, creep, replan), never reverse.",
+         branches=[dict(node=nv.AVOID, text="blocked: go around"), dict(node=nv.ESCAPE, text="no path from here: pivot / creep out"),
+                   dict(node=None, text="clear: continue")], gauges=["blocked", "avoid", "escape"]),
     dict(id="close", title="3. Close enough to the stand-off point?",
          text="Distance below the arrival tolerance: stop driving and turn to face the tag (ALIGN); ARRIVED when the heading error is inside its tolerance.",
          branches=[dict(node=nv.ALIGN, text="inside the tolerance: face the tag"), dict(node=nv.ARRIVED, text="heading inside the tolerance: done"),

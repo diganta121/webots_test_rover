@@ -187,7 +187,13 @@ class Faults(IsolatedTest):
         # never reverses blind (owner 2026-12-16): slower than the old blind back-off, but it still gets there
         core, io, _ = run_faults(f, start=self.START, secs=360)
         self.assertEqual(core.mission.state, "DONE", core.mission.reason)
-        self.assertTrue(1 <= core.mission.recovery.by_kind.get("no_path", 0) <= 3)
+        n = core.mission.recovery.by_kind.get("no_path", 0)
+        if n == 0:
+            # v11 phase 3 (2026-12-16): the ESCAPE ladder + _blocked_cycle end it in the navigator: stopped short of the blocked stand-off
+            # inside approach.blocked_arrive_m (arrived_by 'blocked', the 2026-12-06 rule), no recovery needed (DONE at ~39 s instead of ~360 s)
+            self.assertEqual(core.nav.arrived_by, "blocked")
+        else:
+            self.assertLessEqual(n, 3)                               # or: no_path recoveries try another stand-off, bounded
         self.assertEqual(len(io.sim.obstacles), 1)
         core, _, _ = run_faults(f, start=self.START, secs=360, mode="debug")
         # debug mode never engages a recovery; without blind reverses the navigator now finds its own way round, so DONE is fine

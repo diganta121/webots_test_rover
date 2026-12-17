@@ -23,7 +23,7 @@ G = 9.80665
 
 
 def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gravity=(0.0, -G, 0.0), gyro_bias=(0.002, -0.001, 0.0015),
-            gyro_rate=(0.0, 0.0, 0.0), imu_hz=(100, 200)):
+            gyro_rate=(0.0, 0.0, 0.0), imu_hz=(100, 200), usb="3.2"):
     """A stand-in for pyrealsense2: video pipeline (colour / depth / IR1), a callback IMU pipeline (accel + gyro motion frames, global
     time domain), post-processing filters (decimation really shrinks the frame and its intrinsics; the others are recorded), sensor
     options. rs.unplugged = True makes every pipeline fail like a device that dropped off USB; rs.imu_dead silences the motion module."""
@@ -35,10 +35,11 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gra
     rs.timestamp_domain = types.SimpleNamespace(global_time="timestamp_domain.global_time")
     rs.option = types.SimpleNamespace(**{k: k for k in ("visual_preset", "emitter_enabled", "laser_power", "filter_magnitude", "min_distance",
                                                          "max_distance", "filter_smooth_alpha", "filter_smooth_delta", "holes_fill",
-                                                         "emitter_on_off")})
+                                                         "emitter_on_off", "enable_auto_exposure", "exposure", "gain")})
     rs.frame_metadata_value = types.SimpleNamespace(frame_emitter_mode="frame_emitter_mode")
-    started, filter_calls, options, imu_pipes = [], [], {}, []
-    rs.started, rs.filter_calls, rs.options, rs.imu_pipes = started, filter_calls, options, imu_pipes
+    rs.camera_info = types.SimpleNamespace(usb_type_descriptor="usb_type_descriptor")
+    started, filter_calls, options, imu_pipes, color_options = [], [], {}, [], {}
+    rs.started, rs.filter_calls, rs.options, rs.imu_pipes, rs.color_options = started, filter_calls, options, imu_pipes, color_options
     rs.gravity, rs.gyro_bias, rs.gyro_rate = gravity, gyro_bias, gyro_rate
 
     class Intr:
@@ -121,7 +122,9 @@ def fake_rs(color_modes=COLOR_MODES, depth_ok=True, ir_ok=True, imu_ok=True, gra
             def setopt(o, v):
                 options[o] = v
             sensor = types.SimpleNamespace(get_depth_scale=lambda: 0.001, set_option=setopt)
-            return types.SimpleNamespace(first_depth_sensor=lambda: sensor)
+            color = types.SimpleNamespace(set_option=lambda o, v: color_options.__setitem__(o, v))
+            return types.SimpleNamespace(first_depth_sensor=lambda: sensor, first_color_sensor=lambda: color,
+                                         supports=lambda k: usb is not None, get_info=lambda k: usb)
 
         def get_stream(self, kind):
             if kind in ("accel", "gyro"):
@@ -577,6 +580,35 @@ class SmallCameraTests(_RS):
         self.assertEqual(fr[-1].image.shape[:2], (480, 640))
         same = [p for p in io.problems if "delivers" in p]
         self.assertEqual(len(same), 1, io.problems)
+
+
+class Usb2Tests(_RS):
+    """Found in the rover log of 2026-12-14: colour came at 640x480 (USB 2: no 1280x720 at 30 fps with depth) and the problem told the
+    owner to lower camera.width / height. The problems list must name the real fix: a USB 3 port and cable."""
+    rs_kw = dict(color_modes={(640, 480)}, usb="2.1")
+
+    def test_usb2_fallback_says_plug_into_usb3(self):
+        cfg, io = self.io()
+        self.frames(io, 6)
+        probs = io.health()["problems"]
+        self.assertTrue([p for p in probs if "USB 2.1" in p and "USB 3" in p], probs)
+        self.assertEqual(io.cam.status()["usb"], "2.1")
+
+
+class Usb3Tests(_RS):
+    def test_usb3_full_size_lists_no_usb_problem(self):
+        cfg, io = self.io()
+        self.frames(io, 6)
+        self.assertFalse([p for p in io.health()["problems"] if "USB" in p], io.health()["problems"])
+        self.assertEqual(io.cam.status()["color_size"], [1280, 720])
+
+    def test_colour_exposure_is_left_automatic_by_default(self):
+        cfg, io = self.io()
+        self.assertEqual(self.rs.color_options, {})
+
+    def test_manual_colour_exposure_turns_auto_exposure_off(self):
+        cfg, io = self.io(rs={"color_exposure": 80, "color_gain": 64})
+        self.assertEqual(self.rs.color_options, {"enable_auto_exposure": 0.0, "exposure": 80.0, "gain": 64.0})
 
 
 class NoDepthTests(_RS):

@@ -26,7 +26,8 @@ def _rig(yaw=0.0, markers=MARKER):
     return rec, ms
 
 
-def _run(gen, rec, max_steps=5000):
+def _run(gen, rec, max_steps=5000, moved=lambda cmd: cmd[0]):
+    """Step a recovery generator at 20 Hz. moved(cmd) = the speed the rover really made (0 = the safety supervisor held it)."""
     rec.t = 0.0
     rec.c = SimpleNamespace(ds=0.0, dth=0.0, measured=False, obs=[], dt=0.05)
     cmds = []
@@ -37,7 +38,7 @@ def _run(gen, rec, max_steps=5000):
             return cmds, e.value
         cmds.append(cmd)
         rec.t += 0.05
-        rec.c.ds = cmd[0] * 0.05
+        rec.c.ds = moved(cmd) * 0.05
     raise AssertionError("generator did not finish")
 
 
@@ -144,6 +145,33 @@ class PivotDitherTests(unittest.TestCase):
         rec, ms = _rig()
         self._feed(rec, ms, 10.0, lambda t: 0.05 if int(round(t / 0.5)) % 2 == 0 else -0.05)
         self.assertEqual(rec.by_kind.get("dither", 0), 0)
+
+
+class ReverseLimitTests(unittest.TestCase):
+    """Profiling 2026-12-16 (easy, RX4): a back-off whose reverse the safety supervisor held at 'reverse limit' (the 0.5 m run already
+    used) waited out its whole time-out: 22-34 s stalls, 90 s in one run. It must give up at once and go forward instead."""
+
+    def _rig(self):
+        rec, _ = _rig()
+        rec.cfg["mission"]["excavate"] = {}
+        rec._rear_known_free = lambda dist: True                # our own trail says the floor behind is free
+        return rec
+
+    def test_back_off_held_by_the_reverse_limit_gives_up_at_once_and_drives_forward(self):
+        rec = self._rig()
+        rec.core.safety.info["limit"] = "reverse limit"
+        cmds, _ = _run(rec._back(0.5), rec, moved=lambda c: 0.0 if c[0] < 0 else c[0])
+        held = len([c for c in cmds if c[0] < 0]) * 0.05
+        self.assertLessEqual(held, rec.cfg["autonomy"]["reverse_veto_s"] + 0.15, "it waited for a reverse the safety will not allow")
+        self.assertGreater(sum(c[0] * 0.05 for c in cmds if c[0] > 0), 0.4)
+        self.assertTrue(any("reverse limit" in h for h in rec.history), rec.history)
+
+    def test_back_off_without_a_veto_still_reverses_the_whole_way(self):
+        rec = self._rig()
+        cmds, ok = _run(rec._back(0.5), rec)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(-sum(c[0] * 0.05 for c in cmds), 0.5, delta=0.06)
+        self.assertFalse([c for c in cmds if c[0] > 0])
 
 
 class TiltKeepoutTtlTests(unittest.TestCase):

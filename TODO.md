@@ -1,6 +1,11 @@
 # TODO
 
 ## Navigation robustness (2026-12-16; plan `docs/NAV_ROBUSTNESS_PLAN.md`)
+- [x] Phase 3 profile (easy RX4, 825 s before the run was killed for low RAM): driving 41 %, pivots 21 %, RECOVER/NO_PATH 26 %; fixed: back-off held by "reverse limit" waited 22-34 s (`autonomy.reverse_veto_s`); Nav2 inflation margin 0.15 -> 0.25 m; [ ] re-run easy to confirm (close apps first: Webots + WSL need > 4 GB free)
+- [x] Camera to ROS 15 -> 30 fps (`ros.link.camera_hz`); RealSense USB 2 problem line + optional manual colour exposure (`depth.realsense.color_exposure`); [ ] check on the rover (USB 3 port)
+- [ ] 🟡 Rover test, every option except YOLO: `ROVER_DAY.md` step 8 (runs A native / B nav2 / C explorer, AI advisor on)
+- [ ] 🟡 AI advisor in WSL reaches Ollama only through the Windows host IP (set in `user_overrides.yaml` for the test; changes on reboot): make `ai_advisor_node` find the host itself
+- [ ] 🟢 `pupil_apriltags` missing in WSL `cac-jazzy`: the brain uses the ArUco fallback; install it and compare on rover frames
 - [x] Phase 2: rescan explores forward toward the markers between laps, pivot see-saw dither, tilt keep-out TTL (`tests/test_recovery_phase2.py`); [ ] breadcrumb / RTAB-Map fallback; [ ] visible Webots check
 - [x] IMU mount calibration 10.13 -> 3.14 deg in the simulator (bias removal + speed-up-phase axis fit, straightness warning); [ ] verify on the rover
 - [x] Easy variants `easy2`, `easy3` (presets, worlds, scenarios, test); [ ] visible Webots run on each (`tools/terrain_eval.py --webots --show --worlds easy2 easy3 --configs RX4 --seeds 1 --cycles 4 --zones tools/zones_v7_terrain.json`)
@@ -27,8 +32,8 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [ ] 🟡 Phase 0 reproduce in kinematic sim (`tests/test_nav_overhaul.py`, wrong-start harness option)
 - [ ] 🟡 Phase 1 global localisation (`localize.py`, LOCALIZE state, rebuild keeps pose)
 - [ ] 🟡 Phase 2 slope-aware LiDAR map (`lidar.slope_aware`; invariant 16 exception needs owner approval)
-- [ ] 🔴 Phase 3 AVOID / NO_PATH rewrite (livelock; `fsm_spec.py` in the same change)
-- [ ] 🟡 Phase 4 terrain planner steers (`terrain.steer`)
+- [ ] 🟡 Phase 3 AVOID / NO_PATH rewrite: ESCAPE ladder (forwards only) + block marks + spec in code (2026-12-16, `tests/test_escape.py`; fuzz case 28 ends in a FAULT at 71.7 s instead of cycling); [ ] full regression re-run after the `_blocked_cycle` fix (killed for low memory); [ ] fuzz case 28 alone (I7 timing); [ ] visible Webots run; [ ] owner OK for the widened `test_fault_wrap` blocked-stand-off expectation
+- [ ] 🟡 Phase 4 terrain planner steers: `terrain.steer` + `Navigator._plan_route` with A* fallback / leg hysteresis in code (off by default); [ ] Webots run with steer on; Phase 2 (slope-aware grid) still needs the owner's approval
 - [ ] 🟡 Replace 2D occupancy-grid navigation with 3D terrain/voxel-map planning; classify floor, walls, slopes, and craters using height geometry.
 - [ ] 🟡 Phase 5 Webots acceptance + visual confirmation of marker 1 (debt item 12)
 

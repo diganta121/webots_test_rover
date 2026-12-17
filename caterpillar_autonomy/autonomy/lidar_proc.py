@@ -125,6 +125,8 @@ class OccupancyGrid:
         self.blind = np.zeros((self.ny, self.nx), bool)          # craters & other things the 2D LiDAR cannot see
         self.terrain = np.zeros((self.ny, self.nx), bool)        # V7: lethal terrain from the depth elevation map (steps, drops, steep slopes)
         self.stvl = np.zeros((self.ny, self.nx), bool)           # v8: height-band cells of the spatio-temporal voxel layer (autonomy/stvl.py)
+        self.marks = np.zeros((self.ny, self.nx), bool)          # v11 phase 3: spots where the safety corridor stopped the rover (navigator ESCAPE), kept for a cooldown
+        self._marks_key = ()
         self.prior_version = 0
         self.rw = bool(cfg["slam"]["range_weighted_hits"])
 
@@ -345,8 +347,19 @@ class OccupancyGrid:
             self.stvl = new
             self._dirty()
 
+    def set_marks(self, discs):
+        """discs = [(x, y, r)] of temporary block marks (navigator ESCAPE cooldown). Replaces the layer; bumps rev only when it changed."""
+        key = tuple((round(float(x), 3), round(float(y), 3), round(float(r), 3)) for x, y, r in discs)
+        if key == self._marks_key:
+            return
+        self._marks_key = key
+        self.marks = np.zeros((self.ny, self.nx), bool)
+        for x, y, r in key:
+            self._disc(self.marks, x, y, r)
+        self._dirty()
+
     def occupied(self):
-        return (self.L > self.thresh) | self.prior | self.blind | self.terrain | self.stvl
+        return (self.L > self.thresh) | self.prior | self.blind | self.terrain | self.stvl | self.marks
 
     def inflated(self):
         """The cells the rover body may not enter. potential mode: the lethal set of the potential field (same radius); binary mode: the old dilation."""

@@ -335,6 +335,13 @@ class AutonomyCore:
         self.obstacles.load_prior([dict(o, kind="rock") for o in self.cfg["sim"]["obstacles"]] if use else [],
                                   [dict(o, kind="crater") for o in self.cfg["sim"]["craters"]] if use else [])
 
+    def _steer_trav(self):
+        """Traversability for the navigator's route planner (v11 phase 4, terrain.steer), or None = plain A* on the grid."""
+        tc = self.cfg.get("terrain") or {}
+        if not tc.get("steer", False) or self.terrain is None:
+            return None
+        return getattr(self.terrain, "trav", None)
+
     def _refresh_blind(self):
         discs = [(o["x"], o["y"], o["r"] + 0.04) for o in self.obstacles.confirmed()
                  if o["kind"] == "crater" and self.cfg["yolo"]["avoid_craters"]]
@@ -1532,7 +1539,8 @@ class AutonomyCore:
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
-                        ai=self._ai_ctx(t), ext=self.ext, trail=self.trail)
+                        ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"),
+                        trav=self._steer_trav())
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
