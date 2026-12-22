@@ -1,29 +1,35 @@
 # Next hour with the rover: one page (2026-12-23)
 
-Goal: **one complete cycle at 0.15 m/s, recorded.** Do the steps in order. Do not skip one: each fixes a fault found in the logs of 2026-12-22.
+Goal: **one complete cycle at 0.15 m/s, recorded.**
+
+**Calibrate with `bash scripts/rover.sh calibrate`, not with `rover.sh up hw`.** Under ROS every step that moves the rover (motor mapping, wheel encoders, turn,
+watchdog, 2 m pattern) is refused. The command stops ROS and opens the same page, http://127.0.0.1:8765. After each step press **Save fixes**: without it the
+value is gone at the next start. ROS reads the saved values when you start it again.
+
+Do the steps in order. Do not skip one: each fixes a fault found in the logs of 2026-12-22.
 Wheels raised until step 6. One person keeps a hand on the power cut-off. RC transmitter OFF, unless you want to drive by hand. Arm unplugged.
 
 | # | Min | Do | Go on when | Why |
 |---|---|---|---|---|
 | 1 | before | USB rule (commands under "Tonight"), RealSense in a USB 3 port, then unplug and plug it in again | file `/etc/udev/rules.d/99-realsense-libusb.rules` exists | the IMU gave no data all day |
-| 2 | 0-3 | Start the stack, look at the **IMU** row | it shows roll and pitch and they change when you tilt the rover. "NO DATA" = a zone mission will not start | no tags at the far side: without the IMU it does not find back |
-| 3 | 3-8 | **Front encoders:** turn each front wheel by hand. Check plug, 3.3/5 V and A/B wires on the motor board | "front-left / front-right encoder dead" is gone. Not solved in 5 min: go on, the rear ones are enough | both gave 0 |
-| 4 | 8-13 | Self-test **Wheel encoders**: it turns the wheels, then asks for 5 full turns of ONE wheel by hand | `counts_per_rev` is saved. Expected 2200-2400 if the wheels are 16 cm across: far off = count the turns again | was never set |
-| 5 | 13-17 | **Camera angle:** measured 0.60 m high and tilted 5.6 deg UP, so it sees no floor nearer than about 1.4 m. Tilt it DOWN by 15-20 deg, fix it, run **Depth camera floor calibration** on clear floor. Put the same height and angle in `camera.z_m` / `camera.pitch_deg` | no "depth camera: the floor fits a mount ..." warning | settings said 14.3 deg and 0.37 / 0.58 m |
+| 2 | 0-3 | `bash scripts/rover.sh calibrate`, look at the **IMU** row | it shows roll and pitch and they change when you tilt the rover. "NO DATA" = a zone mission will not start | no tags at the far side: without the IMU it does not find back |
+| 3 | 3-8 | Wheels raised. Self-test **Motor mapping**, **Save fixes**. Then **front encoders:** turn each front wheel by hand and watch its number in the ENC lines (Dashboard, Motor ESP32 traffic). No change: check plug, 3.3/5 V and A/B wires | a forward command turns all wheels forwards. Front encoders not solved in 5 min: go on, the rear ones are enough | both front ones gave 0 |
+| 4 | 8-13 | Self-test **Wheel encoders**: it turns the wheels, then asks for 5 full turns of ONE wheel by hand. **Save fixes** | `encoders.counts_per_rev` is in `config/user_overrides.yaml`. FAIL is normal while a front encoder is dead. Expected 2200-2400 if the wheels are 16 cm across: far off = count the turns again | was never set |
+| 5 | 13-17 | **Camera angle:** measured 0.60 m high and tilted 5.6 deg UP, so it sees no floor nearer than about 1.4 m. Tilt it DOWN by 15-20 deg and fix it. Write the rough new angle (+ = down, about 12) as `depth.pitch_deg` and `camera.pitch_deg` in `config/user_overrides.yaml` FIRST, restart, then **Depth camera floor calibration** on clear floor, **Save fixes** | the step says PASS (it refuses angles more than 25 deg from the setting) | settings said 14.3 deg and 0.37 / 0.58 m |
 | 6 | 17-24 | **2 m drive** on the ground, 3 m clear, with a tape and a stopwatch (details below) | shown distance within 5 % of the tape, speed within 20 % of 0.12 m/s | it drove about 2.3 x too fast |
 | 7 | 24-32 | **Measure the arena** and edit `config/arena_2026_zones.yaml`: inner size, start pose, every tag. Measure tag 0 to tag 1 directly too | at the start spot: position within 10 cm, heading within 5 deg, no "pose doubtful", no "INTO or beyond a wall" | tags 0 and 1 were 1.10 m apart, the file said 1.50 m |
 | 8 | 32-36 | Step in front with a box while it drives at 0.15 m/s. Press E-STOP once while it drives | it stops both times | |
-| 9 | 36-46 | **1 cycle, recorded.** Put it on the start spot, reset the start pose, Start | it digs and comes back to dump | |
+| 9 | 36-46 | **1 cycle, recorded.** Put it on the start spot, press **Reset the pose estimate to the start pose** (Setup tab), Start | it digs and comes back to dump | |
 | 10 | 46-60 | 3 cycles, or repeat what failed. Copy `recordings/`, `logs/`, `config/user_overrides.yaml` | | |
 
 **If it stops, read the reason:** it now names the source.
 
 | It says | Do |
 |---|---|
-| "... the wall in the arena file ..." | Position or arena file is wrong: step 7, then reset the start pose |
+| "... the wall in the arena file ..." | Position or arena file is wrong: step 7, then press **Reset the pose estimate to the start pose** (Setup tab) |
 | "... seen by the depth camera a moment ago" and nothing is there | Stop, press **Clear map and obstacles** (Arena card; NOT "Clear all", that deletes your setup). Comes back: step 5 |
 | "... the depth camera sees it now" on clear ground | Step 5 |
-| "the rover was moved by hand" | Put it on the start spot and reset the start pose. Do this every time you carry it |
+| "the rover was moved by hand" | Put it on the start spot and press **Reset the pose estimate to the start pose** (Setup tab). Do this every time you carry it |
 | "the wheels are spinning" | It is stuck in loose sand or against something |
 | "the rover drives 2.x as fast as commanded" | Step 6 was not done |
 
@@ -44,13 +50,11 @@ The fixes of 2026-12-23 have NOT run on the real rover. They were tested on its 
 ## Tonight, at home (15 min, laptop + RealSense only)
 
 ```bash
-sudo usermod -aG dialout $USER          # serial ports; then log out and in
 sudo curl -fsSL https://raw.githubusercontent.com/IntelRealSense/librealsense/master/config/99-realsense-libusb.rules -o /etc/udev/rules.d/99-realsense-libusb.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 cd ~/webots_test_rover/caterpillar_autonomy
 export PYTHONPATH=$HOME/.local/share/caterpillar-pylib
-cp config/user_overrides.yaml config/user_overrides.mine.yaml 2>/dev/null       # keep your own copy, if there is one
-cp config/user_overrides.field.yaml config/user_overrides.yaml
+cp -n config/user_overrides.yaml config/user_overrides.backup.yaml      # a backup. Do NOT copy user_overrides.field.yaml over it: opposite motor direction
 python3 tools/rover_preflight.py --stage 6 --mode competition --camera-source realsense --depth
 ```
 
@@ -79,6 +83,7 @@ Wheels raised, power cut-off in reach, E-STOP button and RC CH5 (manual) tested.
 Start the stack like this every time (`--record` keeps the evidence), then open http://127.0.0.1:8765:
 
 ```bash
+export PYTHONPATH=$HOME/.local/share/caterpillar-pylib
 python3 main_real.py --stage 6 --mode competition --camera-source realsense --depth --record
 ```
 
@@ -98,7 +103,7 @@ Nothing moves until you press **Start**.
 ### Wheel encoders (8-20 min)
 
 1. Wheels raised. Run **Wheel encoders**. Each wheel must count up.
-2. When it asks, turn the wheel it names (one whose encoder works) **exactly 5 full turns** by hand. That sets `encoders.counts_per_rev`.
+2. When it asks, turn the wheel it names (one whose encoder works) **exactly 5 full turns** by hand. Press **Save fixes**. That sets `encoders.counts_per_rev`.
 3. Leave `vo.use_for_odometry: true` for now. The tape drive below decides which source to use.
 
 No encoder signal after 10 minutes? Stop trying (the motor board may have the old firmware without `ENC` lines) and go on with the camera: with no encoders at all,
@@ -116,7 +121,7 @@ real distance with the tape. The result table has a line for `enc` (wheels) and 
 - **Camera worse, wheels work:** set `vo.use_for_odometry: false`, and `new wheel_radius_m = old x (tape / enc)`.
 - **Camera worse, no wheels:** set `vo.scale: tape / vo`.
 
-- **Speed:** time the 2 m. `new hardware.full_pwm_speed_mps = old x (2 / seconds) / 0.12`. The logs suggest about 0.6 to 0.7 (it is 0.30 now).
+- **Speed:** time the 2 m. `new hardware.full_pwm_speed_mps = old x (tape metres / seconds) / 0.12`. The logs suggest about 0.6 to 0.7 (it is 0.30 now).
   A higher value sends less power. If the rover then hums without moving or cannot turn, go back to the old value and tell the team: it cannot drive slower.
 
 Save, restart, repeat once.
@@ -130,7 +135,7 @@ It cannot sit at the excavation any more: after 90 s near the point, or 60 s wit
 |---|---|
 | Position on the map is wrong before Start | A tag position or tag size is wrong. Fix it first, do not drive |
 | Stops short of, or drives past, the excavation | Redo the tape drive |
-| Error ellipse turns red | It no longer knows where it is: stop and redo the tape drive |
+| Status card: Pose check DOUBTFUL, or a large ± | It no longer knows where it is: stop and redo the tape drive |
 | "obstacle ahead" on clear ground | Depth floor is off: self-test **Depth camera floor calibration** (1 min, clear floor in front) |
 | Drives at a wall | **Cut the power.** Check `walls:` and the arena size |
 
