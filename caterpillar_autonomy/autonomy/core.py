@@ -1322,6 +1322,7 @@ class AutonomyCore:
         if dc["use_for_safety"]:
             self.safety.set_extra("depth", t, res.obstacles)
             if self.near_mem is not None:
+                self.near_mem.mount = None if res.floor_fit is None else (res.floor_fit["z_m"], res.floor_fit["pitch_deg"])
                 self.near_mem.update(res.obstacles, frame.depth, self.hist.pose_at(frame.depth.t), t)
                 if self.near_mem.blind:
                     self._event_once("depth_blind", "depth camera: the lower image is suddenly empty (something closer than "
@@ -1842,7 +1843,7 @@ class AutonomyCore:
         lim = self.safety.info.get("limit", "")
         if lim and lim not in ("estop",):
             src = SOURCES.get(self.safety.info.get("source"), self.safety.info.get("source") or "")
-            self._event_once("safe:" + lim, f"safety: {lim}" + (f", by {src}" if src else "") + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
+            self._event_once("safe:" + lim, f"safety: {lim}" + (f" ({src})" if src else "") + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
                              "INFO", "safety", 3.0)
         self.v_prev, self.w_prev = out.v, out.w
         self._toc("safety")

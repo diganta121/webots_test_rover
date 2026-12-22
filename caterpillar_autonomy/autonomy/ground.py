@@ -34,11 +34,12 @@ class GroundModel:
         self.az, self.cell = float(g.get("az_deg", 3.0)), float(g.get("cell_m", 0.08))
         self.slope = math.tan(math.radians(float(g.get("max_slope_deg", 22.0))))
         self.reach = math.tan(math.radians(float(g.get("reach_deg", 15.0))))
+        self.coarse = math.tan(math.radians(float(g.get("coarse_slope_deg", 10.0))))
         self.noise, self.face = float(g.get("noise_m", 0.02)), float(g.get("face_m", 0.05))
         self.gap, self.area = float(g.get("gap_m", 0.25)), float(g.get("min_area_m2", 0.4))
         self.min_h, self.drop = float(c.get("obstacle_min_h", 0.06)), float(c.get("edge_min_drop_m", 0.15))
 
-    def _grow(self, seed, flat, low, steps):
+    def _grow(self, seed, flat, low, steps, wide=()):
         """Grow `seed` over the flat cells: a neighbour joins when the step onto it is no steeper than the slope limit."""
         G = seed.copy()
         z = np.where(G, low, np.nan)
@@ -48,15 +49,22 @@ class GroundModel:
                 with np.errstate(invalid="ignore"):
                     new |= np.abs(low - _shift(z, da, dk, np.nan)) <= lim
             new &= flat & ~G
+            if wide and not new.any():                            # the long steps only where the short ones got no further
+                with np.errstate(invalid="ignore"):
+                    for dk, lim, ok in wide:
+                        new |= ok & (np.abs(low - _shift(z, 0, dk, np.nan)) <= lim)
+                new &= flat & ~G
             if not new.any():
                 break
             G |= new
             z = np.where(G, low, np.nan)
         return G
 
-    def level(self, x, y, h):
+    def level(self, x, y, h, row_rad=0.0, cam_z=1.0):
         """Points in the robot frame (h = height above the floor plane in use) -> (ground level under each point, True where the point is
-        not on the ground that was followed from the rover, or drops off within half a metre)."""
+        not on the ground that was followed from the rover, or drops off within half a metre).
+        row_rad: angle between two used image rows, cam_z: camera height. A coarse picture (Webots: 30 rows) sees the ground only every 0.2-0.6 m:
+        it is followed over that distance too, but only at coarse_slope_deg, so that a rock is not taken for the next piece of ground."""
         r = np.hypot(x, y)
         a = np.round(np.degrees(np.arctan2(y, x)) / self.az).astype(int)
         k = (r / self.cell).astype(int)
@@ -82,9 +90,16 @@ class GroundModel:
         steps += [(s * i, d * j, self.slope * np.hypot(i * side[None, :], j * self.cell) + self.noise)
                   for s in (-1, 1) for d in (-1, 1) for i, j in ((1, 1),)]
         steps += [(0, d * j, self.slope * j * self.cell + self.noise) for d in (-1, 1) for j in range(1, max(1, int(self.gap / self.cell)) + 1)]
+        wide = []
+        if row_rad > 0.0:
+            far = np.minimum(1.3 * rc ** 2 * row_rad / max(cam_z, 0.1), 0.8)       # spacing of the rows on level ground
+            j0 = max(1, int(self.gap / self.cell))
+            for j in range(j0 + 1, int(far.max() / self.cell) + 1):
+                ok = (far >= j * self.cell)[None, :]
+                wide += [(j, self.coarse * j * self.cell + self.noise, ok), (-j, self.coarse * j * self.cell + self.noise, ok)]
         # single cells at the plane's height are not sure ground (the foot of a wall far off, one row of a hidden dip)
         A = np.broadcast_to(side * self.cell, low.shape)
-        G = self._grow(sure, flat, low, steps)
+        G = self._grow(sure, flat, low, steps, wide)
         have = float(A[G & (rc < 2.5)].sum())
         rest = can & ~G
         for _ in range(3):                                          # wide flat areas that are not connected
@@ -93,7 +108,7 @@ class GroundModel:
             i, j = np.unravel_index(np.argmax(np.where(rest, 1000.0 - rc, -1.0)), rest.shape)      # the nearest one first
             s = np.zeros_like(G)
             s[i, j] = True
-            s = self._grow(s, flat & ~G, low, steps)
+            s = self._grow(s, flat & ~G, low, steps, wide)
             size = float(A[s & (rc < 2.5)].sum())
             if size >= self.area and size > have:
                 G |= s

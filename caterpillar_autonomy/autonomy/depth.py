@@ -64,6 +64,10 @@ class DepthProcessor:
         self._fits.append((fit["z_m"], fit["pitch_deg"]))
         self._live = (float(np.median([f[0] for f in self._fits])), float(np.median([f[1] for f in self._fits])))
 
+    def _stride(self, fr):
+        """depth.stride, but every pixel of a small picture (the Webots depth camera has 53 x 30)."""
+        return 1 if fr.depth.shape[0] < 120 else int(self.c["stride"])
+
     def points_robot(self, fr, stride=None):
         """Valid pixels -> (fwd, left, height, range, valid fraction) in the robot frame. The projection is
         terrain.cloud.depth_to_cloud (one copy of the camera math; it also honours depth.roll_deg / yaw_deg when set)."""
@@ -71,7 +75,7 @@ class DepthProcessor:
         c = self.c
         if self._live is not None:                          # judge heights against the live floor plane, not the configured mount
             c = dict(c, z_m=self._live[0], pitch_deg=self._live[1])
-        cl = depth_to_cloud(fr, c, 0.0, (c["min_range_m"], c["max_range_m"]), stride or c["stride"])
+        cl = depth_to_cloud(fr, c, 0.0, (c["min_range_m"], c["max_range_m"]), stride or self._stride(fr))
         p = cl.pts
         return p[:, 0], p[:, 1], p[:, 2], cl.rng, cl.valid_frac
 
@@ -103,7 +107,7 @@ class DepthProcessor:
         # a gradual ground rise from filling the learned-obstacle map.
         off = None
         if (c.get("ground") or {}).get("enabled", False):             # the ground followed outward from the wheels (ground.py)
-            level, off = GroundModel(c).level(x, y, hgt)
+            level, off = GroundModel(c).level(x, y, hgt, self._stride(fr) / fr.fy, self._live[0] if self._live is not None else c["z_m"])
             above = hgt - level
             m = (above > c["obstacle_min_h"]) & (above < c["obstacle_max_h"])
         else:

@@ -30,7 +30,7 @@ from autonomy.depth import DepthProcessor  # noqa: E402
 from autonomy.sim.kinsim import KinSim  # noqa: E402
 
 TERRAINS = ("flat", "easy", "easy2", "easy3", "medium", "hard", "real")
-MOUNTS = {"rover": (0.583, -5.6), "low": (0.366, 0.0), "down15": (0.583, 15.0)}
+MOUNTS = {"rover": (0.583, -5.6), "low": (0.366, 0.0), "down15": (0.583, 15.0), "webots": (0.199, 0.0)}       # webots: the simulated rover, blind closer than 0.6 m, 53 x 30 pixels
 ERRS = (0.0, 6.0, -8.7)
 
 
@@ -38,9 +38,9 @@ def frame(ter, mount, k):
     z, p = MOUNTS[mount]
     rng = np.random.default_rng([TERRAINS.index(ter), list(MOUNTS).index(mount), k])
     cfg = load_config(profile="webots", stage=6, overrides={
-        "sim": {"terrain": {"enabled": True, "preset": ter, "seed": k % 3, "clear_start_m": 0, "depth": {"width": 320, "height": 240, "gray": False}},
+        "sim": {"terrain": {"enabled": True, "preset": ter, "seed": k % 3, "clear_start_m": 0, "depth": {"width": 53 if mount == "webots" else 320, "height": 30 if mount == "webots" else 240, "gray": False}},
                 "craters": []}, "arena_edge": {"walls": "solid"},
-        "depth": {"enabled": True, "pitch_deg": p, "z_m": z, "x_m": 0.0, "min_range_m": 0.3}})
+        "depth": {"enabled": True, "pitch_deg": p, "z_m": z, "x_m": 0.0, "min_range_m": 0.6 if mount == "webots" else 0.3}})
     if not ter.startswith(("easy2", "easy3")):
         cfg["sim"]["obstacles"] = [dict(x=3 + 0.9 * i, y=1.0 + (i * 1.7) % 3.2, r=.1 + .02 * (i % 4), h=.12 + .02 * (i % 4)) for i in range(5)]
     for _ in range(200):
@@ -88,7 +88,7 @@ def score(job):
                 continue
             col = fr.depth[:, int(u - hw):int(u + hw) + 1]
             on = (col > f - o["r"] - .06) & (col < f - o["r"] * .5)
-            if on.sum() < 60 or on.any(1).sum() * f / fr.fy < .09:
+            if on.sum() < max(2, 60 * fr.depth.size / 76800) or on.any(1).sum() * f / fr.fy < .09:
                 continue
             hit = len(W) and np.min(np.hypot(W[:, 0] - o["x"], W[:, 1] - o["y"])) <= o["r"] + .15
             m.update(rocks=1, missed=int(not hit))
@@ -110,10 +110,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plane", action="store_true", help="depth.ground off: the old single floor plane")
     ap.add_argument("--n", type=int, default=20, help="frames per terrain and mount")
+    ap.add_argument("--mount", nargs="*", default=["rover", "low", "down15"], choices=list(MOUNTS))
     ap.add_argument("--set", nargs="*", default=[], help="depth.ground values to try, e.g. max_slope_deg=25")
     a = ap.parse_args()
     ov = {k: float(v) for k, v in (s.split("=") for s in a.set)}
-    jobs = [(t, m, k, a.plane, ov) for t in TERRAINS for m in MOUNTS for k in range(a.n)]
+    jobs = [(t, m, k, a.plane, ov) for t in TERRAINS for m in a.mount for k in range(a.n)]
     tot = collections.OrderedDict(((e, t), collections.Counter()) for e in ERRS for t in TERRAINS)
     with get_context("spawn").Pool(max(1, (os.cpu_count() or 2) - 4)) as pool:
         for r in pool.imap_unordered(score, jobs, chunksize=4):

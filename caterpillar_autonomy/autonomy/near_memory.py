@@ -27,6 +27,7 @@ import numpy as np
 class NearMemory:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.mount = None                     # (height m, pitch deg) from the live floor fit; None = depth.z_m / pitch_deg
         self.pts = np.zeros((0, 2))           # odometry-frame (x, y)
         self.ts = np.zeros(0)                 # time each point was last seen
         self.first = np.zeros(0)              # ... the same, never moved on (limit for memory_still_s)
@@ -61,12 +62,13 @@ class NearMemory:
         range, and not below the bottom of the picture). 2026-12-22: without the last test a 12-15 cm rock seen from a camera 0.366 m up was
         forgotten 0.3 m in front of it, and the rover drove into it at full speed."""
         c = self.c
+        z_m, pitch = self.mount or (c["z_m"], c["pitch_deg"])       # 2026-12-22: 9 deg wrong, rocks below the picture counted as "in view and gone"
         w = fr.depth.shape[1]
         half = math.atan2(w / 2.0, fr.fx) - math.radians(3.0)
         fwd, left = p_robot[:, 0] - c["x_m"], p_robot[:, 1] - c["y_m"]
         rng = np.hypot(fwd, left)
-        down = math.atan2(fr.depth.shape[0] - fr.cy, fr.fy or fr.fx) + math.radians(float(c["pitch_deg"]) - 3.0)   # lowest ray; 3 deg for a rocking body
-        low = float(c["z_m"]) - fwd * math.tan(max(down, 0.0)) <= 0.0        # it gets down to the floor there: a rock is seen whole, not just its top
+        down = math.atan2(fr.depth.shape[0] - fr.cy, fr.fy or fr.fx) + math.radians(float(pitch) - 3.0)   # lowest ray; 3 deg for a rocking body
+        low = float(z_m) - fwd * math.tan(max(down, 0.0)) <= 0.0        # it gets down to the floor there: a rock is seen whole, not just its top
         return low & (fwd > 0) & (np.abs(np.arctan2(left, fwd)) < half) & (rng > c["min_range_m"] + 0.1) & (rng < c["max_range_m"])
 
     def _blind_check(self, fr):
