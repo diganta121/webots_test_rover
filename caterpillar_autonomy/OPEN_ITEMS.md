@@ -1,55 +1,50 @@
-# Not done yet (2026-12-22, 11:45)
+# Open items (2026-12-23)
 
-Nothing here has run on the real rover. Nothing is committed. "Latest code" = with the rock-memory fixes of 09:15.
+The rover ran on 2026-12-22 (13:10-13:27). The fixes of 2026-12-23 have NOT run on it: they were tested on its recording, in unit tests, the fast simulator and Webots.
+Status words: **fixed** (checked in a test or simulation) | **needs the rover** | **needs your answer** | **3 fixes failed** | **pending** (test running or not done).
 
-## 1. Before the real rover moves
-- [ ] This laptop: user is not in `dialout`; no RealSense udev rule; no serial board or RealSense was plugged in (checked 11:43). Steps: FIELD_TEST.md, "Tonight".
-- [ ] `config/user_overrides.field.yaml` and `config/arena_2026_zones.yaml`: the EDIT lines are examples (zones, dump, walls, wheel radius, tag size, arena, tags).
-- [ ] `config/user_overrides.yaml` does not exist: the field file still has to be copied there.
-- [ ] `encoders.counts_per_rev` is null: wheel encoders never calibrated.
+## A. Faults in the rover logs of 2026-12-22
+| # | Fault | Cause | Status |
+|---|---|---|---|
+| 1 | "pivot blocked" / "obstacle ahead" with 1.5 m free | The position estimate was inside a wall of the example arena file, so the virtual wall was 1 cm from the body (13:17 log: 311 + 49 stops). Also old remembered points, and floor seen as obstacle because of the camera angle | **fixed**. Replay of the recording, last minute: about 1090 of 1770 steps blocked before, 0 after. Real obstacles still stop it. Remaining in the replay: some stops at 84-90 s, needs 3 and 6 |
+| 2 | Recovery repeated the same turn for minutes | A refused turn was counted as done | **fixed**: gives up a refused turn after 1 s, tries the other way, moves off the spot, then goes on or to the dump |
+| 3 | Front encoders 0, state "OK" | The check waited for `counts_per_rev`, which was never set. Why the encoders read 0: wiring or power, not visible in the log | Report **fixed** (raw counts are checked), rear-only distance works in tests. Encoders and `counts_per_rev`: **needs the rover** |
+| 4 | IMU never valid | No IMU data at all; the RealSense udev rule is missing on the laptop (likely cause) | Shown clearly, and a zone mission on the real rover refuses to start without a heading sensor: **fixed**. The IMU itself: **needs the rover** |
+| 5 | Position jumped by metres while stopped | The rover was moved by hand: no drive command, no wheel counts, camera motion up to 4.2 m/s | **fixed**: position is held at standstill, and "moved by hand" is reported |
+| 6 | Fitted camera angle between -14.6 and -7.4 deg | The setting (-14.27) is about 9 deg wrong; the fit could only move 8 deg and stuck at its limit. Real angle about 5.6 deg UP. It did create false obstacles | Ground is now followed on uneven sand: **fixed**. Camera angle: **needs the rover** |
+| 7 | Nearly all tag sightings rejected | Tags 0 and 1 are about 1.10 m apart, the example arena file says 1.50 m | Warning now says so: **fixed**. Real measurements: **needs the rover** |
+
+Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_pwm_speed_mps`): **needs the rover** (2 m drive).
+
+## B1. Before the real rover moves (needs the rover)
+- [ ] RealSense udev rule on this laptop (`dialout` is done).
+- [ ] `encoders.counts_per_rev`, front encoder wiring, camera angle, `depth.x_m` (0.0) against `camera.x_m` (0.2) for the same camera, speed, arena and tag positions: FIELD_TEST.md, page 1.
+- [ ] Motor direction: `user_overrides.yaml` (saved on the rover) and `user_overrides.field.yaml` are opposite. Do not copy the field file. Check with wheels raised.
 - [ ] Preflight has never given GO with the real boards and camera.
 
-## 2. Known faults
-- [ ] Stuck case: blocks are still touched now and then. Map obstacles now also stop the rover (`autonomy/core.py`, 2026-12-22 12:00). Webots, every run:
-      built-in 2 of 3 clean (before: 0 of 2), one contact of 2.6 cm; Nav2 2 of 3 clean (before: 3 of 3), one contact of 0.4 cm.
-      Too few runs to say whether the change made Nav2 worse. The Webots camera is blind closer than 0.6 m.
-- [ ] Flat, 3 cycles, Nav2, seed 2: heading 11.4 deg off (limit 10). It starts 7.7 deg off, the error put into the start heading, and no tag corrects it in the first 24 s.
-- [ ] Rough ground: easy3 skips most digs, medium fails (fast simulator).
-- [ ] Wheels spinning on a slope or against a block: position runs ahead and the error ellipse does not show it.
-- [ ] Reversing in recovery: stops only for rocks still remembered; there is no rear sensor.
-- [ ] Self-test "Pose filter calibration" sets the tag error to 1 cm when the rover stands still: skip that step.
+## B2. Known faults in software
+- [x] Stuck in front of bare slopes in Webots (easy3): coarse depth image. **fixed**, 2 of 2 cycles.
+- [x] Crash when a dig was given up on a slope (medium). **fixed** in a test; Webots: pending.
+- [x] Heading 11.4 deg off at the start: the rover looks at a start tag first. **fixed**; Webots: pending.
+- [x] Pose filter self-test set the tag error to 1 cm: **fixed**, it can only raise it.
+- [x] Motor mapping left `invert_forward` on, so the rover would have driven backwards: **fixed** in a test; **needs the rover** to confirm.
+- [ ] Wheels spinning: noticed only with visual odometry on and when driving straight.
+- [ ] Reversing in recovery stops only for remembered rocks: there is no rear sensor. **needs the rover** (a sensor).
+- [ ] "Moved by hand" may trigger falsely when somebody walks past the parked rover. The position error then grows and the virtual walls are off until a tag is seen. Not tested with images.
 
-## 3. Not run in Webots on the latest code
-- [x] flat 9x5, 3 cycles, built-in planner: 3 of 3 (digs within 0.27 m, dumps within 0.09 m)
-- [ ] flat 9x5, 3 cycles, Nav2: all seeds with the map stop
-- [ ] easy, easy2, easy3, medium, hard at 9x5
-- [ ] 18x10 and no walls in range, flat (passed before the rock fixes: 3/3 and 1/1)
-- [ ] rover's saved settings with Nav2 (passed 3/3 before the rock fixes)
-- [ ] calibration (before the rock fixes, 3 passes: each 8 pass, 5 warn, 2 fail, 17 skipped; 3 of the skips have no real reason)
+## B3. Calibration
+- [x] Under ROS on the real rover every step that moves it is refused, on purpose. Use `bash scripts/rover.sh calibrate`. **needs the rover** to confirm; only a dry run was possible.
+- [ ] Allow those steps under ROS: **needs your answer** (it removes a safety block).
+- [ ] Webots, through ROS: 11 pass, 2 warn, 2 fail (camera focal length, camera motion scale: tag out of range in this world), the rest needs hands or motor boards. The 2 are pending.
+- Webots boards thinner than 0.1 m are drawn 0.6 m thick, so the tag face is 0.24 m in front of its position in `lunar_arena.wbt`. World not changed.
 
-## 4. Never run
-- [ ] 36x20; arena size not told to the rover (18x10, 36x20, no walls)
-- [ ] 18x10, 36x20 and no walls on easy; 18x10 on medium
-- [ ] v7_terrain_easy and v7_terrain_medium with `tools/terrain_eval.py`
-- [ ] A test that moves the rocks and checks that map and path change
-- [ ] Operator checks 3 times after today's changes
-- [ ] The error ellipse in RViz, looked at by eye (the operator window was checked)
+## B4. Webots on the final code (02b0581)
+Pending: the series is running. Results go to EXPLORER.md.
 
-## 5. Unit tests and documents
-- [ ] Last full run: 10 of 116 test files fail. `test_tools` passes alone. `test_arena` is new since the wheel radius was corrected.
-      `test_near_memory` (40 s limit) and the rest fail on the original code too, `test_depth_slam` on another seed (1 of 6 in both versions).
-- [ ] ROS package tests (28/28) not repeated on the latest code.
-- [ ] EXPLORER.md: the results table is older than the rock fixes.
-- [ ] FIELD_TEST.md says "built-in planner first": only on ground clear of obstacles, until the first fault in section 2 is fixed.
-- [ ] The cause of the earlier field failure is likely (distance), not proven: there are no logs from that day.
+## B5. Unit tests
+- 8 of 118 files fail. Also on the original code (cbd7839): test_arena_edge, test_camera_model, test_perception, test_recovery, test_sim_missions, test_telemetry.
+- Not on the original: test_arena (seed 2: far-tag noise trips the "not moving" stop; 7 of 8 seeds pass, was 8 of 8), test_depth_slam (same stop; 6 of 8, was 7 of 8). The stop limit was not weakened.
+- [ ] ROS package tests: pending.
 
-## 6. Arm firmware pasted by the user (270 deg servos), checked on the PC only, firmware not changed
-The repo still holds the older version (180 deg tables, locked). Do not flash that one by mistake. Do not run the arm from the rover software until 1-5 are settled.
-- [ ] 1. Overload hold keeps the ordered angle, not the real one: a blocked servo keeps pushing, and JOINTS (also the retreat) is ignored while the current is high. Only RELAX frees it; the host never sends RELAX.
-- [ ] 2. Overload, HOLD or RELAX during ARM_DOWN / ARM_UP / DUMP leaves it busy; after an overload, ABORT + a new ACTION never finishes (a JOINTS clears it).
-- [ ] 3. ARM_DOWN / DUMP poses are for the old arm: yaw 90 = 45 deg to the side.
-- [ ] 4. `robot.yaml` arm.joints: 180 deg servos, other limits and home. Angles are clamped without a message.
-- [ ] 5. Current sensors: ZERO_MV / MV_PER_A not measured. Pins at 0 V = 16.5 A read, arm never moves; zero at 2.5 V = an 8 A overload is missed.
-- [ ] 6. First JOINTS after power-up or RELAX jumps at full servo speed.
-- [ ] 7. Host restart without a board reset: lower JOINTS / HOLD / RELAX numbers are ignored; a repeated ACTION number answers DONE without moving.
-- [ ] 8. ARM reports the ordered angles (no feedback), no checksum, no stop when USB is lost, no E-stop input, GPIO14 (elbow) can pulse at power-up.
+## B6. Arm firmware (not changed, arm stays off)
+Findings, host-side workarounds and questions: ARM_FIRMWARE_NOTES.md. Most serious: a blocked servo keeps pushing, and RELAX is not a safe way out. All of it **needs your answer**.

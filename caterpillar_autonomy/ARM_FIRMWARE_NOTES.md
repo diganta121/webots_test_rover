@@ -1,0 +1,133 @@
+# Arm firmware (270 deg version): findings, host-side workarounds, questions (2026-12-23)
+
+**The arm stays off until the questions at the end are answered.** Nothing was run, flashed or changed. This is a source reading only.
+
+## Which source was checked
+
+- The repo sketch (`firmware/mechanism_esp32_v2/mechanism_esp32_v2.ino`) is the old 180 degree version with `LIMITS_CONFIRMED = false` (line 52).
+- The findings are about the pasted 270 degree version, which has `LIMITS_CONFIRMED = true` (line 61). The copy read here is `/home/dig/.claude/paste-cache/ac5103a4d4008e7d.txt`. It is a cache file, so save a proper copy if it should be kept.
+- **"FW:n" below means line n of the pasted copy.** Other paths are under `caterpillar_autonomy/`.
+- What is flashed on the board now is unknown.
+
+## Keeping the arm off today
+
+- `user_overrides.yaml` and `user_overrides.field.yaml` have `mechanism: false`, and `robot.yaml` has `arm.enabled: false`. Keep both.
+- Turning the mechanism on (or stage 6) with `arm.enabled: false` makes the mission send `ACTION ARM_DOWN` / `DUMP` (`autonomy/mission.py:688-719`). The pasted firmware would carry them out with old-arm poses.
+- The sure way is to leave the board or servo supply disconnected.
+
+## The 8 findings
+
+### 1. Overload hold keeps pushing. Confirmed.
+- The hold sets the target to the ordered angle `cur`, not a measured one (FW:119, 225-227). PWM stays on.
+- While the hold is active and arm current is above 0.8 x `HARD_MA`, JOINTS is dropped (FW:170). Its sequence number is still used up (FW:167).
+- The host never sends RELAX: `encode_relax` exists (`autonomy/arm/protocol.py:62`) but nothing calls it.
+- Also: `autonomy/arm/excavate.py` never reads `fb.ovl`, and its "hold where the arm is" (line 279) uses the same ordered angle. `adapters/hardware.py` never clears `arm_ovl` once set.
+
+**Host workaround (partial)**
+- `excavate.py`: on overload, do not just hold. Command a few degrees back against the last direction of travel, so the servo unloads. Do it at once, before the board's 200 ms hold starts.
+- `excavate.py` + `adapters/hardware.py`: if `OVL` arrives or current stays high, send RELAX, stop the arm task and ask the operator.
+- **RELAX is not a clean way out.** The arm can fall. The board keeps the old `cur`, so the next JOINTS re-attaches at the blocked angle at full speed (FW:100, 236) before moving on. The hold flag is also not cleared by RELAX (FW:106-117).
+
+**Cannot protect against:** a hung host or lost USB, a stall that draws less than the thresholds, wrong current readings (finding 5). A real fix needs firmware.
+
+### 2. Action stays busy after overload, HOLD or RELAX. Confirmed.
+- An action finishes only when `mode == MOVING` and the servo loop runs (FW:256-266). HOLD and overload set `HOLDING` (FW:185, 227); RELAX detaches (FW:186).
+- A later JOINTS clears the overload hold but returns early while busy (FW:171-172). The mode stays HOLD.
+- ABORT clears busy (FW:190) but not the overload hold (FW:187-191). The next ACTION is accepted and then never moves. A JOINTS clears the hold (FW:171).
+
+**Host workaround**
+- Best: do not use ACTION at all on this firmware (see 3).
+- If ACTION is kept, in `adapters/hardware.py`: after HOLD, OVL, RELAX or a timeout, send ABORT, then a JOINTS with the last reported angles, then the new ACTION.
+
+**Cannot protect against:** the JOINTS is ignored while current is still high. After a RELAX that JOINTS re-powers the arm (finding 6).
+
+### 3. ARM_DOWN / DUMP poses are for the old arm. Confirmed.
+- Yaw is 90 in both (FW:48-49). The centre is 135 (FW:35, 41), so 90 is 45 degrees to one side.
+- Wrist 20 is below the new minimum 40 and is silently clamped (FW:141). Shoulder 110 and elbow 110 are also old-arm values.
+- ARM_UP goes to `HOME_DEG`, all links in one straight line (FW:37, 141). Whether that is a safe stowed pose is a question below.
+
+**Host workaround**
+- `adapters/hardware.py`: refuse `ACTION` when the board is the v2 type (answer with a mechanism error). Drive the arm only with JOINTS through `excavate.py` (`arm.enabled: true`, after finding 4).
+
+**Cannot protect against:** any other program or old host sending ACTION. Before the first ARM line arrives the host does not yet know the board is v2, so it should refuse until it knows.
+
+### 4. `robot.yaml` describes a different arm. Confirmed.
+
+| Joint (channel) | Board limits / home (FW:39-41) | `robot.yaml` limits / home |
+|---|---|---|
+| yaw (0) | 45..225 / 135 | 30..150 / 90 |
+| shoulder (1) | 16..180 / 135 | 10..160 / 40 |
+| elbow (2) | 30..260 / 200 | 20..180 / 170 |
+| wrist, called "scoop" (3) | 40..250 / 135 | 0..180 / 160 |
+| spare (4) | 0..180 / 90 | 0..180 / 90 |
+
+The board clamps without a reply (FW:174). `BAD_ANGLE` is sent only outside 0..270 (0..180 for the spare).
+
+**Host workaround (configuration)**
+- `config/robot.yaml` `arm.joints`: set `servo_max_deg: 270` for the four arm joints and copy the limits and home values above, or tighter measured ones.
+- Measure `zero_deg`, `sign`, link lengths, mount, and the dig and dump points. Reach and IK are wrong until then.
+- `adapters/hardware.py`: reject and log an angle outside the configured limits instead of letting the board clamp it.
+
+**Cannot protect against:** two copies of the limits drifting apart. The board does not report its limits. The limits in the firmware are not measured either (FW:59-60).
+
+### 5. Current sensors not calibrated. Confirmed.
+- `ZERO_MV` 1650 and `MV_PER_A` 100 are defaults (FW:53-54). Arm current = total - left - right (FW:218).
+- All three pins at 0 V: each reads -16.5 A, so arm = +16.5 A. After 200 ms the board holds, and JOINTS is dropped from then on (FW:170, 222-228).
+- Real zero at 2.5 V: each reads 8.5 A high, so arm reads 8.5 A low. An 8 A arm load shows as 0.
+- If only some sensors are missing, the result differs and can be silently blind (negative values become 0, FW:219).
+
+**Host workaround (partial)**
+- `config/robot.yaml` `arm.current.sensors.*`: set `offset_mA` and `scale` from measurements. `autonomy/arm/current.py` already applies them.
+- `excavate.py`: on real hardware, hold on lost current data. Today it slows down and continues (lines 284-288), trusting the board's limit.
+- `current.py` or preflight: refuse to start if the at-rest readings are far from zero.
+
+**Cannot protect against:** the board's own limit still uses the wrong constants. A saturated or unconnected input cannot be corrected in software. If the board holds at rest, only a firmware or wiring change helps.
+
+### 6. First JOINTS after power-up or RELAX jumps. Confirmed.
+- `attachServos` writes `cur` at once, with no slew (FW:91-103). At power-up `cur` is `HOME_DEG` (FW:236). After RELAX it is the last ordered angle.
+- The first ACTION does the same (FW:138).
+
+**Host workaround:** almost none. SPEED and JOINTS cannot change `cur` before attach.
+- `autonomy/app.py` (Arm tab) and mission start: require the operator to confirm that the arm is placed at home (or at the last pose) and that people are clear.
+- Avoid RELAX except as a last resort.
+
+**Cannot protect against:** a board reset during a run, or an arm that has sagged. Needs firmware, or a mechanical rest at the home pose.
+
+### 7. Host restart without a board reset. Confirmed in the source.
+- JOINTS, SPEED, HOLD and RELAX numbers not above `lastJ` are ignored (FW:121). The host starts again at 0 (`adapters/hardware.py` `jseq`, also on reconnect). This includes the HOLD sent on emergency stop.
+- A repeated ACTION number gets the stored reply without moving (FW:130-134). The mission starts at 0 again (`autonomy/mission.py:244`).
+- Not confirmed: whether opening the serial port resets this board. That depends on the board's DTR/RTS wiring.
+
+**Host workaround (good)**
+- `adapters/hardware.py`: the ARM line carries `lastJ` (FW:274). Set `jseq = max(jseq, reported)` on every ARM line, and send no commands before the first one.
+- Same file: send ACTION numbers as a per-start base (for example Unix time) plus the mission number, and translate replies back.
+
+**Cannot protect against:** ARM lines not arriving (the board skips them when its transmit buffer is full, FW:274), or two programs driving the board.
+
+### 8. No feedback, checksum, USB-loss stop or E-stop input. Confirmed, except the GPIO14 pulse.
+- ARM reports `cur`, the ordered ramp (FW:274). So the host's tracking and stall checks in `excavate.py` cannot see a blocked joint.
+- No checksum. `toInt` accepts damaged text (FW:145-157). A cut last value can pass as a small angle and be clamped to the minimum. A damaged, very large sequence number would block later commands.
+- No timeout on host silence: the arm finishes its last move and keeps holding (FW:245-276).
+- No pin is read as an E-stop.
+- Elbow is on GPIO14 (FW:33). **The power-up pulse cannot be confirmed from source**; check it with a scope or with the elbow linkage disconnected.
+
+**Host workaround**
+- `adapters/hardware.py`: send small steps, and compare the ARM angles with what was sent.
+- Software stop: ABORT and HOLD are already sent (`hardware.py` `emergency_stop`); this needs fix 7 to work after a restart. HOLD keeps the servos powered.
+
+**Cannot protect against:** all four in full. They need firmware (checksum, host timeout), wiring (E-stop that cuts servo power) or other hardware (position feedback).
+
+## Questions for the owner
+
+1. May host software work around findings 1, 2, 4 and 7, with no firmware change?
+2. Which current sensors are fitted on left, right and total? What voltage does each give at rest at the ESP32 pin, and how many mV per amp after any divider?
+3. Does the E-stop cut servo power? If not, what does?
+4. Which firmware is on the board now?
+5. What supplies the servos (voltage, current rating, fuse)? Is GPIO39 wired to a divider, and with what ratio?
+6. Servo model, stall current and safe stall time for each joint?
+7. If the arm is powered off or relaxed, does it fall? Is there a rest it can sit on?
+8. Is "all links in one straight line" (135/135/200/135) really safe as the stowed pose, on the rover and while driving?
+9. Are the limits 45..225, 16..180, 30..260, 40..250 measured on the built arm? Which way is yaw 90?
+10. Is the spare servo fitted, and is it 180 degrees?
+11. If an arm task fails in competition mode, the mission drives on (`mission.py:601-603`). Is that acceptable if the arm may not be stowed?
+12. May the firmware be changed later? Findings 1, 6 and 8 cannot be closed without firmware or wiring.
