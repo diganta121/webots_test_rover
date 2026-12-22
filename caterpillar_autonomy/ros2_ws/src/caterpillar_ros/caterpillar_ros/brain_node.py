@@ -45,6 +45,8 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformL
 from visualization_msgs.msg import Marker, MarkerArray
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import NavigateToPose
+from nav2_msgs.srv import ClearEntireCostmap
+from std_srvs.srv import Empty
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.time import Time
@@ -238,6 +240,8 @@ class BrainNode(Node):
         self._goal_handle = None         # the Nav2 goal handle of the goal in flight
         self._goal_seq = None            # its ExternalDrive seq
         self._canceled_seq = None        # a goal we cancelled: its result is not reported as a failure
+        self._pose_epoch = 0             # core.pose_epoch the maps belong to
+        self._map_wait = 0.0             # no goal before this time (monotonic): RTAB-Map was just started again
         self.align = {}                  # last alignment numbers (also in the "ALIGN" log line)
         self.create_subscription(Twist, "/cmd_vel", self._on_explorer_cmd_vel, RELIABLE5)
         self.create_timer(1.0 / float(ex["goal_hz"]), self._tick_explorer, clock=STEADY)
@@ -364,13 +368,33 @@ class BrainNode(Node):
             g = core.ext.pending()
             cancel = bool(core.ext.cancel_wanted)
             core.ext.cancel_wanted = False
+            epoch = core.pose_epoch
+        if epoch != self._pose_epoch:
+            self._pose_epoch = epoch
+            self._restart_maps()
         if g is not None:
             self._goal_todo = g
         if cancel:
             self._goal_todo = None
             self._cancel_nav_goal()
-        if self._goal_todo is not None and self._send_explorer_goal(self._goal_todo):
+        if self._goal_todo is not None and time.monotonic() >= self._map_wait and self._send_explorer_goal(self._goal_todo):
             self._goal_todo = None
+
+    def _restart_maps(self):
+        """The start position was just found from the tags: the pose jumped, and what RTAB-Map and the costmaps drew before is in the wrong place."""
+        names = [(n, t) for n, t in self.get_service_names_and_types()]
+        done = []
+        for n, types in names:
+            if types == ["std_srvs/srv/Empty"] and n in ("/reset", "/rtabmap/reset"):
+                self.create_client(Empty, n).call_async(Empty.Request())
+                done.append(n)
+            elif types == ["nav2_msgs/srv/ClearEntireCostmap"] and n.rsplit("/", 1)[-1].startswith("clear_entirely_"):
+                self.create_client(ClearEntireCostmap, n).call_async(ClearEntireCostmap.Request())
+                done.append(n)
+        self._map_wait = time.monotonic() + 1.5
+        if not any("reset" in n for n in done):
+            self.get_logger().error("explorer: RTAB-Map's reset service was not found: its map keeps the wrong start position")
+        self.get_logger().info("explorer: start position found, maps started again: " + ", ".join(done))
 
     def _rtab_pose(self):
         """map->base_link (RTAB-Map's pose of the rover) as (x, y, yaw), or None. Never waits (see _wire_explorer)."""

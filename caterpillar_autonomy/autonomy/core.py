@@ -49,6 +49,7 @@ from .types import DriveCommand, LidarScan, SensorFrame
 from .vision import CameraModel, TagDetector, to_gray
 from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
+from .start_fix import StartFix
 from .zones import PoseCheck, ZoneMap
 
 TRACKS = ["cmd", "enc", "imu", "vo", "vio", "ekf", "slam", "truth"]
@@ -249,6 +250,9 @@ class AutonomyCore:
         self._last_event_key = {}
         self.slam_last = {}
         self.depth_stats = {}
+        self.pose_epoch = 0           # counts the position jumps from take_start_fix (brain_node: RTAB-Map starts again)
+        self.start_fix = None         # StartFix while the rover looks for its start position (zone mission); no tag goes into the filter meanwhile
+        self.pose_found = False       # the position was measured from the tags (not the configured start pose) and the rover was not carried since
         sp = cfg["start_pose"]
         if cfg["world"]["use_start_pose"] and "sigma_m" in sp:
             self.ekf.init_pose(sp["x"], sp["y"], sp["yaw"], sp["sigma_m"], sp["sigma_yaw"], 0.0)
@@ -373,6 +377,36 @@ class AutonomyCore:
             self._refresh_blind()
         self._event(f"local map cleared within {radius_m:.1f} m: {removed} obstacles, {cells} grid cells", "WARN")
         return removed, cells
+
+    def forget_pose(self):
+        """Zone mission start: the rover may stand anywhere. Large uncertainty = no virtual walls, no map; tags are only collected (start_fix.py)."""
+        x, y, yaw = (float(v) for v in self.ekf.x[:3]) if self.ekf.initialised else (0.0, 0.0, 0.0)
+        self.ekf.init_pose(x, y, yaw, 2.0, 3.0, self.t_prev or 0.0)
+        self.imu.offset = None
+        self.pose_found = False
+        self.start_fix = StartFix(self.cfg["markers"])
+
+    def take_start_fix(self, t):
+        """The collected sightings -> the pose. (True, text) or (False, why not)."""
+        r = self.start_fix.solve(self.hist.pose_at(t)) if self.start_fix is not None else None
+        if r is None:
+            return False, "no start tag seen"
+        if r["bad"]:
+            return False, r["bad"]
+        self.start_fix = None
+        self.ekf.init_pose(r["x"], r["y"], r["yaw"], r["sigma_m"], r["sigma_yaw"], t)
+        self.ekf.last_tag_t = t
+        self.pose_error = PoseError()
+        if self.f["imu"] and self.imu.raw is not None:
+            self.imu.zero_world(r["yaw"], weight=1.0, t=t)
+            self.pose_error.heading_gain(t, r["sigma_yaw"], 0.0, first=True)
+        self.clear_arena_memory("map")                       # drawn around the wrong place
+        self.reset_tracks()
+        self.pose_found = True
+        self.pose_epoch += 1
+        return True, (f"position found from tags {', '.join(map(str, r['tags']))}: ({r['x']:.2f}, {r['y']:.2f}) +-{r['sigma_m']:.2f} m, "
+                      f"{math.degrees(r['yaw']):.0f} deg +-{math.degrees(r['sigma_yaw']):.0f}" + (f", {r['note']}" if r["note"] else "")
+                      + (f"; the tags fit the arena file to {100 * r['misfit']:.0f} cm" if len(r["tags"]) > 1 else ""))
 
     def _redraw_map(self, jump, why):
         """Zone mission: the pose was `jump` metres wrong, so everything drawn since is in the wrong place, and the map matcher would pull the
@@ -604,6 +638,7 @@ class AutonomyCore:
         self._lift_s = self._lift_s + dt if (moves and not self.mission.running) else max(0.0, self._lift_s - dt)
         if self._lift_s > 0.7:
             self._lift_s = 0.0
+            self.pose_found = False
             if self.ekf.initialised:
                 self.ekf.P[:2, :2] = np.maximum(self.ekf.P[:2, :2], np.eye(2) * 1.0)      # the next tag may correct the position
             self._event_once("lifted", "the rover was moved by hand (the wheels stand still, the view moves): the position is not valid any more. "
@@ -897,6 +932,9 @@ class AutonomyCore:
                 continue
             if o.range_m > ec["tag_max_range_m"] or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
                 continue
+            if self.start_fix is not None:                          # looking for the start position: collect, believe nothing yet
+                self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t))
+                continue
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
             fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
@@ -1172,7 +1210,7 @@ class AutonomyCore:
 
     def _wall_update(self, xy, t):
         """Zone mission (tags only in the start zone): correct x or y from an arena wall in view (wall_fix.py)."""
-        if self.wall_fix is None or not self.mission.zone.active or not self.ekf.initialised or hasattr(self.ekf, "members"):
+        if self.wall_fix is None or self.start_fix is not None or not self.mission.zone.active or not self.ekf.initialised or hasattr(self.ekf, "members"):
             return
         pre = self.ekf.x.copy()
         r = self.wall_fix.update(xy, self.ekf, self.pose_error, t)
@@ -1693,13 +1731,15 @@ class AutonomyCore:
         self._acc = {}
         self._tic()
         self._ai_t = t
+        if self.start_fix is not None and not self.mission.running:
+            self.start_fix = None                                    # stopped while looking for the start: tags correct the filter again
         self._watch(frame, t)
         self._camera_stall(t)
         if frame.aux.get("ch5") is not None:
             self._ch5 = frame.aux["ch5"]
         if f["imu"]:
             self.imu.update_frame(frame)
-            if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.cfg["world"]["use_start_pose"]:
+            if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.start_fix is None and self.cfg["world"]["use_start_pose"]:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
                             "INFO", "imu")

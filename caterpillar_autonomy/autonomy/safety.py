@@ -230,8 +230,9 @@ class SafetySupervisor:
                         info["source"] = self._source(t, lambda p: float(np.min(np.hypot(p[:, 0], p[:, 1]))))
             if info["limit"] in ("obstacle ahead", "obstacle behind", "speed reduced for clearance"):
                 info["source"] = self._source(t, lambda p: corridor_clearance(p, direction, hw, 6.0, 1, start=half_len))
-            if v == 0.0 and info["blocked"] and abs(cmd.v) > 1e-3 and abs(w) > 1e-3 and self._swings_into(pts, w):
-                w = 0.0                                    # driving is stopped; what is left of the command is a turn, and its corner was next to something
+            if v == 0.0 and info["blocked"] and abs(cmd.v) > 1e-3 and abs(w) > 1e-3 and (self._swings_into(pts, w) or not self._turn_clear(pts, w)):
+                w = 0.0                                    # driving is stopped; what is left of the command is a turn on the spot: the same check as for any
+                # other one. Before 2026-12-23 only a corner already within 4 cm of something counted (Webots, stuck case with Nav2: a rear corner touched a block)
         v = self._limit_reverse(v, cmd.reverse_long)
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)

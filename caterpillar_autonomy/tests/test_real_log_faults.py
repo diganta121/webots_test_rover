@@ -409,6 +409,48 @@ class TagSpacing(unittest.TestCase):
 
 
 
+class RandomStart(unittest.TestCase):
+    """2026-12-23, owner: 'launching off at first without position recover; in comp the start pos will be randomised'."""
+    M = {0: dict(x=0.1, y=4.9, normal_yaw=-math.pi / 4), 1: dict(x=0.05, y=3.4, normal_yaw=0.0), 2: dict(x=1.6, y=4.95, normal_yaw=-math.pi / 2)}
+
+    def sights(self, pose, ids, odo0=(3.0, -2.0, 1.0), markers=None, seed=0):
+        """Sightings of the tags while turning on the spot, with 3 cm and 4 deg noise. Returns (StartFix, odometry pose at the first one)."""
+        from autonomy.start_fix import StartFix
+        rng, f = np.random.default_rng(seed), StartFix(self.M)
+        for k in ids:
+            m = (markers or self.M)[k]
+            for i in range(12):
+                yaw = pose[2] + 0.3 * i
+                c, s = math.cos(yaw), math.sin(yaw)
+                dx, dy = m["x"] - pose[0] + rng.normal(0, 0.03), m["y"] - pose[1] + rng.normal(0, 0.03)
+                f.add(k, (c * dx + s * dy, -s * dx + c * dy), m["normal_yaw"] - yaw + rng.normal(0, 0.07), math.hypot(dx, dy), (odo0[0], odo0[1], odo0[2] + 0.3 * i))
+        return f, odo0
+
+    def test_two_tags_give_position_and_heading_anywhere(self):
+        rng = np.random.default_rng(3)
+        for i in range(40):
+            p = (rng.uniform(0.4, 1.8), rng.uniform(3.2, 4.6), rng.uniform(-math.pi, math.pi))
+            f, o = self.sights(p, (0, 1) if i % 2 else (0, 1, 2), seed=i)
+            self.assertTrue(f.ready())
+            r = f.solve(o)
+            self.assertLess(math.hypot(r["x"] - p[0], r["y"] - p[1]), 0.08)
+            self.assertLess(abs(math.degrees(math.remainder(r["yaw"] - p[2], 2 * math.pi))), 4.0)
+
+    def test_one_tag_is_only_taken_with_a_larger_error(self):
+        f, o = self.sights((1.2, 4.0, 0.5), (0,))
+        self.assertFalse(f.ready())
+        self.assertGreater(f.solve(o)["sigma_m"], 0.1)
+
+    def test_swapped_tags_are_refused(self):
+        sw = {0: self.M[2], 1: self.M[1], 2: self.M[0]}
+        f, o = self.sights((1.2, 4.0, 0.5), (0, 2), markers=sw)
+        self.assertIn("arena file", f.solve(o)["bad"])
+
+    def test_nothing_seen_gives_nothing(self):
+        f, o = self.sights((1.2, 4.0, 0.5), ())
+        self.assertIsNone(f.solve(o))
+
+
 class EstopDrive(unittest.TestCase):
     """2026-12-23, Webots operator check, 3 of 3 seeds: a drive command sent during the E-stop ran for its last 0.3 s after the release."""
 
@@ -436,6 +478,32 @@ class EstopDrive(unittest.TestCase):
         a.command("estop")
         a.command("clear_estop")
         self.assertIsNone(a.core.override)
+
+
+class LeftOverTurn(unittest.TestCase):
+    """2026-12-23, Webots stuck case with Nav2: driving was blocked, the turning part of the same command swung a rear corner into a block."""
+
+    def points(self, corner):
+        c = cfg()
+        hl, hw = c["robot"]["length_m"] / 2, c["robot"]["width_m"] / 2
+        ahead = [(hl + 0.08, y) for y in np.arange(-0.06, 0.07, 0.02)]
+        beside = [(-hl + 0.02 * i, hw + 0.045) for i in range(5)] if corner else []         # a block beside the rear left corner, farther than 4 cm
+        return c, np.array(ahead + beside)
+
+    def test_the_turn_left_of_a_blocked_drive_command_is_checked_like_any_turn(self):
+        c, p = self.points(True)
+        w = -0.9                                                  # turning right swings the rear left corner outwards
+        self.assertEqual(drive(SafetySupervisor(c), p, w=w).w, 0.0)
+        out = drive(SafetySupervisor(c), p, v=0.05, w=w)
+        self.assertEqual((out.v, out.w), (0.0, 0.0))
+
+    def test_both_directions_get_the_same_answer_as_a_pure_turn(self):
+        for corner in (True, False):
+            for w in (0.9, -0.9):
+                c, p = self.points(corner)
+                pure, mixed = drive(SafetySupervisor(c), p, w=w), drive(SafetySupervisor(c), p, v=0.05, w=w)
+                self.assertEqual(mixed.v, 0.0)
+                self.assertEqual(mixed.w == 0.0, pure.w == 0.0, (corner, w))
 
 
 class Nav2Stuck(unittest.TestCase):

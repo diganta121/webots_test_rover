@@ -831,7 +831,7 @@ class App:
             old_core = self.core
             old_core.close()
             self.core = AutonomyCore(self.cfg, logger=self.logger)
-            self.core.estop = False
+            self.core.estop = old_core.estop                      # changing a setting must not release an E-stop
             self.core.narr_hist.extend(old_core.narr_hist)
             self.core.control_hz = self.control_hz
 
@@ -966,6 +966,7 @@ class App:
         sp = self.cfg["start_pose"]
         c.ekf.init_pose(sp["x"], sp["y"], sp["yaw"], sp["sigma_m"], sp["sigma_yaw"], c.t_prev or 0.0)
         c.imu.offset = None
+        c.pose_found = False
         c._event("pose filter reset to the layout start pose", "INFO", "ekf")
 
     def arena_reset(self, arg):

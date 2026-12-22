@@ -403,6 +403,43 @@ class Recovery:
         self.gen, self.kind, self.why, self.nav_begun = self._m_first_look(bearing), "look", "start heading", False
         self.mission.enter_recover(t, "first look at a start tag")
 
+    def find_start(self, t):
+        """Not a recovery: before the first leg of a zone mission, find out from the tags where the rover stands. It does not drive before that."""
+        self.t = t
+        self.resume_state = self.mission.state
+        self.core.forget_pose()
+        self.gen, self.kind, self.why, self.nav_begun = self._m_find_start(), "look", "start position", False
+        self.mission.enter_recover(t, "finding the start position from the tags")
+
+    def _m_find_start(self):
+        core, chunk = self.core, math.radians(float(self._a("turn_chunk_deg")))
+        yield from self._hold(0.8)
+        for r in range(max(1, int(self._a("rescan_rounds")))):
+            done, sign, flipped = 0.0, 1.0, False
+            while done < 2.0 * math.pi + chunk and not core.start_fix.ready():
+                res, went = yield from self._turn_or_other_way(sign * chunk)
+                if went * sign < 0:
+                    sign = -sign
+                    done, flipped = (0.0, True) if not flipped else (done, True)
+                if res != "ok":
+                    self._note(f"finding the start: turn stopped ({res})")
+                    break
+                done += chunk
+                n0 = {k: len(v) for k, v in core.start_fix.seen.items()}
+                yield from self._hold(0.4)
+                t0 = self.t                                   # a tag in view: stand still until it was measured often enough
+                while any(len(v) > n0.get(k, 0) for k, v in core.start_fix.seen.items()) and len(core.start_fix.good()) < len(core.start_fix.seen) and self.t - t0 < 2.0:
+                    yield STOP
+            ok, msg = core.take_start_fix(self.t)
+            self._note(msg, "INFO" if ok else "WARN")
+            if ok:
+                yield from self._hold(0.3)
+                return "resume"
+            if core.start_fix.good():                          # tags seen, but they contradict the arena file: driving on would be a guess
+                return "fault:start position not found: " + msg
+            yield from self._drive_forward(0.4, "look for a start tag from another spot", stop_on_tag=True)
+        return "fault:start position not found: no start tag seen. Put the rover where it sees a tag, or check the tag numbers in the arena file"
+
     def _m_first_look(self, bearing):
         yield STOP
         chunk = math.radians(float(self._a("turn_chunk_deg")))

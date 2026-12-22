@@ -17,7 +17,7 @@ from .mathutil import wrap
 
 DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
-                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True)
+                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True)
 
 
 class ZoneRun:
@@ -131,6 +131,12 @@ class ZoneRun:
         if k is not None and k.safety.info.get("limit") == "link lost":
             return                                               # the clock does not run while the motor link is down
         L = self.c
+        if (k is not None and L["find_start"] and not k.pose_found and self.competition and m.state in ("GOTO", "RECOVER") and st["kind"] == "goto_waypoint"
+                and k.f["camera"] and k.f["ekf"] and m.cfg.get("markers")):
+            if m.state == "GOTO":                                # (Stop and Start again on the way: the position is still good, pose_found stays)
+                self.looked = True
+                m.recovery.find_start(t)
+            return                                               # no clocks and no distances while the position is unknown
         self.cyc_s += c.dt
         kind, state = st["kind"], m.state
         if kind == "excavate" and state in ("EXC_ARM_UP", "EXC_RETREAT", "SETTLE") and not self.done:

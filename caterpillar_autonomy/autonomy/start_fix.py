@@ -1,0 +1,67 @@
+"""Where does the rover stand at the start? From the tags alone, without believing the configured start pose (2026: the start is random).
+
+While the rover turns on the spot every tag sighting is put into the odometry frame (wheels + IMU, exact over one turn). The tags' measured positions are then
+laid over their positions in the arena file. Two tags at least min_base_m apart give position AND heading from positions alone; a tag's own apparent
+angle (2-6 deg off) is only used when a full lap shows one tag, and as a check against mixed-up tags. Pure Python: tested without a rover."""
+import math
+
+import numpy as np
+
+from .mathutil import wrap
+
+MIN_N = 8                  # sightings of one tag before it counts
+MIN_BASE_M = 0.6           # two tags closer together than this give no usable heading
+
+
+class StartFix:
+    def __init__(self, markers):
+        self.markers = markers
+        self.seen = {}             # id -> [(x, y, facing, range)] in the odometry frame
+
+    def add(self, tid, p_robot, normal_heading, rng, odo):
+        """One sighting; odo: odometry pose (x, y, yaw) when the image was taken."""
+        if tid not in self.markers or not all(math.isfinite(v) for v in (*p_robot, normal_heading, rng, *odo)):
+            return
+        c, s = math.cos(odo[2]), math.sin(odo[2])
+        self.seen.setdefault(tid, []).append((odo[0] + c * p_robot[0] - s * p_robot[1], odo[1] + s * p_robot[0] + c * p_robot[1], wrap(odo[2] + normal_heading), rng))
+
+    def good(self):
+        return [k for k, v in self.seen.items() if len(v) >= MIN_N]
+
+    def base(self):
+        """Largest distance (arena file) between two tags seen often enough."""
+        g = [self.markers[k] for k in self.good()]
+        return max((math.hypot(a["x"] - b["x"], a["y"] - b["y"]) for a in g for b in g), default=0.0)
+
+    def ready(self):
+        return self.base() >= MIN_BASE_M
+
+    def solve(self, odo):
+        """dict(x, y, yaw, sigma_m, sigma_yaw, tags, misfit) of the rover now (odometry pose odo), or None: nothing usable seen."""
+        g = self.good()
+        if not g:
+            return None
+        A = np.array([np.median(np.array(self.seen[k])[:, :2], axis=0) for k in g])               # odometry frame
+        B = np.array([(self.markers[k]["x"], self.markers[k]["y"]) for k in g], float)             # arena
+        r = np.array([np.median([v[3] for v in self.seen[k]]) for k in g])
+        # heading from the tags' own angles: rough
+        d = np.concatenate([np.array([self.markers[k]["normal_yaw"] - v[2] for v in self.seen[k]]) for k in g])
+        rough = math.atan2(float(np.median(np.sin(d))), float(np.median(np.cos(d))))
+        w = 1.0 / (0.03 + 0.02 * r) ** 2
+        a0, b0 = (w[:, None] * A).sum(0) / w.sum(), (w[:, None] * B).sum(0) / w.sum()
+        P, Q = A - a0, B - b0
+        base, note = self.base(), ""
+        if base >= MIN_BASE_M:
+            th = math.atan2(float((w * (P[:, 0] * Q[:, 1] - P[:, 1] * Q[:, 0])).sum()), float((w * (P * Q).sum(1)).sum()))
+            sy = max(0.02, 0.05 / base)
+            if abs(wrap(th - rough)) > math.radians(35):
+                return dict(bad=f"the tags {sorted(g)} do not stand as the arena file says (heading from their positions and from their faces differ by "
+                                f"{abs(math.degrees(wrap(th - rough))):.0f} deg)")
+        else:
+            th, sy, note = rough, 0.09, "one tag only"
+        c, s = math.cos(th), math.sin(th)
+        R = np.array([[c, -s], [s, c]])
+        misfit = float(np.max(np.hypot(*(P @ R.T - Q).T))) if len(g) > 1 else 0.0
+        p = R @ (np.array(odo[:2]) - a0) + b0
+        sm = 0.04 + 0.02 * float(r.min()) + 0.5 * misfit + (sy * float(np.hypot(*(p - b0))) if len(g) == 1 else 0.0)
+        return dict(x=float(p[0]), y=float(p[1]), yaw=wrap(odo[2] + th), sigma_m=sm, sigma_yaw=sy, tags=sorted(g), misfit=round(misfit, 3), note=note, bad="")

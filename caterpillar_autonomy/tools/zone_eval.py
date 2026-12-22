@@ -95,6 +95,9 @@ def make_run(case, seed, tmp):
     yaml.safe_dump(L, open(lay, "w", encoding="utf-8"))
     yaw = -math.pi / 4 if seed == 0 else float(rng.uniform(-math.pi, math.pi))
     start, dig, dump = (sx, H - sy, yaw), (ex, H - ey), (dx, H - dy)
+    if "random" in case["opts"]:                                            # anywhere in the start zone, any heading; the rover is told nothing about it
+        rs = np.random.default_rng([77, int(seed)])
+        start = (float(rs.uniform(0.45, 1.75)), H - float(rs.uniform(0.45, 1.75)), float(rs.uniform(-math.pi, math.pi)))
     keep = [(start[0], start[1], 1.0), (dig[0], dig[1], 1.2), (dump[0], dump[1], 0.9)]
     feats = make_features(case, rng, keep)
     if "stuck" in case["opts"]:                                             # a low wall of blocks right around the point, open side away from nothing
@@ -111,6 +114,8 @@ def make_run(case, seed, tmp):
                          acrylic="acrylic" in case["opts"], with_walls=case["walls"])
     # what the team would type in: start pose to within a hand's width and a few degrees, zone offsets from it as given
     told = (start[0] + float(rng.normal(0, 0.05)), start[1] + float(rng.normal(0, 0.05)), wrap(start[2] + float(rng.normal(0, math.radians(3)))))
+    if "random" in case["opts"]:
+        told = (sx, H - sy, -math.pi / 4)                                   # the layout's start pose: only the point the zone offsets count from
     rover = deep_merge(base, {
         "start_pose": dict(x=told[0], y=told[1], yaw=told[2], sigma_m=0.1, sigma_yaw=0.08), "yolo": {"enabled": False}, "features": {"lidar": False},
         "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - told[0], y_m=dig[1] - told[1], tol_m=ACCEPT_DIG),
