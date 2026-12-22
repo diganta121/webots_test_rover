@@ -277,6 +277,23 @@ class FirstLook(RefusedTurns):
         self.assertIsNone(z.first_tag(10.0))
 
 
+class GivingUp(unittest.TestCase):
+    def test_a_dig_that_keeps_tilting_ends_in_the_way_to_the_dump(self):
+        """Webots medium: 9 x "tilt too large" while digging, then core exception KeyError('target')."""
+        c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False}}, autonomy={"mode": "competition"})
+        c.t_prev = 1.0
+        c.start(1.0)
+        m = c.mission
+        m.idx = next(i for i, s in enumerate(m.plan) if s["kind"] == "excavate")
+        m._enter_step(1.0, "test")
+        for k in range(3):
+            self.assertTrue(m.running, k)
+            m.recovery.cancel()
+            m.fault("tilt too large", 2.0 + k, kind="tilt")
+        self.assertTrue(m.running)
+        self.assertEqual((m.plan[m.idx]["phase"], m.plan[m.idx]["kind"]), ("dump", "goto_waypoint"))
+
+
 class Wheelspin(unittest.TestCase):
     def test_spinning_wheels_do_not_run_the_position_ahead_and_the_error_shows_it(self):
         out = {}

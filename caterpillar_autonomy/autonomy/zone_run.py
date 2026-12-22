@@ -190,10 +190,13 @@ class ZoneRun:
         k, p = self.core, self._pose()
         if k is None or p is None or sum(1 for f in k.tag_fixes if t - f[0] < 5.0) >= 8:
             return None
-        out = []
+        out, cc = [], self.m.cfg["camera"]
+        up = math.atan2(k.cam.cy, k.cam.fy) - math.radians(float(cc["pitch_deg"]))      # highest ray of the camera
         for v in (self.m.cfg.get("markers") or {}).values():
             dx, dy = v["x"] - p[0], v["y"] - p[1]
-            if 0.7 < math.hypot(dx, dy) < float(self.c["tag_view_m"]) and abs(wrap(v["normal_yaw"] - math.atan2(-dy, -dx))) < math.radians(50.0):
+            top = float(v.get("center_z", 0.45)) + 0.5 * float(v.get("size_m", 0.2)) - float(cc["z_m"])
+            near = max(0.7, 1.15 * top / math.tan(up)) if up > 0.05 else math.inf       # closer than this its top is cut off
+            if near < math.hypot(dx, dy) < float(self.c["tag_view_m"]) and abs(wrap(v["normal_yaw"] - math.atan2(-dy, -dx))) < math.radians(50.0):
                 out.append(wrap(math.atan2(dy, dx) - p[2]))
         return min(out, key=abs) if out else None
 
@@ -255,6 +258,10 @@ class ZoneRun:
             return False
         if st["phase"] == "reloc":
             m._next(t, "could not reach the start tags: straight to dump")
+        elif st["kind"] == "excavate":                          # digging itself was given up (too steep here); before 2026-12-23 a crash: no target
+            return self.go_dump(t, f"cannot dig here ({why[:80]})")
+        elif st["kind"] == "dump":
+            m._next(t, f"dump step given up ({why[:60]})")
         elif st["phase"] == "dig":
             wp, sp = self._wp(str(st["target"])[2:]), m.cfg["start_pose"]
             s = float(self.c["retry_shift_m"])
@@ -305,7 +312,9 @@ class ZoneRun:
         return self.block_s > float(self.c["advance_blocked_s"])
 
     def no_more_tries(self, kind, n):
-        """On the dig leg a blocked spot gets ONE recovery, not the whole ladder."""
+        """On the dig leg a blocked spot gets ONE recovery, not the whole ladder; digging on a slope that trips the tilt stop gets two."""
+        if self.competition and self.step["kind"] == "excavate" and kind == "tilt":
+            return n > 2
         return self.competition and self.step["phase"] in ("dig", "reloc") and kind in ("no_path", "stuck", "dither", "stall", "not_found", "lost") and n > 1
 
     def owns_lost_pose(self):

@@ -1,7 +1,38 @@
-# One-hour field test: start -> excavation -> dump (written 2026-12-22)
+# Next hour with the rover: one page (2026-12-23)
+
+Goal: **one complete cycle at 0.15 m/s, recorded.** Do the steps in order. Do not skip one: each fixes a fault found in the logs of 2026-12-22.
+Wheels raised until step 6. One person keeps a hand on the power cut-off. RC transmitter OFF, unless you want to drive by hand. Arm unplugged.
+
+| # | Min | Do | Go on when | Why |
+|---|---|---|---|---|
+| 1 | before | USB rule (commands under "Tonight"), RealSense in a USB 3 port, then unplug and plug it in again | file `/etc/udev/rules.d/99-realsense-libusb.rules` exists | the IMU gave no data all day |
+| 2 | 0-3 | Start the stack, look at the **IMU** row | it shows roll and pitch and they change when you tilt the rover. "NO DATA" = a zone mission will not start | no tags at the far side: without the IMU it does not find back |
+| 3 | 3-8 | **Front encoders:** turn each front wheel by hand. Check plug, 3.3/5 V and A/B wires on the motor board | "front-left / front-right encoder dead" is gone. Not solved in 5 min: go on, the rear ones are enough | both gave 0 |
+| 4 | 8-13 | Self-test **Wheel encoders**: it turns the wheels, then asks for 5 full turns of ONE wheel by hand | `counts_per_rev` is saved. Expected 2200-2400 if the wheels are 16 cm across: far off = count the turns again | was never set |
+| 5 | 13-17 | **Camera angle:** measured 0.60 m high and tilted 5.6 deg UP, so it sees no floor nearer than about 1.4 m. Tilt it DOWN by 15-20 deg, fix it, run **Depth camera floor calibration** on clear floor. Put the same height and angle in `camera.z_m` / `camera.pitch_deg` | no "depth camera: the floor fits a mount ..." warning | settings said 14.3 deg and 0.37 / 0.58 m |
+| 6 | 17-24 | **2 m drive** on the ground, 3 m clear, with a tape and a stopwatch (details below) | shown distance within 5 % of the tape, speed within 20 % of 0.12 m/s | it drove about 2.3 x too fast |
+| 7 | 24-32 | **Measure the arena** and edit `config/arena_2026_zones.yaml`: inner size, start pose, every tag. Measure tag 0 to tag 1 directly too | at the start spot: position within 10 cm, heading within 5 deg, no "pose doubtful", no "INTO or beyond a wall" | tags 0 and 1 were 1.10 m apart, the file said 1.50 m |
+| 8 | 32-36 | Step in front with a box while it drives at 0.15 m/s. Press E-STOP once while it drives | it stops both times | |
+| 9 | 36-46 | **1 cycle, recorded.** Put it on the start spot, reset the start pose, Start | it digs and comes back to dump | |
+| 10 | 46-60 | 3 cycles, or repeat what failed. Copy `recordings/`, `logs/`, `config/user_overrides.yaml` | | |
+
+**If it stops, read the reason:** it now names the source.
+
+| It says | Do |
+|---|---|
+| "... the wall in the arena file ..." | Position or arena file is wrong: step 7, then reset the start pose |
+| "... seen by the depth camera a moment ago" and nothing is there | Stop, press **Clear map and obstacles** (Arena card; NOT "Clear all", that deletes your setup). Comes back: step 5 |
+| "... the depth camera sees it now" on clear ground | Step 5 |
+| "the rover was moved by hand" | Put it on the start spot and reset the start pose. Do this every time you carry it |
+| "the wheels are spinning" | It is stuck in loose sand or against something |
+| "the rover drives 2.x as fast as commanded" | Step 6 was not done |
+
+---
+
+# Details
 
 Goal of the hour: **one complete cycle at 0.15 m/s, recorded.** More cycles and more speed only after that.
-Nothing here has run on the real rover yet. It was tested in the simulators only.
+The fixes of 2026-12-23 have NOT run on the real rover. They were tested on its recording and in the simulators.
 
 **What decides the hour is whether the rover knows how far it has driven.** It needs one working source: wheel encoders or the camera.
 
@@ -67,7 +98,7 @@ Nothing moves until you press **Start**.
 ### Wheel encoders (8-20 min)
 
 1. Wheels raised. Run **Wheel encoders**. Each wheel must count up.
-2. When it asks, turn the front-left wheel **exactly 5 full turns** by hand. That sets `encoders.counts_per_rev`.
+2. When it asks, turn the wheel it names (one whose encoder works) **exactly 5 full turns** by hand. That sets `encoders.counts_per_rev`.
 3. Leave `vo.use_for_odometry: true` for now. The tape drive below decides which source to use.
 
 No encoder signal after 10 minutes? Stop trying (the motor board may have the old firmware without `ENC` lines) and go on with the camera: with no encoders at all,
@@ -84,6 +115,9 @@ real distance with the tape. The result table has a line for `enc` (wheels) and 
   the camera is not fooled by that.
 - **Camera worse, wheels work:** set `vo.use_for_odometry: false`, and `new wheel_radius_m = old x (tape / enc)`.
 - **Camera worse, no wheels:** set `vo.scale: tape / vo`.
+
+- **Speed:** time the 2 m. `new hardware.full_pwm_speed_mps = old x (2 / seconds) / 0.12`. The logs suggest about 0.6 to 0.7 (it is 0.30 now).
+  A higher value sends less power. If the rover then hums without moving or cannot turn, go back to the old value and tell the team: it cannot drive slower.
 
 Save, restart, repeat once.
 
@@ -107,7 +141,7 @@ Then 0.25. In the simulator, 3 cycles took about 370 s at 0.15 m/s and 260 s at 
 
 ## Skip these today
 
-- Self-test **Pose filter calibration**: with the rover standing still it finds almost no scatter and sets the tag error to 1 cm, which is far too confident.
+- Self-test **Pose filter calibration**: harmless since 2026-12-23, but it takes time and changes little.
 - YOLO, LiDAR and the arm: all off in the field settings.
 
 ## Use the built-in planner first, Nav2 second
@@ -120,5 +154,4 @@ bash scripts/rover.sh up hw --nav explorer
 
 ## Take home
 
-Copy `recordings/`, `logs/*_hardware.jsonl` and `config/user_overrides.yaml`, even from a bad run. Earlier field runs left no logs, so their failure could only be
-reproduced in the simulator.
+Copy `recordings/`, `logs/*_hardware.jsonl` and `config/user_overrides.yaml`, even from a bad run. The recording of 2026-12-22 is what made most of these faults findable.
