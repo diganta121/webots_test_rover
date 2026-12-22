@@ -347,6 +347,9 @@ depth:
   stride: 4                    # use every 4th pixel
   obstacle_min_h: 0.06         # raised obstacle band above the floor (m)
   obstacle_max_h: 0.50
+  ground: {enabled: true, az_deg: 3.0, cell_m: 0.08, max_slope_deg: 22.0, noise_m: 0.02, face_m: 0.05,
+           reach_deg: 15.0, gap_m: 0.25, min_area_m2: 0.4}   # ground.py: the sand surface is
+                               # grown outward from sure ground; what stands up from it is an obstacle. enabled: false = one flat plane (before 2026-12-23)
   slope_ok_deg: 20.0           # a point whose ground in front was seen rising no steeper than this is sloping sand, not an obstacle (0 = off)
   az_bin_deg: 2.0
   scan_bin_deg: 1.0            # finer pseudo-scan (nearest raised point per 1 deg) used for SLAM when depth is the range source
@@ -364,7 +367,7 @@ depth:
     enabled: true
     every_n: 3                 # fit on every n-th depth frame (in between: the last accepted plane)
     window: 5                  # the plane in use is the MEDIAN of the last n accepted fits (one bad frame cannot tilt the floor)
-    max_pitch_dev_deg: 8.0     # a plane further than this from depth.pitch_deg is not the floor (wall, ramp): rejected
+    max_pitch_dev_deg: 15.0    # a plane further than this from depth.pitch_deg is not the floor (wall, ramp): rejected
     max_z_dev_m: 0.10          # same for the camera height
     max_rms_m: 0.02            # the plane must be this flat (rms of the inliers)
     v_min_frac: 0.55           # use image rows below this fraction of the height (the floor)

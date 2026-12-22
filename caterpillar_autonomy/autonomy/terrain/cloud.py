@@ -275,7 +275,7 @@ def fit_floor_plane(c: Cloud, x_rng=(0.4, 2.0), max_tilt_deg=20.0, thr=0.02, ite
     n, p0 = best
     Q = P[np.abs((P - p0) @ n) < thr]
     cen = Q.mean(axis=0)
-    n = np.linalg.svd(Q - cen)[2][-1]
+    n = np.linalg.eigh((Q - cen).T @ (Q - cen))[1][:, 0]
     if n[2] < 0:
         n = -n
     rms = float(np.sqrt(np.mean(((Q - cen) @ n) ** 2)))

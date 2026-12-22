@@ -16,6 +16,8 @@ from collections import deque
 
 import numpy as np
 
+from .ground import GroundModel
+
 
 class DepthResult:
     def __init__(self):
@@ -99,9 +101,15 @@ class DepthProcessor:
         local_height = hgt - local_floor
         # Use the same local terrain reference for raised obstacles, preventing
         # a gradual ground rise from filling the learned-obstacle map.
-        m = (local_height > c["obstacle_min_h"]) & (local_height < c["obstacle_max_h"])
-        if m.any() and float(c.get("slope_ok_deg", 0.0)) > 0.0:
-            m &= ~self._gentle(x, y, hgt, m, float(c["slope_ok_deg"]))
+        off = None
+        if (c.get("ground") or {}).get("enabled", False):             # the ground followed outward from the wheels (ground.py)
+            level, off = GroundModel(c).level(x, y, hgt)
+            above = hgt - level
+            m = (above > c["obstacle_min_h"]) & (above < c["obstacle_max_h"])
+        else:
+            m = (local_height > c["obstacle_min_h"]) & (local_height < c["obstacle_max_h"])
+            if m.any() and float(c.get("slope_ok_deg", 0.0)) > 0.0:
+                m &= ~self._gentle(x, y, hgt, m, float(c["slope_ok_deg"]))
         if m.any():
             xm, ym = x[m], y[m]
             dist = np.hypot(xm, ym)
@@ -126,7 +134,7 @@ class DepthProcessor:
             if len(keep):
                 res.craters = (keep + 0.5) * cell
         if c.get("edge_detect", True):
-            res.edges = self._edges(x, y, hgt)
+            res.edges = self._edges(x, y, hgt, off)
         return res
 
     @staticmethod
@@ -188,9 +196,11 @@ class DepthProcessor:
                 chunk_baselines[i] = float(np.median(neighbors))
         return chunk_baselines[inverse]
 
-    def _edges(self, x, y, hgt):
+    def _edges(self, x, y, hgt, off=None):
         c = self.c
         drop = hgt < -float(c.get("edge_min_drop_m", 0.15))
+        if off is not None:
+            drop &= off                                          # a slope followed all the way down is not a drop-off (a pit is: its wall is too steep)
         if not drop.any():
             return np.zeros((0, 2))
         cx_, cy_, cz_, _ = self._geom()
@@ -221,33 +231,35 @@ class DepthProcessor:
             return None
         z = sub[ok]
         P = np.stack([(u[ok] - fr.cx) / fr.fx * z, (v[ok] - fr.cy) / fr.fy * z, z], 1)
-        best, best_in = None, 0
         rs = np.random.default_rng(0)
-        th = math.radians(prior_pitch_deg) if prior_pitch_deg is not None else None
-        n_prior = np.array([0.0, -math.cos(th), -math.sin(th)]) if th is not None else None      # level floor, camera pitched down by th
-        cos_max = math.cos(math.radians(max_angle_deg))
-        for _ in range((self.c.get("floor_fit") or {}).get("ransac_iters", 200)):
-            i = rs.choice(len(P), 3, replace=False)
-            n = np.cross(P[i[1]] - P[i[0]], P[i[2]] - P[i[0]])
-            if np.linalg.norm(n) < 1e-9:
-                continue
-            n /= np.linalg.norm(n)
-            if n_prior is not None:
-                if n[1] > 0:
-                    n = -n                                    # normal pointing up (camera y axis points down)
-                if float(n @ n_prior) < cos_max:
-                    continue                                  # not a floor-like plane
-            if prior_z_m is not None and abs(abs(float(n @ P[i[0]])) - prior_z_m) > max_z_dev_m:
-                continue                                      # a level plane at the wrong height (a table top)
-            inl = np.abs(P @ n - n @ P[i[0]]) < 0.02
-            if inl.sum() > best_in:
-                best, best_in = (n, P[i[0]]), int(inl.sum())
-        if best is None or best_in < 100:
+        # all hypotheses at once, counted on at most 1500 of the points (the refit below uses every point)
+        S = P if len(P) <= 1500 else P[rs.choice(len(P), 1500, replace=False)]
+        i = rs.integers(0, len(P), ((self.c.get("floor_fit") or {}).get("ransac_iters", 200), 3))
+        A = P[i[:, 0]]
+        N = np.cross(P[i[:, 1]] - A, P[i[:, 2]] - A)
+        ln = np.linalg.norm(N, axis=1)
+        ok = ln > 1e-9
+        N, A = N[ok] / ln[ok, None], A[ok]
+        N = np.where(N[:, 1:2] > 0, -N, N)                       # normal pointing up (camera y axis points down)
+        if prior_pitch_deg is not None:                          # only floor-like planes: near a level floor seen from a camera pitched down by th
+            th = math.radians(prior_pitch_deg)
+            ok = N @ np.array([0.0, -math.cos(th), -math.sin(th)]) >= math.cos(math.radians(max_angle_deg))
+            N, A = N[ok], A[ok]
+        D = np.einsum("ij,ij->i", N, A)
+        if prior_z_m is not None:                                # not a level plane at the wrong height (a table top)
+            ok = np.abs(np.abs(D) - prior_z_m) <= max_z_dev_m
+            N, A, D = N[ok], A[ok], D[ok]
+        if not len(N):
             return None
+        votes = (np.abs(S @ N.T - D) < 0.02).sum(axis=0)
+        j = int(np.argmax(votes))
+        if votes[j] * len(P) / len(S) < 100:
+            return None
+        best = N[j], A[j]
         n, p0 = best
         Q = P[np.abs(P @ n - n @ p0) < 0.02]
         cen = Q.mean(axis=0)
-        n = np.linalg.svd(Q - cen)[2][-1]
+        n = np.linalg.eigh((Q - cen).T @ (Q - cen))[1][:, 0]        # 3x3: an SVD of all points took up to 0.5 s a fit
         if n[1] > 0:
             n = -n                                        # normal pointing up (camera y axis points down)
         height = float(abs(n @ cen))
