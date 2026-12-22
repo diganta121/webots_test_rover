@@ -34,7 +34,10 @@ def tiny_cfg():
     """The fields params.py reads, with the webots profile's numbers."""
     return dict(
         robot=dict(length_m=0.24, width_m=0.20, v_max_mps=0.35, w_max_rad_s=1.2),
-        safety=dict(accel_mps2=0.6, decel_mps2=0.4, alpha_rad_s2=2.5, alpha_decel_rad_s2=4.0),
+        safety=dict(accel_mps2=0.6, decel_mps2=0.4, alpha_rad_s2=2.5, alpha_decel_rad_s2=4.0, margin_m=0.12),
+        explorer=dict(inflation_margin_m=0.25,
+                      rtabmap=dict(cell_m=0.05, range_max_m=4.0, max_ground_angle_deg=35.0, max_ground_height_m=0.15,
+                                   max_obstacle_height_m=1.0, detection_rate_hz=2.0)),
         _world=types.SimpleNamespace(W=9.0, H=5.0),
         markers={0: dict(x=0.1, y=4.9, normal_yaw=-math.pi / 4, center_z=0.45, size_m=0.4),
                  1: dict(x=4.5, y=0.1, normal_yaw=math.pi / 2, center_z=0.45, size_m=0.4)},
@@ -216,7 +219,7 @@ class TestParams:
         import os
         root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
         vals = params.values(tiny_cfg(), use_sim_time=True)
-        for name in ("nav2_params.yaml", "collision_monitor.yaml", "costmap_viz.yaml"):
+        for name in ("nav2_params.yaml", "collision_monitor.yaml", "costmap_viz.yaml", "nav2_explorer.yaml", "rtabmap_explorer.yaml"):
             path = params.fill_file(os.path.join(root, name), vals, out_dir=str(tmp_path))
             with open(path, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)

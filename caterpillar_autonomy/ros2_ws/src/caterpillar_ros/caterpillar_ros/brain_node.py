@@ -621,6 +621,14 @@ class BrainNode(Node):
         if goal:
             arr.markers.append(make_marker(0, "goal", Marker.SPHERE, "map", stamp, (goal[0], goal[1], 0.1), 0.0, (0.2, 0.2, 0.2),
                                            (0.1, 0.9, 0.2, 1.0)))
+        with self.app.lock:
+            core = self.app.core
+            err = core.pose_error.ellipse(core.ekf, *core.cfg["ekf"].get("ellipse_levels_m", (0.4, 0.9)))
+            yaw = float(core.ekf.x[2]) if core.ekf.initialised else 0.0
+        if err:                                      # in base_link: right in explorer mode too, where RTAB-Map owns the map frame
+            rgba = {"green": (0.1, 0.8, 0.2, 0.30), "amber": (1.0, 0.65, 0.0, 0.35), "red": (0.95, 0.1, 0.1, 0.40)}[err["level"]]
+            arr.markers.append(make_marker(0, "pose_error", Marker.CYLINDER, "base_link", Time().to_msg(), (0.0, 0.0, 0.01), err["th"] - yaw,
+                                           (max(2 * err["a"], 0.02), max(2 * err["b"], 0.02), 0.01), rgba))
         self.pub_markers.publish(arr)
 
     def _tick_hazards(self):

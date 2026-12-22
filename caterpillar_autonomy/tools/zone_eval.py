@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Zone mission runs in Webots through ROS 2 with tags ONLY in the start zone (2026 rules), scored against the simulator's truth.
+
+    python3 tools/zone_eval.py --out /tmp/z --case flat:9x5 --seeds 1 2 3 --cycles 3            # Nav2 explorer
+    python3 tools/zone_eval.py --out /tmp/z --case medium:18x10 easy:36x20 flat:open flat:18x10:untold --seeds 1 --cycles 1
+    python3 tools/zone_eval.py --out /tmp/z --case flat:9x5:stuck --nav native
+
+Case = terrain:size[:option...]. Terrain: a preset of autonomy/sim/terrain.py. Size WxH in metres, or `open` (18 x 10 m ground, no walls).
+Options: untold (the rover is not told where the walls are), stuck (an unannounced block closes off the excavation point), headon (the point
+is 0.3 m from the wall), acrylic. A generated world per run: the layout of config/arena_2026.yaml (tags in the start corner), excavation beside
+the far wall with no rock within 1.2 m, rocks and start heading drawn from the seed. The rover gets the arena size, the tags, a rough start pose and
+the two zone offsets. It never gets rocks, terrain, world names or the truth: `rover_overrides` is all it knows; truth is read back only for scoring.
+"""
+import argparse
+import heapq
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import tests  # noqa: F401,E402  (throw-away config / data folders)
+
+import numpy as np  # noqa: E402
+import yaml  # noqa: E402
+
+from autonomy.config import load_config  # noqa: E402
+from autonomy.mathutil import wrap  # noqa: E402
+from autonomy.sim.terrain import PRESETS, Terrain, deep_merge, lookup  # noqa: E402
+from make_terrain_world import build  # noqa: E402
+from terrain_eval import RTAB_DB_ENV, ROS_ENV_MAX, _api, _read, _wait_until, align_errors, footprint, plot_run, ros_cmd  # noqa: E402
+from webots_launch import WebotsRun, stop_process_tree  # noqa: E402
+
+ACCEPT_DIG, ACCEPT_DUMP = 0.5, 0.3
+
+
+def parse_case(text):
+    p = text.split(":")
+    if p[0] not in PRESETS or len(p) < 2:
+        raise SystemExit(f"case {text!r}: need terrain:size, terrain one of {sorted(PRESETS)}")
+    W, H = (18.0, 10.0) if p[1] == "open" else (float(v) for v in p[1].split("x"))
+    return dict(name=text.replace(":", "_"), terrain=p[0], W=W, H=H, walls=p[1] != "open", opts=set(p[2:]) | ({"untold"} if p[1] == "open" else set()))
+
+
+def make_features(case, rng, keep):
+    """The preset's features, repeated over a larger arena (same sizes, so the same difficulty per metre); rocks at random places."""
+    W, H, out = case["W"], case["H"], []
+    nx, ny = max(1, round(W / 9.0)), max(1, round(H / 5.0))
+    for f in PRESETS[case["terrain"]]:
+        if "x" not in f:
+            out.append(dict(f))
+            continue
+        for i in range(nx):
+            for j in range(ny):
+                g = dict(f)
+                if f["type"] == "rock":
+                    for _ in range(200):
+                        x, y = rng.uniform(1.8, W - 1.6), rng.uniform(0.5, H - 0.5)
+                        if all(math.hypot(x - kx, y - ky) > r + f["r"] for kx, ky, r in keep) and \
+                           all(math.hypot(x - o["x"], y - o["y"]) > o["r"] + f["r"] + 0.7 for o in out if o["type"] == "rock"):
+                            g.update(x=float(x), y=float(y))
+                            break
+                    else:
+                        continue
+                else:
+                    g.update(x=f["x"] + 9.0 * i + float(rng.uniform(-0.2, 0.2)), y=f["y"] + 5.0 * j + float(rng.uniform(-0.2, 0.2)))
+                    if any(math.hypot(g["x"] - kx, g["y"] - ky) < r + g.get("r", 0.6) for kx, ky, r in keep):
+                        continue
+                out.append(g)
+    return out
+
+
+def make_run(case, seed, tmp):
+    """-> dict(text = the world file, truth, rover = what the rover is told, start, dig, dump)."""
+    rng = np.random.default_rng([int(seed), *[ord(ch) for ch in case["name"]]])
+    W, H = case["W"], case["H"]
+    L = yaml.safe_load(open(os.path.join(ROOT, "config", "arena_2026.yaml"), encoding="utf-8"))
+    sx, sy = 0.8, 0.8                                                       # layout frame: y down from the start corner
+    ex, ey = W - (0.30 if "headon" in case["opts"] else 0.75), min(2.0, H / 2)
+    dx, dy = 1.0, 3.2
+    L["arena"] = dict(width=W, height=H)
+    L["obstacles"] = []                                                     # nobody tells the rover where the rocks are
+    L["zones"] = {"start": L["zones"]["start"]}
+    L.pop("berm", None)
+    L.pop("mission", None)
+    L["tasks"] = {}
+    L["start_pose"].update(x=sx, y=sy, heading_deg=45.0)
+    lay = os.path.join(tmp, "layout.yaml")
+    yaml.safe_dump(L, open(lay, "w", encoding="utf-8"))
+    yaw = -math.pi / 4 if seed == 0 else float(rng.uniform(-math.pi, math.pi))
+    start, dig, dump = (sx, H - sy, yaw), (ex, H - ey), (dx, H - dy)
+    keep = [(start[0], start[1], 1.0), (dig[0], dig[1], 1.2), (dump[0], dump[1], 0.9)]
+    feats = make_features(case, rng, keep)
+    if "stuck" in case["opts"]:                                             # a low wall of blocks right around the point, open side away from nothing
+        for a in range(0, 360, 30):
+            x, y = dig[0] + 0.75 * math.cos(math.radians(a)), dig[1] + 0.75 * math.sin(math.radians(a))
+            if x < W - 0.12:
+                feats.append(dict(type="rock", x=x, y=y, r=0.17, h=0.35))
+    base = dict(world={"arena_file": lay}, memory={"use_saved_layout": False, "load_map": False, "autosave": False})
+    sim_ov = deep_merge(base, {"sim": {"terrain": {"enabled": True, "preset": "flat", "features": feats, "seed": int(seed), "clear_start_m": 0.0,
+                                                   "clear": [dict(x=start[0], y=start[1], r=0.7), dict(x=dig[0], y=dig[1], r=0.7), dict(x=dump[0], y=dump[1], r=0.7)]}},
+                               "start_pose": dict(x=start[0], y=start[1], yaw=start[2], sigma_m=0.1, sigma_yaw=0.05)})
+    cfg = load_config(profile="webots", overrides=sim_ov)
+    text, T, cfg = build(case["name"], open(os.path.join(ROOT, "worlds", "lunar_arena.wbt"), encoding="utf-8").read(), cfg=cfg,
+                         acrylic="acrylic" in case["opts"], with_walls=case["walls"])
+    # what the team would type in: start pose to within a hand's width and a few degrees, zone offsets from it as given
+    told = (start[0] + float(rng.normal(0, 0.05)), start[1] + float(rng.normal(0, 0.05)), wrap(start[2] + float(rng.normal(0, math.radians(3)))))
+    rover = deep_merge(base, {
+        "start_pose": dict(x=told[0], y=told[1], yaw=told[2], sigma_m=0.1, sigma_yaw=0.08), "yolo": {"enabled": False}, "features": {"lidar": False},
+        "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - told[0], y_m=dig[1] - told[1], tol_m=ACCEPT_DIG),
+                                              "dump": dict(x_m=dump[0] - told[0], y_m=dump[1] - told[1], tol_m=ACCEPT_DUMP)}}})
+    if "untold" in case["opts"]:
+        rover = deep_merge(rover, {"world": {"kind": "learned", "learned": {"box": [-4.0, -4.0, W + 8.0, H + 8.0]}}})
+    else:
+        rover = deep_merge(rover, {"lidar": {"grid_origin": [-0.5, -0.5], "grid_size_m": [W + 1.0, H + 1.0]}})
+    return dict(text=text, T=T, layers=T.truth_layers(), rover=rover, start=start, dig=dig, dump=dump, cfg=cfg)
+
+
+# ------------------------------------------------------------------------------------------------ scoring
+def shortest(layers, rocks, a, b, half, W, H):
+    """Length of the shortest clear route in the TRUTH (8-connected grid, rover half-width kept from rocks, walls and lethal ground)."""
+    import cv2
+    res, x0, y0 = layers["res"], layers["x0"], layers["y0"]
+    occ = layers["lethal"].astype(np.uint8)
+    for o in rocks:
+        cv2.circle(occ, (int(round((o["x"] - x0) / res)), int(round((o["y"] - y0) / res))), int(math.ceil(o["r"] / res)), 1, -1)
+    occ[0, :] = occ[-1, :] = occ[:, 0] = occ[:, -1] = 1
+    k = int(math.ceil(half / res))
+    occ = cv2.dilate(occ, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+    cell = lambda p: (int(round((p[1] - y0) / res)), int(round((p[0] - x0) / res)))      # noqa: E731
+    s, g = cell(a), cell(b)
+    for c in (s, g):
+        cv2.circle(occ, (c[1], c[0]), k + 1, 0, -1)
+    dist, q = {s: 0.0}, [(0.0, 0.0, s)]
+    while q:
+        _, d, c = heapq.heappop(q)
+        if c == g:
+            return max(d * res, 0.01)
+        if d > dist.get(c, 1e18):
+            continue
+        for dj, di, w in ((0, 1, 1), (0, -1, 1), (1, 0, 1), (-1, 0, 1), (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142)):
+            n = (c[0] + dj, c[1] + di)
+            if 0 <= n[0] < occ.shape[0] and 0 <= n[1] < occ.shape[1] and not occ[n] and d + w < dist.get(n, 1e18):
+                dist[n] = d + w
+                heapq.heappush(q, (d + w + math.hypot(n[0] - g[0], n[1] - g[1]), d + w, n))
+    return None
+
+
+def score(rows, run, case, cycles):
+    """rows: dicts t, truth, pose, err, state, step, dist, nav, rec. Everything is judged on the truth."""
+    rb, layers, T = run["cfg"]["robot"], run["layers"], run["T"]
+    L, Wd = rb["length_m"], rb["width_m"]
+    digs, dumps, prev = [], [], None
+    wall, rock, lethal, inside, n_in, yaw_max, pmax = 9.0, 9.0, 0, 0, 0, 0.0, 0.0
+    dig_state = "EXC_ARM_DOWN" if any(r["state"] == "EXC_ARM_DOWN" for r in rows) else "EXC_ADVANCE"      # features.mechanism off: no arm step
+    legs, cur = [], dict(kind="dig", len=0.0, a=run["start"][:2])
+    last, was, pend = None, False, None
+    slot = dict(GOTO=0.0, RECOVER=0.0, work=0.0, still=0.0)
+    for r in rows:
+        x, y, yaw = r["truth"]
+        F = footprint(x, y, yaw, L, Wd)
+        if case["walls"]:
+            wall = min(wall, F[:, 0].min(), F[:, 1].min(), case["W"] - F[:, 0].max(), case["H"] - F[:, 1].max())
+        for o in T.rocks:
+            rock = min(rock, float(np.hypot(F[:, 0] - o["x"], F[:, 1] - o["y"]).min()) - o["r"])
+        now = bool(lookup(layers, F[:, 0], F[:, 1]).any())
+        lethal += now and not was
+        was = now
+        if r["pose"]:
+            ex, ey = r["pose"][0] - x, r["pose"][1] - y
+            yaw_max, pmax = max(yaw_max, abs(math.degrees(wrap(r["pose"][2] - yaw)))), max(pmax, math.hypot(ex, ey))
+            e = r["err"]
+            if e:
+                c, s = math.cos(e["th"]), math.sin(e["th"])
+                n_in += 1
+                inside += ((c * ex + s * ey) / max(e["a"], 1e-3)) ** 2 + ((-s * ex + c * ey) / max(e["b"], 1e-3)) ** 2 <= 1.0
+        if last is not None:
+            d, dt = math.hypot(x - last["truth"][0], y - last["truth"][1]), r["t"] - last["t"]
+            cur["len"] += d if r["state"] in ("GOTO", "RECOVER") else 0.0
+            key = r["state"] if r["state"] in ("GOTO", "RECOVER") else "work"
+            slot[key] += dt
+            slot["still"] += dt if key == "GOTO" and d < 0.02 * dt and abs(wrap(yaw - last["truth"][2])) < 0.05 * dt else 0.0
+        if r["state"] == "SETTLE" and prev == "GOTO" and cur["kind"] == "dump":
+            pend = r                                             # arrived with a load: without a mechanism the dump itself is shorter than one poll
+        if r["state"] in ("GOTO", "DONE") and prev == "SETTLE" and pend is not None:
+            px, py = pend["truth"][:2]
+            dumps.append(dict(t=pend["t"], err=round(math.hypot(px - run["dump"][0], py - run["dump"][1]), 3),
+                              pose_err=round(math.hypot(pend["pose"][0] - px, pend["pose"][1] - py), 3)))
+            cur.update(b=(px, py))
+            legs.append(cur)
+            cur, pend = dict(kind="dig", len=0.0, a=(px, py)), None
+        if r["state"] == "DUMP":
+            pend = None
+        if r["state"] != prev:
+            if r["state"] == dig_state and prev != dig_state:
+                digs.append(dict(t=r["t"], err=round(math.hypot(x - run["dig"][0], y - run["dig"][1]), 3), pose_err=round(math.hypot(ex, ey), 3), at=[round(x, 2), round(y, 2)],
+                                 heading=round(math.degrees(yaw))))
+            if r["state"] == "DUMP":
+                dumps.append(dict(t=r["t"], err=round(math.hypot(x - run["dump"][0], y - run["dump"][1]), 3), pose_err=round(math.hypot(ex, ey), 3)))
+            if r["state"] in (dig_state, "DUMP"):
+                cur.update(b=(x, y))
+                legs.append(cur)
+                cur = dict(kind="dump" if r["state"] == dig_state else "dig", len=0.0, a=(x, y))
+        prev, last = r["state"], r
+    for g in legs:
+        s = shortest(layers, T.rocks, g["a"], g["b"], Wd / 2 + 0.05, case["W"], case["H"])
+        g.update(short=None if s is None else round(s, 2), len=round(g["len"], 2), ratio=None if not s else round(g["len"] / s, 2))
+    tot, sh = sum(g["len"] for g in legs), sum(g["short"] or 0 for g in legs)
+    true_len = sum(math.hypot(b["truth"][0] - a["truth"][0], b["truth"][1] - a["truth"][1]) for a, b in zip(rows, rows[1:]))
+    odo = rows[-1]["dist"] - rows[0]["dist"] if rows else 0.0
+    out = dict(digs=digs, dumps=dumps, legs=[{k: g[k] for k in ("kind", "len", "short", "ratio")} for g in legs], wall_clear_m=round(wall, 3), rock_clear_m=round(rock, 3),
+               lethal=int(lethal), ellipse_in=round(inside / n_in, 3) if n_in else None, yaw_err_max_deg=round(yaw_max, 1), pos_err_max_m=round(pmax, 2),
+               path_ratio=round(tot / sh, 2) if sh else None, dist_true_m=round(true_len, 2), dist_odo_m=round(odo, 2),
+               dist_err_pct=round(100 * abs(odo - true_len) / max(true_len, 0.1), 1), time_s={k: round(v) for k, v in slot.items()})
+    fails = []
+    want_dig = 0 if "stuck" in case["opts"] else cycles
+    if "stuck" not in case["opts"] and len(digs) != want_dig:
+        fails.append(f"{len(digs)} digs, planned {want_dig}")
+    if len(dumps) != cycles:
+        fails.append(f"{len(dumps)} dumps, planned {cycles}")
+    fails += [f"dig {i + 1} is {d['err']} m off" for i, d in enumerate(digs) if d["err"] > ACCEPT_DIG]
+    fails += [f"dump {i + 1} is {d['err']} m off" for i, d in enumerate(dumps) if d["err"] > ACCEPT_DUMP]
+    if wall <= 0.0:
+        fails.append("touched a wall")
+    if rock <= 0.0:
+        fails.append("touched a rock")
+    if lethal:
+        fails.append(f"{lethal} entries into lethal ground")
+    if out["ellipse_in"] is not None and out["ellipse_in"] < 0.9:
+        fails.append(f"ellipse holds the truth in only {100 * out['ellipse_in']:.0f} %")
+    if out["dist_err_pct"] > 5:
+        fails.append(f"distance {out['dist_err_pct']} % off")
+    if yaw_max > 10:
+        fails.append(f"heading up to {yaw_max:.0f} deg off")
+    if "stuck" not in case["opts"] and case["terrain"] in ("flat", "easy") and out["path_ratio"] and out["path_ratio"] > 1.5:
+        fails.append(f"path {out['path_ratio']} x the shortest")
+    out["fails"] = fails
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ one run
+def run_one(case, seed, args, extra):
+    tmp = tempfile.mkdtemp(prefix="zeval_", dir=args.out)
+    tag = f"{case['name']}_{args.nav}_s{seed}{args.label}"
+    rec = dict(case=case["name"], seed=seed, nav=args.nav, label=args.label, dir=tmp)
+    run = make_run(case, seed, tmp)
+    ov = deep_merge(run["rover"], {"mission": {"cycles_total": args.cycles}, "explorer": {"odom_source": "fused", "native_fallback": False}})
+    ov = deep_merge(ov, extra)
+    text = json.dumps(ov)
+    assert len(text) < ROS_ENV_MAX
+    json.dump(ov, open(os.path.join(tmp, "rover_overrides.json"), "w"), indent=1)
+    log = os.path.join(tmp, "ros.log")
+    port, rows, st, wb, ros, fh, note = 8765, [], {}, None, None, None, ""
+    t_wall = time.time()
+    try:
+        wb = WebotsRun("zone", world_text=run["text"], overrides=ov, dashboard=False, realtime=True, autostart=False, stage=6, render=args.render,
+                       env={"CATERPILLAR_IO_SERVER": "1"})
+        shutil.copytree(os.path.join(ROOT, "worlds", "textures"), os.path.join(wb.dir, "worlds", "textures"), dirs_exist_ok=True)
+        wb.start(ready=lambda: True)
+        fh = open(log, "w", encoding="utf-8")
+        env = dict(os.environ, CATERPILLAR_OVERRIDES=text, CATERPILLAR_LOG_DIR=os.path.join(tmp, "logs"), **{RTAB_DB_ENV: os.path.join(tmp, "rtabmap.db")})
+        ros = subprocess.Popen(ros_cmd(["up", "webots", "--no-server", "--nav", args.nav, "--no-rviz", "--no-gui"]), env=env, stdout=fh, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+        alive = lambda: ros.poll() is None and wb.alive()                      # noqa: E731
+        if not _wait_until(lambda: _api(port, "/api/state", timeout=5).get("truth"), 120, 0.5, alive):
+            raise RuntimeError("the brain did not answer")
+        if args.nav == "explorer" and not _wait_until(lambda: 'ALIGN {"rtab": [' in _read(log), 90, 1.0, alive):
+            raise RuntimeError("RTAB-Map gave no pose")
+        if args.nav != "native":
+            _wait_until(lambda: "Managed nodes are active" in _read(log), 60, 1.0, alive)
+        _api(port, "/api/cmd", {"name": "start", "arg": None})
+        t0 = w0 = None
+        while time.time() - t_wall < args.wall:
+            if not alive():
+                note = "Webots or the ROS stack exited"
+                break
+            try:
+                st = _api(port, "/api/state", timeout=10)
+            except Exception:
+                time.sleep(0.3)
+                continue
+            t = float(st.get("t") or 0.0)
+            if t0 is None:
+                t0, w0 = t, time.time()
+            p = st.get("pose") or {}
+            if st.get("truth") and (not rows or t > rows[-1]["t"]):
+                rows.append(dict(t=t - t0, truth=[float(v) for v in st["truth"][:3]], pose=[p["x"], p["y"], p["yaw"]] if p else None, err=p.get("err"),
+                                 state=st.get("mission"), step=st.get("step"), nav=st.get("nav"), dist=float(st.get("dist_total") or 0.0), cmd=st.get("cmd"),
+                                 lim=(st.get("safety") or {}).get("limit") if isinstance(st.get("safety"), dict) else None))
+            if st.get("mission") in ("DONE", "FAULT") or t - t0 > args.sim_limit:
+                break
+            time.sleep(args.poll)
+        rec.update(state=st.get("mission"), reason=(note or st.get("reason") or "")[:160], t=round(rows[-1]["t"], 1) if rows else None, zone=st.get("zone_log"),
+                   speed=round(rows[-1]["t"] / max(time.time() - (w0 or t_wall), 1), 2) if rows else None)
+        with open(os.path.join(tmp, "rows.jsonl"), "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        rec.update(score(rows, run, case, args.cycles))
+        if st.get("mission") != "DONE":
+            rec["fails"].insert(0, f"ended in {st.get('mission')}: {rec['reason']}")
+        rec.update(align_errors(_read(log).splitlines()) if args.nav == "explorer" else {})
+        text_log = _read(log)
+        rec["nav2_goals"] = text_log.count("Begin navigating from current location")
+        rec["recoveries"] = text_log.count("recovery: ")
+        try:
+            import types
+            path = [(r["t"], *r["truth"]) for r in rows]
+            L2 = types.SimpleNamespace(**{})                                    # noqa: F841
+            plot_run(os.path.join(args.out, tag + ".png"), run["layers"], path, run["start"], run["dig"], [dict(kind="dump", x=run["dump"][0], y=run["dump"][1])]
+                     + [dict(kind="", x=o["x"], y=o["y"]) for o in run["T"].rocks], f"{tag}: {rec['state']} t={rec['t']} {'; '.join(rec['fails']) or 'PASS'}"[:150])
+        except Exception as e:
+            rec["plot_error"] = repr(e)[:100]
+    except Exception as e:
+        rec.update(error=repr(e)[:300], fails=[f"error: {e!r}"[:200]])
+    finally:
+        try:
+            subprocess.run(ros_cmd(["down"]), capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rec["down_error"] = repr(e)[:100]
+        if ros is not None:
+            stop_process_tree(ros, 10.0)
+        if fh is not None:
+            fh.close()
+        if wb is not None:
+            wb.stop(cleanup=True)
+    rec["wall_s"] = round(time.time() - t_wall)
+    return rec
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--case", nargs="+", default=["flat:9x5"])
+    ap.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
+    ap.add_argument("--cycles", type=int, default=3)
+    ap.add_argument("--nav", default="explorer", choices=("explorer", "native", "nav2"))
+    ap.add_argument("--sim-limit", type=float, default=1800.0)
+    ap.add_argument("--wall", type=float, default=3600.0)
+    ap.add_argument("--poll", type=float, default=0.3)
+    ap.add_argument("--render", action="store_true")
+    ap.add_argument("--label", default="")
+    ap.add_argument("--overrides", default="{}", help="JSON or @file, merged into what the rover is told (experiments)")
+    ap.add_argument("--stop-after", type=int, default=2, help="stop a case after this many failed runs")
+    ap.add_argument("--make-only", action="store_true", help="only write the world files")
+    a = ap.parse_args()
+    a.out = os.path.abspath(a.out)
+    os.makedirs(a.out, exist_ok=True)
+    extra = json.loads(open(a.overrides[1:]).read() if a.overrides.startswith("@") else a.overrides)
+    for c in a.case:
+        case, bad = parse_case(c), 0
+        for seed in a.seeds:
+            if a.make_only:
+                r = make_run(case, seed, tempfile.mkdtemp(prefix="zmake_", dir=a.out))
+                p = os.path.join(a.out, f"{case['name']}_s{seed}.wbt")
+                open(p, "w").write(r["text"])
+                print(p, "start", r["start"], "dig", r["dig"], "dump", r["dump"], "rocks", len(r["T"].rocks), flush=True)
+                continue
+            rec = run_one(case, seed, a, extra)
+            with open(os.path.join(a.out, "runs.jsonl"), "a") as f:
+                f.write(json.dumps(rec, default=str) + "\n")
+            print(f"{'PASS' if not rec['fails'] else 'FAIL'} {c} {a.nav} s{seed}{a.label}: {rec.get('state')} t={rec.get('t')} digs={[d['err'] for d in rec.get('digs', [])]} "
+                  f"dumps={[d['err'] for d in rec.get('dumps', [])]} wall={rec.get('wall_clear_m')} rock={rec.get('rock_clear_m')} path x{rec.get('path_ratio')} ellipse={rec.get('ellipse_in')} "
+                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} (wall {rec.get('wall_s')} s) {'; '.join(rec['fails'])}", flush=True)
+            bad += bool(rec["fails"])
+            if bad >= a.stop_after and seed != a.seeds[-1]:
+                print(f"{c}: {bad} failed runs, setup stopped early", flush=True)
+                break
+
+
+if __name__ == "__main__":
+    main()

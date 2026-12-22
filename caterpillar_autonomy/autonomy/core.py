@@ -19,6 +19,8 @@ import numpy as np
 from . import navigator as nv
 from .config import ROOT, world_kind
 from .arena_edge import ArenaEdge
+from .wall_fix import WallFix, one_line
+from .pose_error import PoseError
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
@@ -95,6 +97,7 @@ class AutonomyCore:
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = make_pose_filter(cfg, self._event)
         self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id): tag noise self-test
+        self.pose_error = PoseError()      # systematic part of the pose error + distance scale learned from tags (pose_error.py)
         self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
         self.tm = Timing()                 # per-section timing windows (p50 / p95 / max), dashboard timing card + graphs
         self._acc = {}                     # ms per section in the tick being run
@@ -142,6 +145,8 @@ class AutonomyCore:
         if self.yolo:
             self.yolo.map = self.obstacles
         self.edge = ArenaEdge(cfg)                                  # virtual walls + 'outside the arena' filter (acrylic walls, people)
+        self.wall_fix = None if (self.learned or self.edge.acrylic or not cfg["ekf"].get("wall_fix", True)) else \
+            WallFix(cfg["sim"]["arena"]["w"], cfg["sim"]["arena"]["h"])       # zone missions: x / y from the known outer walls
         self.edge_stats = dict(lidar_out=0, yolo_out=0, fence=0)
         self.zonemap, self.pcheck = ZoneMap(cfg), PoseCheck(cfg)    # where we are in the arena + is the pose believable (dashboard, narrative)
         try:
@@ -204,6 +209,9 @@ class AutonomyCore:
         self.timeline.ctx = lambda: dict(mission=self.mission.state, target=self.nav.target)
         self.nav.tl = self.mission.tl = self.timeline
         self._cs = collections.deque()          # camera stall check: (t, v_cmd, {tag: (range, bearing)})
+        self._vo_new = None                    # the newest visual odometry result not used yet (the worker thread may already have replaced vo.last)
+        self._vo_t, self._vo_base = None, 0.0    # visual odometry as distance: end of the last camera interval, distance counted since then
+        self._cs_far = -99.0                # last time only a far tag claimed 'not moving' (see _camera_stall)
         self.v_prev = self.w_prev = 0.0
         self.stall_t = 0.0
         self.obs_all = []
@@ -360,6 +368,22 @@ class AutonomyCore:
             self._refresh_blind()
         self._event(f"local map cleared within {radius_m:.1f} m: {removed} obstacles, {cells} grid cells", "WARN")
         return removed, cells
+
+    def _redraw_map(self, jump, why):
+        """Zone mission: the pose was `jump` metres wrong, so everything drawn since is in the wrong place, and the map matcher would pull the
+        pose back to it. Start the map again from here (measured tilt spots stay; the safety layer uses the live sensors, not this map)."""
+        if jump < float(self.cfg["ekf"].get("redraw_map_m", 0.15)) or self.grid is None:
+            return
+        self.obstacles.items = [i for i in self.obstacles.items if i["src"] in ("layout", "tilt")]
+        self.grid = self._fresh_grid()
+        self._refresh_blind()
+        if self.slam is not None:
+            self.slam = Slam(self.cfg, self._event)
+        if self.stvl is not None:
+            self.stvl.clear_all()
+        if self.terrain is not None:
+            self.terrain.clear()
+        self._event(f"map started again: the position was {jump:.2f} m wrong ({why})", "WARN", "ekf")
 
     def clear_arena_memory(self, level):
         """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
@@ -584,7 +608,8 @@ class AutonomyCore:
             self.motion.update(t, dt, sample, self.v_prev, self.w_prev, v_ref, enc_good)
         for lvl, cat, msg in self.motion.events:
             self._event(msg, lvl, cat)
-        vo = self.vo.last if self.vo else None
+        vo = (self._vo_new or self.vo.last) if self.vo else None
+        self._vo_new = None
         if vo and vo["ok"] and vo.get("_fresh"):
             self.motion.observe_speed(vo["speed"], self.cfg["vo"]["speed_tau_s"])
         # which source drives the pose prediction
@@ -611,8 +636,19 @@ class AutonomyCore:
         if self.yaw_src != "camera":
             self.vg_pending = 0.0                 # a camera angle not used now must not burst in later
         if self.vo and self.cfg["vo"]["use_for_odometry"] and vo and vo["ok"] and vo.get("_fresh"):
-            ds, src, scale = vo["dx"], "vo", 1.0
+            # The camera frame covers the time since the frame before it, in which the other source has already been counted step by step:
+            # replace that distance, do not add to it (50 Hz control with a 15 Hz camera had counted 1.7 x the true distance).
+            # Only after another camera distance: before the first one (or after a gap) the time it covers is unknown, and _vo_base holds the whole
+            # drive so far (2026-12-22: the first usable frame after 30 s took 5.4 m back in one step).
+            span = t - self._vo_t + dt if self._vo_t is not None else math.inf
+            if span <= 0.35:
+                ds += vo["speed"] * span - (self._vo_base + ds)
+            self._vo_base, self._vo_t = 0.0, t + dt
             vo["_fresh"] = False
+        elif self.vo and self.cfg["vo"]["use_for_odometry"]:
+            self._vo_base += ds
+        if self._vo_t is not None and t - self._vo_t < 0.35:
+            src, scale = "vo", 1.0
         vr = self.vio_last
         if vr is not None and t - float(vr["t"]) <= self.vio_cfg["max_age_s"]:
             # the VIO motion over its own frame interval, used as a SPEED for this control step (frame and control rates differ)
@@ -769,9 +805,23 @@ class AutonomyCore:
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
             fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
             if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"]:
-                self.imu.zero_world(fyaw, weight=1.0 if self.imu.offset is None else None, t=t)
+                w = 1.0 if self.imu.offset is None else None
+                if w is not None or self.mission.zone.active:       # zone mission: average the sightings (the far leg has no tag to correct it)
+                    sy = 0.5 * self.ekf.tag_sigmas(o.range_m)[1] if pr is not None else self.ekf.tag_sigmas(o.range_m)[1]
+                    k = self.pose_error.heading_gain(t, sy, math.radians(self.cfg["imu"]["yaw_drift_deg_per_min"]) / 60.0, first=w is not None)
+                    w = 1.0 if w is not None else k
+                self.imu.zero_world(fyaw, weight=w, t=t)
+            if pr is None and self.mission.zone.active and self.ekf.initialised and self.f["imu"] and self.imu.offset is not None:
+                # one tag's apparent angle is 2-6 deg off, which at 3 m puts the rover 0.1-0.3 m to the side. The heading averaged over all
+                # sightings is better: place the rover with that, as far as it is the more certain of the two.
+                yc = float(self.ekf.x[2]) - delta[2]
+                k = self.pose_error.heading_share(self.ekf.tag_sigmas(o.range_m)[1])
+                fx, fy, _ = compose_pose(tag_fix_with_yaw(o0, m, wrap(yc + k * wrap(fyaw - float(self.ekf.x[2])))), delta)
             self.tag_fixes.append((t, fx, fy, fyaw, o.range_m, o.id))
             re0, pre = self.ekf.reinits, self.ekf.x.copy()
+            zone_on = self.mission.zone.active and not hasattr(self.ekf, "members")
+            if zone_on:                                             # after a long tag-free leg the filter must believe the tag, not its own drift
+                self.ekf.P[:2, :2] += self.pose_error.S
             used = self.ekf.update_tag((fx, fy, fyaw), o.range_m, t, extra=m.get("sigma_m", 0.05))
             if self.ekf.reinits != re0:
                 self._event(f"pose re-initialised from tag {o.id}: the start pose was wrong or the rover was moved", "WARN", "ekf",
@@ -780,6 +830,20 @@ class AutonomyCore:
                 self._event(f"tag {o.id} fix rejected by the gate (disagrees with the pose estimate by "
                             f"{math.hypot(fx - pre[0], fy - pre[1]):.2f} m)", "DEBUG", "ekf")
             if used:
+                if zone_on:
+                    self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
+                n0 = sum(self.pose_error.measured.values())
+                self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m)
+                if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
+                    for i in (0, 1):
+                        self.ekf.P[i, i] = max(self.ekf.P[i, i], (0.5 * self.pose_error.floor) ** 2)
+                if sum(self.pose_error.measured.values()) != n0:
+                    k = self.pose_error.factor("enc")
+                    self._event(f"distance scale measured between tags: {k:.3f} x the wheel data"
+                                + (f". To keep it: robot.wheel_radius_m = {k * float(self.cfg['robot']['wheel_radius_m']):.4f}" if abs(k - 1) > 0.03 else ""), "INFO", "ekf")
+            elif zone_on:
+                self.ekf.P[:2, :2] -= self.pose_error.S
+            if used:
                 self.sightings[o.id] = dict(pose=self.ekf.x.copy(), crumb_seq=self._crumb_base + len(self.crumbs), t=t)
                 if self.slam:
                     sp, sy = self.ekf.tag_sigmas(o.range_m)
@@ -787,6 +851,7 @@ class AutonomyCore:
         if self.vo and r.get("vo") is not None:
             v = r["vo"]
             v["_fresh"] = True
+            self._vo_new = v
             if not v["ok"] and v["reason"] != "first frame":
                 self._event_once("vofail", f"visual odometry: {v['reason']}", "DEBUG", "vision", 5.0)
         if self.vo:
@@ -1006,7 +1071,70 @@ class AutonomyCore:
                 self._event_once("stvl_fail_l", f"stvl (LiDAR) failed: {e!r}", "WARN", "lidar", 30.0)
         self._toc("lidar")
         if self.range_src == "lidar":
+            self._wall_update(scan.xy, t)
             self._range_update(scan.xy, t, (self.cfg["lidar"]["x_m"], self.cfg["lidar"]["y_m"]))
+
+    def _wall_update(self, xy, t):
+        """Zone mission (tags only in the start zone): correct x or y from an arena wall in view (wall_fix.py)."""
+        if self.wall_fix is None or not self.mission.zone.active or not self.ekf.initialised or hasattr(self.ekf, "members"):
+            return
+        pre = self.ekf.x.copy()
+        r = self.wall_fix.update(xy, self.ekf, self.pose_error, t)
+        if r is None:
+            return
+        if r[2] is not None and self.f["imu"] and self.imu.raw is not None and self.imu.offset is not None:
+            k = self.pose_error.heading_gain(t, 0.02, math.radians(self.cfg["imu"]["yaw_drift_deg_per_min"]) / 60.0)
+            turn = k * wrap(float(self.ekf.x[2]) + r[2] - self.imu.world_yaw)
+            self.imu.zero_world(wrap(float(self.ekf.x[2]) + r[2]), weight=k, t=t)         # the line of the wall is a compass
+            self.ekf.x[:2] += self.pose_error.swing(turn)                                 # the leg since the last tag was driven with that heading error
+        self._redraw_map(abs(r[1]), "corrected from an arena wall")
+        if self.slam:
+            sg = [2.0, 2.0, 1.0]
+            sg[r[0]] = 0.08
+            self.slam.add_prior_now(self.ekf.x, sg, pre)
+        if abs(r[1]) > 0.15:
+            self._event_once(f"wallfix{r[0]}", f"position corrected by {r[1]:+.2f} m in {'xy'[r[0]]} from the arena wall in view", "INFO", "ekf", 5.0)
+
+    def _real_edges(self, pts):
+        """Zone mission in an arena of known size: the platform can only end AT the arena boundary, and an edge lies at or before the point
+        where the ray crosses the floor height. A `drop-off` clearly inside is the ground hidden behind a small crest (about 20 per run on
+        gentle sand: each one stopped the rover and was drawn into the map). Pits inside the arena are the crater detector's job.
+        Solid walls only: behind clear walls this drop-off is the one real sign of the edge, and it must count even if the arena size is wrong."""
+        if not len(pts) or self.learned or self.edge.acrylic or not self.mission.zone.active or not self.ekf.initialised:
+            return pts
+        s = self.pose_error.std(self.ekf)
+        rect = self.edge.rect()
+        if rect is None or s > 0.5:
+            return pts
+        m = 0.35 + 2.0 * s
+        c, sn = math.cos(self.ekf.x[2]), math.sin(self.ekf.x[2])
+        w = np.stack([self.ekf.x[0] + c * pts[:, 0] - sn * pts[:, 1], self.ekf.x[1] + sn * pts[:, 0] + c * pts[:, 1]], 1)
+        inside = (w[:, 0] > rect[0] + m) & (w[:, 0] < rect[1] - m) & (w[:, 1] > rect[2] + m) & (w[:, 1] < rect[3] - m)
+        return pts[~inside]
+
+    def _plausible_match(self, r):
+        """Zone mission: a match may not move the pose further than the pose can be wrong (30 depth points fit a wrong place with score 0.98:
+        0.27 m off before the first metre), and the same view counts once: standing still, 10 matches a second made the filter sure of it."""
+        x, last = self.ekf.x, getattr(self, "_match_at", None)
+        if last is not None and math.hypot(x[0] - last[0], x[1] - last[1]) < 0.05 and abs(wrap(x[2] - last[2])) < math.radians(3):
+            return None
+        if math.hypot(r["z"][0] - x[0], r["z"][1] - x[1]) > max(0.08, 1.5 * self.pose_error.std(self.ekf)):
+            return None
+        self._match_at = x.copy()
+        return dict(r, sig=np.maximum(np.asarray(r["sig"], float), [0.05, 0.05, 0.02]))
+
+    def _drop_along_wall(self, r, xy):
+        """A view of one smooth wall fits anywhere along that wall: keep only what the match says across it (None = nothing useful left)."""
+        a = one_line(xy)
+        if a is None:
+            return r
+        a = wrap(2.0 * (a + float(self.ekf.x[2]))) / 2.0                     # world direction of the line, -90..90 deg
+        axis = 0 if abs(a) < math.pi / 4 else 1                              # the axis the line runs along
+        if abs(abs(a) - (0.0 if axis == 0 else math.pi / 2)) > math.radians(20):
+            return None
+        z, sig = np.array(r["z"], float), np.array(r["sig"], float)
+        z[axis], sig[axis] = float(self.ekf.x[axis]), 5.0
+        return dict(r, z=z, sig=sig)
 
     def _range_update(self, scan_xy, t, lxy, match_every=None, min_points=None):
         """One range scan (robot frame points; lxy = sensor position on the robot) into SLAM (landmarks, scan match, keyframes, loop
@@ -1025,6 +1153,9 @@ class AutonomyCore:
                 sy = math.sqrt(max(self.ekf.P[2, 2], 1e-4))
                 r = self.slam.match_scan(t, self.ekf.x, sp, sy, scan.xy, self.grid, lxy, min_points=min_points)
                 self.slam_last = dict(self.slam.last)
+                if r is not None and self.mission.zone.active:
+                    r = self._drop_along_wall(r, scan.xy)
+                    r = self._plausible_match(r) if r is not None else None
                 if r is not None:
                     pre = self.ekf.x.copy()
                     if self.ekf.update_pose(r["z"], r["sig"]):
@@ -1035,7 +1166,8 @@ class AutonomyCore:
                         self._event_once("slamgate", "scan match disagrees with the filter (gated out)", "DEBUG", "slam", 3.0)
             if self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy, min_points=min_points):           # (c) keyframes, loops, optimisation
                 self._kf_since_opt += 1
-                loop = self.slam.find_loop()
+                # zone mission: tags and walls are absolute; a look-alike corner of a small arena (score 0.6) moved the pose 0.45 m
+                loop = self.slam.find_loop() if not self.mission.zone.active else None
                 if loop is not None:
                     self.ekf.apply_correction(loop["T"], loop["sigma"])
                     self._event(f"LOOP CLOSURE keyframe {loop['k']} <-> {loop['j']}, score {loop['score']:.2f}", "INFO", "slam",
@@ -1045,6 +1177,8 @@ class AutonomyCore:
                 elif self._kf_since_opt >= sc["optimise_every_kf"]:
                     self._kf_since_opt = 0
                     T = self.slam.optimize_all()
+                    if T is not None and self.mission.zone.active and math.hypot(T[0], T[1]) > 2.0 * self.pose_error.std(self.ekf):
+                        T = None                                            # further than the pose can be wrong
                     if T is not None and (abs(T[0]) > 0.01 or abs(T[1]) > 0.01 or abs(T[2]) > 0.01):
                         self.ekf.apply_correction(T, 0.01)
                         self._event(f"pose graph optimised: correction ({T[0]:+.3f}, {T[1]:+.3f}, {math.degrees(T[2]):+.2f} deg)", "DEBUG", "slam")
@@ -1101,6 +1235,7 @@ class AutonomyCore:
                     # REGR-F: the stop row is transient; as grid evidence it survives the back-off, so A* does not replan across the unseen corner
                     self.grid.mark_occupied(Pose2D(*self.ekf.x), self.near_mem.blind_new, float(dc.get("blind_grid_logodds", 3.0)))
                     self._event("depth camera: blind stop row written into the map (depth.blind_to_grid)", "INFO", "depth")
+            res.edges = self._real_edges(res.edges)
             self.safety.set_extra("crater", t, res.craters)
             self.safety.set_extra("edge", t, res.edges)             # platform drop-off (acrylic walls: the LiDAR may not see the edge)
         if len(res.edges):
@@ -1124,6 +1259,7 @@ class AutonomyCore:
             self._depth_scan_n += 1
             sxy = res.scan if len(res.scan) else res.obstacles
             if len(sxy):
+                self._wall_update(sxy, t)
                 self._range_update(sxy, t, (float(dc["x_m"]), float(dc["y_m"])), match_every=self.cfg["slam"].get("depth_match_every", 3),
                                    min_points=int(self.cfg["slam"].get("depth_min_points", 15)))
         elif dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles):
@@ -1378,6 +1514,10 @@ class AutonomyCore:
         if len(self._cs) < 8 or t - self._cs[0][0] < 0.9 * T:
             return
         txt = camera_stall_check(list(self._cs), T)
+        if txt and self.mission.zone.active and min((r for e in self._cs for r, _ in e[2].values()), default=0.0) > 3.5 and t - self._cs_far > 2.5 * T:
+            self._cs_far = t                                    # a far tag's range jumps by decimetres: it must say so twice in a row
+            self._cs.clear()
+            return
         if txt:
             self._event(txt, "ERROR", "safety")
             self._cs.clear()
@@ -1462,10 +1602,13 @@ class AutonomyCore:
         if self.vio is not None:
             self._vio_step(frame, t)
         ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
+        osrc_key = osrc if osrc in ("enc", "imu", "vo", "vio") else "cmd"
+        if self.mission.zone.active and self.cfg["ekf"].get("learn_scale", True):
+            ds *= self.pose_error.factor(osrc_key)                       # distance scale measured between tag fixes
         self.hist.step(t, ds, dth)
         if self.near_mem is not None and self.cfg["depth"]["use_for_safety"]:
             self.safety.set_extra("depth_mem", t, self.near_mem.points(self.hist.pose_at(t), t))
-        if self.learned:
+        if self.learned or self.mission.zone.active:                     # zone mission: also what the camera saw long ago (blocks around the rover)
             self.safety.set_extra("map", t, self._map_points())
         if self.stvl is not None and self.stvl.c["safety"].get("enabled", True) and self.ekf.initialised:
             self.safety.set_extra("stvl", t, self.stvl.near_points(self.ekf.x[:3]))
@@ -1475,6 +1618,8 @@ class AutonomyCore:
         self.dist_total += abs(ds)
         self._toc("odometry")
         if self.ekf.initialised:
+            th = float(self.ekf.x[2]) + dth / 2.0
+            self.pose_error.moved(ds * math.cos(th), ds * math.sin(th), osrc_key)
             self.ekf.predict(ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dt)
             if f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
                 # one yaw measurement per control step: the same information per second at any control rate (20 Hz = reference)
@@ -1520,7 +1665,8 @@ class AutonomyCore:
             self._last_ekf = self.ekf.x.copy()
         self._toc("odometry")
         # ---- planning context
-        pose_trusted = Pose2D(*self.ekf.x) if (f["ekf"] and self.ekf.trusted) else None
+        pose_trusted = Pose2D(*self.ekf.x) if (f["ekf"] and self.ekf.initialised
+                                               and (self.ekf.trusted or self.mission.zone.trusts(self.ekf.pos_std))) else None
         hint = None
         sc = self.cfg["search"]
         if self.ekf.initialised and (t - self.ekf.last_tag_t) < sc["hint_max_age_s"] and self.ekf.pos_std < sc["hint_max_std_m"]:
@@ -1713,7 +1859,9 @@ class AutonomyCore:
             cmd=dict(v=round(out.v, 3), w=round(out.w, 3), want_v=round(raw.v, 3), want_w=round(raw.w, 3), pwm=raw.pwm_override),
             odo=osrc, dist_total=round(self.dist_total, 2),
             pose=dict(x=round(e.x[0], 3), y=round(e.x[1], 3), yaw=round(e.x[2], 3), std=round(e.pos_std, 3),
-                      trusted=bool(e.trusted), n_tag=e.accepted, rejected=e.rejected, reinits=e.reinits) if e.initialised else None,
+                      trusted=bool(e.trusted), n_tag=e.accepted, rejected=e.rejected, reinits=e.reinits, err=self.pose_error.ellipse(e, *self.cfg["ekf"].get("ellipse_levels_m", (0.4, 0.9))),
+                      scale=round(self.pose_error.factor(self.pose_error.src), 3)) if e.initialised else None,
+            zone_log=[dict(z) for z in self.mission.zone.summary],
             truth=frame.truth,
             imu=dict(ok=im.fresh(t), raw=im.raw, offset=im.offset, world=im.world_yaw, roll=round(math.degrees(im.roll), 1), pitch=round(math.degrees(im.pitch), 1),
                      a_f=round(mo.a_f, 3), a_l=round(mo.a_l, 3), wz=round(mo.wz, 3), v=round(mo.v, 3), vib=round(mo.vib, 3), slip_ratio=round(mo.slip_ratio, 2),

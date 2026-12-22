@@ -1108,7 +1108,8 @@ class SelfTest:
 
     @property
     def is_webots(self):
-        return self.app.io.__class__.__name__ == "WebotsIO"
+        # through ROS the brain talks to the Webots controller over the network (RosIO): the profile tells what is behind it
+        return self.app.io.__class__.__name__ == "WebotsIO" or (self.app.io.__class__.__name__ == "RosIO" and self.app.cfg.get("profile") == "webots")
 
     def t_imu_mount(self, s):
         if self.is_webots:

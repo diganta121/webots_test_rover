@@ -49,6 +49,7 @@ def clean_routes(d, waypoints):
 class WorldMap:
     def __init__(self, layout, flip_h=False, flip_v=False):
         self.L = copy.deepcopy(layout)
+        self.L.setdefault("berm", dict(x=0.0, y=0.0, w=0.0, h=0.0))      # a layout without a berm (zone mission): nothing to draw
         self.flip_h, self.flip_v = bool(flip_h), bool(flip_v)
 
     # ------------------------------------------------------------------ construction / persistence

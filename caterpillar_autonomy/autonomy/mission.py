@@ -11,6 +11,7 @@ import math
 from . import navigator as nv
 from .recovery import Recovery
 from .types import DriveCommand
+from .zone_run import ZoneRun
 
 STEP_KINDS = ("goto", "excavate", "dump", "pause", "goto_waypoint", "follow_route")
 STEP_FIELDS = {          # kind -> (field, type, lo, hi): the editable fields of a plan step (dashboard Behaviour tab)
@@ -32,13 +33,14 @@ def default_plan(cfg, mode=None, mech_on=None):
     if mech_on is None:
         mech_on = bool(cfg["features"]["mechanism"])
     mode = mode or mc.get("mode", "auto")
+    zones_on = bool((mc.get("zones") or {}).get("enabled"))
     if mode == "auto":
-        mode = "cycle" if mech_on else "tour"
+        mode = "cycle" if (mech_on or zones_on) else "tour"      # a zone mission is never silently replaced by the tag tour
     if mode == "tour":
         return [dict(kind="goto", target=i) for i in mc["tour"]]
+    if zones_on:
+        return zone_plan(cfg, mc["cycles_total"], mech_on)       # without a mechanism too: the driving is the same
     n = mc["cycles_total"] if mech_on else 1
-    if (mc.get("zones") or {}).get("enabled"):
-        return zone_plan(cfg, n, mech_on)
     r = mc["roles"]       # each role: a tag id, or "p:<task point>" (see config/arena.yaml tasks / Setup tab)
     rl = r.get("relocalize")   # 2026 rules (no tags at the far zones): a spot that sees the start-zone tags, visited first and after each dump
     out = [dict(kind="goto", target=rl)] if rl not in (None, "") else []
@@ -69,8 +71,11 @@ def zone_waypoints(cfg, cycles):
     for n in range(max(1, int(cycles))):
         o = dig_offset(zc, n)
         wps[f"z_dig_{n}"] = dict(x=ex + px * o, y=ey + py * o, yaw=None, tol_m=max(0.05, float(zc["excavation"]["tol_m"])), pass_through=False)
+        # tol_m is what the rules accept; arrive_m is where the rover stops driving, so the pose error still fits inside tol_m
+        wps[f"z_dig_{n}"]["arrive_m"] = min(wps[f"z_dig_{n}"]["tol_m"], float(zc.get("dig_arrive_m", 0.20)))
     wps["z_dump"] = dict(x=sx + float(zc["dump"]["x_m"]), y=sy + float(zc["dump"]["y_m"]), yaw=None,
                          tol_m=max(0.05, float(zc["dump"]["tol_m"])), pass_through=False)
+    wps["z_dump"]["arrive_m"] = min(wps["z_dump"]["tol_m"], float(zc.get("dump_arrive_m", 0.15)))
     return wps
 
 
@@ -80,8 +85,8 @@ def zone_plan(cfg, cycles, mech_on=True):
     cfg.setdefault("waypoints", {}).update(wps)       # replaces earlier generated values (the start pose may have changed)
     out = []
     for n in range(max(1, int(cycles))):
-        out += [dict(kind="goto_waypoint", target=f"w:z_dig_{n}"), dict(kind="excavate"),
-                dict(kind="goto_waypoint", target="w:z_dump"), dict(kind="dump")]
+        out += [dict(kind="goto_waypoint", target=f"w:z_dig_{n}", cycle=n, phase="dig"), dict(kind="excavate", cycle=n, phase="dig"),
+                dict(kind="goto_waypoint", target="w:z_dump", cycle=n, phase="dump"), dict(kind="dump", cycle=n, phase="dump")]
     return out
 
 
@@ -228,7 +233,8 @@ class Mission:
         mc = cfg["mission"]
         self.mech_on = bool(cfg["features"]["mechanism"])
         mode = mc.get("mode", "auto")
-        self.mode = ("cycle" if self.mech_on else "tour") if mode == "auto" else mode
+        zones_on = bool((mc.get("zones") or {}).get("enabled"))
+        self.mode = ("cycle" if self.mech_on or zones_on else "tour") if mode == "auto" else mode
         self.plan = self._build_plan()
         self.idx = 0
         self.state = STOPPED
@@ -255,6 +261,7 @@ class Mission:
         self.deferred = []           # skipped step groups, tried once more at the end of the plan (recovery)
         self._retried = set()        # ids of the step dicts that come from `deferred`
         self.recovery = Recovery(cfg, self)
+        self.zone = ZoneRun(self)    # time limits and the return to dump of the zone mission (zone_run.py); idle for every other plan
 
     GOTO, RECOVER = GOTO, RECOVER      # state names for recovery.py
 
@@ -323,6 +330,7 @@ class Mission:
             self._arm_task = None
             self.recovery.reset_run()
             self.deferred, self._retried = [], set()
+            self.zone.reset()
             self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
             self.plan = list(self.plan)
             self.running = True
@@ -345,6 +353,8 @@ class Mission:
 
     def fault(self, why, t, kind=None):
         """kind: the fault class (recovery.KINDS). In competition mode a recovery ladder may take over instead; no kind = always a fault."""
+        if self.zone.on_fault(why, t, kind):
+            return
         if kind and self.recovery.engage(kind, why, t):
             return
         self.recovery.cancel()
@@ -358,6 +368,8 @@ class Mission:
     def skip_target(self, t, why):
         """Give up on this target for now: skip its step and the mechanism steps that depend on it, come back at the end of the plan (once)."""
         self.recovery.cancel()
+        if self.zone.on_skip(t, why):
+            return
         i, j = self.idx, self.idx + 1
         grp = [self.plan[i]]
         while j < len(self.plan) and self.plan[j]["kind"] in ("excavate", "dump"):
@@ -433,6 +445,7 @@ class Mission:
                 self._to(DONE, why + "every step of the plan is done", force=True)
                 return
         self.recovery.new_step()
+        self.zone.on_step(t)                 # may put a "pass the start tags" step in front of the dump leg
         step = self.plan[self.idx]
         kind, tid = step["kind"], step.get("target")
         why += f"step {self.idx + 1}/{len(self.plan)}: {self.step_text()}"
@@ -483,7 +496,7 @@ class Mission:
         if not self.cfg["features"]["ekf"]:
             return self.fault("waypoints need stage >= 4 (pose filter)", t)
         last = not self.route or self.route["i"] >= len(self.route["wps"]) - 1
-        self.nav.begin(f"w:{name}", {"distance_m": 0.0}, point=(wp["x"], wp["y"], wp["yaw"]), point_tol=wp["tol_m"],
+        self.nav.begin(f"w:{name}", {"distance_m": 0.0}, point=(wp["x"], wp["y"], wp["yaw"]), point_tol=wp.get("arrive_m", wp["tol_m"]),
                        pass_through=bool(wp["pass_through"]) and not last)
         self.log(msg, "INFO", "mission")
         self.step_t0 = t if not self.route or self.route["i"] == 0 else self.step_t0
@@ -539,6 +552,11 @@ class Mission:
         seq, t0 = self._mech_pending
         if mech.seq == seq and mech.result == "DONE":
             self._mech_pending = None
+            return {}, True
+        failed = (f"{action}: {mech.result}" if mech.seq == seq and mech.result and mech.result != "DONE"
+                  else f"{action}: timeout" if t - t0 > timeout else "")
+        if failed and self.zone.mech_failed(failed, t):
+            self._mech_pending = None                # zone mission, competition mode: logged; the rover still goes to dump
             return {}, True
         if mech.seq == seq and mech.result and mech.result != "DONE":
             self.fault(f"mechanism {action}: {mech.result}", t)
@@ -609,6 +627,9 @@ class Mission:
                 self._enter_step(t, "back from manual")
         if not self.running:
             return out
+        self.zone.tick(c, t)                         # may end the dig leg (time limit) or accept / turn at the dig point
+        if not self.running:
+            return out
         st = self.state
 
         if st == GOTO:
@@ -660,16 +681,23 @@ class Mission:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._enter_step(t, "arm is up")
+                if self.zone.work_done():            # interrupted after the dig / dump itself: do not do it twice
+                    self._next(t, "arm is up, this step's work was already done")
+                else:
+                    self._enter_step(t, "arm is up")
         elif st == ARM_DOWN:
             f, done = self._mech("ARM_DOWN", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
-            if done:
+            if done and self.zone.arm_failed:
+                self._set(ARM_UP, t, "the arm did not go down: raising it, no advance")
+            elif done:
                 self._set(ADVANCE, t, "arm is down: driving into the sand")
         elif st == ADVANCE:
             self._dist += c.ds
             ex = self._ex()
-            if self._dist >= ex["advance_m"] or t - self.t_state > 3.0 * ex["advance_m"] / max(ex["speed_mps"], 0.02) + 2.0:
+            if self.zone.advance_blocked(c):
+                self._set(ARM_UP, t, f"something is ahead after {self._dist:.2f} m: lifting the arm here, not pushing")
+            elif self._dist >= ex["advance_m"] or t - self.t_state > 3.0 * ex["advance_m"] / max(ex["speed_mps"], 0.02) + 2.0:
                 self._set(ARM_UP, t, f"advanced {self._dist:.2f} m (or the advance time ran out): lifting the arm")
             else:
                 out.v, out.reason = ex["speed_mps"], "excavate advance"

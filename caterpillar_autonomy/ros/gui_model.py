@@ -204,7 +204,7 @@ def status_text(tel):
         return "no telemetry yet"
     pose = tel.get("pose")
     ptxt = "pose: unknown" if not pose else (f"pose x {fmt(pose.get('x'))} y {fmt(pose.get('y'))} yaw {fmt(math.degrees(pose['yaw']) if pose.get('yaw') is not None else None, 0)} deg"
-                                              f" (std {fmt(pose.get('std'))} m)")
+                                              f" (error +-{fmt((pose.get('err') or {}).get('a', pose.get('std')))} m, {(pose.get('err') or {}).get('level', 'unknown')})")
     return (f"mission {tel.get('mission') or '--'} (step {tel.get('step')}/{tel.get('steps')}), nav {tel.get('nav') or '--'}, target {tel.get('target')}\n"
             f"{ptxt}\n{tel.get('narrative') or ''}")
 

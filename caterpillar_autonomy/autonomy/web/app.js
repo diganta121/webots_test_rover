@@ -91,7 +91,7 @@ function drawMap(cv) {
     c.strokeStyle = z.color + 'aa'; c.setLineDash([6, 4]); c.strokeRect(a, b, z.w * sc, z.h * sc); c.setLineDash([]);
     c.fillStyle = '#9aa7b6'; c.font = '11px system-ui'; c.fillText(z.label, a + 4, b + 13); }
   {const [a, b] = px(0, 0); c.strokeStyle = '#5a6675'; c.lineWidth = 2; c.strokeRect(a, b, W.W * sc, W.H * sc); c.lineWidth = 1;}
-  {const bm = W.berm; const [x0, y0] = px(bm.x - bm.w / 2, bm.y - bm.h / 2); c.strokeStyle = '#e57373'; c.strokeRect(x0, y0, bm.w * sc, bm.h * sc); c.fillStyle = '#e57373'; c.fillText('berm', x0 + 3, y0 + 12);}
+  if (W.berm.w > 0) {const bm = W.berm; const [x0, y0] = px(bm.x - bm.w / 2, bm.y - bm.h / 2); c.strokeStyle = '#e57373'; c.strokeRect(x0, y0, bm.w * sc, bm.h * sc); c.fillStyle = '#e57373'; c.fillText('berm', x0 + 3, y0 + 12);}
   if (LAY.seen && W.seen) { const s2 = Math.max(1, W.seen.res * sc); c.fillStyle = '#2e7d3240';
     for (const p of W.seen.cells) { const q = px(p[0], p[1]); c.fillRect(q[0] - s2 / 2, q[1] - s2 / 2, s2, s2); } }
   if (LAY.grid && W.grid) { c.fillStyle = '#7b7bee'; for (const p of W.grid) { const q = px(p[0], p[1]); c.fillRect(q[0] - 1, q[1] - 1, 2.5, 2.5); } }

@@ -1,0 +1,229 @@
+"""Position in a zone mission (tags only in the start zone): walls, distance scale, error ellipse, limits at the excavation point."""
+import math
+import unittest
+
+import numpy as np
+
+import tests  # noqa: F401
+from autonomy.config import load_config
+from autonomy.core import AutonomyCore, camera_stall_check
+from autonomy.ekf import PoseEKF
+from autonomy.pose_error import PoseError
+from autonomy.types import SensorFrame
+from autonomy.wall_fix import WallFix, find_wall, one_line
+
+W, H = 9.0, 5.0
+
+
+def ekf_at(x, y, yaw, std=0.05):
+    e = PoseEKF(load_config())
+    e.x, e.P, e.initialised = np.array([x, y, yaw], float), np.diag([std ** 2, std ** 2, 0.02 ** 2]), True
+    return e
+
+
+def wall_view(x, y, yaw, wall, half=1.2, n=40, noise=0.0, seed=0):
+    """Range points on one outer wall as the camera at the TRUE pose sees them (robot frame)."""
+    s = np.linspace(-half, half, n)
+    pw = {"E": (np.full(n, W), y + s), "W": (np.zeros(n), y + s), "N": (x + s, np.full(n, H)), "S": (x + s, np.zeros(n))}[wall]
+    rel = np.stack(pw, 1) - (x, y) + np.random.default_rng(seed).normal(0, noise, (n, 2))
+    c, si = math.cos(yaw), math.sin(yaw)
+    return np.stack([c * rel[:, 0] + si * rel[:, 1], -si * rel[:, 0] + c * rel[:, 1]], 1)
+
+
+class WallTests(unittest.TestCase):
+    def test_every_wall_gives_place_and_heading(self):
+        for wall, x, y, yaw, axis in (("E", 7.0, 2.5, 0.0, 0), ("W", 2.0, 2.5, math.pi, 0), ("N", 4.0, 3.2, math.pi / 2, 1), ("S", 4.0, 1.8, -math.pi / 2, 1)):
+            for err in (-0.05, 0.05):
+                r = find_wall(wall_view(x, y, yaw, wall, noise=0.01), (x + 0.3, y + 0.3, yaw + err), np.eye(2) * 0.2 ** 2, W, H)
+                self.assertIsNotNone(r, wall)
+                self.assertEqual(r[0], axis)
+                self.assertAlmostEqual(r[1], (x, y)[axis], delta=0.04)
+                self.assertAlmostEqual(r[3], -err, delta=0.02, msg=wall)
+
+    def test_a_line_far_from_any_wall_is_not_a_wall(self):
+        pts = wall_view(7.0, 2.5, 0.0, "E")
+        pts[:, 0] -= 1.0                                                    # a long block 1 m in front of where the wall must be
+        self.assertIsNone(find_wall(pts, (7.0, 2.5, 0.0), np.eye(2) * 0.05 ** 2, W, H))
+
+    def test_a_short_or_rocky_piece_is_not_a_wall(self):
+        self.assertIsNone(find_wall(wall_view(7.0, 2.5, 0.0, "E", half=0.4), (7.0, 2.5, 0.0), np.eye(2) * 0.1 ** 2, W, H))
+        rng = np.random.default_rng(1)
+        self.assertIsNone(find_wall(np.stack([rng.uniform(1.4, 2.6, 30), rng.uniform(-1.2, 1.2, 30)], 1), (7.0, 2.5, 0.0), np.eye(2) * 0.1 ** 2, W, H))
+
+    def test_fix_moves_only_its_own_axis_and_keeps_the_other_uncertain(self):
+        e, p, wf = ekf_at(6.4, 2.5, 0.0), PoseError(), WallFix(W, H)
+        p.moved(5.0, 0.0, "enc")
+        p.S[1, 1] = 0.3 ** 2
+        for i in range(8):
+            wf.update(wall_view(7.0, 2.5, 0.0, "E"), e, p, i * 0.3)
+        self.assertAlmostEqual(e.x[0], 7.0, delta=0.06)
+        self.assertAlmostEqual(e.x[1], 2.5, delta=0.02)
+        self.assertAlmostEqual(p.S[1, 1], 0.09, delta=1e-6)
+        self.assertLess(e.P[1, 1], 0.06 ** 2)                               # the unmeasured axis was not opened up
+
+
+class ScaleTests(unittest.TestCase):
+    def drive(self, p, true_scale, d, src="enc"):
+        for _ in range(int(d / 0.05)):
+            k = p.factor(src)
+            p.moved(0.05 / true_scale * k, 0.0, src)
+
+    def test_scale_from_two_tags(self):
+        for true in (0.8, 1.0, 1.43):
+            p = PoseError()
+            p.tag_fix(1.0, 1.0, 0.04)
+            self.drive(p, true, 4.0)
+            p.tag_fix(5.0, 1.0, 0.04)
+            self.assertAlmostEqual(p.factor("enc"), true, delta=0.06 * true)
+
+    def test_scale_survives_moments_of_another_source(self):
+        p = PoseError()
+        p.tag_fix(1.0, 1.0, 0.04)
+        self.drive(p, 1.3, 2.0)
+        p.moved(0.01, 0.0, "imu")
+        self.drive(p, 1.3, 2.0)
+        p.tag_fix(5.01, 1.0, 0.04)
+        self.assertAlmostEqual(p.factor("enc"), 1.3, delta=0.08)
+
+    def test_ellipse_grows_and_shrinks(self):
+        e, p = ekf_at(1.0, 1.0, 0.0), PoseError()
+        a = [p.ellipse(e)]
+        for _ in range(3):
+            self.drive(p, 1.0, 3.0)
+            a.append(p.ellipse(e))
+        self.assertEqual(sorted(x["a"] for x in a), [x["a"] for x in a])
+        self.assertEqual((a[0]["level"], a[-1]["level"]), ("green", "red"))
+        p.tag_fix(10.0, 1.0, 0.04)
+        self.assertEqual(p.ellipse(e)["level"], "green")
+
+
+class VisualOdometryDistanceTests(unittest.TestCase):
+    def test_distance_is_counted_once_at_any_camera_rate(self):
+        """vo.use_for_odometry with wheel data: 50 Hz control and a 15 Hz camera had counted 2.55 m for 1.50 m."""
+        for ctl, cam in ((50, 15), (50, 30), (20, 30), (20, 15)):
+            cfg = load_config(profile="hardware", overrides={"vo": {"enabled": True, "use_for_odometry": True}, "yolo": {"enabled": False},
+                                                             "features": {"encoders": True, "imu": False, "lidar": False, "camera": True}, "depth": {"enabled": False}})
+            core, v, ang, tot, due = AutonomyCore(cfg), 0.15, 0.0, 0.0, 0.0
+            for i in range(10 * ctl):
+                t = i / ctl
+                ang += v / ctl / cfg["robot"]["wheel_radius_m"]
+                if t >= due - 1e-9:
+                    core.vo.last = dict(ok=True, dx=v / cam, dy=0.0, dth=0.0, speed=v, _fresh=True, reason="")
+                    due += 1.0 / cam
+                f = SensorFrame(t=t)
+                f.wheel_pos = (ang, ang)
+                core.v_prev = v
+                tot += core._odometry(f, 1.0 / ctl, t)[0]
+            self.assertAlmostEqual(tot, 1.5, delta=0.03, msg=(ctl, cam))
+
+
+    def test_a_late_first_camera_distance_takes_nothing_back(self):
+        """2026-12-22 (Webots, the rover's saved settings): the first usable frame after 30 s moved the rover 5.4 m back in one step."""
+        cfg = load_config(profile="hardware", overrides={"vo": {"enabled": True, "use_for_odometry": True}, "yolo": {"enabled": False},
+                                                         "features": {"encoders": True, "imu": False, "lidar": False, "camera": True}, "depth": {"enabled": False}})
+        core, v, ang, tot = AutonomyCore(cfg), 0.15, 0.0, 0.0
+        for i in range(600):
+            t = i / 20
+            ang += v / 20 / cfg["robot"]["wheel_radius_m"]
+            if (t >= 10.0 and i % 2 == 0 and t < 15.0) or t >= 25.0:          # ... and a gap in the middle
+                core._vo_new = dict(ok=True, dx=v / 10, dy=0.0, dth=0.0, speed=v, _fresh=True, reason="")
+            f = SensorFrame(t=t)
+            f.wheel_pos = (ang, ang)
+            core.v_prev = v
+            ds = core._odometry(f, 0.05, t)[0]
+            self.assertLess(abs(ds), 0.05)
+            tot += ds
+        self.assertAlmostEqual(tot, 4.5, delta=0.05)
+
+
+class BlockedArcTests(unittest.TestCase):
+    def test_a_blocked_arc_does_not_swing_a_corner_into_a_rock_but_may_turn_away(self):
+        from autonomy.safety import SafetySupervisor
+        from autonomy.types import DriveCommand
+        cfg = load_config(profile="webots", overrides={"features": {"lidar": False}})
+        hl, hw = cfg["robot"]["length_m"] / 2, cfg["robot"]["width_m"] / 2
+        rock = np.array([[hl + 0.015, hw - 0.01 + 0.002 * i] for i in range(-6, 7)])        # just ahead of the front left corner
+        got = {}
+        for w in (0.3, -0.3):
+            s = SafetySupervisor(cfg)
+            for i in range(20):
+                s.set_extra("depth", i * 0.05, rock)
+                f = SensorFrame(t=i * 0.05)
+                f.link_ok = True
+                c = s.filter(i * 0.05, 0.05, DriveCommand(v=0.1, w=w), f)
+            self.assertEqual(c.v, 0.0)
+            got[w] = c.w
+        self.assertEqual(sum(abs(v) < 1e-6 for v in got.values()), 1, got)                  # one way closes the gap, the other opens it
+
+
+class ReverseIntoKnownRockTests(unittest.TestCase):
+    def test_backing_up_along_the_own_path_stops_for_a_remembered_rock(self):
+        from autonomy.safety import SafetySupervisor
+        from autonomy.types import DriveCommand
+        cfg = load_config(profile="webots", overrides={"features": {"lidar": False}})
+        hl = cfg["robot"]["length_m"] / 2
+        for gap, moves in ((0.03, False), (0.6, True)):
+            s = SafetySupervisor(cfg)
+            for i in range(20):
+                s.set_extra("depth_mem", i * 0.05, np.array([[-hl - gap, 0.02 * j] for j in range(-2, 3)]))
+                f = SensorFrame(t=i * 0.05)
+                f.link_ok = True
+                c = s.filter(i * 0.05, 0.05, DriveCommand(v=-0.1, w=0.0, retrace=True), f)
+            self.assertEqual(c.v < -0.01, moves, gap)
+
+
+class SlopeTests(unittest.TestCase):
+    def test_a_gentle_slope_is_ground_and_a_rock_on_it_is_not(self):
+        from autonomy.depth import DepthProcessor
+        r, a = np.meshgrid(np.arange(0.5, 2.0, 0.02), np.radians(np.arange(-20, 21, 1.0)))
+        x, y = (r * np.cos(a)).ravel(), (r * np.sin(a)).ravel()
+        h = np.maximum(x - 1.0, 0.0) * math.tan(math.radians(12))                            # flat, then 12 deg uphill
+        rock = np.hypot(x - 1.5, y) < 0.1
+        h = h + 0.12 * rock
+        cand = h > 0.06
+        ok = DepthProcessor._gentle(x, y, h, cand, 20.0)
+        self.assertGreater(ok[cand & (np.abs(np.degrees(np.arctan2(y, x))) > 8)].mean(), 0.95)
+        front = rock & (np.hypot(x, y) < 1.45)
+        self.assertFalse(ok[front].any())                                                    # the face of the rock stays an obstacle
+        near = np.hypot(x, y) > 1.42                                                         # the ground in front of it is out of the picture
+        self.assertFalse(DepthProcessor._gentle(x[near], y[near], h[near], front[near], 20.0).any())
+
+
+class PlatformEdgeTests(unittest.TestCase):
+    @staticmethod
+    def core(walls):
+        core = AutonomyCore(load_config(profile="hardware", overrides={"mission": {"zones": {"enabled": True}}, "arena_edge": {"walls": walls}, "yolo": {"enabled": False}}))
+        core.ekf.x[:], core.ekf.P[:], core.ekf.initialised = (4.5, 2.5, 0.0), np.diag([1e-4, 1e-4, 1e-4]), True
+        core.mission.running, core.mission.idx = True, 0
+        core.mission.plan = [dict(kind="goto_waypoint", target="w:z_dig_0", cycle=0, phase="dig")]
+        return core
+
+    def test_an_edge_in_the_middle_of_the_arena_is_a_crest_but_never_behind_clear_walls(self):
+        near, border = np.array([[0.8, 0.0]]), np.array([[4.3, 0.0]])
+        solid, clear = self.core("solid"), self.core("acrylic")
+        self.assertTrue(solid.mission.zone.active)
+        self.assertEqual(len(solid._real_edges(near)), 0)
+        self.assertEqual(len(solid._real_edges(border)), 1)
+        self.assertEqual(len(clear._real_edges(near)), 1)
+
+
+class StallTests(unittest.TestCase):
+    @staticmethod
+    def samples(r0, moved):
+        return [(i * 0.1, 0.15, {1: (r0 - moved * i / 30, 0.0)}) for i in range(31)]
+
+    def test_a_stuck_rover_is_found_near_and_far(self):
+        self.assertIsNotNone(camera_stall_check(self.samples(1.5, 0.0), 3.0))
+        self.assertIsNotNone(camera_stall_check(self.samples(5.5, 0.03), 3.0))       # far: AutonomyCore asks for it twice in a row
+        self.assertIsNone(camera_stall_check(self.samples(1.5, 0.45), 3.0))
+
+
+class OneLineTests(unittest.TestCase):
+    def test_wall_is_a_line_and_a_corner_or_rocks_are_not(self):
+        self.assertAlmostEqual(abs(math.sin(one_line(wall_view(7.0, 2.5, 0.2, "E", noise=0.01)) + 0.2)), 1.0, delta=0.01)
+        self.assertIsNone(one_line(np.vstack([wall_view(7.8, 3.8, 0.7, "E", half=1.0), wall_view(7.8, 3.8, 0.7, "N", half=1.0)])))
+        self.assertIsNone(one_line(np.random.default_rng(0).uniform(-1, 1, (40, 2))))
+
+
+if __name__ == "__main__":
+    unittest.main()

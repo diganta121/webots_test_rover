@@ -29,6 +29,11 @@ class NearMemory:
         self.cfg = cfg
         self.pts = np.zeros((0, 2))           # odometry-frame (x, y)
         self.ts = np.zeros(0)                 # time each point was last seen
+        self.first = np.zeros(0)              # ... the same, never moved on (limit for memory_still_s)
+        self._seen = {}                       # odometry cell (0.2 m) -> seconds an obstacle was seen there (zone missions: see _confirm)
+        self._sure = set()                    # ... the cells that reached depth.memory_confirm_s and have not faded since
+        self._upd = None                      # time of the last update()
+        self._at = None                       # (t, x, y) of the last points() call
         self.blind = False
         self.valid_ref = None                 # running valid fraction of the lower centre band (what "normal" looks like)
         self.blind_pts = np.zeros((0, 2))
@@ -52,13 +57,17 @@ class NearMemory:
         return np.stack([c * dx + s * dy, -s * dx + c * dy], 1)
 
     def _in_view(self, p_robot, fr):
-        """Robot-frame points the depth camera would see in this frame (inside the horizontal view, past the minimum range)."""
+        """Robot-frame points where the depth camera would see even a low rock in this frame (inside the horizontal view, past the minimum
+        range, and not below the bottom of the picture). 2026-12-22: without the last test a 12-15 cm rock seen from a camera 0.366 m up was
+        forgotten 0.3 m in front of it, and the rover drove into it at full speed."""
         c = self.c
         w = fr.depth.shape[1]
         half = math.atan2(w / 2.0, fr.fx) - math.radians(3.0)
         fwd, left = p_robot[:, 0] - c["x_m"], p_robot[:, 1] - c["y_m"]
         rng = np.hypot(fwd, left)
-        return (fwd > 0) & (np.abs(np.arctan2(left, fwd)) < half) & (rng > c["min_range_m"] + 0.1) & (rng < c["max_range_m"])
+        down = math.atan2(fr.depth.shape[0] - fr.cy, fr.fy or fr.fx) + math.radians(float(c["pitch_deg"]) - 3.0)   # lowest ray; 3 deg for a rocking body
+        low = float(c["z_m"]) - fwd * math.tan(max(down, 0.0)) <= 0.0        # it gets down to the floor there: a rock is seen whole, not just its top
+        return low & (fwd > 0) & (np.abs(np.arctan2(left, fwd)) < half) & (rng > c["min_range_m"] + 0.1) & (rng < c["max_range_m"])
 
     def _blind_check(self, fr):
         """Lower centre band almost all invalid while it was mostly valid before -> something closer than the minimum range."""
@@ -75,15 +84,58 @@ class NearMemory:
             self.valid_ref = frac if ref is None else ref + 0.1 * (frac - ref)
         return blind
 
+    def _confirm(self, new, fr, odo_cap, t):
+        """How long to remember each new point: 0 s off its normal life when something stood there for depth.memory_confirm_s, else a head start
+        so that it expires after depth.memory_glimpse_s. On sloping sand the edge of the picture shows bare ground as an obstacle for a frame or
+        two; remembered for 20-120 s, these blocked nearly every turn. A rock is in view for seconds while the rover drives up to it."""
+        c = self.c
+        need = float(c.get("memory_confirm_s", 0.0))
+        if need <= 0.0 or not self.cfg["mission"]["zones"].get("enabled", False):
+            return np.zeros(len(new))
+        dt = 0.0 if self._upd is None else min(max(t - self._upd, 0.0), 0.2)
+        self._upd = t
+        hit = set()
+        for ix, iy in {(int(a), int(b)) for a, b in np.floor(new / 0.2)}:
+            hit.update((ix + i, iy + j) for i in (-1, 0, 1) for j in (-1, 0, 1))
+        if self._seen:                                       # in view and empty now: it fades twice as fast as it built up
+            keys = list(self._seen)
+            view = self._in_view(self._to_robot((np.array(keys, float) + 0.5) * 0.2, odo_cap), fr)
+            for k, v in zip(keys, view):
+                if v and k not in hit:
+                    self._seen[k] -= 2.0 * dt
+                    if self._seen[k] <= 0.0:
+                        del self._seen[k]
+                        self._sure.discard(k)
+        for k in hit:
+            self._seen[k] = min(self._seen.get(k, 0.0) + dt, 2.0 * need)
+            if self._seen[k] >= need:
+                self._sure.add(k)
+        if len(self._seen) > 4000:
+            self._seen = {k: self._seen[k] for k in hit}
+            self._sure &= hit
+        ok = np.array([self._seen.get((int(a), int(b)), 0.0) >= need for a, b in np.floor(new / 0.2)], bool).reshape(-1)
+        life, short = float(c.get("memory_s", 20.0)), float(c.get("memory_glimpse_s", 2.0))
+        return np.where(ok, 0.0, max(life - short, 0.0))
+
     def update(self, obstacles, fr, odo_cap, t):
         """A new depth frame: obstacles = robot-frame (fwd, left) points at capture time, odo_cap = odometry pose at capture."""
         c = self.c
+        gone, gone_ts, gone_first = np.zeros((0, 2)), np.zeros(0), np.zeros(0)
         if len(self.pts):
             keep = ~self._in_view(self._to_robot(self.pts, odo_cap), fr)
-            self.pts, self.ts = self.pts[keep], self.ts[keep]
-        if obstacles is not None and len(obstacles):
-            self.pts = np.vstack([self.pts, self._to_odo(np.asarray(obstacles, float)[:, :2], odo_cap)])
-            self.ts = np.concatenate([self.ts, np.full(len(obstacles), float(t))])
+            gone, gone_ts, gone_first = self.pts[~keep], self.ts[~keep], self.first[~keep]
+            self.pts, self.ts, self.first = self.pts[keep], self.ts[keep], self.first[keep]
+        new = self._to_odo(np.asarray(obstacles, float)[:, :2], odo_cap) if obstacles is not None and len(obstacles) else np.zeros((0, 2))
+        head = self._confirm(new, fr, odo_cap, t)
+        if len(gone) and self._seen:                          # a confirmed obstacle is not gone after one frame without it: it stays until _seen has faded
+            hit = {(int(a) + i, int(b) + j) for a, b in np.floor(new / 0.2) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+            cell = [(int(a), int(b)) for a, b in np.floor(gone / 0.2)]
+            stay = np.array([k in self._sure and k not in hit for k in cell], bool)
+            self.pts, self.ts, self.first = np.vstack([self.pts, gone[stay]]), np.concatenate([self.ts, gone_ts[stay]]), np.concatenate([self.first, gone_first[stay]])
+        if len(new):
+            self.pts = np.vstack([self.pts, new])
+            self.ts = np.concatenate([self.ts, float(t) - head])
+            self.first = np.concatenate([self.first, np.full(len(obstacles), float(t))])
         was_blind = self.blind
         self.blind = bool(c.get("blind_stop", True)) and self._blind_check(fr)
         self.blind_new = np.zeros((0, 2))
@@ -103,13 +155,22 @@ class NearMemory:
     def points(self, odo_now, t):
         """Remembered points (+ the blind stop row) in the robot frame of NOW."""
         c = self.c
-        keep = (t - self.ts) <= float(c.get("memory_s", 20.0))
-        self.pts, self.ts = self.pts[keep], self.ts[keep]
+        if self._at is not None:
+            dt = t - self._at[0]
+            still = math.hypot(odo_now[0] - self._at[1], odo_now[1] - self._at[2]) < 0.02 * dt
+            beside = np.hypot(self.pts[:, 0] - odo_now[0], self.pts[:, 1] - odo_now[1]) < 0.7      # creeping back and forth next to it: the same
+            if 0.0 < dt < 0.5 and (still or beside.any()):
+                sure = (still | beside) & (t - self.ts <= float(c.get("memory_s", 20.0)) - float(c.get("memory_glimpse_s", 2.0)))
+                self.ts = self.ts + np.where(sure, dt, 0.0)     # standing (or turning on the spot) next to a rock: it has not gone away
+        self._at = (t, float(odo_now[0]), float(odo_now[1]))
+        keep = ((t - self.ts) <= float(c.get("memory_s", 20.0))) & ((t - self.first) <= max(float(c.get("memory_still_s", 120.0)), float(c.get("memory_s", 20.0))))
+        self.pts, self.ts, self.first = self.pts[keep], self.ts[keep], self.first[keep]
         p = self.pts if not len(self.blind_pts) else np.vstack([self.pts, self.blind_pts])
         if not len(p):
             return np.zeros((0, 2))
         r = self._to_robot(p, odo_now)
         far = np.hypot(r[:, 0], r[:, 1]) <= float(c.get("memory_radius_m", 2.5))
         if len(self.pts):
-            self.pts, self.ts = self.pts[far[:len(self.pts)]], self.ts[far[:len(self.pts)]]
+            f = far[:len(self.pts)]
+            self.pts, self.ts, self.first = self.pts[f], self.ts[f], self.first[f]
         return r[far]

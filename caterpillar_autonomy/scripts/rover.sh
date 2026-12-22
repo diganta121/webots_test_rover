@@ -109,6 +109,8 @@ zipfile.ZipFile(io.BytesIO(blob)).extractall(dest)
 print("unpacked", whl["filename"])
 PY
   local cvv cvs
+  # the new cv2 lives in $PYLIB, which only source_ros puts on PYTHONPATH: add it for this re-test
+  export PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}"
   read -r cvv cvs <<<"$(cv_status)"
   if [ "$cvs" = "ok" ]; then green "OpenCV $cvv works now. Run:  bash scripts/rover.sh check"; else die "OpenCV is still $cvs ($cvv)."; fi
 }

@@ -100,6 +100,8 @@ class DepthProcessor:
         # Use the same local terrain reference for raised obstacles, preventing
         # a gradual ground rise from filling the learned-obstacle map.
         m = (local_height > c["obstacle_min_h"]) & (local_height < c["obstacle_max_h"])
+        if m.any() and float(c.get("slope_ok_deg", 0.0)) > 0.0:
+            m &= ~self._gentle(x, y, hgt, m, float(c["slope_ok_deg"]))
         if m.any():
             xm, ym = x[m], y[m]
             dist = np.hypot(xm, ym)
@@ -126,6 +128,27 @@ class DepthProcessor:
         if c.get("edge_detect", True):
             res.edges = self._edges(x, y, hgt)
         return res
+
+    @staticmethod
+    def _gentle(x, y, hgt, cand, ok_deg, az_deg=2.0, cell=0.02, back=0.36, noise=0.03):
+        """Candidate obstacle points that are only sloping ground: along the line of sight the ground in front of them was seen and rises to
+        them no steeper than ok_deg (+ noise). A rock has a steep face, so its points never pass. Ground in front not seen = not gentle."""
+        r = np.hypot(x, y)
+        ia = np.round(np.degrees(np.arctan2(y, x)) / az_deg).astype(int)
+        ia -= ia.min()
+        ir = (r / cell).astype(int)
+        g = hgt - math.tan(math.radians(ok_deg)) * r                 # rises along the line of sight only where the ground is steeper than ok_deg
+        grid = np.full((int(ia.max()) + 1, int(ir.max()) + 1), np.inf)
+        np.minimum.at(grid, (ia, ir), g)
+        a, k, gc = ia[cand], ir[cand], g[cand]
+        low, near = np.full(len(a), np.inf), np.zeros(len(a), int)
+        for j in range(int(round(back / cell)) + 1):
+            v = np.where(k - j >= 0, grid[a, np.maximum(k - j, 0)], np.inf)
+            low = np.minimum(low, v)
+            near += (j * cell >= 0.06) & np.isfinite(v)
+        out = np.zeros(len(x), bool)
+        out[np.flatnonzero(cand)] = (near >= 2) & (gc - low <= noise)
+        return out
 
     @staticmethod
     def _chunk_floor(x, y, hgt, chunk_m, fit_band_m=0.18):

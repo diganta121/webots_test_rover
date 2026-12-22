@@ -1,0 +1,128 @@
+"""How wrong the pose may be, honestly. The filter's own covariance treats every step's error as independent, so it stays at a few
+centimetres while a wrong distance scale or heading offset carries the rover metres away between tags. This adds those SYSTEMATIC parts:
+they grow with the distance from the last tag fix and are cleared by the next one. Also learns the distance scale from tag fixes."""
+import math
+
+import numpy as np
+
+SCALE_STD = {"enc": 0.05, "vio": 0.06, "vo": 0.08, "imu": 0.20, "cmd": 0.25}       # 1-sigma distance scale error of each odometry source
+FLOOR_STD = 0.04                                                                    # never better than this: tag placement, camera mount, delays (m)
+YAW_STD = 0.035                                                                     # heading offset left after the tag fixes (rad)
+
+
+class PoseError:
+    def __init__(self, start_sigma=0.0):
+        self.S = np.zeros((2, 2))
+        self.floor = FLOOR_STD          # the part no averaging removes; from a far tag more than from a near one
+        self.D = np.zeros(2)            # displacement since the last fix, per axis (world)
+        self.leg = np.zeros(2)          # displacement since the last TAG fix (world)
+        self.scale = {}                 # source -> [scale, variance]
+        self._ref = None                # (fix xy, odometry xy, source) the next scale measurement starts from
+        self.odo = np.zeros(2)          # unscaled odometry position (world)
+        self.src = "cmd"
+        self._by = {}                   # source -> distance driven since the last scale measurement started
+        self._wall_d = 0.0              # distance over which the last wall measured the scale
+        self.measured = {}              # source -> number of scale measurements
+        self._hv, self._ht = None, 0.0  # heading offset: variance and time of the last sighting
+
+    def heading_gain(self, t, sigma, drift_rad_s, first=False):
+        """Weight (0..1) of one tag heading in the IMU heading offset. Every sighting counts by its noise, so one bad last look before the
+        rover drives away from the tags no longer sets the heading of the whole leg. Frames in a row see the same error: sigma x 2.5."""
+        r = (2.5 * sigma) ** 2
+        if first or self._hv is None:
+            self._hv, self._ht = (0.07 ** 2 if not first else sigma ** 2 + 0.05 ** 2), t
+            if first:
+                return 1.0
+        dt = max(t - self._ht, 0.0)
+        self._hv, self._ht = min(self._hv + (max(drift_rad_s, 5e-5) * dt) ** 2 + 2e-6 * dt, 0.2 ** 2), t
+        k = self._hv / (self._hv + r)
+        self._hv *= 1.0 - k
+        return k
+
+    def heading_share(self, sigma):
+        """Share (0..1) of one tag's own angle in the heading a position fix is computed with; the rest is the averaged heading."""
+        hv = (0.2 ** 2 if self._hv is None else self._hv) + 0.01 ** 2
+        return hv / (hv + (2.0 * sigma) ** 2)
+
+    def get(self, src):
+        return self.scale.setdefault(src, [1.0, SCALE_STD.get(src, 0.25) ** 2])
+
+    def factor(self, src):
+        return self.get(src)[0]
+
+    def moved(self, dx, dy, src):
+        """One odometry step in the world frame, already multiplied by factor(src)."""
+        s, var = self.get(src)
+        self.src = src
+        self._by[src] = self._by.get(src, 0.0) + abs(float(np.hypot(dx, dy)))
+        self.D += (dx, dy)
+        self.leg += (dx, dy)
+        self.odo += (dx / s, dy / s)
+        d = float(np.hypot(*self.D))
+        if d > 1e-6:
+            u = self.D / d
+            grow = max(float(u @ (dx, dy)), 0.0)                # only while getting farther from the last fix; never shrinks on its own
+            n = np.array([-u[1], u[0]])
+            self.S += 2.0 * d * grow * (max(var, 0.03 ** 2) * np.outer(u, u) + YAW_STD ** 2 * np.outer(n, n))
+
+    def tag_fix(self, x, y, sigma, rng=0.0):
+        """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale."""
+        self.S[:], self.D[:], self.leg[:] = 0.0, 0.0, 0.0
+        self.floor = max(FLOOR_STD, 0.022 * rng)                # 5 m away: 11 cm, the same in every frame (tag angle, camera mounting)
+        p = np.array([x, y], float)
+        if self._ref is None:
+            self._ref = (p, self.odo.copy())
+            return
+        d_odo = float(np.hypot(*(self.odo - self._ref[1])))
+        if d_odo < 1.0 and sum(self._by.values()) < 3.0:        # still near the last start point (or, after a loop, back at it: start anew)
+            return
+        if d_odo >= 1.0:
+            self._learn(float(np.hypot(*(p - self._ref[0]))) / d_odo, (2.0 * max(sigma, 0.04) ** 2 + (0.03 * sum(self._by.values())) ** 2) / d_odo ** 2 + 0.02 ** 2)     # out and back: little left of a long drive
+        self._ref, self._by, self._wall_d = (p, self.odo.copy()), {}, 0.0
+
+    def _learn(self, z, r):
+        """One measured true / odometry distance ratio with variance r. Only when one source drove (nearly) the whole stretch."""
+        total = sum(self._by.values())
+        src = max(self._by, key=self._by.get) if self._by else None
+        if src is None or self._by[src] < 0.9 * total or not 0.4 < z < 2.2:
+            return
+        e = self.get(src)
+        prior = e[1] if src in self.measured else max(e[1], 0.15 ** 2)      # nobody has measured this rover's wheels yet: believe the first real measurement
+        k = prior / (prior + r)
+        e[0], e[1] = min(max(e[0] + k * (z - e[0]), 0.5), 2.0), (1.0 - k) * prior + 1e-5
+        self.measured[src] = self.measured.get(src, 0) + 1
+
+    def wall_fix(self, axis, val, sigma):
+        """A coordinate measured from an arena wall: clears the systematic error on that axis and measures the distance scale of the leg."""
+        self.S[axis, :] = self.S[:, axis] = 0.0
+        self.D[axis] = 0.0
+        if self._ref is None:
+            return
+        d = float(self.odo[axis] - self._ref[1][axis])
+        if abs(d) > max(2.0, 1.3 * self._wall_d) and abs(d) > 0.8 * float(np.hypot(*(self.odo - self._ref[1]))):
+            self._learn((val - float(self._ref[0][axis])) / d, 2.0 * max(sigma, 0.06) ** 2 / d ** 2 + 0.02 ** 2)
+            self._wall_d = abs(d)
+
+    def swing(self, turn):
+        """The heading turned out wrong by `turn` (rad): how far that moves the end of the leg driven since the last tag."""
+        c, s = math.cos(turn), math.sin(turn)
+        new = np.array([c * self.leg[0] - s * self.leg[1], s * self.leg[0] + c * self.leg[1]])
+        d, self.leg = new - self.leg, new
+        return d
+
+    def cov(self, ekf):
+        return np.asarray(ekf.P)[:2, :2] + self.S + self.floor ** 2 * np.eye(2)
+
+    def std(self, ekf):
+        return math.sqrt(max(float(np.trace(self.cov(ekf))), 0.0)) if ekf.initialised else math.inf
+
+    def ellipse(self, ekf, green_m=0.4, amber_m=0.9):
+        """The 95 % error ellipse for the displays: semi-axes a >= b (m), angle th of the a-axis (rad, world frame), level green / amber / red."""
+        if not ekf.initialised:
+            return None
+        val, vec = np.linalg.eigh(self.cov(ekf))
+        a, b = 2.448 * math.sqrt(max(val[1], 0.0)), 2.448 * math.sqrt(max(val[0], 0.0))
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return None
+        return dict(a=round(a, 3), b=round(b, 3), th=round(math.atan2(vec[1, 1], vec[0, 1]), 3),
+                    level="green" if a <= green_m else "amber" if a <= amber_m else "red")

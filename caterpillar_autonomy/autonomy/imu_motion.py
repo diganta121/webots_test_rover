@@ -22,6 +22,7 @@ from .mathutil import clamp
 class ImuMotion:
     def __init__(self, cfg, mount):
         self.c = cfg["imu"]
+        self.zone = bool(((cfg.get("mission") or {}).get("zones") or {}).get("enabled", False))
         self.mount = mount
         self.valid = False
         self.roll = self.pitch = 0.0
@@ -168,10 +169,11 @@ class ImuMotion:
         if self.tilt_warn and not was:
             self.events.append(("WARN", "imu", f"tilt {math.degrees(tilt):.0f} deg (roll {math.degrees(self.roll):.0f}, pitch {math.degrees(self.pitch):.0f})"))
         # ---- speed scale: a small slowdown while slipping, slow recovery
-        if self.slip or self.turn_stalled:
-            self.speed_scale = max(c["min_speed_scale"], self.speed_scale - c["slip_slowdown_per_s"] * dt)
+        z = (c.get("zone_slip") or {}) if self.zone else {}
+        if self.slip or (self.turn_stalled and z.get("turn_stall_slowdown", True)):
+            self.speed_scale = max(z.get("min_speed_scale", c["min_speed_scale"]), self.speed_scale - c["slip_slowdown_per_s"] * dt)
         else:
-            self.speed_scale = min(1.0, self.speed_scale + c["slip_recover_per_s"] * dt)
+            self.speed_scale = min(1.0, self.speed_scale + z.get("slip_recover_per_s", c["slip_recover_per_s"]) * dt)
         if self.tilt_warn:
             self.speed_scale = min(self.speed_scale, c["tilt_speed_scale"])
         return self

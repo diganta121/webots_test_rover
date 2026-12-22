@@ -1,0 +1,85 @@
+# FIELD SETTINGS for the zone mission (made 2026-12-22 from the rover's saved settings of 2026-12-16).
+# Use:  cp config/user_overrides.field.yaml config/user_overrides.yaml      (this replaces the live file: keep a copy of yours first)
+# Lines marked EDIT must be set on the day. The steps are in FIELD_TEST.md.
+hardware:
+  world:
+    arena_file: config/arena_2026_zones.yaml   # EDIT that file: arena size, start pose, tag positions. It lists no rocks on purpose
+  mission:
+    mode: auto                 # with zones enabled = dig / dump cycles, also while the mechanism is off
+    cycles_total: 3            # EDIT: planned cycles
+    zones:
+      enabled: true
+      excavation: {x_m: 7.45, y_m: -1.2, tol_m: 0.5}    # EDIT: metres from the START pose. x = away from the start wall, y = UP on the map
+      dump: {x_m: 0.2, y_m: -2.4, tol_m: 0.3}           # EDIT: (y is negative when the zone lies down the page from the start)
+  arena_edge:
+    walls: acrylic             # EDIT: acrylic = clear walls, the camera looks through them. solid = plywood / painted: the rover then
+                               # corrects its position from the walls (better: 1-5 cm instead of 10-60 cm at the far end)
+  memory:
+    load_map: false            # start every run with an empty map (an old map with an old position error is a room full of ghosts)
+  approach:
+    k_w: 1.2
+    kd_w: 0.2
+    v_max_mps: 0.15            # step 6 of FIELD_TEST.md raises this to 0.20, then 0.25
+  robot:
+    v_max_mps: 0.15            # ... and this one with it
+    wheel_radius_m: 0.08       # EDIT from the 2 m drive: new = old x (tape distance / distance the rover shows)
+  vision:
+    pass_mode: fallback        # 'all' took 69 ms per frame at 1280x720 on the laptop (14 fps), this takes 12 ms
+    tag_size_m: 0.18           # EDIT: ruler, black square edge
+  explorer:
+    odom_source: fused         # Nav2 explorer: the setting all Webots runs of 2026-12-22 used
+  camera:
+    source: realsense
+    z_m: 0.366
+  depth:
+    enabled: true
+  features:
+    encoders: true
+    imu: true
+    lidar: false
+    mechanism: false
+  hardware:
+    camera_index: 0
+    invert_left: false
+    invert_right: false
+    invert_turn: false
+    lidar_baud: 921600
+    lidar_port: auto
+    motor_port: auto
+    pwm_min: 50
+    swap_sides: true
+  imu:
+    gyro_scale: 0.017453
+    mount_matrix:
+    - - 0.9599
+      - -0.2798
+      - 0.0145
+    - - 0.2796
+      - 0.96
+      - 0.0148
+    - - -0.0181
+      - -0.0102
+      - 0.9998
+    yaw_drift_deg_per_min: 0.3
+  safety:
+    accel_mps2: 0.4
+  search:
+    turn_pwm: 80
+    turn_rate_rad_s: 0.424
+    vantage_from_layout: false
+  slam:
+    enabled: true
+  stage: 6
+  stvl:
+    enabled: true
+  vo:
+    enabled: true
+    use_for_odometry: true
+  yolo:
+    avoid_craters: false
+    conf: 0.15
+    enabled: false
+    model: models/rocks_craters.pt
+    models:
+      objects:
+        enabled: false

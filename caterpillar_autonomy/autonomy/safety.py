@@ -108,6 +108,24 @@ class SafetySupervisor:
                 parts.append(pts)
         return np.vstack(parts) if parts else np.zeros((0, 2))
 
+    def _swings_into(self, pts, w, near=0.04):
+        """True when turning on the spot in the direction of w brings the body closer to something already (nearly) touching it.
+        2026-12-22 (Webots): blocked ahead, the left-over turn of an arc swung a corner 1.4 cm into a rock. Turning away stays allowed."""
+        if not len(pts):
+            return False
+        hl, hw = self.rb["length_m"] / 2.0, self.rb["width_m"] / 2.0
+        p = pts[np.hypot(pts[:, 0], pts[:, 1]) < math.hypot(hl, hw) + near + 0.02]
+        if len(p) < self.lc["stop_min_points"]:
+            return False
+
+        def gap(a):
+            c, s = math.cos(a), math.sin(a)                # the points seen from the turned body
+            x, y = c * p[:, 0] + s * p[:, 1], -s * p[:, 0] + c * p[:, 1]
+            dx, dy = np.abs(x) - hl, np.abs(y) - hw
+            return float(np.min(np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0)))
+        g = gap(math.copysign(math.radians(4), w))
+        return g < near and g < gap(0.0) - 1e-3
+
     def _zero(self, why):
         self.v_prev = self.w_prev = 0.0
         self.info.update(limit=why, blocked=False, held=True)
@@ -146,7 +164,10 @@ class SafetySupervisor:
                 if direction < 0 and not rear_ok:
                     v, info["limit"], info["blocked"] = 0.0, "no rear coverage", True
                 elif direction < 0 and cmd.retrace and not (lidar_mode and self.lc["rear_coverage"]):
-                    pass                                       # retrace-only reverse (review item 8)
+                    # retrace-only reverse (review item 8): no margin asked for, but it stops for something known to stand right behind the body
+                    tight = corridor_clearance(pts, direction, self.rb["width_m"] / 2.0 + 0.01, 6.0, self.lc["stop_min_points"], start=half_len)
+                    if tight < self.required_clear(abs(v), age) - self.sc["margin_m"] + 0.03:
+                        v, info["limit"], info["blocked"] = 0.0, "obstacle behind", True
                 else:
                     a = abs(v)
                     while a > 0.0 and self.required_clear(a, age) > clear:
@@ -163,6 +184,8 @@ class SafetySupervisor:
                         info["limit"] = "pivot clearance ignored (first full turn)"     # e-stop / manual / link / stale LiDAR / tilt still stop it
                     else:
                         w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+            if v == 0.0 and info["blocked"] and abs(cmd.v) > 1e-3 and abs(w) > 1e-3 and self._swings_into(pts, w):
+                w = 0.0                                    # driving is stopped; what is left of the command is a turn, and its corner was next to something
         v = self._limit_reverse(v, cmd.reverse_long)
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)

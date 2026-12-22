@@ -1,0 +1,16 @@
+# Arena for the zone mission (2026 rules): tags ONLY in the start zone, and NO rock list. The rover must find rocks with its own sensors:
+# a drawn rock that is not really there is a ghost it drives around, and arena_2026.yaml lists 19 of them.
+# LAYOUT FRAME: origin top-left (start corner), x to the right, y DOWN, metres; heading 0 = +x, 90 = down.
+# Excavation and dump are not here: they are x, y offsets from the start (mission.zones in user_overrides.yaml).
+arena: {width: 9.0, height: 5.0}          # EDIT: inner size, wall to wall (wrong by 20 cm = every wall correction is wrong by 20 cm)
+zones:
+  start: {x: 0.0, y: 0.0, w: 2.0, h: 2.0, color: "#2e7d32", label: "Starting zone"}
+origin_marker: {x: 0.0, y: 0.0}
+start_pose: {x: 0.8, y: 0.8, heading_deg: 45.0, sigma_m: 0.15, sigma_deg: 8.0}      # EDIT: centre of the rover, and where it points
+# EDIT: tape-measure every tag: x, y of its centre, the direction it FACES, height of its centre.
+markers:
+  0: {x: 0.10, y: 0.10, facing_deg: 45.0, center_z: 0.45, size_m: 0.18, sigma_m: 0.05}
+  1: {x: 0.05, y: 1.60, facing_deg: 0.0,  center_z: 0.45, size_m: 0.18, sigma_m: 0.05}
+  2: {x: 1.60, y: 0.05, facing_deg: 90.0, center_z: 0.45, size_m: 0.18, sigma_m: 0.05}
+tasks: {}
+obstacles: []

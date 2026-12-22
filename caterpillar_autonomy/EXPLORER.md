@@ -290,3 +290,53 @@ GOTO at t=1800 s, 1 of 4 cycles, step 6/16, lethal_s 620 s (11 lethal entries), 
 **Open:**
 - Replace the zone offsets with the organisers' real distances.
 - Run medium and hard, then repeat for consistency.
+
+## Zone mission reliability (2026-12-22, Webots R2025a through ROS 2 Jazzy on native Linux)
+Problem: the real rover reached the excavation, got stuck, drove at walls and did not return to the dump. There are no field logs, so the causes below were
+measured in the simulators. One cause at a time; "fast" = the kinematic simulator (3 cycles per run), "Webots" = `tools/zone_eval.py`.
+
+| # | Measured cause | Fix | Before -> after |
+|---|---|---|---|
+| 1 | Webots profile wheel radius 0.03 m, the model's is 0.043: every distance 30 % short | `robot.yaml` | dig 0.79 m off -> within 0.5 m |
+| 2 | No limit per leg or cycle | `zone_run.py`: 90 s stuck, 60 s no progress, 400 s cycle, then dump empty | stuck case 417 s -> 118-138 s |
+| 3 | `vo.use_for_odometry` added camera distance on top of wheel distance | `core.py`: the camera distance replaces it | 1.50 m counted as 2.55 -> 1.50 |
+| 4 | ... and that fix took the whole drive back when the first camera result came late (own bug) | only between two camera results; the result is handed over explicitly | -5.4 m jump -> none (test added) |
+| 5 | Look-alike scan matches and loop closures moved the pose 0.3-0.8 m; a parked rover counted one view many times | `core._plausible_match`; no loop closure in zone missions | error at the start 0.28 m; Webots rerun below |
+| 6 | Tags seen from 5 m: 15 cm bias, treated as certain | error floor grows with tag range | dumps over 0.3 m: rarer, not gone |
+| 7 | Slopes seen as a platform edge inside the arena | `core._real_edges` | easy: 307-374 s -> 269-310 s (fast) |
+| 8 | A glimpse of bare sloping sand remembered 20-120 s as an obstacle | `near_memory._confirm`: seen for 0.8 s, else kept 2 s | easy3: 8 of 12 digs -> 12 of 12 (fast) |
+| 9 | Nav2 gave its own servers 20 ms to accept a goal | 1000 ms | cost one run 43 s |
+| 10 | A 360 deg look-around although the pose was good | skipped when the error is under 0.3 m | up to 40 s each |
+| 11 | Tag position computed from the tag's apparent angle (2-6 deg off) | the averaged heading is used instead | dumps 0.27-0.35 m -> 0.06-0.09 m off (with 12) |
+| 12 | `dump_arrive_m` below Nav2's goal tolerance: stopped short, then a recovery | Nav2 0.10 m, ours 0.12 m | 3 cycles 282-289 s -> 239-264 s |
+| 13 | Blocked ahead, the turning part of an arc still ran and swung a corner 1.4 cm into a rock | `safety._swings_into` | unit test; easy3 not rerun in Webots |
+
+Fast simulator with neither wheel nor camera distance: digs up to 3.2 m off (clear walls) or 0.9 m (solid walls). Webots with camera distance only: 6 of 6 runs within
+0.22 m. The rover's saved settings have `encoders.counts_per_rev: null`, so the camera was its only distance source, and that path had faults 3 and the lost hand-over
+in 4. That is the most likely reason for the field result, not a proven one.
+
+
+Results in Webots, final code (every run; tags only in the start zone, LiDAR and YOLO off, `native_fallback` false):
+
+| Case | Planner | Runs | Worst dig / dump (m) | Time (s) |
+|---|---|---|---|---|
+| flat 9x5, 3 cycles | Nav2 | 3/3 | 0.31 / 0.09 | 239-264 |
+| flat 9x5, 3 cycles | built-in | 3/3 | 0.27 / 0.08 | 284-290 |
+| stuck at the excavation | Nav2 | 3/3 | - / 0.14 | 121-139 |
+| stuck at the excavation | built-in | 3/3 | - / 0.10 | 144-157 |
+| rover's saved settings, seed 3 | both | 2/2 | 0.21 / 0.11 | 73-84 |
+| flat 18x10; no walls in range | Nav2 | 1/1 each | 0.34 / 0.14 | 136-148 |
+
+Same code before fix 13:
+
+| Case | Planner | Runs | Notes |
+|---|---|---|---|
+| rover's saved settings, seeds 1 and 2 | both | 4/4 | rescored: with the arm off, the dump state is shorter than one poll |
+| no wheel encoders, camera distance; solid and clear walls | built-in | 6/6 | worst dig 0.21 |
+| clear walls | Nav2 | 3/3 | worst dig 0.24 |
+| easy | Nav2 | 1/3 | one skipped dig, two ellipses too small |
+| easy2 | Nav2 | 2/3 | one ellipse too small (82 %) |
+| easy3 | Nav2 | 0/2 | two skipped digs, one rock touched by 1.4 cm |
+
+Not run on the final code: medium, hard, 36x20, larger terrain worlds, untold size, v7_terrain_*. An earlier version failed medium (no dig).
+Open: on slopes the wheels spin while the rover hardly moves, so the pose runs 0.2-0.6 m ahead and the ellipse does not show it.

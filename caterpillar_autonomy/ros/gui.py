@@ -18,6 +18,7 @@ ros.stop_mission_on_link_loss is true.
 """
 import argparse
 import io
+import math
 import os
 import sys
 import threading
@@ -409,6 +410,23 @@ class Gui:
         if tg:
             x, y = P(tg["x"], tg["y"])
             c.create_oval(x - 6, y - 6, x + 6, y + 6, outline="#c0392b", width=2)
+        try:                                                     # position-error ellipse (95 %), display only, under the robot
+            err = ((tel or {}).get("pose") or {}).get("err") or {}
+            lvl = err.get("level")
+            a, b, th = float(err["a"]), float(err["b"]), float(err["th"])
+            rob = world.get("robot") or {}
+            cx, cy = float(rob["x"]), float(rob["y"])
+            if lvl in ("green", "amber", "red") and a > 0 and b > 0 and all(math.isfinite(v) for v in (a, b, th, cx, cy)):
+                ct, st = math.cos(th), math.sin(th)
+                pts = []
+                for i in range(36):
+                    u = 2 * math.pi * i / 36
+                    ex = a * math.cos(u) * ct - b * math.sin(u) * st       # internal frame (y up)
+                    ey = a * math.cos(u) * st + b * math.sin(u) * ct
+                    pts.extend(P(cx + ex, cy - ey))                        # display frame (y down)
+                c.create_polygon(*pts, fill=COLORS[lvl], outline=COLORS[lvl], width=2, stipple="gray25")
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass
         r = world.get("robot")
         if r:
             x, y = P(r["x"], r["y"])

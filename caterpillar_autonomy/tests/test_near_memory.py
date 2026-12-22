@@ -46,6 +46,19 @@ class UnitTests(unittest.TestCase):
         m.update(np.zeros((0, 2)), _frame(), (0.0, 0.0, 0.0), 0.2)    # same place in view, nothing there now
         self.assertEqual(len(m.points((0.0, 0.0, 0.0), 0.2)), 0)
 
+    def test_a_low_rock_below_the_picture_is_not_forgotten(self):
+        cfg = _cfg()
+        cfg["depth"].update(z_m=0.366, min_range_m=0.3, pitch_deg=0.0)                  # the real rover's mount
+        m = NearMemory(cfg)
+        fr = _frame()
+        m.update(np.array([[0.9, 0.0]]), fr, (0.0, 0.0, 0.0), 0.0)
+        m.update(np.zeros((0, 2)), fr, (0.4, 0.0, 0.0), 0.5)                            # 0.5 m ahead: the picture ends 0.15 m above the floor
+        self.assertEqual(len(m.points((0.4, 0.0, 0.0), 0.5)), 1)
+        m = NearMemory(cfg)
+        m.update(np.array([[1.5, 0.0]]), fr, (0.0, 0.0, 0.0), 0.0)
+        m.update(np.zeros((0, 2)), fr, (0.0, 0.0, 0.0), 0.5)                            # far enough to see the floor there: really gone
+        self.assertEqual(len(m.points((0.0, 0.0, 0.0), 0.5)), 0)
+
     def test_points_expire(self):
         c = _cfg()
         c["depth"]["memory_s"] = 5.0
@@ -54,6 +67,31 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(len(m.points((0.0, 0.0, 0.0), 4.0)), 1)
         self.assertEqual(len(m.points((0.0, 0.0, 0.0), 6.0)), 0)
 
+    def test_a_near_rock_is_not_forgotten_while_standing_next_to_it(self):
+        """Webots, 2026-12-22: 40 s next to a block inside the blind distance, forgotten after 20 s, then driven into."""
+        c = _cfg()
+        c["depth"].update(memory_s=5.0, memory_still_s=30.0)
+        m = NearMemory(c)
+        m.update(np.array([[0.3, 0.0]]), _frame(), (0.0, 0.0, 0.0), 0.0)
+        n = [len(m.points((0.0, 0.0, 0.01 * i), i * 0.1)) for i in range(321)]              # turning on the spot counts as standing
+        self.assertEqual((n[250], n[320]), (1, 0))                                         # kept, but not for ever
+        m.update(np.array([[0.3, 0.0]]), _frame(), (0.0, 0.0, 0.0), 40.0)
+        n = [len(m.points((-0.02 * i, 0.0, 0.0), 40.0 + i * 0.1)) for i in range(100)]      # driven away from it: expires as before
+        self.assertEqual((n[40], n[90]), (1, 0))
+
+    def test_a_confirmed_rock_is_not_gone_after_one_frame_without_it(self):
+        """Webots and simulator, 2026-12-22: a low rock was missed in single frames at 0.5-0.7 m, erased, and driven into."""
+        ov = test_overrides()
+        ov["depth"] = {"enabled": True, "min_range_m": 0.3, "x_m": 0.0, "y_m": 0.0}
+        ov["mission"] = {"zones": {"enabled": True, "excavation": {"x_m": 3.0, "y_m": 0.0}, "dump": {"x_m": 0.0, "y_m": 1.0}}}
+        m, here, rock = NearMemory(load_config(profile="webots", stage=6, overrides=ov)), (0.0, 0.0, 0.0), np.array([[1.5, 0.0]])
+        for i in range(12):
+            m.update(rock, _frame(), here, i * 0.1)
+        m.update(None, _frame(), here, 1.2)
+        self.assertGreater(len(m.points(here, 1.2)), 0)
+        for i in range(13, 30):
+            m.update(None, _frame(), here, i * 0.1)
+        self.assertEqual(len(m.points(here, 3.0)), 0)                                      # seen empty for long enough: really gone (it was moved)
     def test_blind_frame_after_normal_frames_adds_a_stop_row(self):
         m = NearMemory(_cfg())
         for i in range(5):

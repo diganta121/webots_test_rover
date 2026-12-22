@@ -157,7 +157,7 @@ def build_telemetry(status, health, guard_state, wall_t, seq, trail=None, trail_
         seq=int(seq), wall_t=float(wall_t), t=status.get("t"), stage=status.get("stage"), profile=status.get("profile"),
         mission=status.get("mission"), mission_mode=status.get("mission_mode"), step=status.get("step"), steps=status.get("steps"),
         nav=status.get("nav"), target=status.get("target"), reason=status.get("reason"), narrative=status.get("narrative"),
-        pose=dict(x=pose.get("x"), y=pose.get("y"), yaw=pose.get("yaw"), std=pose.get("std"), trusted=pose.get("trusted")) if isinstance(pose, dict) else None,
+        pose=dict(x=pose.get("x"), y=pose.get("y"), yaw=pose.get("yaw"), std=pose.get("std"), trusted=pose.get("trusted"), err=pose.get("err")) if isinstance(pose, dict) else None,
         cmd=status.get("cmd"), tags=tags,
         safety=status.get("safety"), lidar=dict(age=_get(status, "lidar", "age"), front=_get(status, "lidar", "front"), pts=_get(status, "lidar", "pts")),
         imu=dict(ok=_get(status, "imu", "ok"), roll=_get(status, "imu", "roll"), pitch=_get(status, "imu", "pitch"),

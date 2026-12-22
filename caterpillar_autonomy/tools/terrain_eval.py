@@ -588,6 +588,19 @@ def align_errors(lines):
     return out
 
 
+def ros_cmd(args, distro="", stack=ROOT):
+    """The command line of `scripts/rover.sh <args>`: straight in bash on Linux, through `wsl -d <distro>` on Windows."""
+    if os.name != "nt":
+        return ["bash", os.path.join(stack, "scripts", "rover.sh"), *args]
+    return ["wsl", "-d", distro, "--", "bash", f"{win_to_wsl(stack)}/scripts/rover.sh", *args]
+
+
+def ros_shell(line, distro=""):
+    """A bash line with ROS sourced, on Linux directly or in WSL."""
+    line = f"source /opt/ros/jazzy/setup.bash && {line}"
+    return ["bash", "-c", line] if os.name != "nt" else ["wsl", "-d", distro, "--", "bash", "-lc", line]
+
+
 def _wslenv(existing, passed=(E.ENV_OVERRIDES,)):
     """WSLENV with the given variables passed into WSL (kept: whatever the user already had). Values are WSL paths or JSON: no /p flag."""
     names = [p for p in (existing or "").split(":") if p]
@@ -604,7 +617,7 @@ def export_map3d(distro, db_win, out_win, dest):
         return dict(map3d_error="no RTAB-Map database was saved (the rtabmap node did not write one)")
     os.makedirs(out_win, exist_ok=True)
     cmd = RTAB_EXPORT.format(out=win_to_wsl(out_win), db=win_to_wsl(db_win))
-    r = subprocess.run(["wsl", "-d", distro, "--", "bash", "-lc", f"source /opt/ros/jazzy/setup.bash && {cmd}"],
+    r = subprocess.run(ros_shell(cmd, distro),
                        capture_output=True, timeout=900, encoding="utf-8", errors="replace")
     plys = sorted(glob.glob(os.path.join(out_win, "*.ply")))
     if r.returncode or not plys:
@@ -669,8 +682,7 @@ def run_ros(world, scen_name, cfg_name, seed, args, configs, idx):
     tmp = tempfile.mkdtemp(prefix="tereval_ros_")
     ros_log = os.path.join(tmp, "ros.log")
     db_win, out3d = os.path.join(tmp, "rtabmap.db"), os.path.join(tmp, "map3d")      # this run's RTAB-Map database and its 3-D export
-    stack_wsl = win_to_wsl(ROOT)
-    down = ["wsl", "-d", args.distro, "--", "bash", f"{stack_wsl}/scripts/rover.sh", "down"]
+    down = ros_cmd(["down"], args.distro)
     rec, path, st, t_wall, ros, ros_out, wb, note = {}, [], {}, time.time(), None, None, None, ""
     counter = CycleCounter(lambda: _api(port, "/api/fsm", timeout=20)) if cycle else None
     port = int(cfg["dashboard"]["port"])
@@ -685,9 +697,9 @@ def run_ros(world, scen_name, cfg_name, seed, args, configs, idx):
         ros_out = open(ros_log, "w", encoding="utf-8")
         ros_env = dict(os.environ, CATERPILLAR_OVERRIDES=overrides_json, CATERPILLAR_RTAB_DB=win_to_wsl(db_win),
                        WSLENV=_wslenv(os.environ.get("WSLENV"), (E.ENV_OVERRIDES, RTAB_DB_ENV)))
-        ros = subprocess.Popen(["wsl", "-d", args.distro, "--", "bash", f"{stack_wsl}/scripts/rover.sh", "up", "webots", "--no-server",
-                                "--nav", "explorer", *([] if args.show else ["--no-rviz"]), "--no-gui", "--stage", str(stage)],
-                               env=ros_env, stdout=ros_out, stderr=subprocess.STDOUT)
+        ros = subprocess.Popen(ros_cmd(["up", "webots", "--no-server", "--nav", "explorer", *([] if args.show else ["--no-rviz"]), "--no-gui",
+                                        "--stage", str(stage)], args.distro),
+                               env=ros_env, stdout=ros_out, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
         poll = max(float(args.poll), 0.5)
         alive = lambda: ros.poll() is None                    # noqa: E731
         def api_answers():
@@ -981,7 +993,7 @@ def main():
         configs.update(json.load(open(a.config_file)))
     ros_cfgs = [c for c in a.configs if configs[c].get("ros")]
     if ros_cfgs and not a.webots:
-        ap.error(f"{', '.join(ros_cfgs)}: the ROS explorer runs need --webots (WSL with the built ros2_ws; see the module docstring)")
+        ap.error(f"{', '.join(ros_cfgs)}: the ROS explorer runs need --webots (Linux, or Windows with WSL, with the built ros2_ws; see the module docstring)")
     if a.randomize and not a.webots:
         ap.error("--randomize needs --webots (the kinematic simulator does not randomise its runs)")
     if a.cycles > 0:

@@ -120,7 +120,8 @@ class Recovery:
         self.t = t                                              # _plan may stamp things (tilt keep-out age) before the first step()
         self.total += 1
         self.by_kind[kind] = self.by_kind.get(kind, 0) + 1
-        gen = self._plan(kind, n, why)
+        zone = getattr(ms, "zone", None)
+        gen = None if zone is not None and zone.no_more_tries(kind, n) else self._plan(kind, n, why)
         if gen is None:
             ms.skip_target(t, f"{kind} failed {n} times ({why})")
             return True
@@ -408,6 +409,9 @@ class Recovery:
         the core's tag fix (IMU re-zero + pose) happens in the same cycles, so the route is planned from a corrected pose afterwards.
         Returns True when a tag was seen."""
         self.counts["look_around"] = self.counts.get("look_around", 0) + 1
+        if self.mission.zone.active and self.mission.zone.pose_std() < 0.3:
+            self._note(f"look around: not needed, the position is known to +-{self.mission.zone.pose_std():.2f} m")      # a lap costs 40 s
+            return False
         yield from self._hold(float(self._a("turn_settle_s")))
         total = math.radians(float(self._a("look_around_deg")))
         chunk = math.radians(float(self._a("turn_chunk_deg")))
@@ -469,6 +473,9 @@ class Recovery:
         seen; the tag fix then relocalises the pose)."""
         ms = self.mission
         busy = self.enabled and self.core is not None and ms.running and ms.state == ms.GOTO
+        zone = getattr(ms, "zone", None)
+        if busy and zone is not None and zone.owns_lost_pose():     # no tag can be seen here: spinning only wastes time (zone_run.py)
+            busy = False
         if not busy or pos_std <= float(self._a("lost_std_m")):
             self._lost_since = None
             return

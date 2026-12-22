@@ -38,8 +38,22 @@ mission:
     enabled: false
     excavation: {x_m: 3.0, y_m: 0.0, tol_m: 0.5}      # CALIBRATE: from the organisers' brief
     dump: {x_m: 0.5, y_m: 2.0, tol_m: 0.3}            # CALIBRATE
-    dig_shift_m: 0.4
-    dig_shift_max_m: 0.8
+    dig_shift_m: 0.15          # small enough that shift + arrival + pose error stays inside excavation.tol_m
+    dig_shift_max_m: 0.15
+    dig_arrive_m: 0.20         # stop driving this close to the dig point (tol_m is what the rules accept; the rest is room for pose error)
+    dump_arrive_m: 0.12
+    limits:                    # autonomy/zone_run.py: every cycle ends at the dump point
+      stuck_s: 90.0            # near the dig point this long in total without digging -> go to dump empty
+      near_m: 2.5              # ... 'near' = within this distance
+      far_stall_s: 60.0        # anywhere on the dig leg: not getting closer for this long -> go to dump empty
+      cycle_s: 400.0           # one cycle; the dig leg ends early enough to leave time for the way back
+      return_speed_frac: 0.5   # way back is planned at this share of approach.v_max_mps ...
+      return_extra_s: 40.0     # ... plus this
+      no_progress_s: 12.0      # inside tol_m and not getting closer for this long -> work here
+      retry_shift_m: 0.25      # a blocked dig point is tried ONCE more this much nearer the start
+      dump_tries: 4
+      reloc_std_m: 0.30        # expected position error above this after the dig -> pass the start tags before the dump
+      max_std_m: 2.5           # a waypoint leg keeps driving with a pose up to this bad (no tag is visible there, spinning does not help)
   arrival_tol_m: 0.12
   point_arrival_tol_m: 0.20     # map-point targets (no tag to refine against)
   heading_tol_deg: 6.0
@@ -243,6 +257,8 @@ imu:
   slip_slowdown_per_s: 0.10    # speed_scale falls this much per second while slipping ...
   slip_recover_per_s: 0.03     # ... and recovers this much per second
   min_speed_scale: 0.6
+  zone_slip: {slip_recover_per_s: 0.15, min_speed_scale: 0.8, turn_stall_slowdown: false}    # ... used in zone missions instead: one false alarm or a weak turn
+                               # (normal for a skid-steer on sand) kept the rover at 60 % speed for whole legs
   fusion:                      # only read when imu.source is fused (autonomy/imu_fusion.py). Noise priors are CALIBRATE: 'IMU comparison' self-test measures them
     primary: bno055            # sensor frame (imu.mount_matrix) of the fused sample and the output clock while that IMU lives: bno055 | bno085 | realsense
     still_rate_rad_s: 0.03     # both gyros read less than this (window mean) with less scatter than still_std_rad_s = the rover is still: biases are learned
@@ -307,6 +323,9 @@ ekf:                           # pose filter (the section keeps its old name)
   trusted_pos_std_m: 0.35
   tag_max_range_m: 6.0
   goto_arrive_m: 0.25
+  learn_scale: true             # zone mission: measure true / odometry distance between tag fixes and use it (pose_error.py)
+  wall_fix: true                # zone mission: x / y from the known outer walls when the range sensor sees them (wall_fix.py; off with arena_edge.walls: acrylic)
+  ellipse_levels_m: [0.4, 0.9]  # error ellipse (RViz, operator window; display only): 95 % semi-axis up to this = green, up to that = amber, above = red
   tag_max_view_angle_deg: 70.0
   reinit_max_range_m: 3.0      # only tags closer than this can re-initialise the pose after repeated rejections (wrong start pose)
   reinit_count: 3
@@ -328,6 +347,7 @@ depth:
   stride: 4                    # use every 4th pixel
   obstacle_min_h: 0.06         # raised obstacle band above the floor (m)
   obstacle_max_h: 0.50
+  slope_ok_deg: 20.0           # a point whose ground in front was seen rising no steeper than this is sloping sand, not an obstacle (0 = off)
   az_bin_deg: 2.0
   scan_bin_deg: 1.0            # finer pseudo-scan (nearest raised point per 1 deg) used for SLAM when depth is the range source
   crater_min_depth: 0.20       # crater must be >20 cm below the robust local floor baseline
@@ -361,6 +381,9 @@ depth:
   use_for_safety: true
   use_for_map: true
   memory_s: 20.0               # obstacles that leave the depth view (closer than min_range_m, to the side) stay as stop points this long (0 = off)
+  memory_still_s: 120.0        # ... the time standing still does not count (a rock closer than min_range_m is invisible), up to this long in all
+  memory_confirm_s: 0.8        # zone missions: ... but only what was seen for this long in one place; a shorter glimpse (sloping sand at the picture
+  memory_glimpse_s: 2.0        # edge) stays only this long. 0 = remember everything
   memory_radius_m: 2.5         # ... and while they are within this distance of the rover
   blind_stop: true             # lower image suddenly almost all invalid (something closer than min_range_m): stop points right in front
   blind_valid_frac: 0.15       # ... "almost all invalid" = valid fraction of the lower centre band below this (normal floor: > 3x this)
@@ -1299,7 +1322,7 @@ profiles:
     depth: {min_range_m: 0.6, y_m: 0.048, stride: 4}
     stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
     robot:                     # taken from the world file: wheel cylinder r=0.043, wheels at y=+-0.11, body 0.20 x 0.15
-      wheel_radius_m: 0.03
+      wheel_radius_m: 0.043    # 0.03 from 2026-11-28 to 2026-12-22 made every distance 30 % too short: the rover drove into the wall beyond its goal
       track_width_m: 0.14
       length_m: 0.24
       width_m: 0.20

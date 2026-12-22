@@ -153,8 +153,9 @@ def misplace_markers(markers, shift_m, yaw_deg, seed):
     return out
 
 
-def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None, acrylic=False, tag_shift_m=0.0, tag_yaw_deg=0.0, tag_seed=0):
-    cfg = load_config(profile="webots", overrides=world_overrides(name, seed))
+def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None, acrylic=False, tag_shift_m=0.0, tag_yaw_deg=0.0, tag_seed=0, cfg=None, with_walls=True):
+    """cfg: a ready config (its arena, tags, start pose and sim.terrain) instead of the named world (tools/zone_eval.py)."""
+    cfg = cfg or load_config(profile="webots", overrides=world_overrides(name, seed))
     T = Terrain.from_config(cfg)
     ri = src_text.index("\nRobot {") + 1
     robot = src_text[ri:match_brace(src_text, ri)]
@@ -177,7 +178,7 @@ def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None, a
     _, eg = elevation_node(T, res)
     placed = misplace_markers(cfg["markers"], tag_shift_m, tag_yaw_deg, tag_seed) if (tag_shift_m or tag_yaw_deg) else cfg["markers"]
     tags = "".join(flat_node(mid, mk) for mid, mk in sorted(placed.items()))
-    text = head + info + vp + bg + eg + walls(T, acrylic=acrylic) + robot + "\n" + tags + rock_nodes(T, list(cfg["sim"]["obstacles"]) + T.rocks)
+    text = head + info + vp + bg + eg + (walls(T, acrylic=acrylic) if with_walls else "") + robot + "\n" + tags + rock_nodes(T, list(cfg["sim"]["obstacles"]) + T.rocks)
     if text.count("{") != text.count("}"):
         raise SystemExit("generated world has unbalanced braces - not written")
     return text, T, cfg

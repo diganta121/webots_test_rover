@@ -19,7 +19,7 @@ bt_navigator:
     robot_base_frame: base_link
     odom_topic: /odom
     bt_loop_duration: 10
-    default_server_timeout: 20
+    default_server_timeout: 1000     # ms to accept a goal. 20 (the Nav2 default) was missed on a busy laptop: goal aborted, 43 s lost per leg
     navigators: ["navigate_to_pose"]
     navigate_to_pose:
       plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
@@ -42,7 +42,7 @@ controller_server:
 
     goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.15
+      xy_goal_tolerance: 0.10         # must be below mission.zones.dump_arrive_m, or Nav2 stops short and a recovery (10 s) follows
       yaw_goal_tolerance: 3.14        # our navigator aligns the rover; Nav2 only has to bring it to the position
       stateful: true
 
@@ -71,7 +71,7 @@ controller_server:
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.1
-      xy_goal_tolerance: 0.15
+      xy_goal_tolerance: 0.10
       trans_stopped_velocity: 0.25
       short_circuit_trajectory_evaluation: true
       stateful: true

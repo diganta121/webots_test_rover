@@ -1,5 +1,7 @@
 # Wheels lifted + physical power cut-off within reach + E-STOP and RC CH5 tested
 
+
+**Only one hour, zone mission (start -> excavation -> dump)? Use `FIELD_TEST.md`.**
 ## Rover day checklist (first run of the v8 / v9 code, 2026-12-07)
 
 Everything below was tested only in the simulators and with fake boards; this is the first contact with hardware. Order matters: each step
