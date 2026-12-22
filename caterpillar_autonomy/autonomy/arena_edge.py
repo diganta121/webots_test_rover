@@ -30,6 +30,32 @@ import numpy as np
 class ArenaEdge:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.give = [0.0, 0.0, 0.0, 0.0]      # how far each virtual wall (x0, x1, y0, y1) was moved out of the rover's body, see give_way()
+        self.over = 0.0                       # how far the body is beyond the layout walls now (0 = inside)
+
+    def give_way(self, pose, pos_std):
+        """The rover cannot stand inside a wall. When the position estimate says so, the estimate (or the arena file) is wrong, and the virtual wall
+        only holds the rover there for ever: 2026-12-22, all 360 stops of one run, with the camera seeing 1.5 m free. So a wall the body
+        is in is moved to just outside the body (safety margin + 1 cm): driving further out stays stopped, turning and leaving are possible.
+        It moves only when the body is in it, so driving never pushes it outward, and it is back in place once the rover is clear of it."""
+        r = self.rect()
+        if r is None or not self.c.get("virtual_walls", True) or pos_std > float(self.c.get("max_std_m", 0.6)):
+            self.give, self.over = [0.0] * 4, 0.0
+            return
+        rb = self.cfg["robot"]
+        hl, hw = rb["length_m"] / 2.0, rb["width_m"] / 2.0
+        c, s = abs(math.cos(pose[2])), abs(math.sin(pose[2]))
+        ex, ey = hl * c + hw * s, hl * s + hw * c                         # half extents of the body along the walls
+        d = float(self.c.get("wall_margin_m", 0.0)) + self._shift(pos_std)
+        m = float(self.cfg["safety"]["margin_m"]) + 0.01
+        room = (pose[0] - ex - r[0], r[1] - pose[0] - ex, pose[1] - ey - r[2], r[3] - pose[1] - ey)     # body to layout wall; < 0 = in it
+        self.over = max(0.0, -min(room))
+        for i, q in enumerate(room):
+            q -= d
+            if q >= m:
+                self.give[i] = 0.0
+            elif q + self.give[i] < 0.0:
+                self.give[i] = m - q
 
     @property
     def c(self):
@@ -72,7 +98,7 @@ class ArenaEdge:
         return ~self.outside_world(wx, wy, pos_std, band)
 
     # ---------------------------------------------------------------- virtual walls
-    def fence_points(self, pose, pos_std, reach=3.0, step=0.08, half_len=None):
+    def fence_points(self, pose, pos_std, reach=3.0, step=0.02, half_len=None, give=(0.0, 0.0, 0.0, 0.0)):
         """The layout walls near the robot as (N, 2) robot-frame points, moved INTO the arena by wall_margin_m + the pose uncertainty.
         Empty when switched off, without a layout, or when the pose is too uncertain.
         half_len: the safety corridor only counts points BEYOND the bumper (a LiDAR sees the robot's own body), so a virtual wall that
@@ -83,7 +109,7 @@ class ArenaEdge:
         if r is None or not c.get("virtual_walls", True) or pos_std > float(c.get("max_std_m", 0.6)):
             return np.zeros((0, 2))
         d = float(c.get("wall_margin_m", 0.0)) + self._shift(pos_std)
-        x0, x1, y0, y1 = r[0] + d, r[1] - d, r[2] + d, r[3] - d
+        x0, x1, y0, y1 = r[0] + d - give[0], r[1] - d + give[1], r[2] + d - give[2], r[3] - d + give[3]
         if x1 <= x0 or y1 <= y0:
             return np.zeros((0, 2))
         px, py = float(pose[0]), float(pose[1])

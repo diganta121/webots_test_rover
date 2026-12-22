@@ -661,6 +661,8 @@ autonomy:                      # recovery.py: what happens when something falls 
   manual_resume_s: 1.0         # CH5 on auto this long after a manual takeover before the mission resumes (an operator handing control back)
   turn_chunk_deg: 45.0         # recovery turns are guarded steps of at most this
   turn_settle_s: 1.0           # stop this long and re-measure the heading before a recovery turn
+  turn_blocked_s: 1.0          # a recovery turn refused by the safety check this long tries the other way, then ...
+  turn_blocked_move_m: 0.2     # ... moves this far off the spot (forward, else back over floor known free) and turns again
   turn_skip_after: 3           # turn-guard failures at one step before the target is skipped (1: small steps, 2: arcs)
   backoff_m: 0.4               # no path: reverse this far first (the n-th no_path recovery of a step reverses n x this, capped below)
   backoff_max_m: 1.2           # ... cap of the growing no_path back-off

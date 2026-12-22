@@ -27,6 +27,7 @@ import math
 from . import navigator as nv
 from .lidar_proc import rear_known_free, rear_on_trail
 from .mathutil import clamp, wrap
+from .safety import SOURCES
 from .turnguard import TurnGuard
 
 DEGRADABLE = ("lidar", "imu", "sensor")
@@ -316,13 +317,15 @@ class Recovery:
         return "resume"
 
     def _turn_by(self, goal, arcs=False):
-        """One guarded turn of `goal` rad (<= chunk). 'ok' or the guard's verdict (wrong_sign / overshoot / timeout)."""
+        """One guarded turn of `goal` rad (<= chunk). 'ok', 'blocked' (the safety supervisor refused it for autonomy.turn_blocked_s) or the
+        guard's verdict (wrong_sign / overshoot / timeout). Without an IMU the turn is counted from what was really sent to the motors:
+        2026-12-22 the refused command was counted, so the rover 'looked around' for whole laps while it stood still."""
         s = self.cfg["search"]
         rate = float(s["aim_rate_rad_s"]) * 0.6
         guard = TurnGuard(goal, tol=math.radians(2.0), lead=math.radians(float(s.get("turn_lead_deg", 0.0) or 0.0)))
         sg = math.copysign(1.0, goal)
         limit = abs(goal) / max(rate, 0.05) * float(s["turn_timeout_factor"]) + 2.0
-        t0 = self.t
+        t0, blocked = self.t, 0.0
         pwm = self.nav._turn_pwm()
         while True:
             c = self.c
@@ -334,11 +337,43 @@ class Recovery:
                 yield (v, clamp(w, -v / s["arc_min_radius_m"], v / s["arc_min_radius_m"]), None, False, "recovery: arc turn")
             else:
                 yield (0.0, w, pwm, False, "recovery: guarded turn")
-            guard.update(c.dth if c.measured else w * c.dt)
+            c = self.c
+            guard.update(c.dth)
+            blocked = blocked + c.dt if (c.blocked and not use_arc) else 0.0
+            if blocked >= float(self.cfg["autonomy"].get("turn_blocked_s", 1.0)):
+                return "blocked"
             if guard.stopped:
                 return "ok" if guard.state == "done" else guard.state
             if self.t - t0 > limit:
                 return "timeout"
+
+    def _stop_source(self):
+        i = self.core.safety.info if self.core is not None else {}
+        return SOURCES.get(i.get("source"), "") or "the safety check"
+
+    def _off_the_spot(self):
+        """Neither turn direction is allowed here: move a little (forward, else back over floor known free) so that the next turn has room."""
+        d = float(self.cfg["autonomy"].get("turn_blocked_move_m", 0.2))
+        self._note(f"cannot turn either way here ({self._stop_source()}): moving {d:.1f} m first")
+        ok = yield from self._drive_forward(d, "off the spot")
+        if not ok and self._rear_known_free(d):
+            ok = yield from self._back(d, "off the spot")
+        yield from self._hold(0.3)
+        return bool(ok)
+
+    def _turn_or_other_way(self, goal, arcs=False):
+        """_turn_by; refused -> the other way; refused too -> off the spot and once more. (verdict, direction that worked)."""
+        res = yield from self._turn_by(goal, arcs)
+        if res != "blocked":
+            return res, goal
+        self._note(f"turn to the {'left' if goal > 0 else 'right'} refused ({self._stop_source()}): trying the other way")
+        res = yield from self._turn_by(-goal, arcs)
+        if res != "blocked":
+            return res, -goal
+        moved = yield from self._off_the_spot()
+        if moved:
+            res = yield from self._turn_by(goal, arcs)
+        return res, goal
 
     def _turn_chunks(self, total, arcs=False):
         """Turn `total` rad as steps of at most autonomy.turn_chunk_deg, guarded. Returns True, or the verdict that stopped it."""
@@ -415,17 +450,19 @@ class Recovery:
         yield from self._hold(float(self._a("turn_settle_s")))
         total = math.radians(float(self._a("look_around_deg")))
         chunk = math.radians(float(self._a("turn_chunk_deg")))
-        done = 0.0
+        done, side, flipped = 0.0, 1.0, False
         self._note(f"look around: spinning up to {math.degrees(total):.0f} deg to find a marker and correct the pose")
         while done < total:
             if self.c.obs:
                 self._note(f"look around: tag {self.c.obs[0].id} seen after {math.degrees(done):.0f} deg: pose corrected")
                 return True
-            res = yield from self._turn_by(min(chunk, total - done))
+            res, went = yield from self._turn_or_other_way(side * min(chunk, total - done))
             yield from self._hold(0.3)
-            if res != "ok":
-                self._note(f"look around stopped ({res})")
+            if res != "ok" or (went * side < 0 and flipped):     # refused on both sides: the free arc in between was looked at
+                self._note(f"look around stopped after {math.degrees(done):.0f} deg ({'no room to turn' if res in ('ok', 'blocked') else res})")
                 return False
+            if went * side < 0:
+                side, flipped = -side, True
             done += chunk
         if self.c.obs:
             return True
@@ -559,6 +596,8 @@ class Recovery:
             return "resume"
         sign = 1.0 if n == 1 else -1.0
         res = yield from self._turn_chunks(sign * math.radians(float(self._a("dither_turn_deg"))))
+        if res == "blocked":
+            res = yield from self._turn_chunks(-sign * math.radians(float(self._a("dither_turn_deg"))))
         if res is not True:
             self._note(f"dither: new-heading turn stopped ({res})")
             return "escalate"
@@ -586,11 +625,12 @@ class Recovery:
         while done < laps:
             if self.c.obs:
                 return "tag"
-            res = yield from self._turn_by(chunk)
+            res, went = yield from self._turn_or_other_way(chunk)
+            chunk = went
             yield from self._hold(0.4)
             if res != "ok":
                 return "escalate"
-            done += chunk
+            done += abs(chunk)
         return "tag" if self.c.obs else "none"
 
     def _marker_bearing(self):

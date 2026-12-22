@@ -13,6 +13,13 @@ from .mathutil import clamp, slew
 from .types import DriveCommand
 
 
+# what a stop point came from, in the operator's words (info["source"]; found 2026-12-22 on the rover: 'pivot blocked' for minutes, nobody could
+# see that it was the wall of an example arena file)
+SOURCES = {"lidar": "LiDAR", "depth": "the depth camera sees it now", "depth_mem": "seen by the depth camera a moment ago", "map": "the map",
+           "stvl": "the 3D map", "crater": "a crater", "edge": "a drop-off", "terrain": "steep terrain", "monodepth": "the AI depth estimate",
+           "fence": "the wall in the arena file, placed from the position estimate"}
+
+
 class SafetySupervisor:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -29,7 +36,7 @@ class SafetySupervisor:
         self.fwd_m = 0.0              # forward distance driven since the run began
         # held = this cycle's command was zeroed whatever it asked for (E-STOP, manual, link lost, a hold such as tilt, a stale LiDAR):
         # the navigator must not read the standstill that follows as "no progress" (core.py passes it on as ctx.held)
-        self.info = {"limit": "", "clearance": None, "blocked": False, "held": False}
+        self.info = {"limit": "", "clearance": None, "blocked": False, "held": False, "source": ""}
 
     @property
     def use_lidar(self):
@@ -108,6 +115,41 @@ class SafetySupervisor:
                 parts.append(pts)
         return np.vstack(parts) if parts else np.zeros((0, 2))
 
+    def _source(self, t, near):
+        """Which source has the point that `near` (points -> distance, inf = none) finds closest."""
+        best, name = math.inf, ""
+        parts = [("lidar", t, self.scan.xy)] if (self.scan is not None and self.use_lidar) else []
+        parts += [(k, ts, p) for k, (ts, p) in list(self.extra.items())]
+        for k, ts, p in parts:
+            if t - ts <= self.sc.get("extra_max_age_s", 1.0) and p is not None and len(p):
+                d = near(p)
+                if d < best - 0.005:
+                    best, name = d, k
+        return name
+
+    def _gap(self, p, a):
+        """Distance from the body to the nearest of the points p after a turn on the spot by a (rad); negative = inside the body."""
+        hl, hw = self.rb["length_m"] / 2.0, self.rb["width_m"] / 2.0
+        c, s = math.cos(a), math.sin(a)
+        x, y = c * p[:, 0] + s * p[:, 1], -s * p[:, 0] + c * p[:, 1]
+        dx, dy = np.abs(x) - hl, np.abs(y) - hw
+        return float(np.min(np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0)))
+
+    def _turn_clear(self, pts, w):
+        """Something is inside the turning circle: may the rover still turn this way? Yes while the body (its real outline, not the circle)
+        keeps margin_m / 2 through the angle it needs to stop plus 10 deg, checked again every cycle; and when it is closer than that already,
+        only if the turn brings the body no closer. Before 2026-12-23 one point anywhere in the circle stopped BOTH directions."""
+        m = 0.5 * self.sc["margin_m"]
+        p = pts[np.hypot(pts[:, 0], pts[:, 1]) < 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + m]
+        if not len(p):
+            return True
+        stop = abs(w) * (self.sc["processing_delay_s"] + self.sc["cmd_delay_s"]) + w * w / (2.0 * self.sc["alpha_decel_rad_s2"])
+        now = self._gap(p, 0.0) - 0.003                    # 3 mm: the spacing of the points along a wall
+        for a in np.arange(math.radians(2.0), stop + math.radians(10.0), math.radians(2.0)):
+            if self._gap(p, math.copysign(a, w)) < min(m, now):
+                return False
+        return True
+
     def _swings_into(self, pts, w, near=0.04):
         """True when turning on the spot in the direction of w brings the body closer to something already (nearly) touching it.
         2026-12-22 (Webots): blocked ahead, the left-over turn of an arc swung a corner 1.4 cm into a rock. Turning away stays allowed."""
@@ -118,22 +160,17 @@ class SafetySupervisor:
         if len(p) < self.lc["stop_min_points"]:
             return False
 
-        def gap(a):
-            c, s = math.cos(a), math.sin(a)                # the points seen from the turned body
-            x, y = c * p[:, 0] + s * p[:, 1], -s * p[:, 0] + c * p[:, 1]
-            dx, dy = np.abs(x) - hl, np.abs(y) - hw
-            return float(np.min(np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0)))
-        g = gap(math.copysign(math.radians(4), w))
-        return g < near and g < gap(0.0) - 1e-3
+        g = self._gap(p, math.copysign(math.radians(4), w))
+        return g < near and g < self._gap(p, 0.0) - 1e-3
 
     def _zero(self, why):
         self.v_prev = self.w_prev = 0.0
-        self.info.update(limit=why, blocked=False, held=True)
+        self.info.update(limit=why, blocked=False, held=True, source="")
         return DriveCommand(v=0.0, w=0.0, reason=why)
 
     def filter(self, t, dt, cmd, frame):
         info = self.info
-        info.update(limit="", clearance=None, blocked=False, held=False, pre_v=0.0, pre_w=0.0)
+        info.update(limit="", clearance=None, blocked=False, held=False, pre_v=0.0, pre_w=0.0, source="")
         if frame.estop:
             return self._zero("estop")
         if frame.manual:
@@ -182,8 +219,11 @@ class SafetySupervisor:
                 if circle_clearance(pts, rad):
                     if cmd.pivot_clear:
                         info["limit"] = "pivot clearance ignored (first full turn)"     # e-stop / manual / link / stale LiDAR / tilt still stop it
-                    else:
+                    elif not self._turn_clear(pts, w):
                         w, info["limit"], info["blocked"] = 0.0, "pivot blocked", True
+                        info["source"] = self._source(t, lambda p: float(np.min(np.hypot(p[:, 0], p[:, 1]))))
+            if info["limit"] in ("obstacle ahead", "obstacle behind", "speed reduced for clearance"):
+                info["source"] = self._source(t, lambda p: corridor_clearance(p, direction, hw, 6.0, 1, start=half_len))
             if v == 0.0 and info["blocked"] and abs(cmd.v) > 1e-3 and abs(w) > 1e-3 and self._swings_into(pts, w):
                 w = 0.0                                    # driving is stopped; what is left of the command is a turn, and its corner was next to something
         v = self._limit_reverse(v, cmd.reverse_long)

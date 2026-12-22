@@ -40,7 +40,7 @@ from .memory import WorldMemory
 from .metrics import CollectionMetric, OdomCompare, WheelMetrics
 from .mission import Mission, role_problems
 from .narrate import narrate, narrate_context
-from .safety import SafetySupervisor
+from .safety import SOURCES, SafetySupervisor
 from .timeline import Timeline
 from .timing import Timing
 from .watchdog import Watchdog
@@ -400,6 +400,9 @@ class AutonomyCore:
         if self.grid is not None:
             self.grid = self._fresh_grid()
             self._refresh_blind()
+        if self.near_mem is not None:                  # 2026-12-22: it kept stop points 1-12 cm ahead through a "clear all" and the next start
+            self.near_mem = type(self.near_mem)(self.cfg)
+            self.safety.extra.pop("depth_mem", None)
         if self.stvl is not None:
             cleared["voxels"] = int(len(self.stvl.keys))
             self.stvl.clear_all()
@@ -1722,8 +1725,14 @@ class AutonomyCore:
             raw = DriveCommand(v=min(raw.v, 0.0), w=0.0, reason="tilt escape: reversing", mech_action=raw.mech_action, mech_seq=raw.mech_seq)
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
-        fence = (self.edge.fence_points(self.ekf.x, self.ekf.pos_std, half_len=self.cfg["robot"]["length_m"] / 2.0)
-                 if (self.ekf.initialised and f["ekf"]) else np.zeros((0, 2)))
+        fence = np.zeros((0, 2))
+        if self.ekf.initialised and f["ekf"]:
+            self.edge.give_way(self.ekf.x, self.ekf.pos_std)
+            fence = self.edge.fence_points(self.ekf.x, self.ekf.pos_std, half_len=self.cfg["robot"]["length_m"] / 2.0, give=self.edge.give)
+            if self.edge.over > 0.05:
+                self._event_once("overwall", f"the position says the rover is {self.edge.over:.2f} m INTO or beyond a wall of the arena file "
+                                 f"({str(self.cfg['world'].get('arena_file') or '').replace(chr(92), '/').split('/')[-1] or 'default layout'}): the position or the arena file is wrong. "
+                                 "Driving further out stays blocked", "WARN", "ekf", 10.0)
         # f["ekf"]: only with a TRUSTED pose (stage >= 4). At stage 1 (camera only) the dead-reckoned pose drifts 0.4 m / 24 deg while it
         # reports a 0.3 m std: the wall built from it stopped a rover 0.8 m from the real wall (test_ai far-tag search, after the merge),
         # and it could not protect anything either (FINDINGS_FUZZ.md: stage 1 is not wall-safe).
@@ -1732,7 +1741,8 @@ class AutonomyCore:
         out = self.safety.filter(t, dt, raw, frame)
         lim = self.safety.info.get("limit", "")
         if lim and lim not in ("estop",):
-            self._event_once("safe:" + lim, f"safety: {lim}" + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
+            src = SOURCES.get(self.safety.info.get("source"), self.safety.info.get("source") or "")
+            self._event_once("safe:" + lim, f"safety: {lim}" + (f", by {src}" if src else "") + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
                              "INFO", "safety", 3.0)
         self.v_prev, self.w_prev = out.v, out.w
         self._toc("safety")
@@ -1776,7 +1786,8 @@ class AutonomyCore:
                     route=(dict(name=self.mission.route["name"], i=self.mission.route["i"], n=len(self.mission.route["wps"]),
                                 wp=self.mission.route["wps"][self.mission.route["i"]]) if self.mission.route else None),
                     tags=[dict(id=o.id, range=o.range_m, bearing=math.degrees(o.bearing)) for o in self.obs_all], search=sr,
-                    safety=dict(limit=self.safety.info.get("limit", ""), clearance=self.safety.info.get("clearance")), v=out.v, w=out.w)
+                    safety=dict(limit=self.safety.info.get("limit", ""), clearance=self.safety.info.get("clearance"),
+                                source=SOURCES.get(self.safety.info.get("source"), self.safety.info.get("source") or "")), v=out.v, w=out.w)
 
     def _zone_update(self, t):
         """Zone readout (which arena zone, how sure) and the pose plausibility verdict, at the status rate. Advisory: never raises into the loop."""
@@ -1889,7 +1900,7 @@ class AutonomyCore:
             tag_passes=self.detector.pass_report() if self.detector else None,
             vo=(dict(ok=self.vo.last["ok"], inl=self.vo.last["inliers"], speed=round(self.vo.last["speed"], 3), reason=self.vo.last["reason"],
                      total=round(self.vo.total, 2)) if self.vo else None),
-            safety=dict(limit=self.safety.info["limit"], clearance=self.safety.info["clearance"], blocked=self.safety.info["blocked"],
+            safety=dict(limit=self.safety.info["limit"], source=self.safety.info["source"], clearance=self.safety.info["clearance"], blocked=self.safety.info["blocked"],
                         scale=round(self.safety.scale, 2)),
             mech=dict(state=frame.mech.state, seq=frame.mech.seq, action=frame.mech.action, result=frame.mech.result),
             collect=(self.collect.history[-1] if self.collect.history else None),
