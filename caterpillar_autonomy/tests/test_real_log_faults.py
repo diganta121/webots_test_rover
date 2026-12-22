@@ -257,6 +257,42 @@ class StandingStill(unittest.TestCase):
         self.assertLess(slow, 0.75 * drive(SafetySupervisor(cfg()), wall, v=0.15).v)
 
 
+class FirstLook(RefusedTurns):
+    """Zone mission: the start heading is set by hand; before the first 8 m leg the rover turns to a start tag (once, only when none was seen)."""
+
+    def test_it_turns_to_the_tag_and_ends_without_one(self):
+        r, run, notes = self.recovery(lambda v, w, s: True)
+        self.assertEqual(run(r._m_first_look(math.radians(100))), "resume")
+        self.assertAlmostEqual(math.degrees(self.turned), 95, delta=12)
+        self.assertLess(self.t, 25)
+        self.assertIn("no tag seen", notes[-1])
+
+    def test_which_tag(self):
+        c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
+        c.cfg["markers"] = {0: dict(x=0.0, y=1.0, normal_yaw=0.0), 1: dict(x=6.0, y=1.0, normal_yaw=math.pi)}
+        c.ekf.x[:3], c.ekf.initialised = (2.0, 1.0, math.radians(60)), True
+        z = c.mission.zone
+        self.assertAlmostEqual(math.degrees(z.first_tag(10.0)), 120, delta=1)       # tag 0; tag 1 stands closer to the heading and is 4 m away: too far
+        c.tag_fixes.extend([(9.0, 2.0, 1.0, 1.0, 2.0, 0)] * 10)
+        self.assertIsNone(z.first_tag(10.0))
+
+
+class Wheelspin(unittest.TestCase):
+    def test_spinning_wheels_do_not_run_the_position_ahead_and_the_error_shows_it(self):
+        out = {}
+        for vo in (0.0, 0.15):
+            c = core(features={"lidar": False, "vo": True}, vo={"use_for_odometry": False})
+            c.ekf.initialised = True
+            before = c.pose_error.std(c.ekf)
+            k = 0.15 * 0.02 / c.cfg["robot"]["wheel_radius_m"] * 2000 / (2 * math.pi)
+            ds, *_ = feed(c, 300, (k,) * 4, v=0.15, vo=vo, cpr=2000.0)
+            out[vo] = (ds, c.pose_error.std(c.ekf) - before)
+        self.assertAlmostEqual(out[0.15][0], 0.9, delta=0.02)
+        self.assertLess(out[0.0][0], 0.35)                    # 0.9 m of wheel travel, the rover stood still
+        self.assertGreater(out[0.0][1], 0.2)
+        self.assertLess(abs(out[0.15][1]), 0.02)
+
+
 class Heading(unittest.TestCase):
     ZONE = {"mission": {"plan": None, "zones": {"enabled": True}}}
 

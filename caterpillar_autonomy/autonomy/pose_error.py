@@ -20,6 +20,7 @@ class PoseError:
         self._ref = None                # (fix xy, odometry xy, source) the next scale measurement starts from
         self.odo = np.zeros(2)          # unscaled odometry position (world)
         self.src = "cmd"
+        self.lost = 0.0                 # wheel travel that was slip, since the last tag fix (m)
         self._by = {}                   # source -> distance driven since the last scale measurement started
         self._wall_d = 0.0              # distance over which the last wall measured the scale
         self.measured = {}              # source -> number of scale measurements
@@ -65,9 +66,17 @@ class PoseError:
             n = np.array([-u[1], u[0]])
             self.S += 2.0 * d * grow * (max(var, 0.03 ** 2) * np.outer(u, u) + YAW_STD ** 2 * np.outer(n, n))
 
+    def slipped(self, yaw, d):
+        """The wheels turned `d` m further than the rover moved (measured by the camera). How much of it was real is only roughly known:
+        half of it goes into the error along the heading, until the next fix."""
+        a = self.lost
+        self.lost += abs(d)
+        u = np.array([math.cos(yaw), math.sin(yaw)])
+        self.S += 0.25 * (self.lost ** 2 - a ** 2) * np.outer(u, u)
+
     def tag_fix(self, x, y, sigma, rng=0.0):
         """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale."""
-        self.S[:], self.D[:], self.leg[:] = 0.0, 0.0, 0.0
+        self.S[:], self.D[:], self.leg[:], self.lost = 0.0, 0.0, 0.0, 0.0
         self.floor = max(FLOOR_STD, 0.022 * rng)                # 5 m away: 11 cm, the same in every frame (tag angle, camera mounting)
         p = np.array([x, y], float)
         if self._ref is None:

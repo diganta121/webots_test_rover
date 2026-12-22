@@ -1429,6 +1429,12 @@ class SelfTest:
         if 0.5 * model_pos <= sp <= 2.0 * model_pos and 0.5 * model_yaw <= syaw <= 2.0 * model_yaw:
             return PASS, (f"tag {tid} at {rng:.1f} m: fix scatter {sp * 100:.1f} cm / {math.degrees(syaw):.1f} deg vs the filter tag model "
                           f"{model_pos * 100:.1f} cm / {math.degrees(model_yaw):.1f} deg: consistent"), info
+        # A rover standing still sees the SAME error in every frame, so little scatter does not mean an accurate tag: before 2026-12-23 this set
+        # 1 cm and the filter then trusted every tag blindly. The scatter may only raise the assumed error.
+        new_p, new_y = max(new_p, float(c["tag_sigma_pos0"])), max(new_y, float(c["tag_sigma_yaw0"]))
+        if new_p == float(c["tag_sigma_pos0"]) and new_y == float(c["tag_sigma_yaw0"]):
+            return PASS, (f"tag {tid} at {rng:.1f} m: fix scatter {sp * 100:.1f} cm / {math.degrees(syaw):.1f} deg, less than the filter assumes "
+                          f"({model_pos * 100:.1f} cm / {math.degrees(model_yaw):.1f} deg). Kept: errors that stay the same in every frame do not show here"), info
         self.fix("ekf.tag_sigma_pos0", new_p)
         self.fix("ekf.tag_sigma_yaw0", new_y)
         return WARN, (f"tag {tid} at {rng:.1f} m: fix scatter {sp * 100:.1f} cm / {math.degrees(syaw):.1f} deg, the filter assumed {model_pos * 100:.1f} cm / "

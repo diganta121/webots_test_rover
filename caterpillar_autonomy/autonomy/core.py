@@ -160,6 +160,7 @@ class AutonomyCore:
         self.raw_counts, self._raw_txt = RawCounts(cfg), ""
         self._idle_s = self._lift_s = self._noimu_s = 0.0
         self._ratio = 1.0
+        self._spin_s, self._spin_r = 0.0, 1.0
         self.start_refused = False
         self.vo = GroundVO(cfg, self.cam) if (self.f["vo"] and self.f["camera"]) else None
         self.vgyro = VisualGyro(cfg, self.cam) if (self.f["camera"] and cfg["vo"].get("visual_gyro", True)) else None
@@ -607,6 +608,25 @@ class AutonomyCore:
             self._event_once("lifted", "the rover was moved by hand (the wheels stand still, the view moves): the position is not valid any more. "
                              "Put it on the start spot and reset the start pose, or show it a tag", "WARN", "ekf", 10.0)
 
+    def _wheelspin(self, ds, dt, t, scale):
+        """Wheels turning while the camera sees the floor stand still (slope, block): count what the camera sees and let the error grow by the rest.
+        Only driving straight, and only after 0.6 s of clear disagreement (camera below half the wheel speed)."""
+        v = ds / dt if dt > 0 else 0.0
+        o = self.vo.last if self.vo is not None else None
+        if (o is None or not o["ok"] or t - float(self.vo.prev_t or -1e9) > 0.4 or abs(v) < 0.06 or abs(self.w_prev) > 0.15):
+            self._spin_s = max(0.0, self._spin_s - dt)
+            return ds, scale
+        r = min(max(o["speed"] / v, 0.0), 1.0)
+        self._spin_r += min(dt / 0.4, 1.0) * (r - self._spin_r)
+        self._spin_s = min(self._spin_s + dt, 1.0) if self._spin_r < 0.5 else max(0.0, self._spin_s - 2 * dt)
+        if self._spin_s < 0.6:
+            return ds, scale
+        real = ds * self._spin_r
+        if self.ekf.initialised:
+            self.pose_error.slipped(float(self.ekf.x[2]), ds - real)
+        self._event_once("spin", f"the wheels are spinning: the camera sees {self._spin_r * 100:.0f} % of the wheel speed. The position follows the camera, its error grows", "WARN", "enc", 5.0)
+        return real, 3.0
+
     def enc_state(self):
         """(state, reason) for the operator: never 'OK' while the wheel data is not used or a wheel is dead."""
         if self.health.state != "OK":
@@ -707,6 +727,8 @@ class AutonomyCore:
             self._vo_base += ds
         if self._vo_t is not None and t - self._vo_t < 0.35:
             src, scale = "vo", 1.0
+        elif src == "enc":
+            ds, scale = self._wheelspin(ds, dt, t, scale)
         vr = self.vio_last
         if vr is not None and t - float(vr["t"]) <= self.vio_cfg["max_age_s"]:
             # the VIO motion over its own frame interval, used as a SPEED for this control step (frame and control rates differ)

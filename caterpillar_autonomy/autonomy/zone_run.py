@@ -17,7 +17,7 @@ from .mathutil import wrap
 
 DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
-                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5)
+                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True)
 
 
 class ZoneRun:
@@ -37,6 +37,7 @@ class ZoneRun:
         self.arm_failed = False
         self.done = False              # the dig / dump of the current step really happened
         self.block_s = 0.0
+        self.looked = False            # the start heading was checked against a tag (once per run)
         self.best, self.best_t, self.goal = math.inf, None, None
         self.summary = []              # one dict per cycle: what happened (telemetry, scoring)
 
@@ -153,6 +154,13 @@ class ZoneRun:
         d = self._dist(str(st["target"])[2:])
         if wp is None or not math.isfinite(d):
             return
+        if not self.looked and state == "GOTO":
+            self.looked = True
+            b = self.first_tag(t) if L["look_first"] else None
+            if b is not None:
+                self._note(f"no tag seen yet: turning {math.degrees(b):+.0f} deg to a start tag first, the heading was only set by hand", "INFO")
+                m.recovery.first_look(t, b)
+                return
         if st["phase"] == "dig":
             if d < 1.2 and state == "GOTO" and m.nav.kind == "point" and m.nav.point is not None and m.nav.point[2] is None:
                 m.nav.point = (m.nav.point[0], m.nav.point[1], self.dig_heading(c))
@@ -175,6 +183,19 @@ class ZoneRun:
         elif state == "GOTO" and d <= float(wp["tol_m"]) - float(L["accept_margin_m"]) and self.cyc_s - self.best_t > float(L["no_progress_s"]):
             self._note(f"{d:.2f} m from the point (accepted within {wp['tol_m']:g} m) and not getting closer: working here", "INFO")
             m._after_arrival(t)
+
+    def first_tag(self, t):
+        """Bearing (rad, robot frame) of the start tag that needs the smallest turn; None when tags were seen just now or none is near enough.
+        A start heading set by hand is several degrees off, and 8 m further that is 1 m to the side (Webots, Nav2 seed 2: 7.7 deg)."""
+        k, p = self.core, self._pose()
+        if k is None or p is None or sum(1 for f in k.tag_fixes if t - f[0] < 5.0) >= 8:
+            return None
+        out = []
+        for v in (self.m.cfg.get("markers") or {}).values():
+            dx, dy = v["x"] - p[0], v["y"] - p[1]
+            if 0.7 < math.hypot(dx, dy) < float(self.c["tag_view_m"]) and abs(wrap(v["normal_yaw"] - math.atan2(-dy, -dx))) < math.radians(50.0):
+                out.append(wrap(math.atan2(dy, dx) - p[2]))
+        return min(out, key=abs) if out else None
 
     def dig_heading(self, c):
         """World heading to dig in: along the nearest known wall, or across the start -> excavation line when no wall is known; of the two

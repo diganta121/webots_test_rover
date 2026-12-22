@@ -396,6 +396,31 @@ class Recovery:
         return tr.last_bearing
 
     # ------------------------------------------------------------------ the ladders
+    def first_look(self, t, bearing):
+        """Not a recovery: before the first leg of a zone mission, turn to a start tag and let it correct the heading. Costs no try."""
+        self.t = t
+        self.resume_state = self.mission.state
+        self.gen, self.kind, self.why, self.nav_begun = self._m_first_look(bearing), "look", "start heading", False
+        self.mission.enter_recover(t, "first look at a start tag")
+
+    def _m_first_look(self, bearing):
+        yield STOP
+        chunk = math.radians(float(self._a("turn_chunk_deg")))
+        left = bearing
+        while abs(left) > math.radians(12.0) and not self.c.obs:
+            step = math.copysign(min(abs(left), chunk), left)
+            res = yield from self._turn_by(step)
+            if res != "ok":
+                self._note(f"first look at a tag stopped ({res}): going on with the heading as set")
+                return "resume"
+            left -= step
+        t0, n = self.t, 0
+        while self.t - t0 < 2.5 and n < 10:                    # ten frames of a tag, or none in 2.5 s
+            n += bool(self.c.obs)
+            yield STOP
+        self._note("first look: " + (f"heading corrected by tag {self.c.obs[0].id}" if self.c.obs else "no tag seen where one should be"), "INFO")
+        return "resume"
+
     def _m_turn(self, arcs):
         yield from self._hold(float(self._a("turn_settle_s")))             # stop, let the IMU settle: the heading is re-measured from here
         if arcs:

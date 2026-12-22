@@ -45,6 +45,7 @@ mission:
     need_heading: true         # real rover: Start is refused while the IMU gives no data (no tags at the far side to correct the heading)
     limits:                    # autonomy/zone_run.py: every cycle ends at the dump point
       stuck_s: 90.0            # near the dig point this long in total without digging -> go to dump empty
+      look_first: true         # before the first leg: turn to a start tag when none was seen in the last 5 s (corrects the heading set by hand)
       near_m: 2.5              # ... 'near' = within this distance
       far_stall_s: 60.0        # anywhere on the dig leg: not getting closer for this long -> go to dump empty
       cycle_s: 400.0           # one cycle; the dig leg ends early enough to leave time for the way back
