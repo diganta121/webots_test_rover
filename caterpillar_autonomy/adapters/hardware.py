@@ -1110,6 +1110,8 @@ class HardwareIO:
                     return                                         # auto, or still waiting for the first line: nothing to report
                 st["note"] = "no ENC line received (is this the v1 firmware?)" if m.enc_fw is False else st["note"]
             f.aux["enc"] = dict(st, src="motor")
+            if m.enc is not None and m.enc_age(f.t) <= float(ec["max_age_s"]):
+                f.aux["enc"]["raw"] = m.enc                        # health checks work without counts_per_rev
             self._clear("encoders")
             if st["state"] == "uncalibrated":
                 self._problem(f"encoders: {st['note']}", "encoders")

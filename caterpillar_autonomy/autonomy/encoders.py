@@ -38,10 +38,56 @@ class EncoderOdometry:
         return True
 
 
+class RawCounts:
+    """Checks that need no encoders.counts_per_rev (the raw FL FR RL RR counts of the motor board). 2026-12-22: both front wheels stayed at 0 for the
+    whole day and the state said OK, because every check waited for the calibration."""
+    NAMES = ("front-left", "front-right", "rear-left", "rear-right")
+
+    def __init__(self, cfg):
+        self.c = cfg["encoders"]
+        self.win = deque()                                    # (t, counts, commanded distance of the left / right side since the row before)
+        self.dead, self.wrong = [False] * 4, [False] * 4
+        self.silent = False                                   # driven for seconds and no wheel counted
+        self.still = False                                    # the wheels certainly do not turn now
+        self._drive_s = 0.0
+
+    def update(self, t, dt, raw, cmd_vl, cmd_vr):
+        inv = list(self.c.get("invert") or [False] * 4)
+        now = [(-int(x) if i < len(inv) and inv[i] else int(x)) for i, x in enumerate(raw)]
+        self.win.append((t, now, cmd_vl * dt, cmd_vr * dt))
+        while t - self.win[0][0] > float(self.c.get("wheel_window_s", 2.0)):
+            self.win.popleft()
+        d = [now[i] - self.win[0][1][i] for i in range(4)]
+        need = int(self.c.get("raw_min_counts", 150))
+        moving = max(abs(x) for x in d) >= need
+        for k, pair in enumerate(((0, 2), (1, 3))):
+            cs = sum(w[2 + k] for w in self.win)
+            big = max(abs(d[i]) for i in pair)
+            for i in pair:
+                if big >= need:
+                    self.dead[i] = abs(d[i]) < 0.15 * big
+                    if abs(cs) > 0.1 and not self.dead[i]:
+                        self.wrong[i] = d[i] * cs < 0
+        self._drive_s = 0.0 if moving or abs(cmd_vl) + abs(cmd_vr) < 0.05 else self._drive_s + dt
+        self.silent = self._drive_s > 2.0
+        near = [w[1] for w in self.win if t - w[0] <= 0.3]
+        lives = any(now[i] for i in (0, 2)) and any(now[i] for i in (1, 3))        # each side has counted since the board started
+        self.still = bool(lives and t - self.win[0][0] >= 0.25 and all(max(r[i] for r in near) - min(r[i] for r in near) <= 2 for i in range(4)))
+        return self.text()
+
+    def text(self):
+        out = [f"{self.NAMES[i]} encoder dead (0 counts while the other wheel of that side turns: check its plug, power and A/B wires)" for i in range(4) if self.dead[i]]
+        out += [f"{self.NAMES[i]} counts down when driving forward (set encoders.invert for it)" for i in range(4) if self.wrong[i]]
+        if self.silent:
+            out.append("no wheel counts although the rover is told to drive (stuck, motor power off, or encoders unplugged)")
+        return "; ".join(out)
+
+
 class EncoderHealth:
     def __init__(self, cfg):
         self.c = cfg["encoders"]
         self.T = cfg["robot"]["track_width_m"]
+        self.odo_r = float(cfg["robot"]["wheel_radius_m"])
         self.state = OK
         self.reason = ""
         self.trust = 1.0                 # weight for encoder distance (1 = fully trusted)
@@ -57,6 +103,7 @@ class EncoderHealth:
         self._d4 = None
         self._pos = [0.0, 0.0]           # cumulative left / right position built from the wheel deltas (a faulty wheel is replaced by its partner)
         self._wwin = deque()             # (t, d4, cmd_left_rad_proxy, cmd_right_rad_proxy)
+        self.flip = [1.0] * 4            # -1: this wheel is alone on its side (partner dead) and counted against the command: used the other way round
 
     WHEEL_NAMES = ("front-left", "front-right", "rear-left", "rear-right")
     PAIRS = ((0, 2), (1, 3))             # (front, rear) of the left and of the right side
@@ -70,7 +117,7 @@ class EncoderHealth:
             self._w_prev = w4
             self._d4 = [0.0] * 4
             return tuple(self._pos)
-        self._d4 = [w4[i] - self._w_prev[i] for i in range(4)]
+        self._d4 = [(w4[i] - self._w_prev[i]) * self.flip[i] for i in range(4)]
         self._w_prev = w4
         for k, (a, b) in enumerate(self.PAIRS):
             ok = [i for i in (a, b) if not self.wheel_fault[i]] or [a, b]
@@ -96,7 +143,16 @@ class EncoderHealth:
             if min(ma, mb) < dead_ratio * big:
                 bad = a if ma < mb else b
                 self.wheel_fault[bad] = "dead"
-                self.wheel_fault[a + b - bad] = "" if self.wheel_fault[a + b - bad] == "dead" else self.wheel_fault[a + b - bad]
+                left = a + b - bad
+                self.wheel_fault[left] = "" if self.wheel_fault[left] == "dead" else self.wheel_fault[left]
+                # the survivor has no partner to be compared with: only the command says which way it should count (2026-12-22: both front
+                # wheels dead, rear-right counts down when driving forward -> "turning on the spot" instead of driving)
+                r = self.odo_r * abs(s[left])
+                n = [sum(1 for w in self._wwin if w[1][left] * cs[k] * g > 0) for g in (-1, 1)]      # steps against / with the command
+                if s[left] * cs[k] < 0 and n[0] > 10 and n[0] > 5 * n[1] and abs(cs[k]) > 0.12 and 0.3 < r / abs(cs[k]) < 4.0:
+                    self.flip[left] = -self.flip[left]
+                    self._wwin.clear()
+                    return
             elif s[a] * s[b] < 0:
                 if abs(cs[k]) > 1e-6:
                     bad = a if s[a] * cs[k] < 0 else b
@@ -114,6 +170,8 @@ class EncoderHealth:
                 out.append(f"{self.WHEEL_NAMES[i]} encoder dead (no counts while its side turns)")
             elif f == "sign":
                 out.append(f"{self.WHEEL_NAMES[i]} encoder counts the wrong way (set encoders.invert for it)")
+            if self.flip[i] < 0:
+                out.append(f"{self.WHEEL_NAMES[i]} counts down when driving forward: used the other way round (set encoders.invert for it)")
         return "; ".join(out)
 
     def update(self, t, dt, cmd_vl, cmd_vr, odo, dyaw_imu):

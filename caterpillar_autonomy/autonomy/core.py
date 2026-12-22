@@ -28,7 +28,7 @@ from .explore import CoverageMap, SearchPlanner
 from .marker_memory import MarkerMemory
 from .ukf import make_pose_filter
 from .workers import VisionWorker
-from .encoders import FAULT, EncoderHealth, EncoderOdometry
+from .encoders import FAULT, EncoderHealth, EncoderOdometry, RawCounts
 from .explorer import ExternalDrive
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
@@ -157,6 +157,10 @@ class AutonomyCore:
         self.zone, self.plaus, self._zone_key = None, None, None
         self.seen_objects = []                 # (label, kind, x, y, t) of what the YOLO models saw lately, in the robot frame of the last result
         self._seen_t = -1e9
+        self.raw_counts, self._raw_txt = RawCounts(cfg), ""
+        self._idle_s = self._lift_s = self._noimu_s = 0.0
+        self._ratio = 1.0
+        self.start_refused = False
         self.vo = GroundVO(cfg, self.cam) if (self.f["vo"] and self.f["camera"]) else None
         self.vgyro = VisualGyro(cfg, self.cam) if (self.f["camera"] and cfg["vo"].get("visual_gyro", True)) else None
         self.vg_rate = Channel("camera_gyro", 64, hold_s=cfg["vo"].get("visual_gyro_hold_s", 0.35))
@@ -493,8 +497,25 @@ class AutonomyCore:
         self._t_sec = t1
 
     # ------------------------------------------------------------------ operator API
+    def no_heading(self):
+        """Why a zone mission must not start on the real rover, '' = fine. The far side has no tags: with the heading from the camera alone the
+        rover does not find the way back (2026-12-22: the IMU was never valid and nothing said so)."""
+        mz = self.cfg["mission"].get("zones") or {}
+        if self.cfg.get("profile") != "hardware" or not mz.get("need_heading", True) or not self.t_prev:
+            return ""
+        if not any(s.get("phase") for s in self.mission._build_plan()) or (self.f["imu"] and (self.imu.fresh(self.t_prev) or self.motion.valid)):
+            return ""
+        return ("no heading sensor: the IMU gives no data. The zone mission needs it (no tags at the far side). Install the RealSense USB rule "
+                "(FIELD_TEST.md) or connect the BNO055. To drive without it: mission.zones.need_heading: false")
+
     def start(self, t=None):
         self.estop = False
+        why = self.no_heading() if not self.mission.running else ""
+        self.start_refused = bool(why)
+        if why:
+            self.mission.fault(why, self.t_prev)
+            self._event("mission start refused: " + why, "ERROR", "mission")
+            return
         self.mission.start(self.t_prev or 0.0 if t is None else t)
         self._event("mission start", "INFO", "mission")
 
@@ -503,6 +524,8 @@ class AutonomyCore:
         self._event("mission stop", "INFO", "mission")
 
     def retry(self):
+        if self.start_refused:
+            return self.start()
         self.mission.retry(self.t_prev or 0.0)
         self._event("retry", "INFO", "mission")
 
@@ -573,6 +596,28 @@ class AutonomyCore:
         else:
             self._event(f"encoder feed {state}: {st.get('note', '')} (the command model carries the motion until it is back)", "WARN", "enc")
 
+    def _lifted(self, vo, dt, t):
+        """The wheels stand still but the view moves: somebody carries the rover. Only while no mission runs (an arm in view also moves the picture)."""
+        moves = vo is not None and t - float(self.vo.prev_t or -1e9) < 0.5 and abs(self.vo.last["speed"]) > 0.15
+        self._lift_s = self._lift_s + dt if (moves and not self.mission.running) else max(0.0, self._lift_s - dt)
+        if self._lift_s > 0.7:
+            self._lift_s = 0.0
+            if self.ekf.initialised:
+                self.ekf.P[:2, :2] = np.maximum(self.ekf.P[:2, :2], np.eye(2) * 1.0)      # the next tag may correct the position
+            self._event_once("lifted", "the rover was moved by hand (the wheels stand still, the view moves): the position is not valid any more. "
+                             "Put it on the start spot and reset the start pose, or show it a tag", "WARN", "ekf", 10.0)
+
+    def enc_state(self):
+        """(state, reason) for the operator: never 'OK' while the wheel data is not used or a wheel is dead."""
+        if self.health.state != "OK":
+            return self.health.state, self.health.reason
+        feed, why = getattr(self, "_enc_feed_state", "ok"), []
+        if feed != "ok":
+            why.append({"uncalibrated": "counts_per_rev is not set"}.get(feed, "encoder data " + feed))
+        if self._raw_txt:
+            why.append(self._raw_txt)
+        return ("OK", "") if not why else ("NOT USED" if feed != "ok" else "DEGRADED", "; ".join(why))
+
     def _odometry(self, frame, dt, t):
         f, cm = self.f, self.cfg["cmd_model"]
         T = self.cfg["robot"]["track_width_m"]
@@ -582,6 +627,16 @@ class AutonomyCore:
             wp = self.health.ingest(frame.wheels)              # side angles from the four wheels (a dead / wrong-sign one is left out)
         if f["encoders"]:
             self._encoder_feed_event(frame.aux.get("enc"))
+        raw = (frame.aux.get("enc") or {}).get("raw") if f["encoders"] else None
+        if raw is not None:
+            txt = self.raw_counts.update(t, dt, raw, cvl, cvr)
+            if txt != self._raw_txt:
+                self._raw_txt = txt
+                self._event("encoder check: " + (txt or "all wheels count as expected"), "WARN" if txt else "INFO", "enc")
+        self._noimu_s = 0.0 if not f["imu"] or self.imu.fresh(t) or self.motion.valid else self._noimu_s + dt
+        if self._noimu_s > 5.0 and self.cfg.get("profile") == "hardware":
+            self._event_once("noimu", "IMU: NO DATA. The heading comes from the camera and the motor commands only and drifts; a zone mission will not start", "ERROR", "imu", 30.0)
+        self._idle_s = self._idle_s + dt if (abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not frame.manual) else 0.0
         enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
             dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
@@ -662,6 +717,21 @@ class AutonomyCore:
                 ds, src, scale = ds_v, "vio", float(vr.get("noise", 1.0))
                 if self.vio_cfg["use_yaw"] or not (f["imu"] and self.imu.fresh(t)):
                     dth, self.yaw_src = dth_v, "vio"
+        if raw is not None and self.raw_counts.still and self._idle_s > 0.4:
+            # nothing commanded and no wheel turns: the rover does not drive, whatever the camera says (2026-12-22: 6 m in 20 s while it was carried)
+            self._lifted(vo, dt, t)
+            ds, src, scale = 0.0, "enc", 1.0
+            if self.yaw_src not in ("imu", "imu-rate"):
+                dth = 0.0
+        else:
+            self._lift_s = 0.0
+            v_c = abs(self.v_prev)
+            if v_c > 0.05 and abs(self.w_prev) < 0.2 and src in ("enc", "vo") and dt > 0:       # drives faster than commanded: brake earlier
+                self._ratio += min(dt / 1.0, 1.0) * (min(abs(ds) / dt / v_c, 4.0) - self._ratio)
+                self.safety.speed_ratio = min(max(self._ratio, 1.0), 3.0)
+                if self._ratio > 1.5:
+                    self._event_once("fast", f"the rover drives {self._ratio:.1f} x as fast as commanded: hardware.full_pwm_speed_mps is too low "
+                                     f"(about {self._ratio * float((self.cfg.get('hardware') or {}).get('full_pwm_speed_mps', 0.3)):.2f}, measure it with a 2 m drive)", "WARN", "nav", 30.0)
         # per-source dead-reckoning tracks (pattern test / graphs)
         self._track("cmd", ds_cmd, dth_cmd)
         if enc_ok:
@@ -1282,6 +1352,14 @@ class AutonomyCore:
             self._event_once("depth_mount", f"depth camera: the floor fits a mount {ff['pitch_deg']:+.1f} deg / {ff['z_m']:.2f} m but the config says "
                              f"{dc['pitch_deg']:+.1f} deg / {dc['z_m']:.2f} m: using the fitted floor. Set depth.pitch_deg / z_m (self-test "
                              "'Depth camera floor calibration') to make it permanent", "WARN", "depth", 60.0)
+        if ff is not None and self.vo is not None and str(self.cfg["camera"].get("source")) == "realsense":
+            # colour and depth are ONE camera: measuring speed needs its real height and angle (2026-12-22: 0.37 m / -10 deg set, 0.60 m / -5.6 deg real)
+            cc = self.cfg["camera"]
+            off = abs(ff["z_m"] - cc["z_m"]) > 0.03 or abs(ff["pitch_deg"] - cc["pitch_deg"]) > 2.0
+            self.vo.mount = (ff["z_m"], ff["pitch_deg"]) if off else None
+            if off:
+                self._event_once("cam_mount", f"camera: set to {cc['z_m']:.2f} m / {cc['pitch_deg']:+.1f} deg, the floor says {ff['z_m']:.2f} m / {ff['pitch_deg']:+.1f} deg: "
+                                 "visual odometry uses the measured one. Set camera.z_m / pitch_deg", "WARN", "vision", 60.0)
         self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges), fit=ff,
                                 floor=res.floor_residual)
 
@@ -1802,6 +1880,7 @@ class AutonomyCore:
                 if self._zone_key is not None:
                     self._event(f"zone: now in the {z['label']} ({z['conf'] * 100:.0f} % sure, pose std {self.ekf.pos_std:.2f} m)", "INFO", "ekf")
                 self._zone_key = z["key"]
+            self.pcheck.tag_pairs(self.obs_all, self.cfg["markers"])
             self.plaus = self.pcheck.status(t, pose, self.ekf.pos_std, self.cam, self.cfg["markers"], {o.id for o in self.obs_all})
             if self.plaus["doubtful"]:
                 self._event_once("pdoubt", "pose doubtful: " + "; ".join(self.plaus["reasons"]), "WARN", "ekf", 10.0)
@@ -1874,11 +1953,11 @@ class AutonomyCore:
                       scale=round(self.pose_error.factor(self.pose_error.src), 3)) if e.initialised else None,
             zone_log=[dict(z) for z in self.mission.zone.summary],
             truth=frame.truth,
-            imu=dict(ok=im.fresh(t), raw=im.raw, offset=im.offset, world=im.world_yaw, roll=round(math.degrees(im.roll), 1), pitch=round(math.degrees(im.pitch), 1),
+            imu=dict(ok=im.fresh(t), heading_from=self.yaw_src, raw=im.raw, offset=im.offset, world=im.world_yaw, roll=round(math.degrees(im.roll), 1), pitch=round(math.degrees(im.pitch), 1),
                      a_f=round(mo.a_f, 3), a_l=round(mo.a_l, 3), wz=round(mo.wz, 3), v=round(mo.v, 3), vib=round(mo.vib, 3), slip_ratio=round(mo.slip_ratio, 2),
                      turn_ratio=round(mo.turn_ratio, 2), slip=mo.slip, stalled=mo.stalled, tilt=mo.tilt_warn, bump=mo.bump, scale=round(mo.speed_scale, 2),
                      cal=list(im.sample.cal) if im.sample else None, drift_sigma=round(im.drift_sigma(t), 3), valid=mo.valid) if self.f["imu"] else None,
-            enc=dict(state=self.health.state, reason=self.health.reason, trust=round(self.health.trust, 2)) if self.f["encoders"] else None,
+            enc=dict(state=self.enc_state()[0], reason=self.enc_state()[1], trust=round(self.health.trust, 2)) if self.f["encoders"] else None,
             wheels=self.wheelm.as_dict() if self.wheelm.valid else None,
             odom_pct=dict(ref=self.compare.ref, **{k: round(v, 1) for k, v in self.compare.pct.items()}),
             odom_dist={k: round(v, 2) for k, v in self.compare.dist.items()},

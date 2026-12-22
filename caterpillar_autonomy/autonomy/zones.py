@@ -11,6 +11,7 @@ PoseCheck  a cross-check of the pose against what the sensors SEE, so a wrong po
 Frames: everything here is the internal frame (x right, y up, yaw CCW); the layout zones are converted once per call from the display frame.
 """
 import math
+from collections import deque
 
 import numpy as np
 
@@ -103,6 +104,28 @@ class PoseCheck:
         self._bad_tag_t = -1e9
         self.reasons = []
         self.doubtful = False
+        self._pairs = {}             # (id, id) -> measured distances between two tags seen in one image
+        self.layout_wrong = ""       # the arena file disagrees with what the camera measures, whatever the pose is
+
+    def tag_pairs(self, obs, markers):
+        """Two known tags in ONE image: their distance does not depend on the rover's position. 2026-12-22: 1.10 m in the room, 1.50 m in the
+        example arena file, so nearly every sighting was rejected. 20 sightings that all say the same are needed."""
+        o = [x for x in obs if x.id in markers and x.range_m < 4.0]
+        for i in range(len(o)):
+            for j in range(i + 1, len(o)):
+                a, b = sorted((o[i], o[j]), key=lambda x: x.id)
+                q = self._pairs.setdefault((a.id, b.id), deque(maxlen=60))
+                q.append(math.hypot(a.p_robot[0] - b.p_robot[0], a.p_robot[1] - b.p_robot[1]))
+        self.layout_wrong = ""
+        for (a, b), q in self._pairs.items():
+            if a not in markers or b not in markers or len(q) < 20:
+                continue
+            want = math.hypot(markers[a]["x"] - markers[b]["x"], markers[a]["y"] - markers[b]["y"])
+            got, spread = float(np.median(q)), float(np.percentile(q, 90) - np.percentile(q, 10))
+            if abs(got - want) > max(0.15, 0.1 * want, spread):
+                self.layout_wrong = (f"tags {a} and {b} are {got:.2f} m apart, the arena file says {want:.2f} m: the arena file does not match this place "
+                                     "(measure the tags and edit it)")
+        return self.layout_wrong
 
     # ------------------------------------------------------------------ inputs
     def tag_seen(self, t, o, marker, pose, std):
@@ -177,7 +200,7 @@ class PoseCheck:
             self._miss_t = self._miss_t if self._miss_t is not None else t
         else:
             self._miss_t = None
-        reasons = []
+        reasons = [self.layout_wrong] if self.layout_wrong else []
         if t - self._bad_tag_t < hold:
             bad = [(i, e, g) for i, (tt, e, g) in self.tag_err.items() if tt == self._bad_tag_t and e > g]
             if bad:

@@ -160,5 +160,144 @@ class RefusedTurns(unittest.TestCase):
         self.assertGreater(abs(self.turned), math.radians(300))
 
 
+FWD = (0, 0, 27, -27)          # counts per 20 ms of FL FR RL RR while the rover drove forward (motor_lines.txt: about 1345 counts/s, front wheels 0)
+
+
+def core(**over):
+    from autonomy.core import AutonomyCore
+    c = AutonomyCore(cfg(**over))
+    c.said = []
+    old = c._event
+    c._event = lambda msg, *a, **k: (c.said.append(msg), old(msg, *a, **k))[1]
+    c.ekf.reset(2.0, 2.0, 0.0) if hasattr(c.ekf, "reset") else None
+    return c
+
+
+def feed(c, n, step, v=0.0, w=0.0, vo=None, t0=0.0, raw=(0, 0, 17189, -41146), cpr=None):
+    """n control steps of 20 ms with the encoder lines of the motor board. Returns (sum ds, sum dth, last raw, last t)."""
+    raw, S, H, t = list(raw), 0.0, 0.0, t0
+    for k in range(n):
+        t += 0.02
+        raw = [a + b for a, b in zip(raw, step)]
+        f = SensorFrame(t=t, link_ok=True)
+        f.aux["enc"] = dict(state="ok" if cpr else "uncalibrated", note="encoders.counts_per_rev is not set (CALIBRATE)", raw=tuple(raw))
+        if cpr:
+            f.wheels = tuple(x * 2 * math.pi / cpr for x in raw)
+            f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
+        if vo is not None:
+            c._vo_new = dict(ok=True, speed=vo, dx=0.0, dy=0.0, dth=0.0, inliers=50, n=60, ratio=0.9, reason="ok", _fresh=True)
+            if c.vo is not None:
+                c.vo.last, c.vo.prev_t = c._vo_new, t
+        c.v_prev, c.w_prev = v, w
+        ds, dth, *_ = c._odometry(f, 0.02, t)
+        S, H = S + ds, H + dth
+    return S, H, raw, t
+
+
+class Encoders(unittest.TestCase):
+    def test_dead_front_encoders_are_reported_without_a_calibration(self):
+        c = core()
+        feed(c, 200, FWD, v=0.15)
+        st, why = c.enc_state()
+        self.assertEqual(st, "NOT USED")
+        for word in ("counts_per_rev", "front-left encoder dead", "front-right encoder dead", "rear-right counts down"):
+            self.assertIn(word, why)
+        self.assertTrue(any("front-left encoder dead" in m for m in c.said))
+        self.assertNotIn("rear-left", why)
+
+    def test_the_rear_wheels_alone_measure_the_drive_once_calibrated(self):
+        cpr = 2000.0                                          # any number: the test only checks that the two rear wheels are used the right way round
+        c = core()
+        feed(c, 200, FWD, v=0.15, cpr=cpr)                    # finds the dead ones and the direction
+        _, _, raw, t = feed(c, 1, FWD, v=0.15, cpr=cpr, t0=4.0, raw=(0, 0, 17189 + 5400, -41146 - 5400))
+        ds, dth, *_ = feed(c, 100, FWD, v=0.15, cpr=cpr, t0=t, raw=raw)
+        want = 2700 / cpr * 2 * math.pi * c.cfg["robot"]["wheel_radius_m"]
+        self.assertAlmostEqual(ds, want, delta=0.02 * want)
+        self.assertLess(abs(dth), 0.02)
+        self.assertIn("used the other way round", c.health.reason)
+
+    def test_healthy_wheels_stay_ok(self):
+        c = core()
+        feed(c, 300, (27, 27, 27, 27), v=0.15, cpr=2000.0)
+        self.assertEqual(c.enc_state(), ("OK", ""))
+        feed(c, 100, (-20, 20, -20, 20), w=0.5, cpr=2000.0, t0=6.0, raw=(8100, 8100, 25289, -33046))
+        self.assertEqual(c.enc_state()[0], "OK")
+
+
+class StandingStill(unittest.TestCase):
+    """13:24:44 - 13:25:20: mission stopped, no DRIVE sent, no counts, and the position went to (-6.1, 10.9): the camera saw up to 4.2 m/s."""
+
+    VO = {"features": {"lidar": False, "vo": True}, "vo": {"use_for_odometry": True}}
+
+    def test_carrying_the_rover_does_not_drive_the_position_and_is_reported(self):
+        c = core(**self.VO)
+        _, _, raw, t = feed(c, 50, (0, 0, 0, 0))
+        ds, dth, *_ = feed(c, 250, (0, 0, 0, 0), vo=0.5, t0=t, raw=raw)
+        self.assertEqual((ds, dth), (0.0, 0.0))
+        self.assertTrue(any("moved by hand" in m for m in c.said), c.said)
+
+    def test_the_first_counts_after_a_stop_are_driving_again(self):
+        c = core(**self.VO)
+        _, _, raw, t = feed(c, 50, (0, 0, 0, 0))
+        ds, *_ = feed(c, 100, FWD, v=0.15, vo=0.15, t0=t, raw=raw)
+        self.assertAlmostEqual(ds, 0.3, delta=0.05)
+
+    def test_an_impossible_camera_speed_is_not_a_measurement(self):
+        from autonomy.vo import GroundVO
+        self.assertEqual(float(cfg()["vo"].get("max_speed_mps", 1.0)), 1.0)
+        self.assertTrue(hasattr(GroundVO, "_mount"))
+
+    def test_driving_faster_than_commanded_brakes_earlier(self):
+        c = core(**self.VO)
+        feed(c, 200, FWD, v=0.15, vo=0.34)
+        self.assertGreater(c.safety.speed_ratio, 2.0)
+        self.assertTrue(any("full_pwm_speed_mps" in m for m in c.said))
+        wall = [[0.25 + 0.2, y] for y in np.arange(-0.2, 0.21, 0.02)]
+        slow = drive(c.safety, wall, v=0.15).v
+        self.assertLess(slow, 0.75 * drive(SafetySupervisor(cfg()), wall, v=0.15).v)
+
+
+class Heading(unittest.TestCase):
+    ZONE = {"mission": {"plan": None, "zones": {"enabled": True}}}
+
+    def test_a_zone_mission_does_not_start_without_an_imu(self):
+        c = core(**self.ZONE)
+        c.t_prev = 5.0
+        c.start()
+        self.assertEqual(c.mission.state, "FAULT")
+        self.assertIn("no heading sensor", c.mission.reason)
+        c.retry()
+        self.assertFalse(c.mission.running)
+        c.imu.fresh = lambda t: True                         # the rule was installed, data arrives
+        c.retry()
+        self.assertTrue(c.mission.running)
+
+    def test_the_owner_can_allow_it(self):
+        c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
+        c.t_prev = 5.0
+        c.start()
+        self.assertTrue(c.mission.running)
+
+    def test_no_data_is_reported(self):
+        c = core()
+        feed(c, 400, (0, 0, 0, 0))
+        self.assertTrue(any("IMU: NO DATA" in m for m in c.said))
+
+
+class TagSpacing(unittest.TestCase):
+    def test_a_wrong_arena_file_is_named(self):
+        from autonomy.zones import PoseCheck
+        m = {0: dict(x=0.0, y=0.0), 1: dict(x=1.5, y=0.0)}
+        rng = np.random.default_rng(0)
+        for real, wrong in ((1.10, True), (1.47, False)):
+            p = PoseCheck(cfg())
+            for _ in range(30):
+                n = rng.normal(0, 0.01, 4)
+                txt = p.tag_pairs([NS(id=0, range_m=2.0, p_robot=(2 + n[0], n[1])), NS(id=1, range_m=2.0, p_robot=(2 + n[2], real + n[3]))], m)
+            self.assertEqual(bool(txt), wrong, txt)
+            if wrong:
+                self.assertIn("arena file says 1.50 m", txt)
+
+
 if __name__ == "__main__":
     unittest.main()

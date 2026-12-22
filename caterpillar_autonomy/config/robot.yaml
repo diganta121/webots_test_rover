@@ -42,6 +42,7 @@ mission:
     dig_shift_max_m: 0.15
     dig_arrive_m: 0.20         # stop driving this close to the dig point (tol_m is what the rules accept; the rest is room for pose error)
     dump_arrive_m: 0.12
+    need_heading: true         # real rover: Start is refused while the IMU gives no data (no tags at the far side to correct the heading)
     limits:                    # autonomy/zone_run.py: every cycle ends at the dump point
       stuck_s: 90.0            # near the dig point this long in total without digging -> go to dump empty
       near_m: 2.5              # ... 'near' = within this distance
@@ -284,6 +285,7 @@ encoders:
   max_age_s: 0.3               # no ENC line for this long = stale: no wheel angles, the command model carries the motion (event 'encoder feed stale')
   wheel_window_s: 2.0          # per-wheel checks (dead / wrong sign) look at this much motion
   wheel_min_rad: 0.6           # ... and need at least this much wheel angle on the better wheel of a side before judging
+  raw_min_counts: 150          # the checks on raw counts (dead / wrong way, need no counts_per_rev) judge a side after this many counts in wheel_window_s
   wheel_dead_ratio: 0.15       # a wheel that counts less than this share of its side partner is dead
   max_jump_rad: 1.0            # per step; larger is an impossible jump
   stall_cmd_mps: 0.04

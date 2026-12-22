@@ -36,6 +36,7 @@ class SafetySupervisor:
         self.fwd_m = 0.0              # forward distance driven since the run began
         # held = this cycle's command was zeroed whatever it asked for (E-STOP, manual, link lost, a hold such as tilt, a stale LiDAR):
         # the navigator must not read the standstill that follows as "no progress" (core.py passes it on as ctx.held)
+        self.speed_ratio = 1.0          # measured / commanded speed (>= 1), set by the core: 2026-12-22 the rover drove 2.3 x the commanded speed
         self.info = {"limit": "", "clearance": None, "blocked": False, "held": False, "source": ""}
 
     @property
@@ -203,11 +204,11 @@ class SafetySupervisor:
                 elif direction < 0 and cmd.retrace and not (lidar_mode and self.lc["rear_coverage"]):
                     # retrace-only reverse (review item 8): no margin asked for, but it stops for something known to stand right behind the body
                     tight = corridor_clearance(pts, direction, self.rb["width_m"] / 2.0 + 0.01, 6.0, self.lc["stop_min_points"], start=half_len)
-                    if tight < self.required_clear(abs(v), age) - self.sc["margin_m"] + 0.03:
+                    if tight < self.required_clear(abs(v) * self.speed_ratio, age) - self.sc["margin_m"] + 0.03:
                         v, info["limit"], info["blocked"] = 0.0, "obstacle behind", True
                 else:
                     a = abs(v)
-                    while a > 0.0 and self.required_clear(a, age) > clear:
+                    while a > 0.0 and self.required_clear(a * self.speed_ratio, age) > clear:
                         a -= 0.01
                     if a < 0.02:
                         v, info["limit"], info["blocked"] = 0.0, "obstacle ahead" if direction > 0 else "obstacle behind", True

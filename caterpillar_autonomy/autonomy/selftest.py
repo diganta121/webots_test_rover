@@ -2016,14 +2016,16 @@ class SelfTest:
 
     def _measure_cpr(self, m, ec, data):
         """Optional: the operator turns one wheel by hand N full turns; counts / N = encoders.counts_per_rev."""
-        a = self.ask("Optional: counts per wheel turn. Mark the FRONT-LEFT wheel, press Start, turn it by hand exactly 5 full turns in the forward direction, then press Done.",
+        k = next((i for i, x in enumerate(data.get("counts") or [1]) if abs(x) >= 50), 0)      # 2026-12-22: both front encoders gave 0
+        name = ("front-left", "front-right", "rear-left", "rear-right")[k]
+        a = self.ask("Optional: counts per wheel turn. Mark the " + name.upper() + " wheel (its encoder works), press Start, turn it by hand exactly 5 full turns in the forward direction, then press Done.",
                      ("Start", "Skip"))
         if a in (None, "Skip"):
             return ""
-        c0 = m.enc[0]
-        if self.ask("Turn the front-left wheel exactly 5 full turns forward now. Press Done when finished.", ("Done", "Skip")) in (None, "Skip"):
+        c0 = m.enc[k]
+        if self.ask(f"Turn the {name} wheel exactly 5 full turns forward now. Press Done when finished.", ("Done", "Skip")) in (None, "Skip"):
             return ""
-        n = abs(m.enc[0] - c0)
+        n = abs(m.enc[k] - c0)
         cpr = n / 5.0
         data["counts_per_rev_measured"] = round(cpr, 1)
         if cpr < 50:

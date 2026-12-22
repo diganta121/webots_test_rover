@@ -18,6 +18,7 @@ class GroundVO:
     def __init__(self, cfg, camera):
         self.cfg, self.c, self.cam = cfg, cfg["vo"], camera
         self.cam_full = camera
+        self.mount = None                # (height m, pitch deg) measured by the depth camera's floor fit; None = camera.z_m / pitch_deg
         self.k = 1.0 / max(int(cfg["vo"].get("downscale", 1)), 1)   # work on a smaller image (720p webcam: 2 = 640x360)
         self._rev = None
         self._sync()
@@ -35,14 +36,18 @@ class GroundVO:
             self.cam = self.cam_full.scaled(self.k) if self.k < 1.0 else self.cam_full
             self.prev = None                      # the camera model changed: the next frame starts a new pair
 
+    def _mount(self):
+        return self.mount or (self.cfg["camera"]["z_m"], self.cfg["camera"]["pitch_deg"])
+
     def _ground(self, u, v):
         cc = self.cfg["camera"]
-        th = math.radians(cc["pitch_deg"])
+        z_m, pitch = self._mount()
+        th = math.radians(pitch)
         xc, yc = self.cam.normalize(u, v)
         fwd = math.cos(th) - yc * math.sin(th)
         down = math.sin(th) + yc * math.cos(th)
         ok = down > 1e-3
-        t = np.where(ok, cc["z_m"] / np.where(ok, down, 1.0), 0.0)
+        t = np.where(ok, z_m / np.where(ok, down, 1.0), 0.0)
         return np.stack([fwd * t + cc["x_m"], -xc * t + cc["y_m"]], 1), ok
 
     def reset_pose(self, pose=(0, 0, 0)):
@@ -61,7 +66,7 @@ class GroundVO:
             self.last = out
             return out
         h, w = g.shape
-        th = math.radians(self.cfg["camera"]["pitch_deg"])
+        th = math.radians(self._mount()[1])
         v_top = int(self.cam.cy + self.cam.fy * math.tan(math.radians(c["min_depression_deg"]) - th))
         mask = np.zeros_like(g)
         mask[min(max(v_top, 0), h - 1):, :] = 255
@@ -115,6 +120,8 @@ class GroundVO:
                    speed=float(math.hypot(tr[0], tr[1]) / dt * (1 if tr[0] >= 0 else -1)), reason="ok")
         if out["ratio"] < c["min_ratio"]:
             out.update(ok=False, reason=f"inlier ratio {out['ratio']:.2f} (moving objects / bad calibration?)")
+        if abs(out["speed"]) > float(c.get("max_speed_mps", 1.0)):      # 2026-12-22: 4.2 m/s while the rover was lifted
+            out.update(ok=False, reason=f"{abs(out['speed']):.1f} m/s: faster than the rover can drive (moved by hand, or a bad match)")
         self._finish(g, t, out)
         return out
 

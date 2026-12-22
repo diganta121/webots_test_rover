@@ -155,7 +155,7 @@ INFO = {
         does="Checks the wheel encoders: each side turns forward, every encoder must count UP, both wheels of a side must agree. "
              "Optionally measures counts per wheel turn from a hand-turned wheel.",
         needs="WHEELS LIFTED (free in the air), power cut-off in reach. Each side turns forward for 2 s when the operator presses Go. "
-              "Optional: turn the front-left wheel exactly 5 full turns by hand.",
+              "Optional: turn one wheel with a working encoder exactly 5 full turns by hand.",
         measures="Count change per side and per wheel; sign; agreement of the wheels of one side; counts per turn if measured.",
         proposes="encoders.invert and encoders.counts_per_rev (applied live). Needs the motor firmware with ENC lines (v2)."),
     "turn_check": dict(
