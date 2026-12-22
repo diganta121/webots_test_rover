@@ -408,5 +408,54 @@ class TagSpacing(unittest.TestCase):
                 self.assertIn("arena file says 1.50 m", txt)
 
 
+
+class EstopDrive(unittest.TestCase):
+    """2026-12-23, Webots operator check, 3 of 3 seeds: a drive command sent during the E-stop ran for its last 0.3 s after the release."""
+
+    def app(self):
+        from autonomy.app import App
+        import threading
+        a = App.__new__(App)
+        a.lock, a.core, a.io = threading.RLock(), core(), NS(emergency_stop=lambda: None)
+        a.core.t_prev = 10.0
+        return a
+
+    def test_a_drive_command_during_the_estop_is_dropped(self):
+        a = self.app()
+        a.command("estop")
+        a.command("drive", dict(v=0.15, w=0.0, sec=3.0))
+        self.assertIsNone(a.core.override)
+        a.command("clear_estop")
+        self.assertIsNone(a.core.override)
+        a.command("drive", dict(v=0.15, w=0.0, sec=1.0))
+        self.assertIsNotNone(a.core.override)
+
+    def test_the_estop_ends_a_drive_command(self):
+        a = self.app()
+        a.command("drive", dict(v=0.15, w=0.0, sec=3.0))
+        a.command("estop")
+        a.command("clear_estop")
+        self.assertIsNone(a.core.override)
+
+
+class Nav2Stuck(unittest.TestCase):
+    """2026-12-23, Webots easy2 with Nav2: held by our safety for 25 s at one spot, but a zero velocity now and then restarted the 4 s count."""
+
+    def run_leg(self, pose_at, sec=8.0):
+        from autonomy.explorer import ExternalDrive
+        from autonomy.mathutil import Pose2D
+        e = ExternalDrive(cfg())
+        for i in range(int(sec / 0.05)):
+            t = i * 0.05
+            e.drive(t, ("w", 1), (3.0, 0.0), None, Pose2D(*pose_at(t)), blocked=i % 20 != 0, dt=0.05)     # one free tick per second
+        return e.fails
+
+    def test_a_free_tick_does_not_restart_the_count_while_it_stands(self):
+        self.assertGreaterEqual(self.run_leg(lambda t: (1.7, 1.5, -0.4 + 0.1 * math.sin(t))), 1)
+
+    def test_a_rover_that_gets_on_is_not_stuck(self):
+        self.assertEqual(self.run_leg(lambda t: (1.7 + 0.1 * t, 1.5, 0.0)), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

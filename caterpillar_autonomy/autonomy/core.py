@@ -532,6 +532,7 @@ class AutonomyCore:
 
     def emergency(self, on=True):
         self.estop = on
+        self.override = None                 # a drive command from before or during the E-stop must not run on after the release
         if on:
             self.mission.stop()
         self._event("EMERGENCY STOP" if on else "emergency cleared", "WARN", "safety")

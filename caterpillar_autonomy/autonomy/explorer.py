@@ -30,6 +30,8 @@ class ExternalDrive:
         self.retry_at = None          # time to send the goal again after a failure
         self.last_reason = ""
         self.blocked_t = 0.0          # seconds our safety has stopped Nav2's velocity on this goal (reset when free or on a new goal)
+        self.held_t = 0.0             # the same, but added up while the rover stays at one spot (a free tick in between does not reset it)
+        self._anchor = None           # (x, y, th) where held_t started
         self._active_t = -1e9         # last time the navigator delegated (mark)
         self._goal_t = -1e9           # time the current goal was sent
         self._last_cmd_t = -1e9       # time of the last non-zero outside velocity
@@ -78,7 +80,8 @@ class ExternalDrive:
         new_leg = self.goal is None or self.goal["key"] != key
         if new_leg:
             self.fails, self.retry_at, self.last_reason = 0, None, ""
-            self.blocked_t = 0.0
+            self.blocked_t = self.held_t = 0.0
+            self._anchor = None
         moved = (not new_leg and world is not None and self.goal.get("world") is not None
                  and math.hypot(world[0] - self.goal["world"][0], world[1] - self.goal["world"][1]) > float(self.c["goal_resend_m"]))
         retry = self.retry_at is not None and t >= self.retry_at
@@ -86,10 +89,17 @@ class ExternalDrive:
             self.blocked_t += float(dt)
         else:
             self.blocked_t = 0.0
-        if self.blocked_t > float(self.c["blocked_s"]):
+        # Nav2 often sends a zero or a small turn between two blocked commands: count the blocked time until the rover really gets on
+        a = self._anchor
+        if pose is not None and (a is None or math.hypot(pose.x - a[0], pose.y - a[1]) > 0.15 or abs(wrap(pose.yaw - a[2])) > math.radians(45)):
+            self._anchor, self.held_t = (pose.x, pose.y, pose.yaw), 0.0
+        if blocked and not new_leg and pose is not None:
+            self.held_t += float(dt)
+        held = max(self.blocked_t, self.held_t)
+        if held > float(self.c["blocked_s"]):
             self.fails += 1
-            self.last_reason = f"blocked by our safety for {self.blocked_t:.0f} s (explorer.blocked_s)"
-            self.blocked_t = 0.0
+            self.last_reason = f"blocked by our safety for {held:.0f} s (explorer.blocked_s)"
+            self.blocked_t = self.held_t = 0.0
             self.retry_at = float(t)              # sent again in this tick: Nav2 replans with the hazards it now has
             self._cmd = None
             retry = True

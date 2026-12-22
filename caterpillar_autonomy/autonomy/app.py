@@ -650,6 +650,8 @@ class App:
                 c.emergency(False)
             elif name == "retry":
                 c.retry()
+            elif name == "drive" and c.estop:
+                c._event("drive command ignored: E-stop is on", "WARN", "safety")
             elif name == "drive":
                 v, w, sec = (float(arg.get(k, 0)) for k in ("v", "w", "sec"))
                 c.override = (clamp(v, -0.3, 0.3), clamp(w, -1.0, 1.0), (c.t_prev or 0.0) + clamp(sec, 0.05, 3.0))
