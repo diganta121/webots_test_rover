@@ -110,6 +110,26 @@ class TurnCheck(unittest.TestCase):
         self.assertGreater(turned, 60)
 
 
+class ReviewFindings(unittest.TestCase):
+    def test_a_point_inside_the_body_does_not_hide_a_real_obstacle(self):
+        s = SafetySupervisor(cfg())
+        L, W = s.rb["length_m"] / 2, s.rb["width_m"] / 2
+        real = np.array([[L + 0.05, -W + 0.02]])
+        self.assertFalse(s._turn_clear(real, 0.4))
+        self.assertFalse(s._turn_clear(np.vstack([real, [[-0.6 * L, 0.6 * W]]]), 0.4))
+
+    def test_the_virtual_wall_comes_back_when_the_position_is_corrected(self):
+        c = cfg()
+        e = ArenaEdge(c)
+        r, hl, m = e.rect(), c["robot"]["length_m"] / 2, c["safety"]["margin_m"] + 0.01
+        d = float(e.c.get("wall_margin_m", 0.0)) + e._shift(0.05)
+        y = 0.5 * (r[2] + r[3])
+        e.give_way((r[1] + 1.0, y, 0.0), 0.05)
+        self.assertGreater(e.give[1], 1.0)
+        e.give_way((r[1] - hl - d - 0.02, y, 0.0), 0.05)          # a tag put the bumper 2 cm before the virtual wall
+        self.assertAlmostEqual(e.give[1], m - 0.02, places=3)
+
+
 class RefusedTurns(unittest.TestCase):
     """The log: 'look around: spinning up to 360 deg' ... 20 s of 'pivot blocked' ... 'no marker seen in a full lap'. The wheels never turned."""
 
@@ -292,6 +312,42 @@ class GivingUp(unittest.TestCase):
             m.fault("tilt too large", 2.0 + k, kind="tilt")
         self.assertTrue(m.running)
         self.assertEqual((m.plan[m.idx]["phase"], m.plan[m.idx]["kind"]), ("dump", "goto_waypoint"))
+
+
+    def test_the_arm_is_raised_first_and_an_old_arm_command_is_forgotten(self):
+        c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False}}, autonomy={"mode": "competition"},
+                 features={"mechanism": True})
+        c.t_prev = 1.0
+        c.start(1.0)
+        m = c.mission
+        self.assertTrue(m.mech_on)
+        m.idx = next(i for i, s in enumerate(m.plan) if s["kind"] == "excavate")
+        m._enter_step(1.0, "test")
+        m._mech_pending, m.zone.done = (7, 2.0), True
+        self.assertTrue(m.zone.go_dump(3.0, "test"))
+        self.assertEqual((m.state, m._mech_pending, m.plan[m.idx]["phase"]), ("RECOVER_ARM", None, "dump"))
+        self.assertFalse(m.zone.work_done())                      # else the drive to the dump would be skipped
+
+
+class MotorMapping(unittest.TestCase):
+    def test_the_result_is_the_whole_wiring(self):
+        """The pulses bypass every direction setting, so an old invert_forward (true on this rover) must not stay: it would drive backwards."""
+        from types import SimpleNamespace
+        from autonomy.mixer import mix
+        from autonomy.selftest import SelfTest
+        from autonomy.types import DriveCommand
+        h = dict(cfg()["hardware"], invert_forward=True, swap_sides=False, invert_left=False, invert_right=False)
+        conf = dict(cfg(), hardware=h)
+        st = SelfTest.__new__(SelfTest)
+        st.app = SimpleNamespace(io=SimpleNamespace(motor=object()), cfg=conf)
+        answers = iter(["Wheels raised (recommended)", "Go", "Left side backward", "Go", "Right side backward"])      # both sides wired backwards
+        st.ask = lambda *a, **k: next(answers)
+        st.pulse_slots = lambda *a: None
+        st.yaw_now = lambda: None
+        st.fix = lambda path, v, **k: h.__setitem__(path.split(".")[1], v)
+        self.assertEqual(st.t_motors({})[0], "pass")
+        l, r = mix(DriveCommand(v=0.1, w=0.0), h, conf["robot"])
+        self.assertTrue(l < 0 and r < 0, (l, r))                 # slots run backwards = the rover drives forwards
 
 
 class Wheelspin(unittest.TestCase):

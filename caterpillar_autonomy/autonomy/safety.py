@@ -130,11 +130,14 @@ class SafetySupervisor:
 
     def _gap(self, p, a):
         """Distance from the body to the nearest of the points p after a turn on the spot by a (rad); negative = inside the body."""
+        return float(np.min(self._gaps(p, a)))
+
+    def _gaps(self, p, a):
         hl, hw = self.rb["length_m"] / 2.0, self.rb["width_m"] / 2.0
         c, s = math.cos(a), math.sin(a)
         x, y = c * p[:, 0] + s * p[:, 1], -s * p[:, 0] + c * p[:, 1]
         dx, dy = np.abs(x) - hl, np.abs(y) - hw
-        return float(np.min(np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0)))
+        return np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0)
 
     def _turn_clear(self, pts, w):
         """Something is inside the turning circle: may the rover still turn this way? Yes while the body (its real outline, not the circle)
@@ -145,9 +148,11 @@ class SafetySupervisor:
         if not len(p):
             return True
         stop = abs(w) * (self.sc["processing_delay_s"] + self.sc["cmd_delay_s"]) + w * w / (2.0 * self.sc["alpha_decel_rad_s2"])
-        now = self._gap(p, 0.0) - 0.003                    # 3 mm: the spacing of the points along a wall
+        g0 = self._gaps(p, 0.0)
+        out = g0 >= 0.0                                    # points "inside" the body are false or old: they must not lower the limit for real ones
+        need = np.where(out, min(m, float(g0[out].min()) - 0.003) if out.any() else m, g0 - 0.003)       # 3 mm: the spacing of the points along a wall
         for a in np.arange(math.radians(2.0), stop + math.radians(10.0), math.radians(2.0)):
-            if self._gap(p, math.copysign(a, w)) < min(m, now):
+            if np.any(self._gaps(p, math.copysign(a, w)) < need):
                 return False
         return True
 

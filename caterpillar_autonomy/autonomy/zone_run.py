@@ -247,8 +247,13 @@ class ZoneRun:
         self.summary[-1]["why"] = why
         self._note(f"{why}: going to dump without digging")
         m.recovery.cancel()
-        m.idx = j
-        m._enter_step(t, why)
+        digging, m.idx = self.step.get("kind") == "excavate", j
+        self.done = False
+        m._mech_pending = m._arm_task = None                     # an unanswered ARM_DOWN must not count as the answer to DUMP
+        if digging and m.mech_on:
+            m._set("RECOVER_ARM", t, f"{why[:60]}: raising the arm before driving")       # then this (new) step
+        else:
+            m._enter_step(t, why)
         return True
 
     def on_skip(self, t, why):

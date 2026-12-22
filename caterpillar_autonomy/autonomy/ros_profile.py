@@ -18,7 +18,8 @@ def ros_overrides(source, clean=False):
 
 # Self-test steps that only make sense with the serial boards in this process (main_real.py), besides every step that moves the rover.
 NEEDS_BOARDS = ("imu_board", "imu_cal")
-USE_MAIN_REAL = "not available while the rover runs under ROS: stop it and use main_real.py"
+USE_MAIN_REAL = ("not available while the rover runs under ROS: run `bash scripts/rover.sh calibrate` (main_real.py on this same page; it stops ROS), "
+                 "press Save fixes, then start ROS again")
 
 
 def dashboard_refusal(path, body, step_meta):

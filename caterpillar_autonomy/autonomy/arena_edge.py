@@ -56,6 +56,8 @@ class ArenaEdge:
                 self.give[i] = 0.0
             elif q + self.give[i] < 0.0:
                 self.give[i] = m - q
+            else:                                                     # position corrected, or driving back in: the wall follows, it never stays outside
+                self.give[i] = min(self.give[i], max(0.0, m - q))
 
     @property
     def c(self):

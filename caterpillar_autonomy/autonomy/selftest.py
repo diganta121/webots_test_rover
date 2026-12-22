@@ -1942,13 +1942,14 @@ class SelfTest:
         swap = side1 == "Right"
         inv_l, inv_r = dir1 == "backward", dir2 == "backward"
         h = self.app.cfg["hardware"]
-        cur = (h["swap_sides"], h["invert_left"], h["invert_right"])
+        cur = (h["swap_sides"], h["invert_left"], h["invert_right"], h.get("invert_forward", False))
         # the pulses bypassed the current fixes, so the observation tells us the absolute wiring truth
         self.fix("hardware.swap_sides", swap)
         self.fix("hardware.invert_left", inv_l)
         self.fix("hardware.invert_right", inv_r)
         self.fix("hardware.invert_turn", False)
-        msg = f"swap_sides={swap}, invert_left={inv_l}, invert_right={inv_r} (was {cur})"
+        self.fix("hardware.invert_forward", False)          # the three above are the whole wiring: left on, it would drive backwards when told forwards
+        msg = f"swap_sides={swap}, invert_left={inv_l}, invert_right={inv_r}, invert_forward=False (was {cur})"
         if self.yaw_now() is not None:
             msg += ". Put the rover on the floor and run Turn calibration to verify the turn direction automatically."
         return PASS, msg, dict(a1=a1, a2=a2)

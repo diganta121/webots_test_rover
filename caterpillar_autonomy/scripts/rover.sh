@@ -8,6 +8,7 @@
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
+#   bash scripts/rover.sh calibrate [--stage N]   real rover: stops ROS and opens the calibration website with the motors (it MOVES the rover when you say so)
 #   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
 #   bash scripts/rover.sh setup-yolo         optional isolated YOLO runtime for brain_node
 #
@@ -366,7 +367,23 @@ cmd_down() {
   green "down: no ROS run processes left"
 }
 
-usage() { sed -n '2,20p' "$0"; }
+# ------------------------------------------------------------------ calibrate: the steps that move the rover need the boards in one process
+cmd_calibrate() {
+  local stage=6
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --stage) stage="${2:-}"; shift 2 ;;
+      *) die "usage: rover.sh calibrate [--stage N]" ;;
+    esac
+  done
+  [ -d "$PYLIB" ] && export PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}"
+  cmd_down || die "ROS is still running and holds the boards: not starting the calibration"
+  green "Calibration: http://127.0.0.1:8765, Self-test tab. Wheels raised, power cut-off in reach."
+  warn "Press 'Save fixes' before you stop this with Ctrl-C: values that are not saved are lost. Then: bash scripts/rover.sh up hw --nav native"
+  exec python3 main_real.py --stage "$stage" --mode debug --camera-source realsense --depth
+}
+
+usage() { sed -n '2,21p' "$0"; }
 
 cd "$STACK_DIR" || die "cannot enter $STACK_DIR"
 case "${1:-help}" in
@@ -376,6 +393,7 @@ case "${1:-help}" in
   status)     cmd_status ;;
   probe)      shift; cmd_probe "$@" ;;
   down)       cmd_down ;;
+  calibrate)  shift; cmd_calibrate "$@" ;;
   fix-opencv) cmd_fix_opencv ;;
   setup-yolo) cmd_setup_yolo ;;
   help|-h|--help) usage ;;

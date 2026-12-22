@@ -487,7 +487,7 @@ class Recovery:
                 self._note(f"look around stopped after {math.degrees(done):.0f} deg ({'no room to turn' if res in ('ok', 'blocked') else res})")
                 return False
             if went * side < 0:
-                side, flipped = -side, True
+                side, flipped, done = -side, True, 0.0           # it first turns back over what it has seen: a full lap from here
             done += chunk
         if self.c.obs:
             return True
@@ -646,11 +646,13 @@ class Recovery:
     def _rescan_lap(self):
         """One lap in place (<= rescan_deg, guarded chunks, spin cap respected). 'tag' when a tag came into view, 'none', or 'escalate'."""
         laps = math.radians(float(self._a("rescan_deg")))
-        done, chunk = 0.0, math.radians(float(self._a("turn_chunk_deg")))
+        done, chunk, flipped = 0.0, math.radians(float(self._a("turn_chunk_deg"))), False
         while done < laps:
             if self.c.obs:
                 return "tag"
             res, went = yield from self._turn_or_other_way(chunk)
+            if went * chunk < 0 and not flipped:
+                flipped, done = True, 0.0                        # back over what it has seen: a full lap from here
             chunk = went
             yield from self._hold(0.4)
             if res != "ok":
