@@ -151,7 +151,7 @@ Then 0.25. In the simulator, 3 cycles took about 370 s at 0.15 m/s and 260 s at 
 
 ## Use the built-in planner first, Nav2 second
 
-The command above uses the built-in planner. It needs no ROS and has the fewest parts to fail. Try Nav2 only if a full cycle already works and time is left:
+The command above uses the built-in planner. It needs no ROS and has the fewest parts to fail. Clear the ground of loose rocks and steep heaps first: it was tested mostly on open ground. Try Nav2 only if a full cycle already works and time is left:
 
 ```bash
 bash scripts/rover.sh up hw --nav explorer

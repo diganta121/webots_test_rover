@@ -29,6 +29,9 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [x] Pose filter self-test set the tag error to 1 cm: **fixed**, it can only raise it.
 - [x] Motor mapping left `invert_forward` on, so the rover would have driven backwards: **fixed** in a test; **needs the rover** to confirm.
 - [ ] Wheels spinning: noticed only with visual odometry on and when driving straight.
+- [x] A drive command sent during the E-stop ran for its last 0.3 s after the release (Webots, 3 of 3 seeds, 3 cm): the E-stop now deletes it. **fixed** in a test; Webots: pending.
+- [ ] Nav2 on rough ground: easy2 skipped 1 of 2 digs, easy3 2 of 2 (02b0581). Our safety held the rover for 25 s and the count restarted at every zero command. Changed in 06854ff; Webots: pending.
+- [ ] Tilt stop, exception "one straight reverse is allowed to get off a slope" (EXPLORER.md, 2026-12-16): was marked as needing your approval before a merge. **needs your answer**.
 - [ ] Reversing in recovery stops only for remembered rocks: there is no rear sensor. **needs the rover** (a sensor).
 - [ ] "Moved by hand" may trigger falsely when somebody walks past the parked rover. The position error then grows and the virtual walls are off until a tag is seen. Not tested with images.
 
@@ -38,7 +41,7 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [ ] Webots, through ROS: 11 pass, 2 warn, 2 fail (camera focal length, camera motion scale: tag out of range in this world), the rest needs hands or motor boards. The 2 are pending.
 - Webots boards thinner than 0.1 m are drawn 0.6 m thick, so the tag face is 0.24 m in front of its position in `lunar_arena.wbt`. World not changed.
 
-## B4. Webots on the final code (02b0581)
+## B4. Webots on the final code (06854ff; built-in planner runs without rocks on 02b0581, the change does not touch them)
 Pending: the series is running. Results go to EXPLORER.md.
 
 ## B5. Unit tests

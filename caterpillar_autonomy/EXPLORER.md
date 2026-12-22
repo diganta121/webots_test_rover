@@ -54,17 +54,17 @@ Files: `autonomy/explorer.py` (ExternalDrive), `autonomy/navigator.py` (`_delega
 `scripts/rover.ps1` (`-World`, `-Nav explorer`), `scripts/rover.sh` (`--world`, `--nav explorer`), `tests/test_explorer.py`.
 
 Run (Webots): `.\scripts\rover.ps1 up webots -World v7_terrain_medium -Nav explorer -Headless`, Start in the dashboard
-(http://127.0.0.1:8765). In the brain log, `ALIGN {"rtab": [...], "core": [...], "truth": [...]}` once a second.
+(http://127.0.0.1:8765). On Linux: `bash scripts/rover.sh up webots --world v7_terrain_medium --nav explorer --headless`. In the brain log, `ALIGN {"rtab": [...], "core": [...], "truth": [...]}` once a second.
 
 ## Plan and status
 | Phase | What | Status |
 |---|---|---|
-| 0 | Gates, branch, harness, Webots baseline D0 / D3 (current code, depth only) | harness OK; baseline running |
-| 1 | rtabmap install + spike in Webots: map grows, **map-alignment check** (rtabmap vs core vs truth) | rtabmap installed; spike pending |
-| 2 | Wiring (explorer mode) | code written, unit tests pass, not yet run end-to-end |
+| 0 | Gates, branch, harness, Webots baseline D0 / D3 (current code, depth only) | done |
+| 1 | rtabmap install + spike in Webots: map grows, **map-alignment check** (rtabmap vs core vs truth) | done |
+| 2 | Wiring (explorer mode) | done, runs end to end in Webots |
 | 3 | Tests on the dev machine | `tests/test_explorer.py` 11 OK; `test_fsm` spec tests OK; full `test_fsm` + `test_recovery` to re-run alone |
-| 4 | RX comparison in Webots + `docs/EXPLORER_COMPARISON.md` | not started |
-| 5 | Real D435i on this PC (camera only, NO motors: no serial port exists on the PC) | not started |
+| 4 | RX comparison in Webots | partly run (progress log below); no comparison document written |
+| 5 | Real rover | stack ran on it on 2026-12-22 from the Linux laptop, no full cycle; the fixes of 2026-12-23 have not run there |
 | later | Owner TODO: reconsider the state machine / a clearer decision tree for the autonomy | after the comparison |
 
 ## Known limits / open questions
@@ -292,7 +292,7 @@ GOTO at t=1800 s, 1 of 4 cycles, step 6/16, lethal_s 620 s (11 lethal entries), 
 - Run medium and hard, then repeat for consistency.
 
 ## Zone mission reliability (2026-12-22, Webots R2025a through ROS 2 Jazzy on native Linux)
-Problem: the real rover reached the excavation, got stuck, drove at walls and did not return to the dump. There are no field logs, so the causes below were
+Problem: the real rover reached the excavation, got stuck, drove at walls and did not return to the dump. There were no field logs at that time (those of 2026-12-22 came later, see "Faults in the rover logs" at the end), so the causes below were
 measured in the simulators. One cause at a time; "fast" = the kinematic simulator (3 cycles per run), "Webots" = `tools/zone_eval.py`.
 
 | # | Measured cause | Fix | Before -> after |
@@ -313,10 +313,10 @@ measured in the simulators. One cause at a time; "fast" = the kinematic simulato
 
 Fast simulator with neither wheel nor camera distance: digs up to 3.2 m off (clear walls) or 0.9 m (solid walls). Webots with camera distance only: 6 of 6 runs within
 0.22 m. The rover's saved settings have `encoders.counts_per_rev: null`, so the camera was its only distance source, and that path had faults 3 and the lost hand-over
-in 4. That is the most likely reason for the field result, not a proven one.
+in 4. That was the best guess then. The logs of 2026-12-22 showed other causes: see the end of this file.
 
 
-Results in Webots, final code (every run; tags only in the start zone, LiDAR and YOLO off, `native_fallback` false):
+Results in Webots, code of the MORNING of 2026-12-22, out of date (every run; tags only in the start zone, LiDAR and YOLO off, `native_fallback` false):
 
 | Case | Planner | Runs | Worst dig / dump (m) | Time (s) |
 |---|---|---|---|---|
@@ -339,4 +339,19 @@ Same code before fix 13:
 | easy3 | Nav2 | 0/2 | two skipped digs, one rock touched by 1.4 cm |
 
 Not run on the final code: medium, hard, 36x20, larger terrain worlds, untold size, v7_terrain_*. An earlier version failed medium (no dig).
-Open: on slopes the wheels spin while the rover hardly moves, so the pose runs 0.2-0.6 m ahead and the ellipse does not show it.
+On slopes the wheels spin while the rover hardly moves, so the pose runs 0.2-0.6 m ahead. Partly handled since (`core._wheelspin`, needs visual odometry).
+
+## Faults in the rover logs and the runs of 2026-12-23
+Causes and status of each fault: OPEN_ITEMS.md. In short: the position was inside a wall of the example arena file; refused turns counted as done; the front encoders
+gave 0; no IMU data; the camera angle was about 9 deg off and the floor became an obstacle; tags 1.10 m apart where the file says 1.50 m.
+
+| Commit | Change |
+|---|---|
+| 8209be1, 5ef5b99 | faults from the logs: virtual wall, refused turns, encoder check, IMU shown, tag warning |
+| cacbd4e, a14914c | the ground is followed on uneven sand, also in coarse simulated depth images; measured camera angle used in the memory |
+| 4b6763d | start: look at a tag first; wheel spin seen by the camera; filter calibration |
+| 5719ec8 | a dig on a slope ends after two tilt stops |
+| 02b0581 | `rover.sh calibrate`; motor mapping direction; turn check per point |
+| 06854ff | E-stop deletes drive commands; time held by our safety adds up while the rover stands, so Nav2 gets a new try or our planner takes over |
+
+`native_fallback` is ON in `robot.yaml`, so on the rover too, but `tools/zone_eval.py` turns it OFF to test Nav2 alone. Runs marked `_fallback` use the rover's setting.
