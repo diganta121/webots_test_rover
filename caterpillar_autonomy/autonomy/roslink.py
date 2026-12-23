@@ -71,6 +71,20 @@ def nan_to_none(v):
     return v
 
 
+def aux_to_ros_time(aux, offset):
+    """The times inside the state's aux on the ROS clock, like the header stamps (source time + epoch_offset): the brain compares them with
+    its frame time. Without this every rear camera sighting of the real rover looked decades old and was dropped (the simulators' offset is 0)."""
+    if not aux or not offset:
+        return aux
+    aux = dict(aux)
+    if aux.get("rear_tags"):
+        aux["rear_tags"] = dict(aux["rear_tags"], t=float(aux["rear_tags"]["t"]) + offset)
+    if aux.get("cam_gravity"):
+        g = aux["cam_gravity"]
+        aux["cam_gravity"] = [float(g[0]) + offset, *g[1:]]
+    return aux
+
+
 # ---------------------------------------------------------------- scan / image / depth
 def pack_scan(scan):
     xy = np.asarray(scan.xy, np.float32).reshape(-1, 2)

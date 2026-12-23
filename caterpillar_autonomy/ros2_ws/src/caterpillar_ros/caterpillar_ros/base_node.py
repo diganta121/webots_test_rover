@@ -96,7 +96,9 @@ class BaseNode(Node):
             self._on_state(h)
 
     def _on_state(self, s):
+        from autonomy.roslink import aux_to_ros_time
         t = float(s["t"]) + self.offset
+        s["aux"] = aux_to_ros_time(s.get("aux"), self.offset)
         if self.clock_source:
             self.pub_clock.publish(Clock(clock=common.stamp(t)))           # the clock goes first: the brain times on it
         self.pub_state.publish(state_to_msg(s, t))
