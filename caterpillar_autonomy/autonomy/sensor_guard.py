@@ -35,7 +35,7 @@ class SensorGuard:
         key = (d.shape, float(np.nansum(np.where(np.isfinite(s), s, 0.0), dtype=float)), s.tobytes())
         valid = float(ok.mean())
         if key == self.key and valid > 0.0:
-            if self._moved(pose, self.key_pose):
+            if self._moved(pose, self.key_pose) and not self._perfect_floor(d, ok):
                 self.state = ("hold", "the depth picture is frozen: the rover moved and the picture did not change")
             return self.state
         self.key, self.key_pose = key, tuple(pose)
@@ -69,6 +69,19 @@ class SensorGuard:
             return False
         self.part_t = t if self.part_t is None else self.part_t
         return t - self.part_t >= self.c["part_s"]
+
+    @staticmethod
+    def _perfect_floor(d, ok):
+        """Nothing but floor, flat to 2 mm in every pixel: only a simulated camera without noise delivers that, and there the picture stays the
+        same while the rover drives (2026-12-23: every large flat Webots arena ended in "frozen"). A real picture has noise and holes, so a
+        real frozen picture still stops the rover."""
+        v, u = np.nonzero(ok & (d < 2.0))
+        if len(v) < 50 or ok[int(d.shape[0] * 0.75):].mean() < 0.999:
+            return False
+        z = d[v, u].astype(float)
+        A = np.stack([np.ones(len(z)), u / d.shape[1], v / d.shape[0]], 1)         # a plane: 1/z is linear in the pixel
+        k = np.linalg.lstsq(A * (z * z)[:, None], z, rcond=None)[0]                # weight z^2: the residual is in metres of z
+        return bool(k[2] > 0.5 and np.abs((A @ k) * z * z - z).max() < 0.002)      # k[2]: nearer towards the bottom = floor, not a wall
 
     def _moved(self, a, b):
         return math.hypot(a[0] - b[0], a[1] - b[1]) > self.c["frozen_move_m"] or abs(math.remainder(a[2] - b[2], 2 * math.pi)) > math.radians(self.c["frozen_turn_deg"])

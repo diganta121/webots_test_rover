@@ -428,6 +428,19 @@ class LyingSensors(unittest.TestCase):
         self.assertEqual(g.depth(p, (0.08, 0.0, 0.0), 5.0)[0], "hold")
         self.assertEqual(g.depth(self.picture(1), (0.08, 0.0, 0.0), 5.1)[0], "")
 
+    def test_a_perfect_simulated_floor_is_not_frozen(self):
+        """Webots, large flat arenas: bare floor from a camera without noise is the same picture wherever the rover stands (6 of 6 runs ended in a fault)."""
+        v = np.arange(30)[:, None] / 30.0
+        floor = np.where(v > 0.5, np.round(1.0 / np.maximum(4.7 * (v - 0.5), 1e-3), 3), 0.0) * np.ones((1, 53))
+        rng = np.random.default_rng(3)
+        rock = floor.copy()
+        rock[18:24, 20:26] = 0.7
+        cases = [(floor, ""), (np.where(floor > 0, floor + rng.normal(0, 0.003, floor.shape), 0.0), "hold"), (rock, "hold"), (np.full((30, 53), 0.8), "hold")]
+        for pic, want in cases:
+            g = self.guard()
+            g.depth(pic, (0, 0, 0), 0.0)
+            self.assertEqual(g.depth(pic, (0.3, 0, 0), 1.0)[0], want)
+
     def test_a_covered_lens_holds_the_rover(self):
         g = self.guard()
         for i in range(10):
