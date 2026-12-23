@@ -1,10 +1,13 @@
 """Time lost in a zone mission (Webots logs of 2026-12-23): turns taken for stalls, dig spots behind a wall's margin, waiting where nothing can improve."""
+import math
 import unittest
 
 from autonomy import navigator as nv
 from autonomy.config import load_config
+from autonomy.mission import Mission
 from tests import IsolatedTest
 from tests.harness import test_overrides
+from tests.test_spot_dig import _Ctx, _Nav, make
 
 
 class PivotWatch(IsolatedTest):
@@ -23,6 +26,21 @@ class PivotWatch(IsolatedTest):
 
     def test_a_heading_made_up_from_the_commands_proves_nothing(self):
         self.assertTrue(self.pivot(wz=0.0, rate=0.5, measured=False))
+
+
+class DigSpots(IsolatedTest):
+    def test_the_whole_width_of_the_rover_fits_on_the_way_to_the_next_spot(self):
+        m = Mission(make(), _Nav())
+        z, rb, rect = m.zone, m.cfg["robot"], (0.0, 9.0, 0.0, 5.0)
+        z.m.recovery.core = type("K", (), dict(edge=type("E", (), dict(rect=staticmethod(lambda: rect)))))()
+        hw = rb["width_m"] / 2 + m.cfg["safety"]["margin_m"]
+        for _ in range(60):
+            x, y, why = z.next_spot(_Ctx(), (8.30, 3.0, 0.0), (8.25, 3.0), 0.35, 0.5)
+            if "little room" in why or "back to" in why:
+                continue
+            h = math.atan2(y - 3.0, x - 8.30)
+            corner = x + rb["length_m"] / 2 * math.cos(h) + hw * abs(math.sin(h))
+            self.assertLess(corner, 9.0 - m.cfg["safety"]["margin_m"], (x, y, why))
 
 
 if __name__ == "__main__":

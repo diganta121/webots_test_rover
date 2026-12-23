@@ -176,7 +176,7 @@ class ZoneRun:
         turn = self.rng.uniform(-math.pi, math.pi)
         dirs = [wrap(turn + i * math.radians(10.0)) for i in range(36)]
         self.rng.shuffle(dirs)
-        free = {h: self._free(p[0], p[1], h, rect, c.grid) for h in dirs}
+        free = {h: self._free_lane(p[0], p[1], h, rect, c.grid) for h in dirs}
         for f in (1.0, 0.85, 0.7, 0.5):
             for h in dirs:
                 x, y = p[0] + f * move * math.cos(h), p[1] + f * move * math.sin(h)
@@ -320,6 +320,12 @@ class ZoneRun:
         if self._free(x, y, best, rect, c.grid) < need:           # both ways along the wall are short: any direction with room
             best = max([best] + [base + i * math.pi / 4 for i in range(8)], key=score)
         return wrap(best)
+
+    def _free_lane(self, x, y, h, rect, grid):
+        """_free for the whole width the safety supervisor keeps clear, not only the middle line: along a slanted wall a front corner is stopped first,
+        and the rover then stood 12 s in front of a dig spot it could not reach."""
+        hw = float(self.m.cfg["robot"]["width_m"]) / 2 + float(self.m.cfg["safety"]["margin_m"])
+        return min(self._free(x - o * math.sin(h), y + o * math.cos(h), h, rect, grid) for o in (0.0, -hw, -0.5 * hw, 0.5 * hw, hw))
 
     @staticmethod
     def _free(x, y, h, rect, grid, reach=2.0, step=0.05):
