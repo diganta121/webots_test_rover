@@ -171,5 +171,17 @@ class ArmUpBeforeDriving(IsolatedTest):
         self.assertEqual((r.m.state, rec.tilt_escape), (ARM_DOWN, False))
 
 
+class SpotsStayInside(IsolatedTest):
+    def test_a_blocked_random_spot_is_not_moved_out_of_the_accepted_area(self):
+        for seed in range(12):
+            cfg = one()
+            cfg["mission"]["zones"]["dig"]["seed"] = seed
+            r = Rig(cfg)
+            r.m.start(0.0)
+            self.assertTrue(r.m.zone.on_skip(0.1, "blocked"))
+            w = cfg["waypoints"]["z_dig_0"]
+            self.assertLessEqual(math.dist((w["x"], w["y"]), (w["cx"], w["cy"])), 0.351, seed)
+
+
 if __name__ == "__main__":
     unittest.main()

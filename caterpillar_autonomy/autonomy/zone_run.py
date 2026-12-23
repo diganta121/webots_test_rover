@@ -374,7 +374,11 @@ class ZoneRun:
             self.shifted = True
             wp["x"] += (sp["x"] - wp["x"]) / d * s
             wp["y"] += (sp["y"] - wp["y"]) / d * s
-            self._note(f"the excavation point is blocked: one try {s:.2f} m nearer the start")
+            if "cx" in wp and self.dig_cfg["method"] == "spot":     # random spot + shift may be too far from the given point to count
+                r, keep = math.hypot(wp["x"] - wp["cx"], wp["y"] - wp["cy"]), float(wp["tol_m"]) - float(self.dig_cfg["keep_in_m"])
+                if r > keep > 0:
+                    wp["x"], wp["y"] = wp["cx"] + (wp["x"] - wp["cx"]) * keep / r, wp["cy"] + (wp["y"] - wp["cy"]) * keep / r
+            self._note(f"the excavation point is blocked: one try up to {s:.2f} m nearer the start")
             m._enter_step(t, "dig point moved")
         else:
             self.dump_fails += 1
