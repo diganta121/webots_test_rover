@@ -476,7 +476,8 @@ class Recovery:
                 return "resume"
             if core.start_fix.good():                          # tags seen, but they contradict the arena file: driving on would be a guess
                 return "fault:start position not found: " + msg
-            yield from self._to_open_floor(free)
+            if self.mission.zone.c["search_drive"]:                   # else: no driving before the position is known, look around once more from here
+                yield from self._to_open_floor(free)
         return "fault:start position not found: no start tag seen. Put the rover where it sees a tag, or check the tag numbers in the arena file"
 
     def _m_first_look(self, bearing):

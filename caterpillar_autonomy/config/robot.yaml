@@ -58,6 +58,8 @@ mission:
       stuck_s: 90.0            # near the dig point this long in total without digging -> go to dump empty
       find_start: true         # the start position is random: before the first leg turn on the spot until two start tags are measured, take the position from
                                # them, only then drive. No tag = the mission stops and says so. false = believe start_pose (then look_first)
+      search_drive: false      # find_start, no tag in a full turn: false = look around again on the spot, then stop and say so (no driving before the position is
+                               # known); true = first up to 0.8 m to the side with the most measured free floor (a start spot too close to all tags needs it)
       look_first: true         # before the first leg: turn to a start tag when none was seen in the last 5 s (corrects the heading set by hand)
       near_m: 2.5              # ... 'near' = within this distance
       far_stall_s: 60.0        # anywhere on the dig leg: not getting closer for this long -> go to dump empty

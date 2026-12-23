@@ -97,5 +97,43 @@ class CycleLimit(IsolatedTest):
         self.assertEqual(self.limit(7.3, cycle_s=60.0), 60.0)
 
 
+class NoDrivingBeforeThePosition(IsolatedTest):
+    def search(self, **limits):
+        """Run the start search with a turn that always works; returns (generator result, places it wanted to drive to)."""
+        cfg = make()
+        cfg["mission"]["zones"].setdefault("limits", {}).update(limits)
+        m = Mission(cfg, _Nav())
+        r, drives = m.recovery, []
+        fix = type("F", (), dict(seen={}, ready=staticmethod(lambda: False), good=staticmethod(lambda: [])))()
+        r.core = type("K", (), dict(start_fix=fix, safety=type("S", (), dict(hold=""))(), hist=type("H", (), dict(pose_at=staticmethod(lambda t: (0.0, 0.0, 0.0))))(),
+                                    take_start_fix=staticmethod(lambda t: (False, "no start tag seen"))))()
+
+        def turn(a):
+            return "ok", a
+            yield
+
+        def floor(free):
+            drives.append(len(free))
+            return
+            yield
+        r.t, r._note, r._free_ahead, r._turn_or_other_way, r._to_open_floor = 0.0, lambda *a, **k: None, lambda: 3.0, turn, floor
+        g = r._m_find_start()
+        try:
+            while True:
+                cmd = next(g)
+                self.assertEqual((cmd[0], cmd[1]), (0.0, 0.0))
+                r.t += 0.1
+        except StopIteration as e:
+            return e.value, drives
+
+    def test_without_a_tag_it_stops_and_says_so_instead_of_driving(self):
+        res, drives = self.search()
+        self.assertTrue(res.startswith("fault:start position not found"))
+        self.assertEqual(drives, [])
+
+    def test_the_old_way_is_one_switch(self):
+        self.assertGreater(len(self.search(search_drive=True)[1]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
