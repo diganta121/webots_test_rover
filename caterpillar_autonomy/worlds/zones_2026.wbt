@@ -1467,7 +1467,7 @@ Robot {
   supervisor TRUE
 }
 DEF marker_0 Solid {
-  translation 0.1000 4.9000 0
+  translation 0.2000 4.8000 0
   rotation 0 0 1 -0.78540
   children [
     Pose {

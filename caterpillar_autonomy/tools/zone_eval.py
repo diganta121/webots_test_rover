@@ -7,7 +7,7 @@
 
 Case = terrain:size[:option...]. Terrain: a preset of autonomy/sim/terrain.py. Size WxH in metres, or `open` (18 x 10 m ground, no walls).
 Options: untold (the rover is not told where the walls are), stuck (an unannounced block closes off the excavation point), headon (the point
-is 0.3 m from the wall), acrylic. A generated world per run: the layout of config/arena_2026.yaml (tags in the start corner), excavation beside
+is 0.3 m from the wall), acrylic, tag18 (18 cm tags as on the real field instead of 40 cm). A generated world per run: the layout of config/arena_2026.yaml (tags in the start corner), excavation beside
 the far wall with no rock within 1.2 m, rocks and start heading drawn from the seed. The rover gets the arena size, the tags, a rough start pose and
 the two zone offsets. It never gets rocks, terrain, world names or the truth: `rover_overrides` is all it knows; truth is read back only for scoring.
 """
@@ -90,6 +90,9 @@ def make_run(case, seed, tmp):
     L.pop("berm", None)
     L.pop("mission", None)
     L["tasks"] = {}
+    if "tag18" in case["opts"]:                                             # 18 cm tags, as in config/arena_2026_zones.yaml (the real rover)
+        for v in L["markers"].values():
+            v["size_m"] = 0.18
     L["start_pose"].update(x=sx, y=sy, heading_deg=45.0)
     lay = os.path.join(tmp, "layout.yaml")
     yaml.safe_dump(L, open(lay, "w", encoding="utf-8"))

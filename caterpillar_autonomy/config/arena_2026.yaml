@@ -18,7 +18,7 @@ start_pose: {x: 0.8, y: 0.8, heading_deg: 45.0, sigma_m: 0.15, sigma_deg: 8.0}
 # 2026 RULES: no markers in the excavation / dump zones any more; several are allowed in the START zone. All three are there, facing
 # INTO the arena, so the rover can re-localise when it comes back west. The excavation / dump targets are map points (tasks below).
 markers:
-  0: {x: 0.10, y: 0.10, facing_deg: 45.0,  center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, corner, facing the arena
+  0: {x: 0.20, y: 0.20, facing_deg: 45.0,  center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, corner, facing the arena. A 0.5 m board at 45 deg needs 0.19 m to both walls: at 0.10 its ends were inside them and Webots runs could not read it (until 2026-12-23)
   1: {x: 0.05, y: 1.60, facing_deg: 0.0,   center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, west wall, facing east
   2: {x: 1.60, y: 0.05, facing_deg: 90.0,  center_z: 0.45, size_m: 0.40, sigma_m: 0.05}   # start zone, north wall, facing south
 # Mission defaults for this arena (they replace robot.yaml's; your dashboard settings in user_overrides.yaml still win):
