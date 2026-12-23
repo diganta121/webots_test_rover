@@ -701,6 +701,14 @@ class AutonomyCore:
         enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
             dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
+            if frame.wheels is not None:
+                o, was = self.vo.last if self.vo is not None else None, self.guard.side_dead
+                side = self.guard.encoder_side(self.health._d4, self.odo.r, self.odo.T, dyaw_imu, o["speed"] if o and o["ok"] and t - float(self.vo.prev_t or -1e9) < 0.4 else None, dt)
+                if side != was:
+                    self._event("wheel encoders: " + (f"the {side} side is DEAD, it does not count while the rover moves: its way is taken from the other side and the IMU" if side
+                                                      else f"the {was} side counts again: used"), "ERROR" if side else "WARN", "enc")
+                if side:
+                    self.odo.fill_side(side, dyaw_imu if dyaw_imu is not None else self.w_prev * dt, dt)
             was = self.health.state
             self.health.update(t, dt, cvl, cvr, self.odo, dyaw_imu)
             if self.health.state != was:
@@ -1765,7 +1773,10 @@ class AutonomyCore:
         if lie:
             frame = dataclasses.replace(frame, imu=None, imu_yaw=None, imu_ok=False, imu_batch=None)
         if f["imu"]:
+            n = self.imu.steps
             self.imu.update_frame(frame)
+            if self.imu.steps != n:
+                self._event_once("imu_step", f"IMU: the heading jumped {self.imu.step_deg:+.0f} deg in one reading, faster than the rover can turn: jump left out. Is the board loose?", "WARN", "imu", 5.0)
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.start_fix is None and self.cfg["world"]["use_start_pose"]:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",

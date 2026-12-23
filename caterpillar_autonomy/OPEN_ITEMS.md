@@ -59,11 +59,12 @@ covered depth camera was driven 16 m blind without a word. After: no contact in 
 | Any of IMU, depth, encoders gone for 8 s (2 seeds) | 14 of 14 missions finished with right digs and dumps |
 
 Still open, no contact but the mission fails:
-- [ ] IMU drifting 3 deg/s: not recognised, 3-5 m off. Encoders x 2 (wrong `counts_per_rev`): it says it drives too fast but goes on, 2-4 m off. Do the 2 m drive. **needs the rover**.
-- [ ] IMU knocked round by 60 deg on the way: 3 m off until it sees a tag again.
+- [ ] IMU drifting 3 deg/s: not recognised, up to 7.8 m off, reports DONE at the wrong place, touched a wall in 2 of 4 runs. Encoders cannot show it: a healthy simulated rover differs from its encoders by 2-4 deg/s as well. Only standing still shows it. Draft (stop 2 s when IMU and camera disagree) not finished, not in the code.
+- [ ] Encoders x 2 (wrong `counts_per_rev`): 3.7 m off without visual odometry, all right with it (field setting). Without it, it looks like a rover that drives faster than commanded, as the real one does. Do the 2 m drive. **needs the rover**.
+- [x] IMU knocked round by 60 deg: the jump is left out of the heading (faster than any turn). **fixed**, not tested on the way to the dig.
 - [ ] Unit test `test_realsense` (test_depth_only_rover_holds_when_depth_stops) fails since the frozen-picture stop: it sends one identical picture for 3 s while the rover drives, which is what a frozen camera looks like. Give its pictures a little noise? **needs your answer**; neither the test nor the stop was changed.
-- [ ] Depth values x 2 or 15 % noise: the dig is not reached.
-- [ ] One side's encoders dead: dig missed, or a wrong "turn direction mismatch" fault.
+- [ ] Depth values x 2 or 15 % noise: the dig is not reached, no contact. Noise is easy to tell apart (real camera 0.4-0.7 %, fault 23-28 %, bend between neighbouring pixels); draft not tested in a run, not in the code.
+- [x] One side's encoders dead: named, its way is taken from the other side and the IMU. **fixed** (needs a working IMU). While it lasts, a blocked track on that side is not seen by the stall check.
 
 ## B2c. Position error and lost time in the simulation (2026-12-23, found while the user watched)
 - [x] Corner tag inside the walls of the test arena: it could not be read, so the start search had two tags instead of three (used in 1 of 37 runs). Moved to 0.20 m from both walls. **fixed**; the walled Webots runs before b52cdfe had this handicap and are repeated.
