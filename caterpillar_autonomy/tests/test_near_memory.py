@@ -107,7 +107,7 @@ class UnitTests(unittest.TestCase):
             p = m.points(away, i * 0.1)
         self.assertEqual(len(p), 0)                                                        # no stop point any more: it does not hold the rover
         self.assertTrue(m.old_ahead((0.8, 0.0, 0.0), 0.1))                                 # but nobody drives into it blind
-        self.assertFalse(m.old_ahead((0.8, 0.0, 1.57), 0.1))
+        self.assertFalse(m.old_ahead((0.4, 0.0, 1.57), 0.1))                               # 0.6 m beside it (the rover is 0.51 m wide)
         m.update(None, _frame(), (0.0, 0.0, 0.0), 10.0)                                    # looked again: nothing there
         self.assertFalse(m.old_ahead((0.8, 0.0, 0.0), 0.1))
 

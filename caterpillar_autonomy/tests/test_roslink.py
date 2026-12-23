@@ -110,7 +110,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.gate.filter(self.frame(), 0.0, 0.02).v, 0.0)
 
     def test_obstacle_just_ahead_slows_or_stops(self):
-        x = self.cfg["lidar"]["x_m"] + self.cfg["lidar"]["min_range_m"] + 0.01      # nearest point the range gate keeps
+        x = max(self.cfg["lidar"]["x_m"] + self.cfg["lidar"]["min_range_m"] + 0.01,  # nearest point the range gate keeps, but outside the rover's own body
+                self.cfg["robot"]["length_m"] / 2.0 + 0.02)
         ys = np.linspace(-0.05, 0.05, 8)
         self.gate.set_scan(LidarScan(t=1.0, xy=np.c_[np.full(8, x), ys], n_raw=8))
         self.gate.on_drive(DriveCommand(v=0.3), False, wall=0.0, t=1.0)

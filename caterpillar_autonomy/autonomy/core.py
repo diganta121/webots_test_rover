@@ -1036,7 +1036,7 @@ class AutonomyCore:
                 if zone_on:
                     self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
                 n0 = sum(self.pose_error.measured.values())
-                self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m)
+                self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m, pose=self.ekf.x[:2])
                 if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
                     for i in (0, 1):
                         self.ekf.P[i, i] = max(self.ekf.P[i, i], (0.5 * self.pose_error.floor) ** 2)

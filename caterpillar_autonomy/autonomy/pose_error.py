@@ -16,6 +16,8 @@ class PoseError:
         self.floor = FLOOR_STD          # the part no averaging removes; from a far tag more than from a near one
         self.D = np.zeros(2)            # displacement since the last fix, per axis (world)
         self.leg = np.zeros(2)          # displacement since the last TAG fix (world)
+        self._wall_ref = None           # (filtered position, sigma) at _ref: where a stretch measured by a wall starts
+        self._wall_e = None             # the scale before the first wall of this stretch
         self.scale = {}                 # source -> [scale, variance]
         self._ref = None                # (fix xy, odometry xy, source) the next scale measurement starts from
         self.odo = np.zeros(2)          # unscaled odometry position (world)
@@ -79,13 +81,15 @@ class PoseError:
         match was wrong by about that much, until a tag or a wall says which (Webots, hilly: 0.35 m to the wrong place while the filter got surer)."""
         self.S += np.outer(d[:2], d[:2])
 
-    def tag_fix(self, x, y, sigma, rng=0.0):
-        """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale."""
+    def tag_fix(self, x, y, sigma, rng=0.0, pose=None):
+        """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale.
+        pose: the filter's position after this fix."""
         self.S[:], self.D[:], self.leg[:], self.lost = 0.0, 0.0, 0.0, 0.0
         self.floor = max(FLOOR_STD, 0.022 * rng)                # 5 m away: 11 cm, the same in every frame (tag angle, camera mounting)
         p = np.array([x, y], float)
         if self._ref is None:
             self._ref = (p, self.odo.copy())
+            self._start_wall(p, sigma, pose)
             return
         d_odo = float(np.hypot(*(self.odo - self._ref[1])))
         if d_odo < 1.0 and sum(self._by.values()) < 3.0:        # still near the last start point (or, after a loop, back at it: start anew)
@@ -93,6 +97,10 @@ class PoseError:
         if d_odo >= 1.0:
             self._learn(float(np.hypot(*(p - self._ref[0]))) / d_odo, (2.0 * max(sigma, 0.04) ** 2 + (0.03 * sum(self._by.values())) ** 2) / d_odo ** 2 + 0.02 ** 2)     # out and back: little left of a long drive
         self._ref, self._by, self._wall_d = (p, self.odo.copy()), {}, 0.0
+        self._start_wall(p, sigma, pose)
+
+    def _start_wall(self, p, sigma, pose):
+        self._wall_ref, self._wall_e = (p if pose is None else np.array(pose[:2], float), float(sigma)), None
 
     def _learn(self, z, r):
         """One measured true / odometry distance ratio with variance r. Only when one source drove (nearly) the whole stretch."""
@@ -114,7 +122,17 @@ class PoseError:
             return
         d = float(self.odo[axis] - self._ref[1][axis])
         if abs(d) > max(2.0, 1.3 * self._wall_d) and abs(d) > 0.8 * float(np.hypot(*(self.odo - self._ref[1]))):
-            self._learn((val - float(self._ref[0][axis])) / d, 2.0 * max(sigma, 0.06) ** 2 / d ** 2 + 0.02 ** 2)
+            # The start is the filtered position, not one raw fix: from 5-7 m, 10 % of those are over 0.6 m off (Webots, 2026-12-23), and one made
+            # right wheels "0.83 x". All walls of this stretch share its error, so a longer stretch replaces the shorter one, it does not add to it.
+            p0, s0 = self._wall_ref
+            src = max(self._by, key=self._by.get) if self._by else None
+            if self._wall_e is not None and self._wall_e[0] == src:
+                self.get(src)[:] = self._wall_e[1]
+                if not self._wall_e[2]:                          # not measured before this stretch: believe the longer one as a first one again
+                    self.measured.pop(src, None)
+            elif src is not None:
+                self._wall_e = (src, list(self.get(src)), self.measured.get(src, 0))
+            self._learn((val - float(p0[axis])) / d, (max(sigma, 0.06) ** 2 + max(s0, 0.06) ** 2) / d ** 2 + 0.02 ** 2)
             self._wall_d = abs(d)
 
     def swing(self, turn):

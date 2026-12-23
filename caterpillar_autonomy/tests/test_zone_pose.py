@@ -313,5 +313,34 @@ class CreepingWheelTests(unittest.TestCase):
         self.assertGreater(self.counted(0.04, noise=0.04), 0.72)
 
 
+class WallStretchAfterAFarTag(unittest.TestCase):
+    """Webots easy2, 2026-12-23: the last tag fix before the tag-free leg came from 5 m away and was 0.48 m off (the pose only 0.16 m); the arena
+    walls seen after it then "measured" right wheels as 0.83 x, and the rover counted 9 % too little way."""
+
+    def _drive(self, true_scale, raw_err, pose_err, near_tags):
+        e, x = PoseError(), 0.0
+        if near_tags:                                                           # as in that run: near tags had measured the wheels before
+            for q in (-3.0, -1.5):
+                e.tag_fix(q, 0.0, 0.09, 2.0, pose=(q, 0.0))
+                e.moved(1.5 / true_scale * e.factor("enc"), 0.0, "enc")
+        e.tag_fix(raw_err, 0.0, 0.18, 5.0, pose=(pose_err, 0.0))
+        worst = 0.0
+        for k in range(920):                                                    # 4.6 m
+            e.moved(0.005 / true_scale * e.factor("enc"), 0.0, "enc")
+            x += 0.005
+            if k % 40 == 0:
+                e.wall_fix(0, x, 0.05)
+            worst = max(worst, abs(e.factor("enc") - 1.0))
+        return e.factor("enc"), worst
+
+    def test_one_bad_far_fix_does_not_spoil_right_wheel_data(self):
+        end, worst = self._drive(1.0, 0.48, 0.16, True)
+        self.assertLess(worst, 0.08)                                            # 0.16 m over the first 2 m
+        self.assertAlmostEqual(end, 1.0, delta=0.03)
+
+    def test_a_really_wrong_wheel_radius_is_still_found_with_walls(self):
+        self.assertAlmostEqual(self._drive(1.25, 0.0, 0.0, False)[0], 1.25, delta=0.10)
+
+
 if __name__ == "__main__":
     unittest.main()
