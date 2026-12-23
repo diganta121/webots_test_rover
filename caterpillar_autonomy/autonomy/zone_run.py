@@ -152,11 +152,15 @@ class ZoneRun:
         if k >= int(d["scoops"]) or p is None or wp is None or "cx" not in wp:
             return
         x, y, why = self.next_spot(c, p, (wp["cx"], wp["cy"]), float(wp["tol_m"]) - float(d["keep_in_m"]), float(d["move_m"]))
+        far = math.hypot(x - p[0], y - p[1])
+        if far > 0.05:                                           # it stops arrive_m short of the point: aim that much further, so the move itself is move_m
+            q = (far + 0.8 * float(d["arrive_m"])) / far
+            x, y = p[0] + q * (x - p[0]), p[1] + q * (y - p[1])
         name = f"z_dig_{st['cycle']}_{k}"
         m.cfg["waypoints"][name] = dict(wp, x=x, y=y, yaw=None, arrive_m=float(d["arrive_m"]))
         m.plan[m.idx + 1:m.idx + 1] = [dict(kind="goto_waypoint", target=f"w:{name}", cycle=st["cycle"], phase="dig", scoop=k),
                                        dict(kind="excavate", cycle=st["cycle"], phase="dig", scoop=k)]
-        self._note(f"scoop {k}/{int(d['scoops'])} done: next spot {math.hypot(x - p[0], y - p[1]):.2f} m away at {math.degrees(math.atan2(y - p[1], x - p[0])):.0f} deg{why}", "INFO")
+        self._note(f"scoop {k}/{int(d['scoops'])} done: next spot {far:.2f} m away at {math.degrees(math.atan2(y - p[1], x - p[0])):.0f} deg{why}", "INFO")
 
     def next_spot(self, c, p, centre, keep, move):
         """Point `move` m from the pose p in a random direction: inside `keep` m of the given point, floor free that far plus room for the front

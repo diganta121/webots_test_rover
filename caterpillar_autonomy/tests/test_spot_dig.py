@@ -70,9 +70,9 @@ class SpotDigTests(IsolatedTest):
         self.assertEqual([s["scoops"] for s in m.zone.summary], [2, 2])
         for a, b in (spots[:2], spots[2:]):
             self.assertGreaterEqual(math.dist(a, b), 0.24)
-            self.assertLessEqual(math.dist(a, b), 0.51)
+            self.assertLessEqual(math.dist(a, b), 0.61)        # aimed 0.1 m further: the real rover stops that much short
         for s in spots:
-            self.assertLessEqual(math.dist(s, (6.0, 2.5)), 0.36)      # inside the accepted 0.5 m with room for errors
+            self.assertLessEqual(math.dist(s, (6.0, 2.5)), 0.46)      # inside the accepted 0.5 m with room for errors
         self.assertGreater(math.dist(spots[0], spots[2]), 0.01)      # another place every cycle
 
     def test_n_is_a_setting(self):

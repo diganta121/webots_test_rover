@@ -206,8 +206,8 @@ def score(rows, run, case, cycles):
             cur.update(b=(px, py))
             legs.append(cur)
             cur, pend = dict(kind="dig", len=0.0, a=(px, py)), None
-        if r["state"] == "DUMP":
-            pend = None
+        if r["state"] in ("DUMP", dig_state):
+            pend = None                                          # it was a real dump step, or the way to the next scoop of the same cycle
         if r["state"] != prev:
             if r["state"] == dig_state and prev != dig_state:
                 digs.append(dict(t=r["t"], err=round(math.hypot(x - run["dig"][0], y - run["dig"][1]), 3), pose_err=round(math.hypot(ex, ey), 3), at=[round(x, 2), round(y, 2)],

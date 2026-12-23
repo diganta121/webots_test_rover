@@ -117,7 +117,16 @@ The board clamps without a reply (FW:174). `BAD_ANGLE` is sent only outside 0..2
 
 **Cannot protect against:** all four in full. They need firmware (checksum, host timeout), wiring (E-stop that cuts servo power) or other hardware (position feedback).
 
+## New command the rover sends (2026-12-23)
+
+The zone mission no longer pushes with the chassis. It stands still and sends `ACTION,<seq>,EXCAVATE` (name: `mission.zones.dig.action`), then waits up to
+60 s for `DONE,<seq>,EXCAVATE`. The firmware read here does not know that command and answers NACK: nothing moves, the rover logs it, does no second scoop in that cycle and
+drives to dump. The firmware has to do the whole scoop (down, dig, up, stowed for driving) before it says DONE. After a switch to manual, or when a dig is broken off, the rover sends `ARM_UP`.
+With `arm.enabled: true` the host moves the joints itself (`autonomy/arm/excavate.py`) instead of sending EXCAVATE.
+
 ## Questions for the owner
+
+0. What is the excavate command called in the new arm firmware, and does it answer DONE only when the arm is stowed again?
 
 1. May host software work around findings 1, 2, 4 and 7, with no firmware change?
 2. Which current sensors are fitted on left, right and total? What voltage does each give at rest at the ESP32 pin, and how many mV per amp after any divider?

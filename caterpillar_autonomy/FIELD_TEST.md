@@ -132,7 +132,8 @@ Save, restart, repeat once.
 
 ### The first cycle (30-40 min)
 
-What should happen: it drives to the excavation point, moves forward 0.3 m, backs out, then drives to the dump point.
+What should happen: it drives to a random spot up to 0.25 m from the excavation point and stands still (excavate command, or 3 s of waiting while the mechanism is off),
+drives about 0.5 m in a random free direction, stands still again, then drives to the dump point. Settings: `mission.zones.dig` (`scoops` = how many times, `move_m`, `random_m`).
 It cannot sit at the excavation any more: after 90 s near the point, or 60 s without getting closer, it goes to dump empty. A cycle is limited to 400 s.
 
 | You see | Do |
