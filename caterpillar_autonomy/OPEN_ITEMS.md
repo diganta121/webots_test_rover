@@ -19,7 +19,7 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 ## B1. Before the real rover moves (needs the rover)
 - [ ] RealSense udev rule on this laptop (`dialout` is done).
 - [ ] `encoders.counts_per_rev`, front encoder wiring, camera angle, `depth.x_m` (0.0) against `camera.x_m` (0.2) for the same camera, speed, arena and tag positions: FIELD_TEST.md, page 1.
-- [x] Left and right were mixed up on the real rover (reported by the owner). Measured on the recording of 2026-12-22, 3686 picture pairs: the command "turn right" turned it left in 96 % of 217 pairs, never right; "forward" drove forward. `hardware.invert_turn: true` is now set in `user_overrides.yaml` (backup: `user_overrides.backup_2026-12-23.yaml`) and in the field file, whose old setting would have driven backwards. **needs the rover**: confirm with wheels raised, then the turn check (90 deg left must be left). It also explains part of faults 1 and 2: every correction turned the wrong way.
+- [x] Left and right were mixed up on the real rover (reported by the owner). Measured on the recording of 2026-12-22, 3686 picture pairs: the command "turn right" turned it left in 96 % of 217 pairs, never right; "forward" drove forward. `hardware.invert_turn: true` is now set in `user_overrides.yaml` (backup: `user_overrides.backup_2026-12-23.yaml`) and in the field file, whose old setting would have driven backwards. **needs the rover**: confirm with wheels raised, then the turn check (90 deg left must be left). **Corrected the same day:** the bytes (left +, right -) were the command "turn LEFT", so in this recording left was left (88 picture pairs, +187 deg) and it does NOT explain faults 1 and 2. The setting stays right: `invert_forward` + `invert_turn` send exactly these bytes. The settings saved at 13:23:43 that day would have turned it the wrong way after a restart.
 - [ ] Preflight has never given GO with the real boards and camera.
 - [x] Rover width: the setting was 0.45 m, the CAD model (`BOT_URDF`, 2026-12-19) says 0.507 m over the wheels. Now 0.51 for the real rover. **fixed**; measure once with the tape: **needs the rover**.
 - [ ] Wheel radius: CAD 0.0845 m, now the default and in the field settings. Your own `user_overrides.yaml` still says 0.08 (distances 5 % short) and wins; it was not changed. The 2 m drive decides: **needs the rover**.
@@ -83,8 +83,12 @@ Still open, no contact but the mission fails:
 - The LiDAR warning (about 110 points per scan) is right for this world: it has no walls at LiDAR height, only rocks and tag boards return the beam. Limit not changed.
 - Webots boards thinner than 0.1 m are drawn 0.6 m thick, so the tag face is 0.24 m in front of its position in `lunar_arena.wbt`. World not changed.
 
-## B3b. TODO: automatic self-check of the whole rover (asked for by the owner 2026-12-23; planned, NOT built)
-Why: left and right were mixed up, the IMU was silent and two encoders were dead, and no step said so. Today's steps ask a person what moved, or trust the IMU.
+## B3b. TODO: automatic self-check of the whole rover (asked for by the owner 2026-12-23; first version built, simulator only)
+**Built:** Self-test step "Automatic check" (`autonomy/autocheck.py`, `autocheck_run.py`): motor directions, encoders, IMU, camera angle, tag positions, plus warnings.
+It proposes, you confirm, it runs again (at most 2 rounds) and takes back what did not help. Tests: `tests/test_autocheck.py`, `tools/autocheck_eval.py`. **Needs the rover and Webots: not run there.**
+**Not built** from the table below: motor power, straight line, stopping, delays, LiDAR mirror and x / y, pose filter, settings files, receiver / watchdog, arm, short version before each mission.
+
+Plan it came from. Why: left and right were mixed up, the IMU was silent and two encoders were dead, and no step said so. Today's steps ask a person what moved, or trust the IMU.
 Idea: one button, about 20-30 s, 1 m of free floor and a tag 1.5-3 m ahead. Stand still 3 s, turn a little left, a little right, drive 0.3 m forward. Compare what was
 commanded with what every sensor saw, print "right / WRONG / not known" with the numbers, correct what is proven, repeat to prove it, at most 4 rounds, else put the old
 values back. The picture is the judge (turning left moves the scene right, driving forward makes it grow): it needs no setting that could itself be wrong.

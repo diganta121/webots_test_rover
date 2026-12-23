@@ -10,6 +10,14 @@ The panel is drawn by autonomy/web/app.js (stDetail); this module only builds th
 SECTIONS = ("does", "needs", "measures", "proposes")
 
 INFO = {
+    "auto_check": dict(
+        does="The rover compares what it was TOLD with what its sensors SAW: 3 s still, about 10 deg left and right, 0.3 m forward. The tag is the judge. It says right / WRONG / CHECK / "
+             "not measured for each part, asks before a correction, repeats the moves to prove it, and takes a correction back when it does not help (at most 2 rounds).",
+        needs="Wheels on the FLOOR, 1 m free all round (also behind the rover), a tag upright 1.5-3 m straight ahead, nobody in view, E-stop in the hand. It MOVES by itself after Start.",
+        measures="Motor directions, encoders (dead, sign, side, scale), IMU (data, direction, size, bias), camera angle and height, tag size against the depth camera, visual odometry, LiDAR angle, "
+                 "distances between tags against the arena file.",
+        proposes="hardware.invert_turn / invert_forward / swap_sides / invert_left / invert_right, encoders.invert / swap_sides / counts_per_rev, imu.yaw_sign / gyro_scale, depth and camera pitch_deg / z_m, "
+                 "lidar.yaw_deg / mirror. Never the tag size, never a tag position. Applied only after you confirm; kept only with Save fixes."),
     "links": dict(
         does="Checks that every board the rover needs is connected and talking: motor ESP32, LiDAR + IMU board, camera, mechanism.",
         needs="Nothing moves. Boards plugged in and powered; the Connections tab shows them.",

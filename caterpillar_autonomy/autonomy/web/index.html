@@ -379,6 +379,7 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <button onclick="stReport()">Report</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
   <div class="small" id="stHelp" style="margin:6px 0">Steps are listed in the order to do them. A step proposes settings: they apply live, you see before and after, <b>Discard</b> takes one back, <b>Save fixes</b> keeps them.</div>
   <div class="row"><button class="go" onclick="stFullRun('fullSmallM')" title="Every check that needs no hands, in order. Nothing moves unless the box below is ticked. Steps that need hands are listed as skipped with the reason.">Quick full self-test (no hands)</button><label class="small"><input type="checkbox" id="fullSmallM"> allow small motions (pivots of 20-35 degrees; off = nothing moves)</label></div>
+  <div class="row"><button class="go" onclick="acRun()" title="The rover moves by itself: 10 degrees left and right, 0.3 m forward. It finds wrong motor directions, encoders, IMU, camera angle, and asks before it changes anything.">Automatic check (moves, 20 s)</button><span class="small">wheels on the floor, 1 m free all round, a tag 1.5-3 m ahead, E-stop in the hand</span></div>
   <div id="stFull"></div>
   <div id="stQuick"></div>
   <div class="stgrid"><div id="steps"></div></div>

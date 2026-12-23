@@ -195,6 +195,7 @@ class MotorEsp32:
         self.sender_t = time.monotonic()          # heartbeat of the sender thread (watchdog)
         # ---- wheel encoders (motor_esp32_v2: ENC,ts_ms,fl,fr,rl,rr = cumulative signed x4 counts since the board booted)
         self.enc = None                           # last counts (4 ints) as sent by the board
+        self.enc_swap = False                     # encoders.swap_sides as it was at the last line
         self.enc_ts_ms = None
         self.enc_t = 0.0                          # host monotonic time of the last ENC line
         self.enc_zero = None                      # counts at the first line: wheel angles start at 0 whatever the board's uptime
@@ -232,6 +233,13 @@ class MotorEsp32:
             if len(p) != 6:
                 raise ValueError(s)
             ts, counts = int(p[1]), tuple(int(x) for x in p[2:6])
+            swap = bool(self.cfg["encoders"].get("swap_sides", False))
+            if swap:                                              # left and right plugs mixed up (found by the automatic check)
+                counts = (counts[1], counts[0], counts[3], counts[2])
+            if swap != self.enc_swap and self.enc is not None:    # switched live: the wheel angles go on where they were
+                e, z = self.enc, self.enc_zero
+                self.enc, self.enc_zero = (e[1], e[0], e[3], e[2]), (z[1], z[0], z[3], z[2])
+            self.enc_swap = swap
         except ValueError:
             self.enc_bad += 1
             return

@@ -22,6 +22,10 @@ Wheels raised until step 6. One person keeps a hand on the power cut-off. RC tra
 | 9 | 36-46 | **1 cycle, recorded.** Put it anywhere in the start zone, any heading, 1 m clear around it. Start. It turns on the spot (up to 40 s) until the tags give its position, and only then drives off | it says "position found from tags ..." and the tags fit the arena file to a few cm, the map shows it where it really stands, it digs and comes back to dump. Wrong place on the map: E-STOP, back to step 7 | the start is random in the competition |
 | 10 | 46-60 | 3 cycles, or repeat what failed. Copy `recordings/`, `logs/`, `config/user_overrides.yaml` | | |
 
+**Automatic check (30 s to 1 min with a correction; try it after step 5, not yet proven on the rover):** rover on the floor, 1 m free all round, a tag 1.5-3 m straight ahead, hand on the cut-off.
+`bash scripts/rover.sh calibrate`, Self-test, **Automatic check**, Start. It turns a little left and right and drives 0.3 m. Read the WRONG lines; **Apply and check again** if the proposal
+makes sense, else **Keep the old values**. PASS: **Save fixes**. It does not replace the tape (step 6) or the hand-turned wheel (step 4).
+
 **If it stops, read the reason:** it now names the source.
 
 | It says | Do |
