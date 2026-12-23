@@ -63,6 +63,8 @@ mission:
       far_stall_s: 60.0        # anywhere on the dig leg: not getting closer for this long -> go to dump empty
       far_stall_s_per_m: 6.0   # ... plus this for every metre over 8 m from the dig point: in a large arena a detour takes longer
       cycle_s: 400.0           # one cycle; the dig leg ends early enough to leave time for the way back
+      cycle_route_m: 16.0      # ... for this much driving (start -> dig -> dump); every metre more adds its time at the return speed below
+      cycle_max_s: 900.0       # ... but never more than this
       return_speed_frac: 0.5   # way back is planned at this share of approach.v_max_mps ...
       return_extra_s: 40.0     # ... plus this
       blocked_accept_s: 2.0    # inside tol_m of the dig point and stopped by the safety layer for this long -> work here

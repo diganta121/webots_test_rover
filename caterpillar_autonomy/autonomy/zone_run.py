@@ -16,7 +16,7 @@ import random
 
 from .mathutil import wrap
 
-DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, blocked_accept_s=2.0, progress_m=0.10,
+DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, cycle_route_m=16.0, cycle_max_s=900.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, blocked_accept_s=2.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
                 max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True)
 
@@ -32,6 +32,7 @@ class ZoneRun:
     def reset(self):
         self.cyc = None                # cycle number the clock belongs to
         self.cyc_s = 0.0               # seconds of this cycle (manual / dead link not counted)
+        self.cyc_lim = None            # its time limit: worked out in the first tick with a known position
         self.near_s = 0.0              # seconds near the dig point without digging, this cycle
         self.near_best, self.stall_s = math.inf, 0.0       # closest so far on this dig leg, seconds since it got closer
         self.shifted = False           # the dig point of this cycle was already moved once
@@ -114,7 +115,7 @@ class ZoneRun:
         if n is None:
             return
         if n != self.cyc:
-            self.cyc, self.cyc_s, self.near_s = n, 0.0, 0.0
+            self.cyc, self.cyc_s, self.cyc_lim, self.near_s = n, 0.0, None, 0.0
             self.near_best, self.stall_s = math.inf, 0.0
             self.shifted = self.reloc = self.late = False
             self.dump_fails = 0
@@ -189,6 +190,17 @@ class ZoneRun:
             return p[0] + 0.5 * move * math.cos(h), p[1] + 0.5 * move * math.sin(h), " (little room: the freest direction)"
         return centre[0], centre[1], " (back to the excavation point)"
 
+    def cycle_limit(self):
+        """Time limit of this cycle: cycle_s, plus the planned time (the slow return speed) for every metre here -> dig -> dump beyond cycle_route_m.
+        36 x 20 m: 68 m of driving do not fit into the 400 s that a 9 x 5 m arena needs, the rover turned back before it had dug."""
+        L, a, b = self.c, self._wp(f"z_dig_{self.cyc}"), self._wp("z_dump")
+        lim, d = float(L["cycle_s"]), self._dist(f"z_dig_{self.cyc}")
+        if a is None or b is None or not math.isfinite(d):
+            return lim
+        far = d + math.hypot(a["x"] - b["x"], a["y"] - b["y"]) - float(L["cycle_route_m"])
+        v = max(float(self.m.cfg["approach"]["v_max_mps"]) * float(L["return_speed_frac"]), 0.02)
+        return max(lim, min(float(L["cycle_max_s"]), lim + max(0.0, far) / v))
+
     def _reloc_point(self):
         """Writes waypoint z_tags: reloc_dist_m in front of the start-zone tag nearest to the dump point, facing it. False without tags."""
         cfg, d = self.m.cfg, self._wp("z_dump")
@@ -217,6 +229,8 @@ class ZoneRun:
                 m.recovery.find_start(t)
             return                                               # no clocks and no distances while the position is unknown
         self.cyc_s += c.dt
+        if self.cyc_lim is None:
+            self.cyc_lim = self.cycle_limit()
         kind, state = st["kind"], m.state
         if kind == "excavate" and state in ("EXC_ARM_UP", "EXC_RETREAT", "SETTLE") and not self.done:
             self.done = True
@@ -225,9 +239,9 @@ class ZoneRun:
             self.done = True
             self.summary[-1]["dumped"] = True
             self._note(f"dumped after {self.cyc_s:.0f} s" + ("" if self.summary[-1]["dug"] else f" (empty: {self.summary[-1]['why']})"), "INFO")
-        if not self.late and self.cyc_s > float(L["cycle_s"]):
+        if not self.late and self.cyc_s > self.cyc_lim:
             self.late = True
-            self._note(f"over the {L['cycle_s']:g} s cycle limit at {m.step_text()}")
+            self._note(f"over the {self.cyc_lim:.0f} s cycle limit at {m.step_text()}")
         if kind != "goto_waypoint" or not self.competition or state not in ("GOTO", "RECOVER"):
             return
         if st["phase"] == "reloc":
@@ -260,7 +274,7 @@ class ZoneRun:
                 return self.go_dump(t, f"stuck near the excavation point for {self.near_s:.0f} s")
             if self.stall_s > float(L["far_stall_s"]) + float(L["far_stall_s_per_m"]) * max(0.0, self.near_best - 8.0):      # far away a detour takes longer (16 m: 108 s)
                 return self.go_dump(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)")
-            if self.cyc_s > float(L["cycle_s"]) - back:
+            if self.cyc_s > self.cyc_lim - back:
                 return self.go_dump(t, f"{self.cyc_s:.0f} s used and the way back needs about {back:.0f} s")
         if st.get("scoop") and state == "GOTO" and self.scooped is not None:
             p = self._pose()

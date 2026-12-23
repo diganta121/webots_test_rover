@@ -70,5 +70,32 @@ class BlockedNearTheDigPoint(IsolatedTest):
         self.assertIsNone(self.run_blocked(-0.9, True, 10.0))
 
 
+class CycleLimit(IsolatedTest):
+    def limit(self, x_dig, **limits):
+        cfg = make()
+        cfg["mission"]["zones"]["excavation"]["x_m"] = x_dig
+        cfg["mission"]["zones"].setdefault("limits", {}).update(limits)
+        m = Mission(cfg, _Nav())
+        m.zone._pose = lambda: (1.0, 4.0, 0.0)
+        m.start(0.0)
+        m.zone.looked = True
+        m.zone.tick(_Ctx(), 0.1)
+        return m.zone.cyc_lim
+
+    def test_a_small_arena_keeps_its_limit(self):
+        self.assertEqual(self.limit(7.3), 400.0)
+
+    def test_it_grows_with_the_way_and_stops_at_the_bound(self):
+        a, b = self.limit(17.0), self.limit(33.0)
+        self.assertGreater(a, 450.0)
+        self.assertGreater(b, a + 100.0)
+        self.assertLessEqual(b, 900.0)
+        self.assertEqual(self.limit(200.0), 900.0)
+
+    def test_the_bound_never_shortens_a_limit_set_by_hand(self):
+        self.assertEqual(self.limit(7.3, cycle_s=1000.0), 1000.0)
+        self.assertEqual(self.limit(7.3, cycle_s=60.0), 60.0)
+
+
 if __name__ == "__main__":
     unittest.main()
