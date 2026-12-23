@@ -77,7 +77,8 @@ Still open, no contact but the mission fails:
 ## B3. Calibration
 - [x] Under ROS on the real rover every step that moves it is refused, on purpose. Use `bash scripts/rover.sh calibrate`. **needs the rover** to confirm; only a dry run was possible.
 - [ ] Allow those steps under ROS: **needs your answer** (it removes a safety block).
-- [ ] Webots, through ROS: the failures of 2026-12-23 (floor plane, camera motion scale, and the focal length "pass" with +363 cm) had one cause: the test started the rover 0.4 m in front of a rock, so it could not move and saw no floor. New start on the free axis of tag 0; the focal length step now fails, and changes nothing, on such a result. Passes in the fast simulator; Webots: **pending**, `bash tools/ros_calib_check.sh` (nothing else may run).
+- [x] Webots, through ROS: the failures of 2026-12-23 (floor plane, camera motion scale, and the focal length "pass" with +363 cm) had one cause: the test started the rover 0.4 m in front of a rock, so it could not move and saw no floor. New start on the free axis of tag 0; the focal length step now fails, and changes nothing, on such a result. Webots on 461f913: 12 pass, 3 warn, 0 fail, the rest needs real boards; depth floor 0.201 m (true 0.199), focal length 1.058 rad (true 1.04). Repeat: `bash tools/ros_calib_check.sh` (nothing else may run).
+- [ ] Visual odometry reads 11 % short in that run (1.36 m against 1.52 m by the tag), a warning. In missions the wheels carry the distance. **needs the rover**: the 2 m drive compares both.
 - [x] The tag size is no longer changed by the depth / tag step without a question. **fixed** in tests.
 - The LiDAR warning (about 110 points per scan) is right for this world: it has no walls at LiDAR height, only rocks and tag boards return the beam. Limit not changed.
 - Webots boards thinner than 0.1 m are drawn 0.6 m thick, so the tag face is 0.24 m in front of its position in `lunar_arena.wbt`. World not changed.
