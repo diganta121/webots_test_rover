@@ -1561,10 +1561,10 @@ class SelfTest:
             info.update(hfov_new=hfov_new, tag_size_new=tag_new, choice=ch)
             if ch == "Fix the focal length":
                 self.fix("camera.hfov_rad", hfov_new)
-                return PASS, err + f": camera.hfov_rad set to {hfov_new} (applied live). Run 'Camera focal length' for a proper fit.", info
+                return WARN, err + f": camera.hfov_rad set to {hfov_new} (applied live) from ONE distance, which cannot tell a wrong tape distance from a wrong lens. Run 'Camera focal length' to confirm it.", info
             if ch == "Fix the tag size":
                 self.fix("vision.tag_size_m", tag_new)
-                return PASS, err + f": vision.tag_size_m set to {tag_new}. (This hides a wrong field of view at this one distance; visual odometry stays wrong if the FOV is.)", info
+                return WARN, err + f": vision.tag_size_m set to {tag_new}, from ONE distance. (This hides a wrong field of view at this one distance; visual odometry stays wrong if the FOV is.)", info
             return WARN, err + ": nothing changed", info
         return PASS, f"range accurate ({meas:.2f} m vs {true_r:.2f} m), {fps:.1f} fps", info
 

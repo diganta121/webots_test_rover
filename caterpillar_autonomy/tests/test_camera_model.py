@@ -129,6 +129,7 @@ class CamFocalTests(IsolatedTest):
             self.assertIn("Fix the tag size", seen.get("opts", ()))
             self.assertNotIn("vision.tag_size_m", stt.fixes)
             self.assertAlmostEqual(stt.fixes["camera.hfov_rad"], 0.80, delta=0.04)
+            self.assertEqual(s["status"], "warn", "a setting changed from ONE distance is not a pass: " + s["msg"])
         finally:
             sa.stop()
 
