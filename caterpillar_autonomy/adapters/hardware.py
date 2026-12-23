@@ -575,7 +575,7 @@ class HardwareIO:
 
     def __init__(self, cfg, log=print):
         self.cfg, self.log = cfg, log
-        self.motor = self.mech = self.cam = None
+        self.motor = self.mech = self.cam = self.rear = None
         self.sensor_link = None
         self.stream = make_lidar_stream(cfg)
         self.imu_link = None
@@ -1012,6 +1012,13 @@ class HardwareIO:
             self.connect_mechanism(h["mechanism_port"])
         if (cfg["features"]["camera"] or self.only) and self._want("camera"):
             self.connect_camera()
+            if (cfg.get("camera_rear") or {}).get("enabled") and not self.only:
+                from .rear_camera import RearCamera
+                try:
+                    self.rear = RearCamera(cfg, self.log)
+                    self._clear("rear camera")
+                except Exception as e:                         # an extra: the rover drives without it
+                    self._problem(f"rear camera: {e}", "rear camera")
         return self
 
     # ------------------------------------------------------------ frame
@@ -1045,6 +1052,8 @@ class HardwareIO:
                 f.depth, f.depth_new = DepthFrame(t=pack[3] if pack[3] is not None else f.t, depth=pack[1], fx=fx, fy=fy, cx=cx, cy=cy), True
                 if pack[4] is not None:
                     f.aux["rs_gray"] = pack[4]                        # (t, gray, (w, h, fx, fy, cx, cy), "ir1" | "color"), registered to f.depth
+        if self.rear is not None and self.rear.latest() is not None:
+            f.aux["rear_tags"] = self.rear.latest()
         scan = self.stream.take_scan()
         if scan is not None:
             f.lidar, f.lidar_new = scan, True                         # scan.t = time of its last point (host clock)
@@ -1363,5 +1372,8 @@ class HardwareIO:
     def close(self):
         for k in ("motor", "mechanism", "camera", "sensor", "imu"):
             self.disconnect(k)
+        if self.rear is not None:
+            self.rear.close()
+            self.rear = None
         if self.bno is not None:
             self.bno.close()

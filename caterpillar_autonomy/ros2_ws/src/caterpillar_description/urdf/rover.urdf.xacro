@@ -24,6 +24,7 @@
   Arguments (metres and radians; the launch file converts from robot.yaml's degrees):
     lidar_x lidar_y lidar_z lidar_yaw   laser frame, relative to base_link
     cam_x cam_y cam_z cam_pitch cam_yaw camera_link, relative to base_link (cam_pitch positive = nose down)
+    rear_x rear_y rear_z rear_pitch rear_yaw   rear_camera_link: the webcam that looks backwards (robot.yaml camera_rear)
 -->
 <robot name="caterpillar_rover" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="lidar_x" default="0.02"/>
@@ -35,6 +36,11 @@
   <xacro:arg name="cam_z" default="0.199"/>
   <xacro:arg name="cam_pitch" default="0.0"/>
   <xacro:arg name="cam_yaw" default="0.0"/>
+  <xacro:arg name="rear_x" default="0.18"/>
+  <xacro:arg name="rear_y" default="0.16"/>
+  <xacro:arg name="rear_z" default="0.6"/>
+  <xacro:arg name="rear_pitch" default="0.0"/>
+  <xacro:arg name="rear_yaw" default="3.141593"/>
 
   <xacro:property name="mesh_dir" value="package://caterpillar_description/meshes/cac_bot"/>
   <!-- CAD frame numbers: the ground plane (between the four wheel contacts) is at z = -0.15 in the CAD frame; the wheel axle is 0.0845 above it. -->
@@ -201,4 +207,16 @@
     <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
   </joint>
 
+  <!-- The webcam on the camera post, looking backwards. Not in the CAD export; pose from robot.yaml camera_rear. -->
+  <link name="rear_camera_link">
+    <visual>
+      <geometry><box size="0.025 0.06 0.025"/></geometry>
+      <material name="sensor_orange"/>
+    </visual>
+  </link>
+  <joint name="rear_camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_camera_link"/>
+    <origin xyz="$(arg rear_x) $(arg rear_y) $(arg rear_z)" rpy="0 $(arg rear_pitch) $(arg rear_yaw)"/>
+  </joint>
 </robot>

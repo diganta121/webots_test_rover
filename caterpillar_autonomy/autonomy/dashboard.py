@@ -59,7 +59,7 @@ def render_cache_hz(app):
 
 
 # The pictures and the map data the rover draws only when somebody asks. With dashboard.render: off they answer 503 (a ground station draws them itself).
-RENDERED = ("/frame.jpg", "/video", "/lidar.png", "/map.png", "/depth.jpg", "/api/world")
+RENDERED = ("/frame.jpg", "/video", "/lidar.png", "/map.png", "/depth.jpg", "/rear.jpg", "/api/world")
 
 
 def render_refused(app, path):
@@ -316,6 +316,17 @@ def api_get(app, path, query=""):
         if q.get("cams") and hasattr(io, "probe_cameras"):
             out["cameras"] = io.probe_cameras()
         return 200, out, "application/json"
+    if path == "/rear.jpg":                                      # the webcam that looks backwards (natively; under ROS only its tag sightings travel)
+        def rear_jpg():
+            img = getattr(app.io, "rear_image", None)
+            if img is None:
+                img = getattr(getattr(app.io, "rear", None), "image", None)
+            if img is None:
+                img = np.full((120, 160, 3), 30, np.uint8)
+                cv2.putText(img, "no rear picture", (18, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1)
+            img = cv2.resize(img[:, :, :3], (480, int(480 * img.shape[0] / img.shape[1])))
+            return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
+        return 200, _cached(app, "rear", render_cache_hz(app), rear_jpg), "image/jpeg"
     if path == "/depth.jpg":
         def depth_jpg():
             from .depth import colorize

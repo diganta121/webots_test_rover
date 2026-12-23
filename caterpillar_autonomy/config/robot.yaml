@@ -107,6 +107,26 @@ camera:
   exposure: null               # null = auto. A short fixed exposure (e.g. -6 on DirectShow) stops motion blur while turning AND keeps 30 fps
                                # (a webcam with automatic exposure in dim light drops to 8-15 fps). Live slider in the dashboard.
   backend: auto                # webcam capture backend: auto (DirectShow, then MSMF, on Windows) | dshow | msmf | any
+# Small webcam on the camera post, looking BACKWARDS (new 2026-12-23). All tags stand in the start zone, so it sees them while the rover drives away from
+# them. Only its tag sightings are used (no obstacles: it has no depth). Position, tilt and field of view are GUESSES until measured: with
+# verified: false its sightings count only after they have agreed with the front camera's position for a while (rear_camera.py).
+camera_rear:
+  enabled: false
+  verified: false              # true = position, tilt and hfov_rad below are measured
+  device: auto                 # auto = the first camera that is not the RealSense | a number | a path (/dev/v4l/by-id/...)
+  width: 1280
+  height: 720
+  fps: 15
+  fourcc: MJPG
+  hfov_rad: 1.05               # MEASURE (or from the data sheet): 60 deg is typical for a small webcam
+  calibration_file: null
+  x_m: 0.18                    # MEASURE: forward / left / height of the lens, as for camera
+  y_m: 0.0
+  z_m: 0.60
+  pitch_deg: 0.0               # + = tilted DOWN
+  yaw_deg: 180.0               # straight back
+  rotate_180: false
+  hz: 8                        # pictures searched for tags per second
 vision:
   backend: auto                # auto | pupil_apriltags | aruco
   family: tag36h11
@@ -1347,16 +1367,19 @@ platforms:
 profiles:
   webots:
     yolo: {backend: sim}
-    depth: {min_range_m: 0.6, y_m: 0.048, stride: 4}
+    depth: {min_range_m: 0.3, x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0, stride: 4}
+    camera: {x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0}      # on the CAD model's camera post (front left)
+    camera_rear: {enabled: true, verified: true, x_m: 0.18, y_m: 0.16, z_m: 0.6, pitch_deg: 5.0, width: 640, height: 480, hfov_rad: 1.04}
+    ros_bridge: {lidar_z_m: 0.13}
     stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
-    robot:                     # taken from the world file: wheel cylinder r=0.043, wheels at y=+-0.11, body 0.20 x 0.15
-      wheel_radius_m: 0.043    # 0.03 from 2026-11-28 to 2026-12-22 made every distance 30 % too short: the rover drove into the wall beyond its goal
-      track_width_m: 0.14
-      length_m: 0.24
-      width_m: 0.20
+    robot:                     # the owner's rover (CAD model BOT_URDF, tools/cad_rover.py). Until 2026-12-23 a stock ROSbot: 0.24 x 0.20 m, wheel radius 0.043
+      wheel_radius_m: 0.0845
+      track_width_m: 0.60      # effective skid-steer track (the wheels stand 0.427 m apart)
+      length_m: 0.47
+      width_m: 0.51
       v_max_mps: 0.35
       w_max_rad_s: 1.2
-      max_wheel_rad_s: 26.0
+      max_wheel_rad_s: 13.0
     webots:
       control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up

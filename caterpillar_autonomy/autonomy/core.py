@@ -50,6 +50,7 @@ from .vision import CameraModel, TagDetector, to_gray
 from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
 from .sensor_guard import SensorGuard
+from .rear_tags import RearTrust, to_obs
 from .start_fix import StartFix
 from .zones import PoseCheck, ZoneMap
 
@@ -254,6 +255,9 @@ class AutonomyCore:
         self.slam_last = {}
         self.depth_stats = {}
         self.pose_epoch = 0           # counts the position jumps from take_start_fix (brain_node: RTAB-Map starts again)
+        rc = cfg.get("camera_rear") or {}
+        self.rear_trust = RearTrust(rc.get("verified", False)) if rc.get("enabled") else None
+        self._rear_t, self.rear_obs = -math.inf, []
         self._fix_idle = False        # the search was stopped before it found the position: start_fix goes on collecting without a mission
         self.start_fix = None         # StartFix while the rover looks for its start position (zone mission); no tag goes into the filter meanwhile
         self.pose_found = False       # the position was measured from the tags (not the configured start pose) and the rover was not carried since
@@ -935,10 +939,37 @@ class AutonomyCore:
                             pass_=self.detector.last_pass, q=round(o.quality, 1))
         for i in before - {o.id for o in obs}:
             self._event(f"tag {i} left the view", "DEBUG", "vision")
-        ec = self.cfg["ekf"]
         if self.ekf.initialised and self.ekf.pos_std < 1.0:     # what the camera has looked at (explore picks new ground)
             yaw = self.ekf.x[2] + math.radians(self.cfg["camera"].get("yaw_deg", 0.0))
             self.coverage.mark((self.ekf.x[0], self.ekf.x[1], yaw), self.cam.hfov, self.cfg["explore"]["view_range_m"], now, 0.0)
+        self._use_tags(raw, obs, delta, t)
+        if self.vo and r.get("vo") is not None:
+            v = r["vo"]
+            v["_fresh"] = True
+            self._vo_new = v
+            if not v["ok"] and v["reason"] != "first frame":
+                self._event_once("vofail", f"visual odometry: {v['reason']}", "DEBUG", "vision", 5.0)
+        if self.vo:
+            self._set_track("vo", self.vo.pose)
+        vg = r.get("vg")
+        if vg is not None:
+            self.vg_last = vg
+            if vg["ok"]:
+                self.vg_rate.push(t, vg["rate"])
+                self.vg_pending += vg["dth"]
+            else:
+                self.vg_pending = 0.0
+        if self.yolo and self.ekf.initialised:
+            # every model takes the frame only when its own switch / rate limit allows it; a hand-over, never a wait (own threads)
+            self.yolo.submit(img, t, tuple(self.ekf.x), (r.get("aux") or {}).get("detect"))
+        if self.ai is not None:
+            self._ai_submit(img, t, want)
+        if self.md is not None:
+            self.md.submit(img, t, self._ai_t)
+
+    def _use_tags(self, raw, obs, delta, t):
+        """Tag sightings of one picture (front or rear camera) -> start search / pose filter. raw: robot frame at capture time t; obs: robot frame of now."""
+        ec = self.cfg["ekf"]
         # two (or more) map tags in this frame: the heading from the pair (positions only) replaces each tag's own orientation estimate
         pr = None
         if ec.get("pair_fix", True):
@@ -1020,29 +1051,27 @@ class AutonomyCore:
                 if self.slam:
                     sp, sy = self.ekf.tag_sigmas(o.range_m)
                     self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
-        if self.vo and r.get("vo") is not None:
-            v = r["vo"]
-            v["_fresh"] = True
-            self._vo_new = v
-            if not v["ok"] and v["reason"] != "first frame":
-                self._event_once("vofail", f"visual odometry: {v['reason']}", "DEBUG", "vision", 5.0)
-        if self.vo:
-            self._set_track("vo", self.vo.pose)
-        vg = r.get("vg")
-        if vg is not None:
-            self.vg_last = vg
-            if vg["ok"]:
-                self.vg_rate.push(t, vg["rate"])
-                self.vg_pending += vg["dth"]
-            else:
-                self.vg_pending = 0.0
-        if self.yolo and self.ekf.initialised:
-            # every model takes the frame only when its own switch / rate limit allows it; a hand-over, never a wait (own threads)
-            self.yolo.submit(img, t, tuple(self.ekf.x), (r.get("aux") or {}).get("detect"))
-        if self.ai is not None:
-            self._ai_submit(img, t, want)
-        if self.md is not None:
-            self.md.submit(img, t, self._ai_t)
+    def _rear(self, frame):
+        """Tag sightings of the camera that looks backwards (adapters/rear_camera.py)."""
+        d = frame.aux.get("rear_tags")
+        if not d or self.rear_trust is None or d["t"] <= self._rear_t:
+            return
+        t = self._rear_t = float(d["t"])
+        ec = self.cfg["ekf"]
+        raw = [o for o in (to_obs(q, t) for q in d["obs"]) if o.id in self.cfg["markers"]
+               and all(math.isfinite(v) for v in (*o.p_robot, o.normal_heading)) and 0.2 < o.range_m <= ec["tag_max_range_m"]]
+        if not raw or (self.t_prev is not None and t < self.t_prev - 1.0):
+            return
+        delta = self.hist.delta(t)
+        obs = [self._obs_now(o, delta) for o in raw]
+        self.rear_obs = obs
+        if not self.rear_trust.verified and self.ekf.initialised and self.start_fix is None:
+            for o in obs:
+                if self.rear_trust.check(o, self.cfg["markers"][o.id], [float(v) for v in self.ekf.x[:3]], self.pose_found and self.ekf.pos_std < 0.15):
+                    self._event(self.rear_trust.text, "INFO" if self.rear_trust.ok else "WARN", "vision")
+        if self.rear_trust.ok:
+            self._event_once("rearuse", "rear camera: its tag sightings are used for the position", "INFO", "vision", 60.0)
+            self._use_tags(raw, obs, delta, t)
 
     # ------------------------------------------------------------------ ai branch: VLM advisor
     def _ai_submit(self, img, t, want):
@@ -1862,6 +1891,7 @@ class AutonomyCore:
                 self._vision(r, want)
                 self._toc("tags")
                 active_obs = next((o for o in self.obs_all if o.id == want), None) if want is not None else None
+        self._rear(frame)
         self._toc("vision_poll")
         if self.wd.soft:
             active_obs = None

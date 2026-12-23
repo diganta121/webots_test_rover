@@ -43,6 +43,8 @@ class WebotsIO:
         self.acc = self._opt(robot, "imu accelerometer", ts)        # optional devices: missing ones are simply not used
         self.gyro = self._opt(robot, "imu gyro", ts)
         self.depth_dev = self._opt(robot, "camera depth", period)
+        self.rear = self._opt(robot, "camera rear", 4 * period) if (cfg.get("camera_rear") or {}).get("enabled") else None      # about 4 Hz
+        self.rear_tags, self._rear_last, self._rear_next, self.rear_image = None, None, 0.0, None
         self.view = TruthView(cfg, self._true_cam(cfg), np.random.default_rng(5))
         self.lidar = robot.getDevice("laser")
         self.lidar.enable(period)
@@ -138,6 +140,17 @@ class WebotsIO:
             small[~np.isfinite(small)] = 0.0
             fx = (dw / 2.0) / math.tan(self.depth_dev.getFov() / 2.0) / st
             f.depth, f.depth_new = DepthFrame(t=t, depth=small, fx=fx, fy=fx, cx=small.shape[1] / 2.0, cy=small.shape[0] / 2.0), True
+        if self.rear is not None and t + 1e-6 >= self._rear_next:
+            raw = self.rear.getImage()
+            if raw:
+                if self.rear_tags is None:
+                    from adapters.rear_camera import RearTags
+                    self.rear_tags = RearTags(self.cfg)
+                self._rear_next = t + 4 * self.period / 1000.0
+                self.rear_image = np.frombuffer(raw, np.uint8).reshape((self.rear.getHeight(), self.rear.getWidth(), 4))
+                self._rear_last = self.rear_tags.find(self.rear_image, t)
+        if self._rear_last is not None:
+            f.aux["rear_tags"] = self._rear_last
         f.mech = self.mech.status(t)
         f.estop = self.estop
         if self.me is not None:

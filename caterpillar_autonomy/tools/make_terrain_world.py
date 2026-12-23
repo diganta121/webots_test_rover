@@ -132,8 +132,10 @@ def d435_robot(robot, cam_pitch_deg=None, cam_z=None, width=424, height=240):
         j = robot.index("DEF CAMERA_SLOT Pose {")
         k = robot.index("\n", robot.index("translation", j))
         mm = re.search(r"translation ([-\d.]+) ([-\d.]+) ([-\d.]+)", robot[j:k])
-        z = float(mm.group(3)) if cam_z is None else float(cam_z) - 0.034          # the devices sit 0.034 m above the slot
+        z = float(mm.group(3)) if cam_z is None else float(cam_z) - float(m.group(3))          # the devices may sit above the slot
         line = f"translation {mm.group(1)} {mm.group(2)} {z:.4f}"
+        if cam_pitch_deg is not None:
+            robot = robot[:k] + re.sub(r"^\n\s*rotation 0 1 0 [^\n]*", "", robot[k:], count=1)      # the slot's own tilt
         if cam_pitch_deg:
             line += f"\n      rotation 0 1 0 {math.radians(cam_pitch_deg):.6f}"
         robot = robot[:j] + robot[j:k].replace(mm.group(0), line) + robot[k:]

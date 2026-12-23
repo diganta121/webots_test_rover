@@ -391,7 +391,7 @@ function drawChart(win) {
 // ================================================================ VISION / SLAM
 let depthT = 0;
 function renderVis(s) {
-  if (s.depth && Date.now() - depthT > 400) { depthT = Date.now(); $('depthImg').src = '/depth.jpg?' + depthT; }
+  if (s.depth && Date.now() - depthT > 400) { depthT = Date.now(); $('depthImg').src = '/depth.jpg?' + depthT; $('rearImg').src = '/rear.jpg?' + depthT; }
   const d = s.depth; $('depthKv').innerHTML = d ? kvRows([['Nearest', fmt(d.min_range) + ' m'], ['Valid pixels', Math.round(d.valid * 100) + '%'], ['Obstacle bins', d.obstacles], ['Crater cells', d.craters], ['Floor residual', fmt(d.floor, 3) + ' m (0 = calibrated)']]) : '<span class="small">depth camera off (Sensors on / off)</span>';
   const ai = s.ai, mdp = s.monodepth, la = ai && ai.last && ai.last.marker;
   $('aiKv').innerHTML = (ai || mdp) ? kvRows([

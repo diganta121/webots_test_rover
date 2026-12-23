@@ -42,11 +42,13 @@ def stack_config(source):
 
 def sensor_arguments(cfg):
     """xacro arguments for the sensor frames (metres and radians)."""
-    lid, cam, rb = cfg["lidar"], cfg["camera"], cfg["ros_bridge"]
+    lid, cam, rb, rear = cfg["lidar"], cfg["camera"], cfg["ros_bridge"], cfg["camera_rear"]
     pairs = [
         ("lidar_x", lid["x_m"]), ("lidar_y", lid["y_m"]), ("lidar_z", rb["lidar_z_m"]), ("lidar_yaw", math.radians(lid["yaw_deg"])),
         ("cam_x", cam["x_m"]), ("cam_y", cam["y_m"]), ("cam_z", cam["z_m"]),
         ("cam_pitch", math.radians(cam["pitch_deg"])), ("cam_yaw", math.radians(cam["yaw_deg"])),
+        ("rear_x", rear["x_m"]), ("rear_y", rear["y_m"]), ("rear_z", rear["z_m"]),
+        ("rear_pitch", math.radians(rear["pitch_deg"])), ("rear_yaw", math.radians(rear["yaw_deg"])),
     ]
     return " ".join(f"{name}:={float(value):.6f}" for name, value in pairs)
 
