@@ -353,5 +353,8 @@ gave 0; no IMU data; the camera angle was about 9 deg off and the floor became a
 | 5719ec8 | a dig on a slope ends after two tilt stops |
 | 02b0581 | `rover.sh calibrate`; motor mapping direction; turn check per point |
 | 06854ff | E-stop deletes drive commands; time held by our safety adds up while the rover stands, so Nav2 gets a new try or our planner takes over |
+| ca35f50 | the start position is found from the tags before driving (random start in the competition); a turn left over from a blocked drive command is checked like any turn |
+| 1b9dbba | `sensor_guard.py`: frozen, covered or structureless depth picture, frozen IMU, dead encoders |
+| 2c9ba25 | a zone mission stands still without the IMU instead of driving on |
 
 `native_fallback` is ON in `robot.yaml`, so on the rover too, but `tools/zone_eval.py` turns it OFF to test Nav2 alone. Runs marked `_fallback` use the rover's setting.

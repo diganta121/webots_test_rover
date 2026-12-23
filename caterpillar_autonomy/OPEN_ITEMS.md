@@ -31,9 +31,31 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [ ] Wheels spinning: noticed only with visual odometry on and when driving straight.
 - [x] A drive command sent during the E-stop ran for its last 0.3 s after the release (Webots, 3 of 3 seeds, 3 cm): the E-stop now deletes it. **fixed** in a test; Webots: pending.
 - [ ] Nav2 on rough ground: easy2 skipped 1 of 2 digs, easy3 2 of 2 (02b0581). Our safety held the rover for 25 s and the count restarted at every zero command. Changed in 06854ff; Webots: pending.
+- [x] Drove off without knowing where it is; the start is random in the competition. It now turns on the spot until the tags give the position, else it does not drive. **fixed** (fast simulator 6 of 6 starts, within 4 cm and 2 deg); **needs the rover**: real tags and light. Off: `mission.zones.limits.find_start: false`.
+- [ ] Random start: the dig and dump offsets are counted from `start_pose` in the arena file, a fixed point, NOT from where the rover stands. If the rules count from the actual start spot this is wrong. **needs your answer**.
+- [x] A corner could swing into a rock when a blocked drive command kept its turn (Webots, 5 mm). **fixed** in a test; Webots: pending.
 - [ ] Tilt stop, exception "one straight reverse is allowed to get off a slope" (EXPLORER.md, 2026-12-16): was marked as needing your approval before a merge. **needs your answer**.
 - [ ] Reversing in recovery stops only for remembered rocks: there is no rear sensor. **needs the rover** (a sensor).
 - [ ] "Moved by hand" may trigger falsely when somebody walks past the parked rover. The position error then grows and the virtual walls are off until a tag is seen. Not tested with images.
+
+## B2b. A sensor that lies or dies (tools/sensor_tamper.py, fast simulator)
+21 kinds of fault, once during the start search and once on the way to the dig (rough ground `easy2`), 1 seed each. Before: 3 cases drove into a wall, a frozen or
+covered depth camera was driven 16 m blind without a word. After: no contact in any case, at most 0.5 m blind. Not tested with real sensors: **needs the rover** (cover the lens, pull a plug).
+
+| Fault | What the rover does now |
+|---|---|
+| Depth camera frozen, covered, silent or without structure | stands still, says why, goes on when it is good again |
+| IMU silent, frozen or impossible values | stands still, goes on when it answers, fault after 90 s |
+| All encoders dead | says so, finishes on the motor commands; the dig can be missed |
+| Encoders reversed | fault with the reason |
+| Colour camera frozen or covered | no effect on the way; during the start search it does not find the start and does not drive |
+| Any of IMU, depth, encoders gone for 8 s (2 seeds) | 14 of 14 missions finished with right digs and dumps |
+
+Still open, no contact but the mission fails:
+- [ ] IMU drifting 3 deg/s: not recognised, 3-5 m off. Encoders x 2 (wrong `counts_per_rev`): it says it drives too fast but goes on, 2-4 m off. Do the 2 m drive. **needs the rover**.
+- [ ] IMU knocked round by 60 deg on the way: 3 m off until it sees a tag again.
+- [ ] Depth values x 2 or 15 % noise: the dig is not reached.
+- [ ] One side's encoders dead: dig missed, or a wrong "turn direction mismatch" fault.
 
 ## B3. Calibration
 - [x] Under ROS on the real rover every step that moves it is refused, on purpose. Use `bash scripts/rover.sh calibrate`. **needs the rover** to confirm; only a dry run was possible.

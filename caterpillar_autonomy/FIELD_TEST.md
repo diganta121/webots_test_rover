@@ -19,7 +19,7 @@ Wheels raised until step 6. One person keeps a hand on the power cut-off. RC tra
 | 6 | 17-24 | **2 m drive** on the ground, 3 m clear, with a tape and a stopwatch (details below) | shown distance within 5 % of the tape, speed within 20 % of 0.12 m/s | it drove about 2.3 x too fast |
 | 7 | 24-32 | **Measure the arena** and edit `config/arena_2026_zones.yaml`: inner size, start pose, every tag. Measure tag 0 to tag 1 directly too | at the start spot: position within 10 cm, heading within 5 deg, no "pose doubtful", no "INTO or beyond a wall" | tags 0 and 1 were 1.10 m apart, the file said 1.50 m |
 | 8 | 32-36 | Step in front with a box while it drives at 0.15 m/s. Press E-STOP once while it drives | it stops both times | |
-| 9 | 36-46 | **1 cycle, recorded.** Put it on the start spot, press **Reset the pose estimate to the start pose** (Setup tab), Start | it digs and comes back to dump | |
+| 9 | 36-46 | **1 cycle, recorded.** Put it anywhere in the start zone, any heading, 1 m clear around it. Start. It turns on the spot (up to 40 s) until the tags give its position, and only then drives off | it says "position found from tags ..." and the tags fit the arena file to a few cm, the map shows it where it really stands, it digs and comes back to dump. Wrong place on the map: E-STOP, back to step 7 | the start is random in the competition |
 | 10 | 46-60 | 3 cycles, or repeat what failed. Copy `recordings/`, `logs/`, `config/user_overrides.yaml` | | |
 
 **If it stops, read the reason:** it now names the source.
@@ -30,6 +30,10 @@ Wheels raised until step 6. One person keeps a hand on the power cut-off. RC tra
 | "... seen by the depth camera a moment ago" and nothing is there | Stop, press **Clear map and obstacles** (Arena card; NOT "Clear all", that deletes your setup). Comes back: step 5 |
 | "... the depth camera sees it now" on clear ground | Step 5 |
 | "the rover was moved by hand" | Put it on the start spot and press **Reset the pose estimate to the start pose** (Setup tab). Do this every time you carry it |
+| "start position not found: ..." | It saw no tag, or tags that contradict the arena file: step 7, tag size, light. It does not drive off without a position |
+| "the depth picture is frozen", "the depth camera sees nothing: lens covered or dazzled?" | It stands still on purpose. Clean the lens, check the plug. It goes on by itself |
+| "IMU gone: a zone mission cannot steer without it" | It stands still, goes on when the IMU answers, gives up after 90 s. Check the RealSense plug |
+| "wheel encoders: DEAD" | It goes on with distances from the motor commands: stop it if the digs are far off, check the encoder plug |
 | "the wheels are spinning" | It is stuck in loose sand or against something |
 | "the rover drives 2.x as fast as commanded" | Step 6 was not done |
 
