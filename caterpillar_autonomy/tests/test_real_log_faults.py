@@ -314,6 +314,19 @@ class GivingUp(unittest.TestCase):
         self.assertEqual((m.plan[m.idx]["phase"], m.plan[m.idx]["kind"]), ("dump", "goto_waypoint"))
 
 
+    def test_a_detour_far_from_the_dig_gets_more_time(self):
+        """Webots, easy ground 18x10 and open: gave the dig up after a 60 s detour while still 14 m away. In a 9x5 arena it stays 60 s."""
+        for dist, want in ((6.0, 60.0), (16.0, 108.0)):
+            c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False, "limits": {"find_start": False}}}, autonomy={"mode": "competition"})
+            c.t_prev = 1.0
+            c.start(1.0)
+            m, t = c.mission, 0.0
+            m.zone._dist = lambda name: 1.0 if name == "z_dump" else dist
+            while m.plan[m.idx]["phase"] == "dig" and t < 300.0:
+                m.state, t = "GOTO", t + 0.5
+                m.zone.tick(NS(dt=0.5), t)
+            self.assertAlmostEqual(t, want, delta=1.5)
+
     def test_the_arm_is_raised_first_and_an_old_arm_command_is_forgotten(self):
         c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False}}, autonomy={"mode": "competition"},
                  features={"mechanism": True})

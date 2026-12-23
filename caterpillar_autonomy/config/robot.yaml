@@ -50,6 +50,7 @@ mission:
       look_first: true         # before the first leg: turn to a start tag when none was seen in the last 5 s (corrects the heading set by hand)
       near_m: 2.5              # ... 'near' = within this distance
       far_stall_s: 60.0        # anywhere on the dig leg: not getting closer for this long -> go to dump empty
+      far_stall_s_per_m: 6.0   # ... plus this for every metre over 8 m from the dig point: in a large arena a detour takes longer
       cycle_s: 400.0           # one cycle; the dig leg ends early enough to leave time for the way back
       return_speed_frac: 0.5   # way back is planned at this share of approach.v_max_mps ...
       return_extra_s: 40.0     # ... plus this
