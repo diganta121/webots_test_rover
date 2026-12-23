@@ -57,8 +57,17 @@ def sim_detections(sim, rng=None, drop=0.08, px_noise=3.0, false_pos=0.0, max_ra
         rg = math.hypot(p["x"] - sim.x, p["y"] - sim.y)
         if rg > 9.0 or rng.random() < drop:
             continue
+        # the platform's own floor hides the legs: the lowest visible point lies on the line from the lens over the rim (the box used to reach down to
+        # the hall floor, seen through the platform, and the feet were then projected into the middle of the arena)
+        x0, x1, y0, y1 = sim._rect()
+        dx, dy = p["x"] - C[0], p["y"] - C[1]
+        f = min([1.0] + [q for q in ((x1 - C[0]) / dx if dx > 0 else (x0 - C[0]) / dx if dx < 0 else 1.0,
+                                     (y1 - C[1]) / dy if dy > 0 else (y0 - C[1]) / dy if dy < 0 else 1.0) if q > 0.05])      # share of the way to the person where the rim is
+        low = max(-H, C[2] * (1.0 - 1.0 / f)) if H > 0 else 0.0
+        if low >= p["h"] - H:
+            continue
         pts = [proj(np.array([p["x"] + p["r"] * math.cos(a), p["y"] + p["r"] * math.sin(a), z]))
-               for a in (0.0, math.pi / 2, math.pi, 1.5 * math.pi) for z in (-H, p["h"] - H)]
+               for a in (0.0, math.pi / 2, math.pi, 1.5 * math.pi) for z in (low, p["h"] - H)]
         if any(q is None for q in pts):
             continue
         pts = np.array(pts)
