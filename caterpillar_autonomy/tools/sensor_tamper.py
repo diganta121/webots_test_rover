@@ -30,7 +30,7 @@ class Tamper:
 
     def __init__(self, kind, t0, dur, seed=0):
         self.kind, self.t0, self.t1 = kind, t0, t0 + dur
-        self.keep, self.rng, self.w0 = {}, np.random.default_rng(seed), None
+        self.keep, self.rng, self.last = {}, np.random.default_rng(seed), {}
 
     def on(self, t):
         return self.kind != "none" and self.t0 <= t < self.t1
@@ -42,6 +42,14 @@ class Tamper:
             f.imu_batch = [fn(s) for s in f.imu_batch]
 
     def __call__(self, f):
+        f, t = self.change(f), f.t
+        for name, got in (("imu", f.imu is not None), ("camera", f.image is not None)):          # the ages the real rover's reader threads report
+            if got or name not in self.last:
+                self.last[name] = t
+        f.aux["beats"] = dict(motor=0.01, sensor=0.01, imu=t - self.last["imu"], camera=t - self.last["camera"])
+        return f
+
+    def change(self, f):
         k, t = self.kind, f.t
         if not self.on(t):
             if f.depth is not None:

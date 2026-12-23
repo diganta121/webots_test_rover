@@ -409,6 +409,57 @@ class TagSpacing(unittest.TestCase):
 
 
 
+class LyingSensors(unittest.TestCase):
+    """2026-12-23, tools/sensor_tamper.py: depth picture frozen or covered = 16 m driven blind, nothing said."""
+
+    def picture(self, seed=0, near=2.0):
+        rng = np.random.default_rng(seed)
+        d = np.tile(np.linspace(5.0, near, 48)[:, None], (1, 64)) + rng.normal(0, 0.01, (48, 64))
+        return d.astype(np.float32)
+
+    def guard(self):
+        from autonomy.sensor_guard import SensorGuard
+        return SensorGuard(cfg())
+
+    def test_a_frozen_picture_stops_only_a_moving_rover(self):
+        g, p = self.guard(), self.picture()
+        for i in range(40):
+            self.assertEqual(g.depth(p, (0.0, 0.0, 0.0), 0.1 * i)[0], "")
+        self.assertEqual(g.depth(p, (0.08, 0.0, 0.0), 5.0)[0], "hold")
+        self.assertEqual(g.depth(self.picture(1), (0.08, 0.0, 0.0), 5.1)[0], "")
+
+    def test_a_covered_lens_holds_the_rover(self):
+        g = self.guard()
+        for i in range(10):
+            g.depth(self.picture(i), (0.1 * i, 0, 0), 0.1 * i)
+        r = [g.depth(np.zeros((48, 64)), (1.0, 0, 0), 1.0 + 0.1 * i)[0] for i in range(8)]
+        self.assertEqual((r[0], r[-1]), ("ahead", "hold"))
+
+    def test_too_close_to_a_wall_blocks_forward_even_when_it_got_dark_slowly(self):
+        g = self.guard()
+        for i in range(60):                                     # driving up to a wall; nothing nearer than 0.6 m has a value
+            d = np.minimum(self.picture(i, near=0.5), 2.0 - 0.0235 * i)
+            d[d < 0.6] = 0.0
+            g.depth(d, (0.02 * i, 0, 0), 0.1 * i)
+        self.assertEqual(g.depth(np.zeros((48, 64)), (1.2, 0, 0), 7.0)[0], "ahead")
+        s = SafetySupervisor(cfg())
+        s.no_forward = "blind"
+        self.assertEqual(drive(s, np.zeros((0, 2)), v=0.1).v, 0.0)
+        self.assertGreater(drive(s, np.zeros((0, 2)), w=0.5).w, 0.2)
+
+    def test_one_distance_everywhere_is_impossible(self):
+        self.assertEqual(self.guard().depth(np.full((48, 64), 6.0), (0, 0, 0), 0.0)[0], "hold")
+
+    def test_frozen_imu_and_dead_encoders(self):
+        g, s = self.guard(), NS(q=(1.0, 0, 0, 0), gyro=(0.01, 0, 0), acc=(0, 0, 9.8))
+        self.assertFalse(any(g.imu_frozen(s, False, 0.05) for _ in range(100)))
+        self.assertTrue([g.imu_frozen(s, True, 0.05) for _ in range(15)][-1])
+        self.assertFalse(g.imu_frozen(NS(q=(0.99, 0, 0, 0), gyro=(0.02, 0, 0), acc=(0, 0, 9.8)), True, 0.05))
+        self.assertFalse(any(g.encoders_dead((0, 0, 0, 0), 0.0) for _ in range(100)))              # standing, or stuck without turning
+        self.assertTrue([g.encoders_dead((0, 0, 0, 0), 0.03) for _ in range(20)][-1])
+        self.assertFalse([g.encoders_dead((0.05, 0.05, 0.05, 0.05), 0.0) for _ in range(15)][-1])
+
+
 class RandomStart(unittest.TestCase):
     """2026-12-23, owner: 'launching off at first without position recover; in comp the start pos will be randomised'."""
     M = {0: dict(x=0.1, y=4.9, normal_yaw=-math.pi / 4), 1: dict(x=0.05, y=3.4, normal_yaw=0.0), 2: dict(x=1.6, y=4.95, normal_yaw=-math.pi / 2)}

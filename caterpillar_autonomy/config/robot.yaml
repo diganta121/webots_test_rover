@@ -769,6 +769,9 @@ runtime:
 
 # worker heartbeats (autonomy/watchdog.py): a critical worker (motor sender, sensor reader, IMU / LiDAR stream) silent this long holds the
 # rover at zero and faults the mission; the camera / vision worker only mark the tags as missing
+sensor_guard:                  # sensors that keep talking but lie (autonomy/sensor_guard.py): frozen / covered depth picture, frozen IMU, dead encoders
+  enabled: true                # it only takes motion away or drops a reading. Other limits: DEFAULTS in that file
+
 watchdog:
   enabled: true
   critical_s: 1.0

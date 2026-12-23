@@ -49,6 +49,7 @@ from .types import DriveCommand, LidarScan, SensorFrame
 from .vision import CameraModel, TagDetector, to_gray
 from .vo import GroundVO, VisualGyro
 from .yolo import ObstacleMap, YoloManager
+from .sensor_guard import SensorGuard
 from .start_fix import StartFix
 from .zones import PoseCheck, ZoneMap
 
@@ -104,6 +105,8 @@ class AutonomyCore:
         self._acc = {}                     # ms per section in the tick being run
         self._t_sec = None
         self.wd = Watchdog(cfg)
+        self.guard = SensorGuard(cfg)
+        self._imu_lie = False
         self.chain = {}                    # command chain of the last tick: nav -> safety -> ramps (-> mixer -> line, filled by the App)
         self.narr_hist = collections.deque(maxlen=20)       # (t, wall time, text) at every change of situation
         self._narr_key = None
@@ -711,7 +714,11 @@ class AutonomyCore:
                        "(self-test 'IMU turn direction'), the encoder sign and hardware.invert_* ('Turn direction and size'). Stopped.")
                 self._event(txt, "ERROR", "enc")
                 self.mission.fault(txt, t)
-        enc_good = enc_ok and self.health.state != FAULT
+        dead = self.guard.enc_dead
+        if enc_ok and frame.wheels is not None and self.guard.encoders_dead(self.health._d4, dyaw_imu) != dead:
+            self._event("wheel encoders: " + ("DEAD, no wheel counts while the IMU says the rover turns: distance from the motor commands (inaccurate)" if not dead
+                                              else "counting again: used"), "ERROR" if not dead else "WARN", "enc")
+        enc_good = enc_ok and self.health.state != FAULT and not self.guard.enc_dead
         ds_cmd, dth_cmd = self.v_prev * cm["v_gain"] * dt, self.w_prev * cm["w_gain"] * dt
         sample = frame.imu if f["imu"] else None
         v_ref = (self.odo.ds / dt) if enc_good else ds_cmd / dt
@@ -1357,6 +1364,13 @@ class AutonomyCore:
         res = self.depth.process(frame.depth, t)
         self.last_depth = frame.depth
         self._depth_t = t
+        was = self.guard.state[0]
+        kind, why = self.guard.depth(frame.depth.depth, self.hist.pose_at(t), t)
+        self.safety.no_forward = why if kind == "ahead" else ""
+        if kind and kind != was:
+            self._event_once("depth_lie", why, "ERROR" if kind == "hold" else "WARN", "safety", 5.0)
+        elif was and not kind:
+            self._event("depth camera: the picture is good again", "INFO", "safety")
         dc = self.cfg["depth"]
         if dc["use_for_safety"]:
             self.safety.set_extra("depth", t, res.obstacles)
@@ -1461,6 +1475,8 @@ class AutonomyCore:
             return ""
         if str(req).lower() == "auto" and (not dc.get("use_for_safety", True) or self.f["lidar"]):
             return ""
+        if self.guard.state[0] == "hold":
+            return self.guard.state[1]
         last = getattr(self, "_depth_t", None)
         if last is None:
             last = getattr(self, "_depth_wait0", None)
@@ -1737,6 +1753,12 @@ class AutonomyCore:
         self._camera_stall(t)
         if frame.aux.get("ch5") is not None:
             self._ch5 = frame.aux["ch5"]
+        lie = bool(f["imu"] and self.guard.imu_frozen(frame.imu, abs(self.v_prev) > 0.05 or abs(self.w_prev) > 0.1, dt))
+        if lie != self._imu_lie:
+            self._imu_lie = lie
+            self._event("IMU: " + ("the same reading over and over while the rover drives: frozen, not used" if lie else "readings change again: used"), "ERROR" if lie else "WARN", "imu")
+        if lie:
+            frame = dataclasses.replace(frame, imu=None, imu_yaw=None, imu_ok=False, imu_batch=None)
         if f["imu"]:
             self.imu.update_frame(frame)
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.start_fix is None and self.cfg["world"]["use_start_pose"]:

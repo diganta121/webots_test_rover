@@ -294,7 +294,7 @@ class Recovery:
     def _front_free(self):
         """True when the safety supervisor is not vetoing forward motion (the last command's limit is not 'obstacle ahead')."""
         core = self.core
-        return core is not None and core.safety.info.get("limit") != "obstacle ahead"
+        return core is not None and core.safety.info.get("limit") not in ("obstacle ahead", "blind ahead") and not core.safety.no_forward
 
     def _drive_forward(self, dist, label="forward out of the rear block", stop_on_tag=False):
         """Drive forward `dist` m at dither_clear_speed_mps (safety still decides; time-out as in _back).
@@ -304,7 +304,7 @@ class Recovery:
         while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
             yield (v, 0.0, None, False, f"recovery: {label}")
             done += self.c.ds
-            if self.core is not None and self.core.safety.info.get("limit") == "obstacle ahead":
+            if self.core is not None and self.core.safety.info.get("limit") in ("obstacle ahead", "blind ahead"):
                 break
             if stop_on_tag and self.c.obs:
                 break
@@ -415,12 +415,18 @@ class Recovery:
         core, chunk = self.core, math.radians(float(self._a("turn_chunk_deg")))
         yield from self._hold(0.8)
         for r in range(max(1, int(self._a("rescan_rounds")))):
-            done, sign, flipped = 0.0, 1.0, False
+            done, sign, flipped, t0 = 0.0, 1.0, False, self.t
+            while core.safety.hold and self.t - t0 < 30.0:     # held (depth camera covered, link lost ...): it cannot turn, so nothing can be concluded
+                yield STOP
+            if core.safety.hold:
+                return "fault:start position not found, the rover is held: " + str(core.safety.hold)
             while done < 2.0 * math.pi + chunk and not core.start_fix.ready():
                 res, went = yield from self._turn_or_other_way(sign * chunk)
                 if went * sign < 0:
                     sign = -sign
                     done, flipped = (0.0, True) if not flipped else (done, True)
+                if core.safety.hold:
+                    break
                 if res != "ok":
                     self._note(f"finding the start: turn stopped ({res})")
                     break
@@ -430,6 +436,8 @@ class Recovery:
                 t0 = self.t                                   # a tag in view: stand still until it was measured often enough
                 while any(len(v) > n0.get(k, 0) for k, v in core.start_fix.seen.items()) and len(core.start_fix.good()) < len(core.start_fix.seen) and self.t - t0 < 2.0:
                     yield STOP
+            if core.safety.hold and not core.start_fix.ready():
+                continue
             ok, msg = core.take_start_fix(self.t)
             self._note(msg, "INFO" if ok else "WARN")
             if ok:

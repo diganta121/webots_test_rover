@@ -30,6 +30,7 @@ class SafetySupervisor:
         self.w_prev = 0.0
         self.scale = 1.0              # IMU slip/tilt slowdown (min_speed_scale .. 1.0)
         self.hold = ""                # non-empty = stop and say why (e.g. tilt)
+        self.no_forward = ""          # non-empty = the depth camera sees nothing in front (sensor_guard.py): no driving forward
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
         self.scan = None
         self.back_m = 0.0             # length of the current straight reverse run (m); reset by real forward driving
@@ -189,7 +190,7 @@ class SafetySupervisor:
         w = clamp(cmd.w * max(self.scale, 0.85), -self.rb["w_max_rad_s"], self.rb["w_max_rad_s"])
         extra_on = any(t - e[0] <= self.sc.get("extra_max_age_s", 1.0) and len(e[1]) for e in self.extra.values())
         lidar_mode = self.use_lidar and self.lc["required"]
-        if lidar_mode or extra_on:
+        if lidar_mode or extra_on or self.no_forward:
             if lidar_mode and (self.scan is None or t - self.scan.t > self.lc["max_scan_age_s"]):
                 out = self._zero("lidar stale")
                 out.mech_action, out.mech_seq = cmd.mech_action, cmd.mech_seq
@@ -197,7 +198,11 @@ class SafetySupervisor:
                 return out
             pts = self._points(t)
             age = (t - self.scan.t) if (lidar_mode and self.scan is not None) else 0.1
-            if abs(v) > 1e-3:
+            if v > 1e-3 and self.no_forward:                 # sensor_guard: blind in front (nothing at all in the depth picture)
+                v, info["limit"], info["blocked"], info["source"] = 0.0, "blind ahead", True, "depth"
+                if abs(w) > 1e-3 and not self._turn_clear(pts, w):
+                    w = 0.0
+            elif abs(v) > 1e-3:
                 direction = 1 if v > 0 else -1
                 rear_ok = direction > 0 or (self.lc["rear_coverage"] if lidar_mode else True) or cmd.retrace
                 half_len = self.rb["length_m"] / 2.0
