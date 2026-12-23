@@ -193,12 +193,13 @@ class SafetyAndLidarTests(unittest.TestCase):
 
     def test_stops_for_obstacle_and_limits_speed(self):
         s = SafetySupervisor(self.cfg)
-        near = np.array([[0.2, y] for y in np.linspace(-0.3, 0.3, 10)])     # inside the body-length + margin
+        front = self.cfg["robot"]["length_m"] / 2                          # points ahead of the bumper, whatever the rover's length (0.24 -> 0.47 m: x = 0.2 was inside the body)
+        near = np.array([[front + 0.08, y] for y in np.linspace(-0.3, 0.3, 10)])     # inside the body-length + margin
         s.set_scan(LidarScan(1.0, near))
         self.assertEqual(s.filter(1.0, 0.05, DriveCommand(v=0.3), self.frame()).v, 0.0)
         s = SafetySupervisor(self.cfg)
         s.v_prev = 0.3
-        mid = np.array([[0.36, y] for y in np.linspace(-0.3, 0.3, 10)])
+        mid = np.array([[front + 0.24, y] for y in np.linspace(-0.3, 0.3, 10)])
         s.set_scan(LidarScan(1.0, mid))
         out = s.filter(1.0, 0.05, DriveCommand(v=0.3), self.frame())
         self.assertTrue(0.0 < out.v < 0.3)                                  # slowed, not stopped

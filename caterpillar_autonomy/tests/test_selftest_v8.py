@@ -147,13 +147,14 @@ class FrameworkTests(IsolatedTest):
             sa.stop()
 
     def test_quick_check_reports_a_setting_that_drifted_without_changing_it(self):
-        sa = app({"camera_true": {}})
+        # depth_true: the simulator took the mount from the same setting, so nothing drifted; the test only passed because the step saw the wall
+        sa = app({"camera_true": {}, "depth_true": {"z_m": 0.6}})
         try:
             sa.wait_sim(1.0)
-            sa.app.set_param("depth.z_m", 0.35, persist=False)                 # the setting no longer matches the real mount (0.199)
+            sa.app.set_param("depth.z_m", 0.35, persist=False)                 # the setting no longer matches the real mount (0.6)
             stt = run(sa, None, quick=True)
             s = stt.step("depth_floor")
-            self.assertEqual(s["status"], FAIL if "wall" in s["msg"] or "not the floor" in s["msg"] else WARN, s["msg"])
+            self.assertEqual(s["status"], WARN, s["msg"])
             self.assertAlmostEqual(sa.cfg["depth"]["z_m"], 0.35)               # untouched
             self.assertEqual(stt.fixes, {})
         finally:

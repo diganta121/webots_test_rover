@@ -1379,11 +1379,16 @@ class SelfTest:
             return SKIPPED, "depth camera off (turn it on in Sensors on / off)"
         self.ask("Clear the floor 0.5-3 m in front of the depth camera (flat, nothing standing on it). Press Ready.", ("Ready",))
         fits = []
+        dc, cal = self.app.cfg["depth"], self.app.cfg.get("calibration") or {}
+        # Only planes that would be accepted below are looked for: seen from 0.6 m up, a wall 2 m ahead fills more of the picture than the floor before
+        # it, and the step failed on the wall although the floor was in plain view (2026-12-23).
+        near = dict(prior_pitch_deg=float(dc.get("pitch_deg", 0.0)), max_angle_deg=float(cal.get("floor_max_pitch_change_deg", 25.0)),
+                    prior_z_m=float(dc["z_m"]) if dc.get("z_m") is not None else None, max_z_dev_m=float(cal.get("floor_max_z_change_m", 0.3)))
         for _ in range(6):
             self.sleep(0.3)
             d = c.last_depth
             if d is not None:
-                r = DepthProcessor(self.app.cfg).fit_floor(d)
+                r = DepthProcessor(self.app.cfg).fit_floor(d, **near)
                 if r:
                     fits.append(r)
         if len(fits) < 3:
@@ -1392,13 +1397,11 @@ class SelfTest:
         p = round(float(np.median([f["pitch_deg"] for f in fits])), 2)
         rms = float(np.median([f["rms"] for f in fits]))
         spread = float(np.ptp([f["z_m"] for f in fits]))
-        cal = self.app.cfg.get("calibration") or {}
         info = dict(fits=fits, rms_m=round(rms, 4), z_spread_m=round(spread, 4))
         self.plot("floor rms mm", rms * 1000.0)
         if rms > float(cal.get("floor_rms_fail_m", 0.03)):
             return FAIL, (f"the floor is not flat enough to fit a plane (RMS {rms * 1000:.0f} mm): clear objects, cables and sand ridges from the "
                           "0.5-3 m in front of the camera and repeat. Not applied"), info
-        dc = self.app.cfg["depth"]
         if abs(p - float(dc.get("pitch_deg", 0.0))) > float(cal.get("floor_max_pitch_change_deg", 25.0)) or abs(z - float(dc.get("z_m", z))) > float(cal.get("floor_max_z_change_m", 0.3)):
             return FAIL, (f"the plane found (height {z} m, pitch {p} deg) is far from the mounted depth camera (depth.z_m {dc.get('z_m')}, depth.pitch_deg {dc.get('pitch_deg')}): "
                           "it is probably a wall or a large object, not the floor. Aim the rover at open floor (no wall in the lower half of the image) or correct "

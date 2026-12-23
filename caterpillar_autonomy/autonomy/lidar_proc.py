@@ -444,7 +444,11 @@ def astar(grid, start, goal, goal_tol=GOAL_TOL_M, cost_extra=None, step_ok=None,
     keepout = float(grid.cfg["lidar"]["start_keepout_m"])
     r0 = int(keepout / grid.res)                    # just the body: we may start inside the inflation, but must leave it quickly
     _free_start_window(grid, occ, sx, sy, keepout)
-    occ[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = False
+    # ... but what the map says is occupied stays blocked: this square wiped a thin wall 0.1 m away, and with the 0.51 m rover's wide margin freed on
+    # its far side the plan went straight through it. Only a start cell that is itself occupied (the map must be wrong) clears all, as before.
+    box = np.s_[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1]
+    hit = grid.occupied()[box]
+    occ[box] = False if grid.occupied()[sy, sx] else hit
     rg = int(goal_tol / grid.res)
     occ[max(gy - rg, 0):gy + rg + 1, max(gx - rg, 0):gx + rg + 1] = False
     # Column-major layout with a blocked 1-cell border: index = (ix + 1) * H + (iy + 1). Index order == (ix, iy) tuple order, so the

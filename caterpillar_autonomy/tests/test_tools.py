@@ -204,12 +204,13 @@ class SelfTestCalibrationTests(IsolatedTest):
 
     def test_depth_floor_and_cam_lidar(self):
         st = front_of_cfg(1, 2.0)
-        sa = SimApp(stage=5, speed=25, start=st, overrides={"depth": {"enabled": True, "pitch_deg": 6.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0}}).start()
+        sa = SimApp(stage=5, speed=25, start=st, overrides={"depth": {"enabled": True, "pitch_deg": 6.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0, "depth_true": {"pitch_deg": 6.0}}}).start()
         try:
             sa.wait_sim(1.5)
             sa.app.cfg["depth"]["pitch_deg"] = 0.0                       # processor believes the wrong pitch; the sim keeps rendering at 6
             s = self._run_step(sa, "depth_floor")
             self.assertEqual(s["status"], "pass", s["msg"])
+            self.assertAlmostEqual(sa.app.selftest.fixes["depth.pitch_deg"], 6.0, delta=0.5)     # (depth_true keeps the simulated mount at 6: without it the sim followed the setting)
         finally:
             sa.stop()
 

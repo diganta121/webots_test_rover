@@ -129,8 +129,9 @@ class PlannerTests(unittest.TestCase):
         midb = [(a[0] + (b[0] - a[0]) * k / 20.0, a[1] + (b[1] - a[1]) * k / 20.0) for a, b in zip(pb[:-1], pb[1:]) for k in range(20)]
         midb = [q for q in midb if 4.3 <= q[0] <= 5.2]
         self.assertGreater(max(abs(q[1] - 3.0) for q in midb), max(abs(q[1] - 3.0) for q in mid))      # the binary path hugs the wall more
-        narrow = self.corridor("potential", 1.0)
-        self.assertIsNotNone(astar(narrow, (2.0, 3.0), (7.5, 3.0)))                       # lethal radius ~0.45 m each side: 1.0 m is still passable (lethal radius 0.3 m here)
+        rad = wide.field().rad                                                            # the gap follows the rover (0.5 m each side for 0.47 x 0.51 m, 0.3 m for the small one)
+        narrow = self.corridor("potential", 2.0 * rad + 0.1)
+        self.assertIsNotNone(astar(narrow, (2.0, 3.0), (7.5, 3.0)))                       # one cell wider than the lethal radius on both sides: passable
         shut = self.corridor("potential", 0.5)
         self.assertIsNone(astar(shut, (2.0, 3.0), (7.5, 3.0)))                            # too narrow for the body: no path (like the binary map)
 
