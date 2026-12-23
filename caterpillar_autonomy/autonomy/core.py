@@ -708,7 +708,7 @@ class AutonomyCore:
             self._enc_cut += abs(o.ds) * (g.enc_k - 1.0) if not g.enc_sure else 0.0
         o.ds -= back
         if k0 == 1.0 and g.enc_k != 1.0:
-            self._event(f"wheel encoders: they suddenly count {g.enc_k:.1f} x as much for the same command: divided by {g.enc_k:.1f}. Check the encoder board "
+            self._event(f"wheel encoders: they suddenly count {g.enc_k:.1f} x too much: divided by {g.enc_k:.1f}. Check the encoder board "
                         "(counts per revolution)", "ERROR", "enc")
         elif not sure0 and g.enc_sure and g.enc_k != 1.0:
             self._event(f"wheel encoders: the IMU says the same, they count {g.enc_k:.1f} x too much", "INFO", "enc")
@@ -1485,9 +1485,10 @@ class AutonomyCore:
         if self.guard.z_note:
             self._event_once("depth_z", self.guard.z_note, "WARN", "depth", 60.0)
         if bad:                                        # nobody may use it: not the safety corridor, not the map, not the position from the walls
-            self.last_depth, self._depth_t, self.safety.no_forward = frame.depth, t, bad
+            self.last_depth, self._depth_t = frame.depth, t
+            self.safety.no_forward = "" if self.guard.wrong else bad                   # not sure yet: do not drive on. Sure: _depth_stale() holds the rover (LiDAR on: it drives with that)
             if self.guard.wrong:
-                self._event_once("depth_lie", bad, "ERROR", "safety", 5.0)
+                self._event_once("depth_lie", bad, "ERROR", "safety", 30.0)
             return
         res = self.depth.process(frame.depth, t)
         self.last_depth = frame.depth

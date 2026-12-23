@@ -212,12 +212,12 @@ class SensorGuard:
         if len(a) < 15:
             return None
         m, err = line(a)
-        third = [line(p)[0] for p in np.array_split(a, 3)]
+        third = [line(p) for p in np.array_split(a, 3)]
         lim = self.c["drift_deg_min"] * DEG_MIN
         if abs(m) + 3 * err < lim:
             self.rest_ok_t, self.rest_was = t, None
             return None
-        if abs(m) - 3 * err < lim or max(abs(x - m) for x in third) > 0.4 * abs(m) + 3 * err * 5.2 or abs(m) > math.radians(10):         # 5.2: a third of the time is that much less exact
+        if abs(m) - 3 * err < lim or max(abs(x - m) - 2 * e for x, e in third) > 0.4 * abs(m) or abs(m) > math.radians(10):
             return None
         was, self.rest_was = self.rest_was, m
         return m if abs(m) > 10 * DEG_MIN or (was is not None and abs(m - was) < 0.4 * abs(m)) else None
