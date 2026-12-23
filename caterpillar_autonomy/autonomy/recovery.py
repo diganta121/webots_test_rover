@@ -437,11 +437,36 @@ class Recovery:
             self._note(f"no start tag from here: going {min(0.8, d - 0.6):.1f} m into the open to look again ({d:.1f} m free)", "INFO")
             yield from self._drive_forward(min(0.8, d - 0.6), "look for a start tag from another spot")
 
+    def _measure_tags(self, before):
+        """A tag came into view since `before` (id -> sightings): stand still until it was measured often enough."""
+        sf = self.core.start_fix
+        t0 = t_new = self.t
+        n1 = sum(map(len, sf.seen.values()))
+        while (any(len(v) > before.get(k, 0) for k, v in sf.seen.items()) and len(sf.good()) < len(sf.seen)
+               and self.t - t0 < 2.0 and self.t - t_new < 0.8):               # nothing new for 0.8 s: it is out of the picture again, turn on
+            yield STOP
+            n2 = sum(map(len, sf.seen.values()))
+            n1, t_new = n2, (self.t if n2 > n1 else t_new)
+
+    def _shorter_side(self):
+        """+1 left / -1 right: the side with the smaller turn to a second start tag, judged from the one measured so far (position and heading to about
+        0.2 m / 10 deg: good enough to choose a side, never to drive). None: no tag yet, or it does not say."""
+        sf = self.core.start_fix
+        p = sf.solve(self.core.hist.pose_at(self.t)) if len(sf.good()) == 1 else None
+        if p is None or p["bad"]:
+            return None
+        a = sf.markers[p["tags"][0]]
+        b = [wrap(math.atan2(m["y"] - p["y"], m["x"] - p["x"]) - p["yaw"]) for k, m in sf.markers.items()
+             if k not in p["tags"] and math.hypot(m["x"] - a["x"], m["y"] - a["y"]) >= 0.6 and math.hypot(m["x"] - p["x"], m["y"] - p["y"]) > 0.7]
+        return math.copysign(1.0, min(b, key=abs)) if b else None
+
     def _m_find_start(self):
         core, chunk = self.core, math.radians(float(self._a("turn_chunk_deg")))
         yield from self._hold(0.8)
+        yield from self._measure_tags({})
         for r in range(max(1, int(self._a("rescan_rounds")))):
-            done, sign, flipped, t0, free = 0.0, 1.0, False, self.t, []
+            done, sign, flipped, t0, free = 0.0, self._shorter_side() or 1.0, False, self.t, []
+            aimed = len(core.start_fix.good()) > 0
             while core.safety.hold and self.t - t0 < 30.0:     # held (depth camera covered, link lost ...): it cannot turn, so nothing can be concluded
                 yield STOP
             if core.safety.hold:
@@ -460,13 +485,11 @@ class Recovery:
                 n0 = {k: len(v) for k, v in core.start_fix.seen.items()}
                 yield from self._hold(0.4)
                 free.append((core.hist.pose_at(self.t)[2], self._free_ahead()))
-                t0 = t_new = self.t                           # a tag in view: stand still until it was measured often enough
-                n1 = sum(map(len, core.start_fix.seen.values()))
-                while (any(len(v) > n0.get(k, 0) for k, v in core.start_fix.seen.items()) and len(core.start_fix.good()) < len(core.start_fix.seen)
-                       and self.t - t0 < 2.0 and self.t - t_new < 0.8):       # nothing new for 0.8 s: it is out of the picture again, turn on
-                    yield STOP
-                    n2 = sum(map(len, core.start_fix.seen.values()))
-                    n1, t_new = n2, (self.t if n2 > n1 else t_new)
+                yield from self._measure_tags(n0)
+                if not aimed and core.start_fix.good() and not core.start_fix.ready():
+                    aimed, side = True, self._shorter_side()   # the first tag tells where the others are: once, a full turn that way is still allowed
+                    if side is not None and side != sign:
+                        sign, done = side, 0.0
             if core.safety.hold and not core.start_fix.ready():
                 continue
             ok, msg = core.take_start_fix(self.t)

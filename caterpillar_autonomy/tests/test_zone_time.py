@@ -135,5 +135,28 @@ class NoDrivingBeforeThePosition(IsolatedTest):
         self.assertGreater(len(self.search(search_drive=True)[1]), 0)
 
 
+class SearchTurnsTheShortWay(IsolatedTest):
+    M = {0: dict(x=0.18, y=4.81, normal_yaw=-math.pi / 4), 1: dict(x=0.04, y=3.39, normal_yaw=0.0), 2: dict(x=1.61, y=4.98, normal_yaw=-math.pi / 2)}
+
+    def side(self, pose, ids):
+        from autonomy.start_fix import StartFix
+        sf, (x, y, th) = StartFix(self.M), pose
+        for k in ids:
+            m = self.M[k]
+            dx, dy = m["x"] - x, m["y"] - y
+            for _ in range(8):
+                sf.add(k, (dx * math.cos(th) + dy * math.sin(th), dy * math.cos(th) - dx * math.sin(th)), m["normal_yaw"] - th, math.hypot(dx, dy), (0.0, 0.0, 0.0))
+        r = Mission(make(), _Nav()).recovery
+        r.core, r.t = type("K", (), dict(start_fix=sf, hist=type("H", (), dict(pose_at=staticmethod(lambda t: (0.0, 0.0, 0.0))))()))(), 0.0
+        return r._shorter_side()
+
+    def test_side_of_the_nearest_other_tag(self):
+        self.assertEqual(self.side((1.46, 3.56, -3.07), [1]), -1.0)      # random start 18: tag 0 is 48 deg to the right, the old search went 260 deg left
+        self.assertEqual(self.side((1.17, 3.35, 1.50), [2]), 1.0)
+
+    def test_nothing_seen_says_nothing(self):
+        self.assertIsNone(self.side((1.46, 3.56, -3.07), []))
+
+
 if __name__ == "__main__":
     unittest.main()
