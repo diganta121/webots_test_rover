@@ -74,6 +74,11 @@ class PoseError:
         u = np.array([math.cos(yaw), math.sin(yaw)])
         self.S += 0.25 * (self.lost ** 2 - a ** 2) * np.outer(u, u)
 
+    def pulled(self, d):
+        """A match with the map drawn on the way moved the pose by d (m). That map is no better than the pose it was drawn with: the drive or the
+        match was wrong by about that much, until a tag or a wall says which (Webots, hilly: 0.35 m to the wrong place while the filter got surer)."""
+        self.S += np.outer(d[:2], d[:2])
+
     def tag_fix(self, x, y, sigma, rng=0.0):
         """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale."""
         self.S[:], self.D[:], self.leg[:], self.lost = 0.0, 0.0, 0.0, 0.0

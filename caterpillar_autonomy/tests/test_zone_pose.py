@@ -225,5 +225,93 @@ class OneLineTests(unittest.TestCase):
         self.assertIsNone(one_line(np.random.default_rng(0).uniform(-1, 1, (40, 2))))
 
 
+class EncoderHeadingTests(unittest.TestCase):
+    """Webots, 39 runs: the wheels say 1.91 x the real turn (skidding), so every turn was reported as an encoder fault."""
+    def turn(self, seen, sign=1.0):
+        from autonomy.encoders import EncoderHealth, EncoderOdometry
+        cfg = load_config(profile="webots")
+        r, T = cfg["robot"]["wheel_radius_m"], cfg["robot"]["track_width_m"]
+        odo, h, a, w, states = EncoderOdometry(cfg), EncoderHealth(cfg), 0.0, 0.4, []
+        for i in range(100):
+            a += seen * w * 0.064 * T / 2 / r
+            if odo.update((-a, a), 0.064):
+                states.append(h.update(i * 0.064, 0.064, -w * T / 2, w * T / 2, odo, sign * w * 0.064))
+        return states, h
+
+    def test_a_normal_turn_is_no_encoder_fault_and_real_slip_still_is(self):
+        self.assertEqual(set(self.turn(1.91)[0]), {"OK"})
+        self.assertEqual(set(self.turn(1.14)[0]), {"OK"})
+        self.assertIn("DEGRADED", self.turn(5.0)[0])                        # beyond any skidding: the wheels spin
+
+    def test_a_change_of_the_ratio_is_slip(self):
+        t = 0.0
+        from autonomy.encoders import EncoderHealth, EncoderOdometry
+        cfg = load_config(profile="webots")
+        odo, h = EncoderOdometry(cfg), EncoderHealth(cfg)
+        for seen, want in ((1.91, "OK"), (0.0, "DEGRADED")):                # the wheels go on turning, the rover does not
+            for _ in range(60):
+                t += 0.064
+                odo.dth = 1.91 * 0.4 * 0.064
+                state = h.update(t, 0.064, 0.0, 0.0, odo, 0.4 * 0.064 if seen else 0.0)
+            self.assertEqual(state, want)
+
+    def test_a_wrong_turn_sign_is_still_found(self):
+        self.assertTrue(self.turn(1.91, -1.0)[1].opposite)
+
+
+class UnknownStartTests(unittest.TestCase):
+    def test_no_zone_is_claimed_while_the_start_is_being_looked_for(self):
+        core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}}))
+        core.ekf.init_pose(0.8, 4.2, 0.0, 0.05, 0.05)
+        core._zone_update(0.0)
+        self.assertIsNotNone(core.zone)
+        core.forget_pose()
+        core._zone_update(0.1)
+        self.assertIsNone(core.zone)
+
+
+class ScanMatchTests(unittest.TestCase):
+    def test_standing_still_the_same_view_counts_once_even_when_it_moved_the_pose(self):
+        core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}}))
+        core.ekf.init_pose(3.0, 2.0, 0.0, 0.3, 0.05)
+        core.hist.step(0.0, 0.0, 0.0)
+        z = lambda: dict(z=core.ekf.x + (0.07, 0.0, 0.0), sig=(0.02, 0.02, 0.01))          # noqa: E731
+        self.assertIsNotNone(core._plausible_match(z(), 0.0))
+        core.ekf.x[0] += 0.07                                               # the match moved the pose, the rover stands still
+        self.assertIsNone(core._plausible_match(z(), 0.0))
+        core.hist.step(0.1, 0.06, 0.0)                                      # 6 cm driven: a new view
+        self.assertIsNotNone(core._plausible_match(z(), 0.1))
+
+    def test_a_pose_pulled_by_its_own_map_is_less_sure_until_the_next_fix(self):
+        e, p = ekf_at(5.0, 2.5, 0.0), PoseError()
+        a0 = p.ellipse(e)["a"]
+        for _ in range(100):
+            p.pulled(np.array([0.002, 0.0, 0.0]))                           # ordinary small matches add nothing worth seeing
+        self.assertLess(p.ellipse(e)["a"], a0 + 0.02)
+        p.pulled(np.array([0.3, 0.0, 0.0]))
+        self.assertGreater(p.ellipse(e)["a"], 0.7)
+        p.tag_fix(5.0, 2.5, 0.04)
+        self.assertAlmostEqual(p.ellipse(e)["a"], a0, delta=0.01)
+
+
+class CreepingWheelTests(unittest.TestCase):
+    def counted(self, true_v, wheel_v=0.04, noise=0.0, secs=20.0):
+        core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}, "vo": {"enabled": True}}))
+        rng, d, t = np.random.default_rng(0), 0.0, 0.0
+        while t < secs:
+            t += 0.064
+            core.vo.last, core.vo.prev_t = dict(ok=True, speed=true_v + rng.normal(0, noise)), t
+            d += core._wheelspin(wheel_v * 0.064, 0.064, t, 1.0)[0]
+        return d
+
+    def test_stuck_with_creeping_wheels_is_not_counted_as_driving(self):
+        self.assertLess(self.counted(0.0), 0.06)                            # was 0.80 m
+        self.assertLess(self.counted(0.0, noise=0.003), 0.15)
+
+    def test_real_creeping_is_counted_also_with_a_noisy_camera(self):
+        self.assertAlmostEqual(self.counted(0.04), 0.80, delta=0.02)
+        self.assertGreater(self.counted(0.04, noise=0.04), 0.72)
+
+
 if __name__ == "__main__":
     unittest.main()

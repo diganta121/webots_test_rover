@@ -649,15 +649,17 @@ class AutonomyCore:
 
     def _wheelspin(self, ds, dt, t, scale):
         """Wheels turning while the camera sees the floor stand still (slope, block): count what the camera sees and let the error grow by the rest.
-        Only driving straight, and only after 0.6 s of clear disagreement (camera below half the wheel speed)."""
+        Only driving straight, and only after 0.6 s of clear disagreement (camera below half the wheel speed; creeping: below a fifth, the camera is
+        noisy there. Stuck on a slope with the wheels creeping at 0.04 m/s, not checked before, moved the pose 3 m in 130 s)."""
         v = ds / dt if dt > 0 else 0.0
         o = self.vo.last if self.vo is not None else None
-        if (o is None or not o["ok"] or t - float(self.vo.prev_t or -1e9) > 0.4 or abs(v) < 0.06 or abs(self.w_prev) > 0.15):
+        if (o is None or not o["ok"] or t - float(self.vo.prev_t or -1e9) > 0.4 or abs(v) < 0.02 or abs(self.w_prev) > 0.15):
             self._spin_s = max(0.0, self._spin_s - dt)
             return ds, scale
-        r = min(max(o["speed"] / v, 0.0), 1.0)
+        creep = abs(v) < 0.06
+        r = min(abs(o["speed"] / v) if creep else max(o["speed"] / v, 0.0), 1.0)
         self._spin_r += min(dt / 0.4, 1.0) * (r - self._spin_r)
-        self._spin_s = min(self._spin_s + dt, 1.0) if self._spin_r < 0.5 else max(0.0, self._spin_s - 2 * dt)
+        self._spin_s = min(self._spin_s + dt, 1.0) if self._spin_r < (0.2 if creep else 0.5) else max(0.0, self._spin_s - 2 * dt)
         if self._spin_s < 0.6:
             return ds, scale
         real = ds * self._spin_r
@@ -735,7 +737,7 @@ class AutonomyCore:
             self.motion.observe_speed(vo["speed"], self.cfg["vo"]["speed_tau_s"])
         # which source drives the pose prediction
         if enc_good:
-            ds, dth_enc, src, scale = self.odo.ds, self.odo.dth, "enc", 1.0 / max(self.health.trust, 0.2)
+            ds, dth_enc, src, scale = self.odo.ds, self.odo.dth / self.health.skid, "enc", 1.0 / max(self.health.trust, 0.2)
         elif f["imu"] and self.motion.valid:
             ds, dth_enc, src, scale = self.motion.ds, dth_cmd, "imu", 1.5
         else:
@@ -1253,15 +1255,15 @@ class AutonomyCore:
         inside = (w[:, 0] > rect[0] + m) & (w[:, 0] < rect[1] - m) & (w[:, 1] > rect[2] + m) & (w[:, 1] < rect[3] - m)
         return pts[~inside]
 
-    def _plausible_match(self, r):
+    def _plausible_match(self, r, t):
         """Zone mission: a match may not move the pose further than the pose can be wrong (30 depth points fit a wrong place with score 0.98:
         0.27 m off before the first metre), and the same view counts once: standing still, 10 matches a second made the filter sure of it."""
-        x, last = self.ekf.x, getattr(self, "_match_at", None)
-        if last is not None and math.hypot(x[0] - last[0], x[1] - last[1]) < 0.05 and abs(wrap(x[2] - last[2])) < math.radians(3):
+        x, odo, last = self.ekf.x, self.hist.pose_at(t), getattr(self, "_match_at", None)       # moved: by the odometry. By the pose, each match that
+        if last is not None and math.hypot(odo[0] - last[0], odo[1] - last[1]) < 0.05 and abs(wrap(odo[2] - last[2])) < math.radians(3):    # moved it allowed the next one
             return None
         if math.hypot(r["z"][0] - x[0], r["z"][1] - x[1]) > max(0.08, 1.5 * self.pose_error.std(self.ekf)):
             return None
-        self._match_at = x.copy()
+        self._match_at = tuple(odo)
         return dict(r, sig=np.maximum(np.asarray(r["sig"], float), [0.05, 0.05, 0.02]))
 
     def _drop_along_wall(self, r, xy):
@@ -1296,11 +1298,12 @@ class AutonomyCore:
                 self.slam_last = dict(self.slam.last)
                 if r is not None and self.mission.zone.active:
                     r = self._drop_along_wall(r, scan.xy)
-                    r = self._plausible_match(r) if r is not None else None
+                    r = self._plausible_match(r, t) if r is not None else None
                 if r is not None:
                     pre = self.ekf.x.copy()
                     if self.ekf.update_pose(r["z"], r["sig"]):
                         self._set_track("slam", r["z"])
+                        self.pose_error.pulled(self.ekf.x - pre)
                         if self.slam.stats["accepted"] % 5 == 0:
                             self.slam.add_prior_now(r["z"], r["sig"], pre)
                     else:
@@ -1963,6 +1966,8 @@ class AutonomyCore:
         try:
             pose = tuple(float(v) for v in self.ekf.x)
             z = self.zonemap.readout(pose, self.ekf.pos_std)
+            if self.start_fix is not None:                           # start not known yet (+-2.8 m): no zone. It said "outside the arena (67 % sure)"
+                z = None
             self.zone = z
             if z and z["key"] != self._zone_key and z["conf"] >= 0.6:
                 if self._zone_key is not None:
