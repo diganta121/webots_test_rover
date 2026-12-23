@@ -76,6 +76,41 @@ Still open, no contact but the mission fails:
 - [ ] Webots, through ROS: 11 pass, 2 warn, 2 fail (camera focal length, camera motion scale: tag out of range in this world), the rest needs hands or motor boards. The 2 are pending.
 - Webots boards thinner than 0.1 m are drawn 0.6 m thick, so the tag face is 0.24 m in front of its position in `lunar_arena.wbt`. World not changed.
 
+## B3b. TODO: automatic self-check of the whole rover (asked for by the owner 2026-12-23; planned, NOT built)
+Why: left and right were mixed up, the IMU was silent and two encoders were dead, and no step said so. Today's steps ask a person what moved, or trust the IMU.
+Idea: one button, about 20-30 s, 1 m of free floor and a tag 1.5-3 m ahead. Stand still 3 s, turn a little left, a little right, drive 0.3 m forward. Compare what was
+commanded with what every sensor saw, print "right / WRONG / not known" with the numbers, correct what is proven, repeat to prove it, at most 4 rounds, else put the old
+values back. The picture is the judge (turning left moves the scene right, driving forward makes it grow): it needs no setting that could itself be wrong.
+The safety supervisor stays last; it runs under `rover.sh calibrate`, not under ROS. A draft of the decision part exists outside the project (`~/.cache/caterpillar-work/drafts/autocheck.py`, untested).
+
+| Check | How it can tell by itself | It may correct |
+|---|---|---|
+| Connections | camera, depth, IMU, LiDAR, encoders, motor board: data arriving, rate, age, USB 2 instead of 3 | no, says which plug |
+| Motor direction | all 8 ways to wire two sides (swapped, one or both reversed) from "turn left" and "forward" | `hardware.invert_*`, `swap_sides` |
+| Motor power | commanded but nothing moved; wheels turn but the rover does not | `search.turn_pwm`, `pwm_min` in steps, with a limit |
+| Speed | distance to the tag or LiDAR wall against the command (2.3 x too fast on 2026-12-22) | `full_pwm_speed_mps` |
+| Straight line | heading change while driving forward | `hardware.trim_right` |
+| Stopping | roll-on after stop, turn overshoot | `search.turn_stop_lag_s` |
+| IMU | silent, frozen, wrong way round, wrong size, units, drift, tilt when level | `imu.yaw_sign`, `gyro_scale`, `yaw_scale`, `mount_matrix`, drift |
+| Encoders | each wheel dead, backwards, on the wrong side | `encoders.invert` |
+| Counts per turn | estimate from the tag distance, only shown | no: turn a wheel by hand |
+| Depth camera | floor plane: height, angle, roll; frozen or covered picture | `depth.z_m`, `depth.pitch_deg` |
+| Colour camera angle and height | same floor plane when both are one RealSense; `depth.x_m` against `camera.x_m` | `camera.pitch_deg`, `camera.z_m` |
+| Camera turned sideways | direction in which the tag comes nearer while driving straight | `camera.yaw_deg` |
+| Camera focal length | angle turned in the picture against the IMU | report only |
+| Tag size | tag range against depth. The real tag is 180 mm, measured by the owner | never, report only |
+| Visual odometry | direction, distance against tag / LiDAR, turn against the IMU, too few points | `camera.z_m` if the floor plane agrees |
+| LiDAR | scan turns the wrong way (mirrored); direction of the shift while driving straight (angle offset); scan centre while turning (x / y offset); own parts in the scan | `lidar.mirror`, `lidar.yaw_deg`, `lidar.x_m`, `y_m`, mask |
+| LiDAR against camera | bearing of the tag board in both | report only |
+| Delays | picture, IMU and wheel motion start shifted in time | latency settings |
+| Arena file | distance between tags, wall distances against the file | no: measure |
+| Pose filter | position from the tags against the driven distance; size of the error ellipse | report only |
+| Settings files | live and field file disagree on motor direction, tag size or arena | no, says so |
+| Receiver, E-stop, watchdog | drive command stopped: wheels must stop | no |
+| Arm | only that the board answers; the arm stays off | no |
+
+Then: start each run with a 5 s version of it (one short turn during the start search) and refuse the mission if turning is mirrored. Test every fault in the fast simulator (all 8 wirings, dead IMU, LiDAR offsets), then on the rover with wheels raised.
+
 ## B4. Webots on the final code (06854ff; built-in planner runs without rocks on 02b0581, the change does not touch them)
 Pending: the series is running. Results go to EXPLORER.md.
 
