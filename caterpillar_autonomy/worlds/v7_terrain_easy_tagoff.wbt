@@ -260,7 +260,7 @@ HingeJoint {
     physics Physics { density -1 mass 0.8 }
   }
 }
-Solid {
+Pose {
   translation 0 0 0.12
   children [
     Accelerometer { name "imu accelerometer" lookupTable [ -200 -200 0.004, 200 200 0.004 ] }
@@ -268,7 +268,6 @@ Solid {
     Compass { name "imu compass" }
     InertialUnit { name "imu inertial_unit" }
   ]
-  name "imu"
 }
 DEF CAMERA_SLOT Pose {
   translation 0.2 0.16 0.6

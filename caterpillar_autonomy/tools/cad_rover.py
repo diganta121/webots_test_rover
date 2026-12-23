@@ -94,7 +94,7 @@ def robot_node(x=0.8, y=4.2, yaw=-math.pi / 4, cfg=None):
   children [
 {nl.join(body)}
 {nl.join(wheels)}
-Solid {{
+Pose {{
   translation 0 0 0.12
   children [
     Accelerometer {{ name "imu accelerometer" lookupTable [ -200 -200 0.004, 200 200 0.004 ] }}
@@ -102,7 +102,6 @@ Solid {{
     Compass {{ name "imu compass" }}
     InertialUnit {{ name "imu inertial_unit" }}
   ]
-  name "imu"
 }}
 DEF CAMERA_SLOT Pose {{
   translation {c["x_m"]} {c["y_m"]} {c["z_m"]}

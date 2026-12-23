@@ -157,6 +157,33 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual((v["tag"]["id"], v["fixes"]), (2, {}))
         self.assertAlmostEqual(v["tag"]["y"], 2.5, places=2)
 
+    def test_a_far_off_floor_needs_the_drive_as_second_proof(self):
+        """Webots, 2026-12-23: a rock in front was taken for the floor (39 deg, 0.52 m) and the second run saw the same rock and "proved" it."""
+        rock, real = [dict(z_m=0.52, pitch_deg=39.3, rms=0.005, n=500)] * 6, [dict(z_m=0.6, pitch_deg=-5.0, rms=0.005, n=500)] * 6
+        for floor in (rock, real):
+            m = measured()
+            m["rest"]["floor"], m["left"], m["right"], m["forward"] = floor, None, None, None
+            v = verdict(m, "Depth camera")
+            self.assertEqual((v["state"], v["fixes"]), (ac.UNKNOWN, {}))
+            self.assertFalse([x for x in ac.proposals(ac.judge(m, SETTINGS)) if x.startswith(("camera.", "depth."))])
+        m = measured()
+        m["rest"]["floor"], m["forward"]["axis"] = real, (-5.0, 0.0, 0.5)                    # the drive says the same: proven
+        self.assertEqual(verdict(m, "Depth camera")["fixes"], {"depth.pitch_deg": -5.0})
+
+    def test_a_gyro_30_percent_off_is_noticed(self):
+        m = measured()
+        for k in ("left", "right"):
+            m[k]["gyro"] = 1.3 * m[k]["turn"]
+        self.assertEqual(verdict(m, "IMU")["state"], ac.WARNING)
+        self.assertEqual(verdict(measured(), "IMU")["state"], ac.OK)
+
+    def test_a_tag_may_hang_on_its_head_but_not_on_its_side(self):
+        up = [(100, 100), (200, 100), (200, 200), (100, 200)]
+        self.assertTrue(ac.upright(up) and not ac.on_its_head(up))
+        head, side = up[2:] + up[:2], up[1:] + up[:1]
+        self.assertTrue(ac.on_its_head(head) and not ac.upright(head))
+        self.assertFalse(ac.upright(side) or ac.on_its_head(side))
+
     def test_camera_axis(self):
         th, psi, d = math.radians(7.0), math.radians(5.0), 0.3
         fwd = np.array([math.sin(psi), -math.sin(th) * math.cos(psi), math.cos(th) * math.cos(psi)])     # rover's forward in the camera frame

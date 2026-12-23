@@ -30,7 +30,7 @@ def main():
     p.add_argument("--port", type=int, default=8791)
     p.add_argument("--protos", default=None)
     a = p.parse_args()
-    ov = {"depth": {"enabled": True}}
+    ov = {"depth": {"enabled": True}, "vo": {"enabled": True}}
     for x in a.wrong:
         k, v = x.split("=", 1)
         set_path(ov, k, yaml.safe_load(v))

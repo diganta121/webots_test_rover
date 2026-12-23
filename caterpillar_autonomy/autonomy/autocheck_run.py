@@ -38,6 +38,7 @@ class Measure:
         self.cmd_xy = [0.0, 0.0]
         self.yaw_acc, self._yaw, self._img, self._obs_t, self._depth_t, self._vo, self._smp_t, self._t = 0.0, None, None, None, None, None, None, None
         self.enc_raw = True
+        self._floors = None               # ((t0, t1), floor fits)
 
     # ---- in the control loop
     def tick(self):
@@ -134,6 +135,18 @@ class Measure:
         r["scan"] = sc[-1][1] if sc else None
         return r
 
+    def floors(self, t0, t1):
+        """The floor in up to 9 depth pictures of a standstill."""
+        if self._floors is None or self._floors[0] != (t0, t1):
+            dp, out, frames = DepthProcessor(self.app.cfg), [], [d for d in list(self.depths) if t0 <= d[0] <= t1]
+            for _, d, _ in frames[:: max(1, len(frames) // 8)]:
+                f = dp.fit_floor(d, prior_pitch_deg=10.0, max_angle_deg=40.0)      # wide, but a wall (the one the tag hangs on) is no floor
+                if f:
+                    out.append(f)
+                self.work()
+            self._floors = ((t0, t1), out)
+        return self._floors[1]
+
     def still(self, r, main):
         """The passive measurements of the first 3 s."""
         t0, t1 = r["t0"], r["t1"]
@@ -147,13 +160,8 @@ class Measure:
         a = self._med(self.acc, t0, t1)
         if a is not None and np.linalg.norm(a) > 5.0:
             out["imu_up"] = float(a[2] / np.linalg.norm(a))
-        dp, ratios = DepthProcessor(app.cfg), []
-        frames = [d for d in list(self.depths) if t0 <= d[0] <= t1]             # list(): the control loop goes on adding pictures
-        for t, d, obs in frames[:: max(1, len(frames) // 8)]:
-            f = dp.fit_floor(d, prior_pitch_deg=10.0, max_angle_deg=40.0)          # wide, but a wall (the one the tag hangs on) is no floor
-            if f:
-                out["floor"].append(f)
-            self.work()
+        ratios, frames = [], [d for d in list(self.depths) if t0 <= d[0] <= t1]             # list(): the control loop goes on adding pictures
+        out["floor"] = self.floors(t0, t1)
         for t, d, obs in frames:
             ratios += [x for x in (self._ratio(o, d) for o in obs if o.id == main) if x]
         if len(ratios) >= 3:
@@ -395,13 +403,24 @@ class AutoCheck:
         out["arena"] = self._arena(rests)
         return out
 
+    def _camera_upright(self, r):
+        """True when the depth camera sees the floor below itself and the colour picture comes from the same device, not turned by a setting:
+        then a tag on its head was only hung that way."""
+        cfg, lim = self.app.cfg, self.lim
+        if self.app.core.depth is None or cfg["camera"].get("rotate_180") or not self.settings()["one_camera"]:
+            return False
+        good = [f for f in self.m.floors(r["t0"], r["t1"]) if f["rms"] <= lim["floor_rms_m"] and lim["pitch_range"][0] <= f["pitch_deg"] <= lim["pitch_range"][1]
+                and lim["height_range"][0] <= f["z_m"] <= lim["height_range"][1]]
+        return len(good) >= 3
+
     def _pick_tag(self, r):
         cc, lim = self.app.cfg["camera"], self.lim
         best, why = None, "no tag in view: put one 1.5-3 m straight ahead. Nothing was moved"
         for tid, x in r["tags"].items():
             p = ac.tag_xy(x["p"], cc)
             rng, b = math.hypot(*p), abs(math.degrees(math.atan2(p[1], p[0])))
-            if not ac.upright(x["o"].corners_px):
+            c = x["o"].corners_px
+            if not ac.upright(c) and not (ac.on_its_head(c) and self._camera_upright(r)):
                 note = "the tag stands on its head or on its side in the picture: the tag or the camera is mounted turned (camera.rotate_180). The data cannot tell which. Nothing was moved"
             elif not lim["tag_min_m"] <= rng <= lim["tag_max_m"]:
                 note = f"tag {tid} is {rng:.1f} m away: 1.5-3 m are needed. Nothing was moved"

@@ -26,7 +26,8 @@ DEFAULTS = dict(
     tag_min_m=1.2, tag_max_m=4.0, tag_max_bearing_deg=12.0,
     min_turn_deg=3.0, min_move_m=0.03,                                 # less than this is "did not move"
     min_ruler_m=0.15,                                                  # a distance shorter than this measures no scale
-    pitch_tol_deg=2.0, height_tol_m=0.03, pitch_range=(-35.0, 60.0), height_range=(0.08, 1.5), floor_rms_m=0.02, floor_spread_deg=1.0,
+    far_pitch_deg=6.0, far_height_m=0.12,                              # the floor alone may correct the camera only this far
+    pitch_tol_deg=2.0, height_tol_m=0.045, pitch_range=(-35.0, 60.0), height_range=(0.08, 1.5), floor_rms_m=0.02, floor_spread_deg=1.0,
     yaw_tol_deg=4.0, tag_size_tol=0.08, scale_tol=0.15, vo_tol=0.25, focal_tol=0.15, hfov_range_deg=(35.0, 110.0),
     lidar_yaw_tol_deg=5.0, gyro_bias_rad_s=0.02, cpr_range=(50.0, 200000.0), arena_tol_m=0.08, arena_tol_rel=0.04,
     max_rounds=2)
@@ -116,6 +117,12 @@ def upright(corners):
     """True when the tag stands upright in the picture (corner order top-left, top-right, bottom-right, bottom-left)."""
     c = np.asarray(corners, float).reshape(4, 2)
     return bool((c[2:, 1].mean() - c[:2, 1].mean()) > abs(c[2:, 0].mean() - c[:2, 0].mean()))
+
+
+def on_its_head(corners):
+    """True when it is turned by half a turn. That alone says nothing about the camera: OpenCV's own pictures of tag36h11 and the ones of this project
+    (aprilTags/) are half a turn apart, so a tag may hang either way (Webots 2026-12-23: every healthy rover was refused)."""
+    return upright(np.asarray(corners, float).reshape(4, 2)[[2, 3, 0, 1]])
 
 
 def camera_axis(p0, p1, turn_deg, x_m):
@@ -325,6 +332,11 @@ def _camera_mount(rest, drive, cur, lim):
             out.append(_v("Depth camera", UNKNOWN, f"the floor says the camera points {p:+.1f} deg, the way the tag came nearer says {axis[0]:+.1f} deg: a ramp, a table top or a tag that "
                                                    "moved. The data cannot tell which: free flat floor, then repeat"))
             return out, False
+        if (abs(p - cur["depth_pitch"]) > lim["far_pitch_deg"] or abs(z - cur["depth_z"]) > lim["far_height_m"]) and not (axis and axis[2] <= 1.5):
+            # Webots, 2026-12-23: a rock in front was fitted as a floor at 39 deg / 0.52 m (true 12 / 0.60), and the second run "proved" it with the same rock
+            out.append(_v("Depth camera", UNKNOWN, f"the floor says {z:.2f} m high, {p:+.1f} deg, the setting {cur['depth_z']:.2f} m, {cur['depth_pitch']:+.1f} deg: that far apart, a second proof is "
+                                                   "needed (the drive towards the tag). Is something in front of the rover? Free flat floor and a tag 1.5-3 m ahead, then repeat; or measure it with a ruler"))
+            return out, False
         fx = {}
         if abs(p - cur["depth_pitch"]) > lim["pitch_tol_deg"]:
             fx["depth.pitch_deg"] = round(p, 1)
@@ -437,6 +449,8 @@ def _imu(rest, turns, cur, lim):
             if 0.8 < kg * f < 1.25:
                 return [_v("IMU", WRONG, f"the heading is right, the gyro reads {kg:.3g} x the real turn: {unit}", {"imu.gyro_scale": round(cur["gyro_scale"] * f, 6)})], False
         return [_v("IMU", WRONG, f"the heading is right, the gyro reads {kg:.2f} x the real turn: run 'Gyro units'")], False
+    if kg is not None and abs(kg / k - 1.0) > 0.12:                      # against the heading, not the tag: free of the focal length
+        return [_v("IMU", WARNING, f"the heading is right ({k:.2f} x the real turn), the gyro reads {kg / k:.2f} x the heading: run 'Gyro units'")], True
     if bias is not None and abs(bias) > lim["gyro_bias_rad_s"]:
         return [_v("IMU", WARNING, f"the gyro reads {math.degrees(bias):+.1f} deg/s while the rover stands still: let it warm up, do not touch it, run 'IMU drift'")], False
     return [_v("IMU", OK, f"{head}, heading {k:.2f} x the real turn{gt}, right way round"
