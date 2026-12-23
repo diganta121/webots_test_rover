@@ -411,11 +411,33 @@ class Recovery:
         self.gen, self.kind, self.why, self.nav_begun = self._m_find_start(), "look", "start position", False
         self.mission.enter_recover(t, "finding the start position from the tags")
 
+    def _free_ahead(self):
+        """Metres free straight ahead as the depth camera sees it now; 0 = unknown, nothing seen or held."""
+        core = self.core
+        t, pts = core.safety.extra.get("depth", (-1e9, ()))
+        if self.t - t > 0.5 or core.guard.state[0] or float((core.depth_stats or {}).get("valid") or 0.0) < 0.2:
+            return 0.0
+        return min([4.0] + [float(p[0]) for p in pts if p[0] > 0.0 and abs(p[1]) < 0.3])
+
+    def _to_open_floor(self, free):
+        """No usable tag in a full turn: too close (Webots: a tag nearer than 1.3 m is cut off at the top of the picture, and the start spot is 1.1 m from
+        all three) or too far. Go where the most floor is free, never just straight on: that ended in the corner behind the tags."""
+        if not free:
+            return
+        yaw, d = max(free, key=lambda f: f[1])
+        if d < 1.0:
+            return
+        turned = yield from self._turn_chunks(wrap(yaw - self.core.hist.pose_at(self.t)[2]))
+        d = min(d, self._free_ahead())
+        if turned is True and d >= 1.0:
+            self._note(f"no start tag from here: going {min(0.8, d - 0.6):.1f} m into the open to look again ({d:.1f} m free)", "INFO")
+            yield from self._drive_forward(min(0.8, d - 0.6), "look for a start tag from another spot")
+
     def _m_find_start(self):
         core, chunk = self.core, math.radians(float(self._a("turn_chunk_deg")))
         yield from self._hold(0.8)
         for r in range(max(1, int(self._a("rescan_rounds")))):
-            done, sign, flipped, t0 = 0.0, 1.0, False, self.t
+            done, sign, flipped, t0, free = 0.0, 1.0, False, self.t, []
             while core.safety.hold and self.t - t0 < 30.0:     # held (depth camera covered, link lost ...): it cannot turn, so nothing can be concluded
                 yield STOP
             if core.safety.hold:
@@ -433,6 +455,7 @@ class Recovery:
                 done += chunk
                 n0 = {k: len(v) for k, v in core.start_fix.seen.items()}
                 yield from self._hold(0.4)
+                free.append((core.hist.pose_at(self.t)[2], self._free_ahead()))
                 t0 = self.t                                   # a tag in view: stand still until it was measured often enough
                 while any(len(v) > n0.get(k, 0) for k, v in core.start_fix.seen.items()) and len(core.start_fix.good()) < len(core.start_fix.seen) and self.t - t0 < 2.0:
                     yield STOP
@@ -445,7 +468,7 @@ class Recovery:
                 return "resume"
             if core.start_fix.good():                          # tags seen, but they contradict the arena file: driving on would be a guess
                 return "fault:start position not found: " + msg
-            yield from self._drive_forward(0.4, "look for a start tag from another spot", stop_on_tag=True)
+            yield from self._to_open_floor(free)
         return "fault:start position not found: no start tag seen. Put the rover where it sees a tag, or check the tag numbers in the arena file"
 
     def _m_first_look(self, bearing):

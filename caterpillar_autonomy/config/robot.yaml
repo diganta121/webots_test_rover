@@ -392,6 +392,7 @@ depth:
   memory_still_s: 120.0        # ... the time standing still does not count (a rock closer than min_range_m is invisible), up to this long in all
   memory_confirm_s: 0.8        # zone missions: ... but only what was seen for this long in one place; a shorter glimpse (sloping sand at the picture
   memory_glimpse_s: 2.0        # edge) stays only this long. 0 = remember everything
+  memory_behind_m: 0.12        # zone missions: ... and this far behind what was seen counts as occupied too (the unseen back of a rock), until the camera looks there
   memory_radius_m: 2.5         # ... and while they are within this distance of the rover
   blind_stop: true             # lower image suddenly almost all invalid (something closer than min_range_m): stop points right in front
   blind_valid_frac: 0.15       # ... "almost all invalid" = valid fraction of the lower centre band below this (normal floor: > 3x this)

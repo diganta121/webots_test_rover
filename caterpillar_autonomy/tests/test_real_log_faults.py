@@ -447,6 +447,19 @@ class LyingSensors(unittest.TestCase):
         self.assertEqual(drive(s, np.zeros((0, 2)), v=0.1).v, 0.0)
         self.assertGreater(drive(s, np.zeros((0, 2)), w=0.5).w, 0.2)
 
+    def test_a_rock_too_close_in_half_of_the_picture_blocks_forward(self):
+        """Stuck case, seed 8: turned towards rocks 0.4 m away and drove into them; only a part of the picture was empty."""
+        g = self.guard()
+        for i in range(10):
+            self.assertEqual(g.depth(self.picture(i), (0, 0, 0.1 * i), 0.1 * i)[0], "")
+        r = []
+        for i in range(5):
+            d = self.picture(20 + i)
+            d[:, 16:36] = 0.0
+            r.append(g.depth(d, (0, 0, 1.0 + 0.1 * i), 1.0 + 0.1 * i)[0])
+        self.assertEqual((r[0], r[-1]), ("", "ahead"))
+        self.assertEqual(g.depth(self.picture(40), (0, 0, 1.6), 1.6)[0], "")
+
     def test_one_distance_everywhere_is_impossible(self):
         self.assertEqual(self.guard().depth(np.full((48, 64), 6.0), (0, 0, 0), 0.0)[0], "hold")
 
@@ -469,6 +482,25 @@ class LyingSensors(unittest.TestCase):
             r.core = NS(f={"imu": True, "lidar": False}, t_prev=1.0)
             r._a = lambda k: 3.0
             self.assertEqual((r._degrade(["imu"]), r.core.f["imu"]), (dropped, not dropped))
+
+
+class UnseenBack(unittest.TestCase):
+    """2026-12-23, easy2 seed 3: the rover drove round a rock and touched its back, 7 cm nearer than the front it remembered."""
+
+    def test_the_strip_behind_a_rock_is_occupied_until_the_camera_looks_there(self):
+        from autonomy.near_memory import NearMemory
+        c = cfg()
+        c["mission"]["zones"]["enabled"] = True
+        n = NearMemory(c)
+        n.mount = (0.2, 0.0)
+        pic = NS(depth=np.full((48, 64), 3.0), fx=55.0, fy=55.0, cx=32.0, cy=24.0)
+        front = np.array([[1.5, y] for y in np.linspace(-0.1, 0.1, 9)])
+        n.update(front, pic, (0.0, 0.0, 0.0), 0.0)
+        p = n.points((0.0, 0.0, 0.0), 0.0)
+        self.assertGreater(p[:, 0].max(), 1.6)
+        for i in range(60):                                              # from the other side: the back is bare, only the old front is seen
+            n.update(np.zeros((0, 2)), pic, (3.2, 0.0, math.pi), 0.1 * i + 0.1)
+        self.assertEqual(len(n.points((3.2, 0.0, math.pi), 6.1)), 0)
 
 
 class RandomStart(unittest.TestCase):
@@ -507,6 +539,27 @@ class RandomStart(unittest.TestCase):
         sw = {0: self.M[2], 1: self.M[1], 2: self.M[0]}
         f, o = self.sights((1.2, 4.0, 0.5), (0, 2), markers=sw)
         self.assertIn("arena file", f.solve(o)["bad"])
+
+    def test_looks_again_from_the_open_side_not_from_the_corner(self):
+        """Webots, start spot 1.1 m from the tags: all cut off at the top of the picture; 0.4 m straight on ended 1 cm from a wall."""
+        from autonomy.recovery import Recovery
+        r, went = Recovery.__new__(Recovery), []
+
+        def turn(a):
+            went.append(("turn", round(a, 2)))
+            return True
+            yield
+
+        def drive(d, label):
+            went.append(("drive", round(d, 2)))
+            yield
+        r.t, r.core, r._note = 0.0, NS(hist=NS(pose_at=lambda t: (0.0, 0.0, 0.5))), lambda *a, **k: None
+        r._turn_chunks, r._drive_forward, r._free_ahead = turn, drive, lambda: 3.0
+        list(r._to_open_floor([(0.5, 0.7), (1.5, 3.0), (2.5, 0.0)]))
+        self.assertEqual(went, [("turn", 1.0), ("drive", 0.8)])
+        went.clear()
+        list(r._to_open_floor([(0.5, 0.7), (1.5, 0.9)]))                 # nowhere enough room: it stays
+        self.assertEqual(went, [])
 
     def test_nothing_seen_gives_nothing(self):
         f, o = self.sights((1.2, 4.0, 0.5), ())

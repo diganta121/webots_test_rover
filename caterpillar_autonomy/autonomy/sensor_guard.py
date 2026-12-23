@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, imu_frozen_s=0.5, enc_dead_deg=25.0)
+DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0)
 
 
 class SensorGuard:
@@ -16,6 +16,7 @@ class SensorGuard:
         self.dcfg = cfg["depth"]
         self.key, self.key_pose, self.key_n = None, None, 0
         self.ref = 0.0                  # best share of valid pixels in the lower centre of the picture (falls very slowly: getting darker is not normal)
+        self.part_ref, self.part_t = np.zeros(6), None      # the same for six strips across the rover's own width: a rock can be too close in only a part of the picture
         self.near = math.inf            # nearest thing in the lower centre in the last good picture
         self.bad_t = None
         self.state = ("", "")
@@ -56,7 +57,21 @@ class SensorGuard:
             self.bad_t, self.state = None, ("", "")
             self.ref = max(self.ref * 0.9995, frac)
             self.near = float(np.percentile(band[bok], 5)) if bok.any() else self.near
+            if self._part_blind(ok[int(h * 0.45):, int(w * 0.3):int(w * 0.7)], t):
+                self.state = ("ahead", "the depth camera is blind in a part of the way ahead: something is closer than it can measure")
         return self.state
+
+    def _part_blind(self, mid, t):
+        """Two neighbouring strips empty that normally show floor. 2026-12-23: turned towards rocks 0.4 m away (measurable from 0.6 m), the
+        rover drove into them: the rest of the picture looked fine, so nothing stopped it."""
+        frac = np.array([s.mean() for s in np.array_split(mid, 6, axis=1)])
+        gone = (frac < self.c["band_min"]) & (self.part_ref > 5.0 * self.c["band_min"])
+        self.part_ref = np.maximum(self.part_ref * 0.9995, frac)
+        if not (gone[1:] & gone[:-1]).any():
+            self.part_t = None
+            return False
+        self.part_t = t if self.part_t is None else self.part_t
+        return t - self.part_t >= self.c["part_s"]
 
     def _moved(self, a, b):
         return math.hypot(a[0] - b[0], a[1] - b[1]) > self.c["frozen_move_m"] or abs(math.remainder(a[2] - b[2], 2 * math.pi)) > math.radians(self.c["frozen_turn_deg"])

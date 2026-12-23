@@ -122,6 +122,14 @@ class NearMemory:
     def update(self, obstacles, fr, odo_cap, t):
         """A new depth frame: obstacles = robot-frame (fwd, left) points at capture time, odo_cap = odometry pose at capture."""
         c = self.c
+        back = float(c.get("memory_behind_m", 0.0))
+        if back > 0.0 and self.cfg["mission"]["zones"].get("enabled", False) and obstacles is not None and len(obstacles):
+            # only the front of a rock is seen. 2026-12-23: the rover went round it and touched the back, 7 cm nearer than anything remembered.
+            # The strip behind counts as occupied until the camera has looked there.
+            o = np.asarray(obstacles, float)[:, :2]
+            ray = o - np.array([c["x_m"], c["y_m"]])
+            ray /= np.maximum(np.hypot(ray[:, 0], ray[:, 1]), 1e-6)[:, None]
+            obstacles = np.vstack([o, o + 0.5 * back * ray, o + back * ray])
         gone, gone_ts, gone_first = np.zeros((0, 2)), np.zeros(0), np.zeros(0)
         if len(self.pts):
             keep = ~self._in_view(self._to_robot(self.pts, odo_cap), fr)
