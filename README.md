@@ -1,6 +1,6 @@
 # Webots Test Rover — Caterpillar rover autonomy
 
-Autonomy stack for a Caterpillar / Lunabotics-style rover (skid steer, 1-DOF arm + dump) in a 9 × 5 m arena with three AprilTag markers, rocks and craters. **One Python core, three front ends:** the real rover, Webots, and a fast kinematic simulator. A laptop runs the core; ESP32 boards run the motors, a LiDAR + IMU, and the mechanism.
+Autonomy stack for a Caterpillar / Lunabotics-style rover (skid steer, 0.51 m wide, 4-DOF arm, off for now) in a 9 × 5 m arena with three AprilTag markers, rocks and craters. **One Python core, three front ends:** the real rover, Webots, and a fast kinematic simulator. A laptop runs the core; ESP32 boards run the motors, a LiDAR + IMU, and the mechanism.
 
 Code by the friend who built it (GitHub `diganta121`); taken over by kl mithunvel. Version 0.1 · see `LICENSE`.
 

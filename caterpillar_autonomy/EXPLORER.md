@@ -293,11 +293,11 @@ GOTO at t=1800 s, 1 of 4 cycles, step 6/16, lethal_s 620 s (11 lethal entries), 
 
 ## Zone mission reliability (2026-12-22, Webots R2025a through ROS 2 Jazzy on native Linux)
 Problem: the real rover reached the excavation, got stuck, drove at walls and did not return to the dump. There were no field logs at that time (those of 2026-12-22 came later, see "Faults in the rover logs" at the end), so the causes below were
-measured in the simulators. One cause at a time; "fast" = the kinematic simulator (3 cycles per run), "Webots" = `tools/zone_eval.py`.
+measured in the simulators. **All Webots runs in this section used the small stock robot (0.24 x 0.20 m), not the rover of today (0.51 m wide, since 6b868fc).** One cause at a time; "fast" = the kinematic simulator (3 cycles per run), "Webots" = `tools/zone_eval.py`.
 
 | # | Measured cause | Fix | Before -> after |
 |---|---|---|---|
-| 1 | Webots profile wheel radius 0.03 m, the model's is 0.043: every distance 30 % short | `robot.yaml` | dig 0.79 m off -> within 0.5 m |
+| 1 | Webots profile wheel radius 0.03 m, that day's small model had 0.043 (the rover of today: 0.0845): every distance 30 % short | `robot.yaml` | dig 0.79 m off -> within 0.5 m |
 | 2 | No limit per leg or cycle | `zone_run.py`: 90 s stuck, 60 s no progress, 400 s cycle, then dump empty | stuck case 417 s -> 118-138 s |
 | 3 | `vo.use_for_odometry` added camera distance on top of wheel distance | `core.py`: the camera distance replaces it | 1.50 m counted as 2.55 -> 1.50 |
 | 4 | ... and that fix took the whole drive back when the first camera result came late (own bug) | only between two camera results; the result is handed over explicitly | -5.4 m jump -> none (test added) |
@@ -357,5 +357,9 @@ gave 0; no IMU data; the camera angle was about 9 deg off and the floor became a
 | 1b9dbba | `sensor_guard.py`: frozen or covered depth picture, frozen IMU, dead encoders |
 | 2c9ba25 | a zone mission stands still without the IMU instead of driving on |
 | fd22a9a | start search goes to open floor; unseen back of a rock counts as occupied; depth picture judged in strips across the rover |
+| b03c7c4 | hills are no walls for Nav2 and RTAB-Map; recovery does not drive blind onto a rock it saw earlier |
+| f9b69b0, 2a270b1 | automatic check of motors, encoders, IMU, camera angle and tags (self-test step; simulator only) |
+| 6b868fc | Webots drives the owner's rover (CAD, 0.47 x 0.51 m, wheel radius 0.0845 m); rear webcam (off on the real rover until measured) |
+| e53684c, 701af87 | protections for the 4-DOF arm on the laptop side (simulated board only; the arm stays off) |
 
 `native_fallback` is ON in `robot.yaml`, so on the rover too, but `tools/zone_eval.py` turns it OFF to test Nav2 alone. Runs marked `_fallback` use the rover's setting.
