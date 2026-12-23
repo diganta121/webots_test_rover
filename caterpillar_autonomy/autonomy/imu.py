@@ -15,6 +15,7 @@ from .mathutil import wrap
 from .types import ImuSample
 
 G = 9.80665
+STEP_DEG, STEP_RATE = 20.0, 4.0        # a heading change of more than this in one reading AND faster than this (rad/s) is not a turn
 
 
 def quat_to_matrix(w, x, y, z):
@@ -188,6 +189,7 @@ class ImuHeading:
         self.sample = None
         self._ys_prev = None
         self._ys = 0.0
+        self.steps, self.step_deg = 0, 0.0      # heading steps no rover can turn (board knocked round, sensor fusion restarted): taken out of the heading
 
     def update(self, raw_yaw, ok, t):
         self.delta = 0.0
@@ -216,7 +218,10 @@ class ImuHeading:
             k = float(self.cfg.get("yaw_scale", 1.0))
             # heading that reads too little / too much: scale the CHANGES (an angle itself cannot be scaled across the wrap).
             # Always accumulate (also at k == 1), so changing yaw_scale live never makes the heading jump.
-            self._ys = yaw if self._ys_prev is None else wrap(self._ys + k * wrap(yaw - self._ys_prev))
+            d = 0.0 if self._ys_prev is None else wrap(yaw - self._ys_prev)
+            if abs(d) > max(math.radians(STEP_DEG), STEP_RATE * (frame.t - self.t_last)):
+                self.steps, self.step_deg, d = self.steps + 1, math.degrees(d), 0.0
+            self._ys = yaw if self._ys_prev is None else wrap(self._ys + k * d)
             self._ys_prev = yaw
             yaw = self._ys
             ok = s.cal[1] >= self.cfg["min_gyro_cal"] and s.cal[0] >= self.cfg["min_sys_cal"] and s.cal[2] >= self.cfg.get("min_accel_cal", 0)

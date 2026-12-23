@@ -1762,7 +1762,10 @@ class AutonomyCore:
         if lie:
             frame = dataclasses.replace(frame, imu=None, imu_yaw=None, imu_ok=False, imu_batch=None)
         if f["imu"]:
+            n = self.imu.steps
             self.imu.update_frame(frame)
+            if self.imu.steps != n:
+                self._event_once("imu_step", f"IMU: the heading jumped {self.imu.step_deg:+.0f} deg in one reading, faster than the rover can turn: jump left out. Is the board loose?", "WARN", "imu", 5.0)
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.start_fix is None and self.cfg["world"]["use_start_pose"]:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
