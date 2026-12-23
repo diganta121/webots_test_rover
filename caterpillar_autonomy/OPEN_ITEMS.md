@@ -133,14 +133,12 @@ Pending: the series is running. Results go to EXPLORER.md.
 ## B6. Arm firmware (not changed, arm stays off)
 Findings, host-side workarounds and questions: ARM_FIRMWARE_NOTES.md. Most serious: a blocked servo keeps pushing, and RELAX is not a safe way out. All of it **needs your answer**.
 
-## Where the work stopped (2026-12-23, usage limit) - continue here
-1. [ ] **Position jumps up to 1.7 m in Webots** (`tests.test_webots_launch`, fails since 2e1ce91, passes on 0854e54). Cause seen in the log: one tag at 2.8 m with a misread angle re-initialises a right pose (0.04 -> 0.60 m), "three rejected fixes agree". Draft `~/.cache/caterpillar-work/drafts/tag_angle_misread.patch` helps only partly (still 0.46 m at 42 s): not applied. Trace tool: `~/.cache/caterpillar-work/trace.py`.
-2. [ ] **New URDF in Webots:** the simulated rover is still the small stock ROSbot (0.24 x 0.20 m, wheel radius 0.043). Replace it by the CAD rover (0.47 x 0.51 m, 0.0845) and change the `webots` profile in robot.yaml with it. All Webots results so far are for the small rover.
-3. [ ] **New URDF in RViz:** body and arm are new; `Gate_1.stl` and the four `Wheels_*.stl` in the ROS package still differ from BOT_URDF/meshes.
-4. [ ] **Rear webcam** (new, faces backwards from the RealSense): nothing built yet. It is not in the URDF export of 2026-12-19, so its position, height, angle and field of view are **needs your answer**.
-5. [ ] Automatic check (B3b) is built on branch `worktree-agent-aa3916c11e203ef0a` (0c6fc63), tested in the fast simulator only: review, merge, run `tools/autocheck_webots.py`.
-6. [ ] Rough ground: commits 1ea20ac and f34b46d on branch `worktree-agent-a0f3ce6d587ab38eb` (hills were drawn as walls), agent stopped before its report: review, test, merge.
-7. [ ] Mirrored turning: the self-check agent reads the recording of 2026-12-22 as "left was left"; it says today's `invert_forward` + `invert_turn` send the same bytes. Not checked by a second look. **needs the rover**: FIELD_TEST.md step 3, wheels raised.
-8. [ ] Real recording replay (first 75 s, pitch -5.6): 0 tag fixes used, 330 rejected, mission stops with "no start tag seen". Not explained yet; important for the real test.
-9. [ ] `test_traversability` expects the old wheel radius (0.08 -> step limit 0.080, now 0.085). `test_filters` and `test_tools` failed once in the full run and passed 3 of 3 when repeated.
-10. [ ] Not started: arm protections on the host, speed, final 48-run series, one-page FIELD_TEST.md.
+## Where the work stands (2026-12-23, evening) - replaces the older list; details in the commit messages
+Done and merged: position jumps by a misread tag angle (d7d6256), start position in the real recording (2d7244f), CAD rover in Webots and RViz and the rear webcam (6b868fc), automatic self-check (f9b69b0), hills are no walls (b03c7c4), distance scale spoiled by one far tag (97cda87), self-check with one side reversed (this commit: 28 of 28, was 3 of 8), arm protections on the host.
+- [ ] Automatic self-check: never run in Webots. In 1 of about 40 simulator runs, under full load, it proposed a camera height of 0.63 m instead of 0.60 m. Look at a proposed height before accepting it.
+- [ ] Unit tests with the real rover size: see B5. Many test arenas have gaps of 0.36-0.5 m, the rover is 0.51 m wide.
+- [ ] Sensor faults still open: IMU drift, encoders double without visual odometry, depth doubled, depth noisy.
+- [ ] Random start: one run ended with the heading 97 deg off for a while (flat, native, seed 2).
+- [ ] ROS calibration at the real size; speed; final 48-run series; one-page FIELD_TEST.md.
+- [ ] **needs the rover:** front encoders 0 all day, IMU (udev rule), speed 2.3 x the command, motor directions. The CAD model has the camera post 0.16 m left of the middle, `camera.y_m` says 0: measure it. Rear webcam: position, height, tilt and field of view.
+- [ ] **needs your answer:** the arm cannot move with the shipped settings (`arm.joints` describes the old arm; see ARM_FIRMWARE_NOTES.md); name of the "excavate" command; how the arm is carried while driving; is a full stop at every arm overload what you want.

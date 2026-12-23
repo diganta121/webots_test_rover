@@ -148,7 +148,7 @@ class Measure:
         if a is not None and np.linalg.norm(a) > 5.0:
             out["imu_up"] = float(a[2] / np.linalg.norm(a))
         dp, ratios = DepthProcessor(app.cfg), []
-        frames = [d for d in self.depths if t0 <= d[0] <= t1]
+        frames = [d for d in list(self.depths) if t0 <= d[0] <= t1]             # list(): the control loop goes on adding pictures
         for t, d, obs in frames[:: max(1, len(frames) // 8)]:
             f = dp.fit_floor(d, prior_pitch_deg=10.0, max_angle_deg=40.0)          # wide, but a wall (the one the tag hangs on) is no floor
             if f:
@@ -170,7 +170,7 @@ class Measure:
         return None if s is None else s["ratio"]
 
     def _range_depth(self, main, r):
-        q = [self._ratio(o, d) for t, d, obs in self.depths if r["t0"] <= t <= r["t1"] for o in obs if o.id == main]
+        q = [self._ratio(o, d) for t, d, obs in list(self.depths) if r["t0"] <= t <= r["t1"] for o in obs if o.id == main]
         q = [x for x in q if x]
         return float(np.median(q)) if len(q) >= 2 else None
 
@@ -368,18 +368,23 @@ class AutoCheck:
         out = dict(rest=m.still(r0, main), left=None, right=None, forward=None, no_motion=why, arena=None)
         rests = [(r0, 0.0)]
         if main is not None:
-            self._say("turning a little left")
-            g1, r1 = self._do("turn", lim["turn_deg"], r0, main)
-            out["left"] = L = self._moved(r0, r1, main, g1)
-            if L["turn"] is not None:
-                rests.append((r1, L["turn"]))
-                self._say("turning a little right")
-                off = L["turn"] if abs(L["turn"]) < 25 else 0.0
-                g2, r2 = self._do("turn", -(lim["turn_deg"] + max(0.0, off)), r1, main)
-                out["right"] = R = self._moved(r1, r2, main, g2)
-                if R["turn"] is not None:
-                    rests.append((r2, L["turn"] + R["turn"]))
-                    r3 = self._back(out, r2, main, L["turn"] + R["turn"])
+            # First towards the tag: a drive with one side reversed ends 11 deg to the side, and 10 deg more took the tag out of the picture,
+            # so the second run could not confirm a right correction (5 of 8 tries).
+            x, y = ac.tag_xy(r0["tags"][main]["p"], app.cfg["camera"])
+            at = math.degrees(math.atan2(y, x))
+            s1, one, two = (-1.0, "right", "left") if at < -5.0 else (1.0, "left", "right")
+            self._say(f"turning a little {one}")
+            g1, r1 = self._do("turn", s1 * lim["turn_deg"], r0, main)
+            out[one] = A = self._moved(r0, r1, main, g1)
+            if A["turn"] is not None:
+                rests.append((r1, A["turn"]))
+                self._say(f"turning a little {two}")
+                off = s1 * A["turn"] if abs(A["turn"]) < 25 and abs(at) <= 5.0 else 0.0           # it began beside the tag: not past it again
+                g2, r2 = self._do("turn", -s1 * (lim["turn_deg"] + max(0.0, off)), r1, main)
+                out[two] = B = self._moved(r1, r2, main, g2)
+                if B["turn"] is not None:
+                    rests.append((r2, A["turn"] + B["turn"]))
+                    r3 = self._back(out, r2, main, A["turn"] + B["turn"])
                     if r3 is not None:
                         self._say("driving a little forward")
                         rng = math.hypot(*ac.tag_xy(r3["tags"][main]["p"], app.cfg["camera"]))
