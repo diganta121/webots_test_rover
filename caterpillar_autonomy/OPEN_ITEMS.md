@@ -18,7 +18,7 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 
 ## B1. Before the real rover moves (needs the rover)
 - [ ] RealSense udev rule on this laptop (`dialout` is done).
-- [ ] `encoders.counts_per_rev`, front encoder wiring, camera angle, `depth.x_m` (0.0) against `camera.x_m` (0.2) for the same camera, speed, arena and tag positions: FIELD_TEST.md, page 1.
+- [ ] `encoders.counts_per_rev`, front encoder wiring, camera angle, `depth.x_m` (0.0) against `camera.x_m` (0.2) for the same camera, speed, arena and tag positions: FIELD_TEST.md.
 - [x] Left and right were mixed up on the real rover (reported by the owner). Measured on the recording of 2026-12-22, 3686 picture pairs: the command "turn right" turned it left in 96 % of 217 pairs, never right; "forward" drove forward. `hardware.invert_turn: true` is now set in `user_overrides.yaml` (backup: `user_overrides.backup_2026-12-23.yaml`) and in the field file, whose old setting would have driven backwards. **needs the rover**: confirm with wheels raised, then the turn check (90 deg left must be left). **Corrected the same day:** the bytes (left +, right -) were the command "turn LEFT", so in this recording left was left (88 picture pairs, +187 deg) and it does NOT explain faults 1 and 2. The setting stays right: `invert_forward` + `invert_turn` send exactly these bytes. The settings saved at 13:23:43 that day would have turned it the wrong way after a restart.
 - [ ] Preflight has never given GO with the real boards and camera.
 - [x] Rover width: the setting was 0.45 m, the CAD model (`BOT_URDF`, 2026-12-19) says 0.507 m over the wheels. Now 0.51 for the real rover. **fixed**; measure once with the tape: **needs the rover**.
@@ -41,7 +41,7 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [x] Rocks touched: only their front was remembered, and rocks nearer than the camera can measure left just a part of the picture empty. **fixed** (fast simulator, 36 of 36 runs near rocks without contact); Webots: pending.
 - [ ] Medium terrain, fast simulator: 7 of 12 runs drive onto a 31-33 deg edge (limit 28) at the rim of the flat circle that `tools/zone_eval.py` cuts into the hill around the dig point. Nothing recognises steep ground ahead: the 3D terrain map (`terrain.enabled`) is off and was never verified. Hard terrain: 0 of 12, the same: steep edges beside hills and steps. Tried in the fast simulator (seeds 1-8) with `terrain.enabled` and `terrain.steer` on: medium 7 instead of 5 of 8 without steep ground, but only 1 instead of 3 missions complete (it gives up the dig); hard 1 instead of 0 of 8. Left off. Does the real arena have slopes this steep? **needs your answer**. World not changed.
 - [ ] Tilt stop, exception "one straight reverse is allowed to get off a slope" (EXPLORER.md, 2026-12-16): was marked as needing your approval before a merge. **needs your answer**.
-- [ ] Reversing in recovery stops only for remembered rocks: there is no rear sensor. **needs the rover** (a sensor).
+- [ ] Reversing in recovery stops only for remembered rocks: there is no rear distance sensor (the rear webcam of 6b868fc only reads tags). **needs the rover** (a sensor).
 - [ ] "Moved by hand" may trigger falsely when somebody walks past the parked rover. The position error then grows and the virtual walls are off until a tag is seen. Not tested with images.
 
 ## B2b. A sensor that lies or dies (tools/sensor_tamper.py, fast simulator)
@@ -88,7 +88,7 @@ Still open, no contact but the mission fails:
 It proposes, you confirm, it runs again (at most 2 rounds) and takes back what did not help. Tests: `tests/test_autocheck.py`, `tools/autocheck_eval.py`. **Needs the rover and Webots: not run there.**
 **Not built** from the table below: motor power, straight line, stopping, delays, LiDAR mirror and x / y, pose filter, settings files, receiver / watchdog, arm, short version before each mission.
 
-Plan it came from. Why: left and right were mixed up, the IMU was silent and two encoders were dead, and no step said so. Today's steps ask a person what moved, or trust the IMU.
+Plan it came from. Why: left and right were reported as mixed up (later shown to be right, see B1), the IMU was silent and two encoders were dead, and no step said so. Today's steps ask a person what moved, or trust the IMU.
 Idea: one button, about 20-30 s, 1 m of free floor and a tag 1.5-3 m ahead. Stand still 3 s, turn a little left, a little right, drive 0.3 m forward. Compare what was
 commanded with what every sensor saw, print "right / WRONG / not known" with the numbers, correct what is proven, repeat to prove it, at most 4 rounds, else put the old
 values back. The picture is the judge (turning left moves the scene right, driving forward makes it grow): it needs no setting that could itself be wrong.
@@ -139,6 +139,7 @@ Done and merged: position jumps by a misread tag angle (d7d6256), start position
 - [ ] Unit tests with the real rover size: see B5. Many test arenas have gaps of 0.36-0.5 m, the rover is 0.51 m wide.
 - [ ] Sensor faults still open: IMU drift, encoders double without visual odometry, depth doubled, depth noisy.
 - [ ] Random start: one run ended with the heading 97 deg off for a while (flat, native, seed 2).
-- [ ] ROS calibration at the real size; speed; final 48-run series; one-page FIELD_TEST.md.
+- [ ] ROS calibration at the real size; speed; final 48-run series. The calibration tools now take the camera position from `config/robot.yaml`: **not yet run in Webots**.
+- [x] One-page FIELD_TEST.md; the rest is in FIELD_TEST_DETAILS.md (ad43e8a).
 - [ ] **needs the rover:** front encoders 0 all day, IMU (udev rule), speed 2.3 x the command, motor directions. The CAD model has the camera post 0.16 m left of the middle, `camera.y_m` says 0: measure it. Rear webcam: position, height, tilt and field of view.
 - [ ] **needs your answer:** the arm cannot move with the shipped settings (`arm.joints` describes the old arm; see ARM_FIRMWARE_NOTES.md); name of the "excavate" command; how the arm is carried while driving; is a full stop at every arm overload what you want.
