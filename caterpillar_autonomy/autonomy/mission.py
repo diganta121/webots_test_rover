@@ -417,7 +417,7 @@ class Mission:
             self._mech_pending = None
             self._set(RECOVER_ARM, t, "recovery done: raising the arm first")
         else:
-            self._enter_step(t, "recovery done")
+            self._resume_step(t, "recovery done")
 
     # -------------------------------------------------------------- internals
     def _to(self, state, why="", force=False):
@@ -526,6 +526,13 @@ class Mission:
         self.idx += 1
         self._enter_step(t, why)
 
+    def _resume_step(self, t, why):
+        """Go on after an interruption (manual, recovery): the step again, or the next one when its dig / dump was already done."""
+        if self.zone.work_done():
+            self._next(t, why + ", this step's work was already done")
+        else:
+            self._enter_step(t, why)
+
     def _hold_done(self, t, why=""):
         if self.route and self.route["i"] < len(self.route["wps"]) - 1:
             self._next_wp(t)
@@ -625,7 +632,7 @@ class Mission:
             if self.mech_on:
                 self._set(RECOVER_ARM, t, "back from manual: raising the arm first")
             else:
-                self._enter_step(t, "back from manual")
+                self._resume_step(t, "back from manual")
         if not self.running:
             return out
         self.zone.tick(c, t)                         # may end the dig leg (time limit) or accept / turn at the dig point
@@ -671,7 +678,7 @@ class Mission:
                 self._hold_done(t, "settle time over")
         elif st == RECOVER_ARM and self.arm is not None:
             if self._arm_run("stow", mech, t, out):
-                self._enter_step(t, "arm is stowed")
+                self._resume_step(t, "arm is stowed")
         elif st == ARM_DOWN and self.arm is not None:
             if self._arm_run("dig", mech, t, out):
                 self.zone.scoop_done(c)
@@ -690,10 +697,7 @@ class Mission:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                if self.zone.work_done():            # interrupted after the dig / dump itself: do not do it twice
-                    self._next(t, "arm is up, this step's work was already done")
-                else:
-                    self._enter_step(t, "arm is up")
+                self._resume_step(t, "arm is up")
         elif st == ARM_DOWN:
             f, done = self._mech("ARM_DOWN", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)

@@ -143,7 +143,11 @@ class ZoneRun:
     def scoop_done(self, c):
         """One excavate command is finished. More to do in this cycle: put "drive to the next spot, excavate" in front of the way back."""
         st, m, d, p = self.step, self.m, self.dig_cfg, self._pose()
-        if not self.active or d["method"] != "spot" or self.arm_failed:
+        if not self.active:
+            return
+        self.done = True                                         # at once, not in the next tick: a manual switch in between would dig twice
+        self.summary[-1]["dug"] = self.summary[-1]["dug"] or not self.arm_failed
+        if d["method"] != "spot" or self.arm_failed:
             return
         k = int(st.get("scoop", 0)) + 1
         self.summary[-1]["scoops"] = k
