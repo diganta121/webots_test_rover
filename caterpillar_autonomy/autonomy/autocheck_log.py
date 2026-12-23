@@ -62,7 +62,7 @@ def _rec_rows(path):
                 cam.cx, cam.cy, cam.rev = float(k[4]), float(k[5]), cam.rev + 1
             det, pic = TagDetector(cfg, cam), ac.PictureMotion(cam.hfov)
         pic.add(fr.image)
-        obs = det.detect(fr.image, fr.t)
+        obs = det.observe(fr.image, fr.t)
         rows.append(dict(t=float(fr.t), v=float(rec["cmd"]["v"]), w=float(rec["cmd"]["w"]), imu=imu, manual=fr.manual, fit=fit, cfg=cfg,
                          tags={o.id: (o.range_m, math.degrees(o.bearing), fr.t) for o in obs}, pic=(pic.deg, pic.zoom, pic.pairs)))
         fit = None
@@ -113,6 +113,18 @@ def collect(rows, min_pairs=3):
     return {k: m for k, m in acc.items() if m["n"] >= min_pairs}
 
 
+def picture_only(rows):
+    """Turn of the whole picture while it was told only to turn: {'left' | 'right': dict(deg, secs)}. Recordings only (a log has no pictures)."""
+    acc = {}
+    for i in range(1, len(rows)):
+        a, b, k = rows[i - 1], rows[i], _kind(rows, i)
+        if k in ("left", "right") and a["pic"] and b["pic"] and b["pic"][2] > a["pic"][2] and b["t"] - a["t"] <= MAX_GAP_S:
+            x = acc.setdefault(k, dict(deg=0.0, secs=0.0))
+            x["deg"] += b["pic"][0] - a["pic"][0]
+            x["secs"] += b["t"] - a["t"]
+    return acc
+
+
 def _motion(pa, pb, driving):
     from .autocheck_run import tag_motion
     return tag_motion(pa, pb, driving)
@@ -134,6 +146,8 @@ def report(path):
     for k, m in mv.items():
         out.append(f"told {k}: {m['n']} pieces, {m['secs']:.1f} s: turned {m['turn']:+.0f} deg, moved {100 * m['move']:+.0f} cm"
                    + (f"; whole picture {m['pic_deg']:+.0f} deg, zoom {m['pic_zoom']:+.2f}" if m["pic_pairs"] else ""))
+    for k, x in picture_only(rows).items():
+        out.append(f"told {k}, by the picture alone (with or without a tag): {x['secs']:.1f} s, turned {x['deg']:+.0f} deg")
     L, R, F = (ac.response(mv.get(k), lim) if mv.get(k) else "" for k in ("left", "right", "forward"))
     turned = L if L in ("L", "R") else {"L": "R", "R": "L"}.get(R, "")
     if L in ("L", "R") and R in ("L", "R") and L == R:
