@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0)
+DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0, side_way_m=0.2)
 
 
 class SensorGuard:
@@ -22,6 +22,7 @@ class SensorGuard:
         self.state = ("", "")
         self.imu_key, self.imu_s = None, 0.0
         self.enc_turn, self.enc_move, self.enc_dead = 0.0, 0.0, False
+        self.side_dead, self.side_s, self.side_yaw, self.side_n = "", [0.0, 0.0], 0.0, 0.0
 
     # ------------------------------------------------------------------ depth picture
     def depth(self, img, pose, t):
@@ -115,3 +116,34 @@ class SensorGuard:
             if self.enc_turn > math.radians(self.c["enc_dead_deg"]):
                 self.enc_dead, self.enc_move = True, 0.0
         return self.enc_dead
+
+    def encoder_side(self, d4, r, track_m, dyaw_imu, vo_speed, dt):
+        """'left' / 'right' when no wheel of that side counts although the side moves, else ''. Its wheels standing still would turn the rover by
+        (way of the other side) / track; the IMU sees no turn (driving straight) or much more of one (turning on the spot). A track that is
+        really blocked turns the rover, or the camera sees it stand still: then the stall check decides as before. Until the side counts again."""
+        if not self.c["enabled"] or d4 is None:
+            return self.side_dead
+        way = [r * (d4[0] + d4[2]) / 2.0, r * (d4[1] + d4[3]) / 2.0]
+        still = [max(abs(d4[0]), abs(d4[2])) < 1e-4, max(abs(d4[1]), abs(d4[3])) < 1e-4]
+        if self.side_dead:
+            k = 0 if self.side_dead == "left" else 1
+            self.side_n += 0.0 if still[k] else abs(way[k])
+            if self.side_n > 0.1:
+                self.side_dead, self.side_s, self.side_yaw = "", [0.0, 0.0], 0.0
+            return self.side_dead
+        if not (still[0] or still[1]) or (self.side_s[0] and not still[1]) or (self.side_s[1] and not still[0]):      # both count, or the sides changed
+            self.side_s, self.side_yaw = [0.0, 0.0], 0.0
+            return ""
+        if still[0] and still[1] or dyaw_imu is None:
+            return ""
+        k = 0 if still[0] else 1                    # the silent side
+        v = abs(way[1 - k]) / dt if dt > 0 else 0.0
+        if vo_speed is not None and v > 0.03 and abs(way[1 - k] / track_m) > 2.0 * abs(dyaw_imu) and abs(vo_speed) < 0.3 * v:
+            self.side_s, self.side_yaw = [0.0, 0.0], 0.0             # neither turning nor driving: stuck, not a dead encoder
+            return ""
+        self.side_s[1 - k] += way[1 - k]
+        self.side_yaw += dyaw_imu
+        want = (self.side_s[1] - self.side_s[0]) / track_m
+        if abs(self.side_s[1 - k]) > self.c["side_way_m"] and abs(want) > 0.15 and not 0.25 < self.side_yaw / want < 1.6 and self.side_yaw / want > -0.25:
+            self.side_dead, self.side_n = "left" if k == 0 else "right", 0.0
+        return self.side_dead

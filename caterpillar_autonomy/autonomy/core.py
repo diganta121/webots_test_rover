@@ -699,6 +699,14 @@ class AutonomyCore:
         enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
             dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
+            if frame.wheels is not None:
+                o, was = self.vo.last if self.vo is not None else None, self.guard.side_dead
+                side = self.guard.encoder_side(self.health._d4, self.odo.r, self.odo.T, dyaw_imu, o["speed"] if o and o["ok"] and t - float(self.vo.prev_t or -1e9) < 0.4 else None, dt)
+                if side != was:
+                    self._event("wheel encoders: " + (f"the {side} side is DEAD, it does not count while the rover moves: its way is taken from the other side and the IMU" if side
+                                                      else f"the {was} side counts again: used"), "ERROR" if side else "WARN", "enc")
+                if side:
+                    self.odo.fill_side(side, dyaw_imu if dyaw_imu is not None else self.w_prev * dt, dt)
             was = self.health.state
             self.health.update(t, dt, cvl, cvr, self.odo, dyaw_imu)
             if self.health.state != was:

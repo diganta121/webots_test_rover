@@ -506,6 +506,28 @@ class LyingSensors(unittest.TestCase):
         self.assertTrue([g.encoders_dead((0, 0, 0, 0), 0.03) for _ in range(20)][-1])
         self.assertFalse([g.encoders_dead((0.05, 0.05, 0.05, 0.05), 0.0) for _ in range(15)][-1])
 
+    def test_encoders_of_one_side_dead(self):
+        def run(left, right, dyaw, vo=None, n=80):
+            g = self.guard()
+            return [g.encoder_side((left, right, left, right), 0.08, 0.6, dyaw, vo, 0.05) for _ in range(n)][-1], g
+        self.assertEqual(run(0, 0.06, 0.0)[0], "left")                                                      # drives straight: the IMU sees no turn
+        self.assertEqual(run(0.06, 0, 0.001)[0], "right")
+        self.assertEqual(run(0, 0.06, 0.016)[0], "left")                                                    # turning on the spot: twice the turn of one side
+        self.assertEqual(run(0, 0.06, 0.008)[0], "")                                                        # the left track is blocked: the rover turns round it
+        self.assertEqual(run(0, 0.06, 0.0, vo=0.0)[0], "")                                                  # stuck, the right track spins: the stall check decides
+        self.assertEqual(run(0, 0.0, 0.01)[0], "")
+        self.assertEqual(run(0.05, 0.06, 0.0)[0], "")
+        self.assertEqual(run(0, 0.06, None)[0], "")                                                         # no IMU (2026-12-22)
+        g = run(0, 0.06, 0.0)[1]
+        self.assertEqual([g.encoder_side((0.06,) * 4, 0.08, 0.6, 0.0, None, 0.05) for _ in range(40)][-1], "")
+        from autonomy.encoders import EncoderOdometry
+        o = EncoderOdometry(cfg())
+        o.update((0, 0), 0.05)
+        o.update((0, 0.05), 0.05)
+        o.fill_side("left", 0.0, 0.05)
+        self.assertAlmostEqual(o.ds, 0.05 * o.r)
+        self.assertAlmostEqual(o.vl, o.vr)
+
     def test_a_heading_step_no_rover_can_turn_is_left_out(self):
         from autonomy.imu import ImuHeading
         def feed_yaw(h, yaw, t):

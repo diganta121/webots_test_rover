@@ -37,6 +37,14 @@ class EncoderOdometry:
         self.vl, self.vr = (sl / dt, sr / dt) if dt > 0 else (0.0, 0.0)
         return True
 
+    def fill_side(self, side, dyaw, dt):
+        """One side does not count (sensor_guard.py): its way follows from the other side and the turn the IMU saw."""
+        if side == "left":
+            self.vl = self.vr - dyaw * self.T / dt if dt > 0 else 0.0
+        else:
+            self.vr = self.vl + dyaw * self.T / dt if dt > 0 else 0.0
+        self.ds, self.dth = (self.vl + self.vr) / 2.0 * dt, dyaw
+
 
 class RawCounts:
     """Checks that need no encoders.counts_per_rev (the raw FL FR RL RR counts of the motor board). 2026-12-22: both front wheels stayed at 0 for the
