@@ -23,7 +23,7 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [ ] Preflight has never given GO with the real boards and camera.
 - [x] Rover width: the setting was 0.45 m, the CAD model (`BOT_URDF`, 2026-12-19) says 0.507 m over the wheels. Now 0.51 for the real rover. **fixed**; measure once with the tape: **needs the rover**.
 - [ ] Wheel radius: CAD 0.0845 m, your setting 0.08 (distances 5 % short). Not changed, the 2 m drive decides: **needs the rover**.
-- [ ] In the CAD model the arm sits on ONE SIDE of the chassis and sticks out about 0.6 m sideways in the drawn pose. The software does not know the arm: obstacles beside the rover are judged without it. How is the arm carried while driving, and which side of the rover is the front in the model? **needs your answer**. Until then drive with the arm removed or folded inside the outline.
+- [ ] In the CAD model the arm base is at the front right corner. In the drawn pose it sticks out about 0.6 m to the right; its yaw joint can turn it to the front. The software does not know the arm: obstacles beside the rover are judged without it. How is the arm carried while driving (joint angles)? **needs your answer**. Until then drive with the arm removed or folded inside the outline.
 
 ## B2. Known faults in software
 - [x] Stuck in front of bare slopes in Webots (easy3): coarse depth image. **fixed**, 2 of 2 cycles.
