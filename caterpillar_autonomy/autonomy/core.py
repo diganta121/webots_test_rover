@@ -254,6 +254,7 @@ class AutonomyCore:
         self.slam_last = {}
         self.depth_stats = {}
         self.pose_epoch = 0           # counts the position jumps from take_start_fix (brain_node: RTAB-Map starts again)
+        self._fix_idle = False        # the search was stopped before it found the position: start_fix goes on collecting without a mission
         self.start_fix = None         # StartFix while the rover looks for its start position (zone mission); no tag goes into the filter meanwhile
         self.pose_found = False       # the position was measured from the tags (not the configured start pose) and the rover was not carried since
         sp = cfg["start_pose"]
@@ -387,7 +388,20 @@ class AutonomyCore:
         self.ekf.init_pose(x, y, yaw, 2.0, 3.0, self.t_prev or 0.0)
         self.imu.offset = None
         self.pose_found = False
-        self.start_fix = StartFix(self.cfg["markers"])
+        self._fix_idle, self.start_fix = False, StartFix(self.cfg["markers"])
+
+    def _idle_start_fix(self, t):
+        """No mission runs and the position is unknown: take it from the tags in view as soon as they give one (recording of 2026-12-22: 330 good sightings of
+        two tags refused one by one)."""
+        n = max((len(v) for v in self.start_fix.seen.values()), default=0)
+        if not self.start_fix.ready() and n < 25:                      # two tags, or one seen for about a second
+            return
+        ok, msg = self.take_start_fix(t)
+        if ok:
+            self._event(msg, "INFO", "ekf")
+        else:
+            self._event_once("idlefix", msg, "WARN", "ekf", 10.0)
+            self.start_fix = StartFix(self.cfg["markers"])
 
     def take_start_fix(self, t):
         """The collected sightings -> the pose. (True, text) or (False, why not)."""
@@ -1781,8 +1795,10 @@ class AutonomyCore:
         self._acc = {}
         self._tic()
         self._ai_t = t
-        if self.start_fix is not None and not self.mission.running:
-            self.start_fix = None                                    # stopped while looking for the start: tags correct the filter again
+        if self.start_fix is not None and not self.mission.running and not self._fix_idle:
+            self._fix_idle, self.start_fix = True, StartFix(self.cfg["markers"])      # stopped while looking for the start: go on collecting (from here:
+        if self._fix_idle and self.start_fix is not None:                             # the rover may be carried now). The filter cannot take the first tag
+            self._idle_start_fix(t)                                                   # itself: it caps the heading error at 36 deg and refuses a rover facing back
         self._watch(frame, t)
         self._camera_stall(t)
         if frame.aux.get("ch5") is not None:
