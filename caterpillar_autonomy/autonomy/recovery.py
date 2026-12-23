@@ -783,6 +783,11 @@ class Recovery:
             if n == "lidar" and not (f.get("depth") and core.depth is not None):
                 self._note("LiDAR is silent and there is no depth camera to guard the rover: cannot drop it, waiting", "ERROR")
                 return False
+            mz = self.cfg["mission"].get("zones") or {}
+            if n == "imu" and mz.get("enabled", False) and mz.get("need_heading", True):
+                # no tags at the far side: without a heading the rover ended 3-4 m off (tools/sensor_tamper.py). The same rule as at Start.
+                self._note("IMU gone: a zone mission cannot steer without it, standing still until it answers (mission.zones.need_heading)", "ERROR", sensor=n)
+                return False
             f[n] = False
             self.degraded[n] = core.t_prev
             self._note(f"{n} silent for more than {self._a('sensor_dead_s')} s: DROPPED for this run" +

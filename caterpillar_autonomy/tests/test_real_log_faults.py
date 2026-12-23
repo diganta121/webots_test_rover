@@ -459,6 +459,17 @@ class LyingSensors(unittest.TestCase):
         self.assertTrue([g.encoders_dead((0, 0, 0, 0), 0.03) for _ in range(20)][-1])
         self.assertFalse([g.encoders_dead((0.05, 0.05, 0.05, 0.05), 0.0) for _ in range(15)][-1])
 
+    def test_a_zone_mission_does_not_go_on_without_the_imu(self):
+        from autonomy.recovery import Recovery
+        for zones, need, dropped in ((True, True, False), (True, False, True), (False, True, True)):
+            c = cfg()
+            c["mission"]["zones"].update(enabled=zones, need_heading=need)
+            r = Recovery.__new__(Recovery)
+            r.cfg, r.degraded, r.history, r.log = c, {}, [], lambda *a, **k: None
+            r.core = NS(f={"imu": True, "lidar": False}, t_prev=1.0)
+            r._a = lambda k: 3.0
+            self.assertEqual((r._degrade(["imu"]), r.core.f["imu"]), (dropped, not dropped))
+
 
 class RandomStart(unittest.TestCase):
     """2026-12-23, owner: 'launching off at first without position recover; in comp the start pos will be randomised'."""

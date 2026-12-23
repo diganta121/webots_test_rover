@@ -1642,6 +1642,8 @@ class AutonomyCore:
         beats = dict(frame.aux.get("beats") or {})
         if self.vworker is not None and self.vworker.mode == "thread":
             beats["vision"] = self.vworker.heartbeat_age()
+        if beats.get("imu") is not None:                       # a stream of frozen or impossible readings is as good as silent
+            beats["imu"] = max(beats["imu"], self._noimu_s)
         crit, soft = self.wd.check(beats)
         if crit:
             txt = self.wd.text()
