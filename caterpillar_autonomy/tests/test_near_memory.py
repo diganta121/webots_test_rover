@@ -92,6 +92,25 @@ class UnitTests(unittest.TestCase):
         for i in range(13, 30):
             m.update(None, _frame(), here, i * 0.1)
         self.assertEqual(len(m.points(here, 3.0)), 0)                                      # seen empty for long enough: really gone (it was moved)
+
+    def test_an_expired_rock_still_stops_a_blind_recovery_move(self):
+        """Webots easy3 seed 1, 2026-12-23: seen, forgotten after 20 s of turning beside it, then recovery drove 0.4 m forward into it."""
+        ov = test_overrides()
+        ov["depth"] = {"enabled": True, "min_range_m": 0.3, "x_m": 0.0, "y_m": 0.0, "memory_s": 5.0}
+        ov["mission"] = {"zones": {"enabled": True, "excavation": {"x_m": 3.0, "y_m": 0.0}, "dump": {"x_m": 0.0, "y_m": 1.0}}}
+        m, rock = NearMemory(load_config(profile="webots", stage=6, overrides=ov)), np.array([[1.0, 0.0]])
+        for i in range(12):
+            m.update(rock, _frame(), (0.0, 0.0, 0.0), i * 0.1)
+        for i in range(12, 100):
+            away = (-0.01 * (i % 10), 0.0, 3.14)                                           # turned away, moving a little
+            m.update(None, _frame(), away, i * 0.1)
+            p = m.points(away, i * 0.1)
+        self.assertEqual(len(p), 0)                                                        # no stop point any more: it does not hold the rover
+        self.assertTrue(m.old_ahead((0.8, 0.0, 0.0), 0.1))                                 # but nobody drives into it blind
+        self.assertFalse(m.old_ahead((0.8, 0.0, 1.57), 0.1))
+        m.update(None, _frame(), (0.0, 0.0, 0.0), 10.0)                                    # looked again: nothing there
+        self.assertFalse(m.old_ahead((0.8, 0.0, 0.0), 0.1))
+
     def test_blind_frame_after_normal_frames_adds_a_stop_row(self):
         m = NearMemory(_cfg())
         for i in range(5):

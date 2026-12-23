@@ -31,6 +31,7 @@ class NearMemory:
         self.pts = np.zeros((0, 2))           # odometry-frame (x, y)
         self.ts = np.zeros(0)                 # time each point was last seen
         self.first = np.zeros(0)              # ... the same, never moved on (limit for memory_still_s)
+        self.old = np.zeros((0, 3))           # confirmed points that expired (x, y, first seen): no stop points any more, see old_ahead()
         self._seen = {}                       # odometry cell (0.2 m) -> seconds an obstacle was seen there (zone missions: see _confirm)
         self._sure = set()                    # ... the cells that reached depth.memory_confirm_s and have not faded since
         self._upd = None                      # time of the last update()
@@ -130,6 +131,8 @@ class NearMemory:
             ray = o - np.array([c["x_m"], c["y_m"]])
             ray /= np.maximum(np.hypot(ray[:, 0], ray[:, 1]), 1e-6)[:, None]
             obstacles = np.vstack([o, o + 0.5 * back * ray, o + back * ray])
+        if len(self.old):
+            self.old = self.old[~self._in_view(self._to_robot(self.old[:, :2], odo_cap), fr)]
         gone, gone_ts, gone_first = np.zeros((0, 2)), np.zeros(0), np.zeros(0)
         if len(self.pts):
             keep = ~self._in_view(self._to_robot(self.pts, odo_cap), fr)
@@ -174,6 +177,10 @@ class NearMemory:
                 self.ts = self.ts + np.where(sure, dt, 0.0)     # standing (or turning on the spot) next to a rock: it has not gone away
         self._at = (t, float(odo_now[0]), float(odo_now[1]))
         keep = ((t - self.ts) <= float(c.get("memory_s", 20.0))) & ((t - self.first) <= max(float(c.get("memory_still_s", 120.0)), float(c.get("memory_s", 20.0))))
+        if not keep.all():
+            sure = ~keep & np.array([(int(a), int(b)) in self._sure for a, b in np.floor(self.pts / 0.2)], bool)
+            self.old = np.vstack([self.old, np.column_stack([self.pts[sure], self.first[sure]])])[-2000:]
+        self.old = self.old[t - self.old[:, 2] <= float(c.get("memory_still_s", 120.0))]
         self.pts, self.ts, self.first = self.pts[keep], self.ts[keep], self.first[keep]
         p = self.pts if not len(self.blind_pts) else np.vstack([self.pts, self.blind_pts])
         if not len(p):
@@ -184,3 +191,10 @@ class NearMemory:
             f = far[:len(self.pts)]
             self.pts, self.ts, self.first = self.pts[f], self.ts[f], self.first[f]
         return r[far]
+
+    def old_ahead(self, odo_now, dist):
+        """True when a confirmed obstacle that was forgotten by age, and not looked at since, lies in the next `dist` m of a straight drive.
+        For recovery moves that drive on without having looked. Webots 2026-12-23 (easy3): 60 s of turning beside a rock, then into it."""
+        rb = self.cfg["robot"]
+        r = self._to_robot(self.old[:, :2], odo_now)
+        return bool(((r[:, 0] > 0) & (r[:, 0] < 0.5 * rb["length_m"] + dist + 0.05) & (np.abs(r[:, 1]) < 0.5 * rb["width_m"] + 0.05)).any())
