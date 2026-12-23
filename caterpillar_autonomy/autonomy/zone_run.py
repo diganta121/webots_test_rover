@@ -16,7 +16,7 @@ import random
 
 from .mathutil import wrap
 
-DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, progress_m=0.10,
+DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, blocked_accept_s=2.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
                 max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True)
 
@@ -41,6 +41,7 @@ class ZoneRun:
         self.arm_failed = False
         self.done = False              # the dig / dump of the current step really happened
         self.block_s = 0.0
+        self.wait_s = 0.0              # seconds in a row that the safety layer keeps the rover from the dig point
         self.looked = False            # the start heading was checked against a tag (once per run)
         self.best, self.best_t, self.goal = math.inf, None, None
         self.rng = random.Random(self.dig_cfg["seed"])     # seed null = different spots every run
@@ -106,7 +107,7 @@ class ZoneRun:
     # ---------------------------------------------------------------- called by the mission
     def on_step(self, t):
         self.done = self.arm_failed = False
-        self.block_s = 0.0
+        self.block_s = self.wait_s = 0.0
         self.best, self.best_t, self.goal = math.inf, None, None
         st = self.step
         n = st.get("cycle")
@@ -266,6 +267,12 @@ class ZoneRun:
             if math.dist(p[:2], self.scooped) >= float(st.get("move_m", math.inf)) - 0.03 and self._close_enough(st, wp, d, float(L["accept_margin_m"])):
                 m._after_arrival(t)                              # moved far enough: stop here (it is aimed further; Webots: one move was 0.68 m)
                 return
+        # the safety layer stops the last bit of the way (a wall's margin) and the place is good enough: dig here, waiting does not move the wall
+        self.wait_s = self.wait_s + c.dt if k is not None and k.safety.info.get("blocked") else 0.0
+        if st["phase"] == "dig" and state == "GOTO" and self.wait_s > float(L["blocked_accept_s"]) and self._close_enough(st, wp, d, float(L["accept_margin_m"])):
+            self._note(f"{d:.2f} m from the point (accepted within {wp['tol_m']:g} m) and blocked ({k.safety.info.get('limit')}): working here", "INFO")
+            m._after_arrival(t)
+            return
         # close enough for the rules and no longer getting closer: work here instead of fighting for the last centimetres
         if d < self.best - float(L["progress_m"]) or self.best_t is None:
             self.best, self.best_t = min(d, self.best), self.cyc_s

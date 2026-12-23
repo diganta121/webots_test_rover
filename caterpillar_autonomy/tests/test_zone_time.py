@@ -43,5 +43,32 @@ class DigSpots(IsolatedTest):
             self.assertLess(corner, 9.0 - m.cfg["safety"]["margin_m"], (x, y, why))
 
 
+class BlockedNearTheDigPoint(IsolatedTest):
+    def run_blocked(self, xy, blocked, secs):
+        """Seconds until the leg to the dig point ends with the rover standing at xy, None = not within secs."""
+        m = Mission(make(), _Nav())
+        z = m.zone
+        m.start(0.0)
+        z.looked, w = True, m.cfg["waypoints"]["z_dig_0"]
+        m.cfg["autonomy"]["mode"] = "competition"
+        z._pose = lambda: (w["cx"] + xy, w["cy"], 0.0)
+        safety = type("S", (), dict(info=dict(blocked=blocked, limit="obstacle ahead")))()
+        m.recovery.core = type("K", (), dict(safety=safety, pose_found=True, tag_fixes=[], f=dict(camera=False, ekf=True), edge=type("E", (), dict(rect=staticmethod(lambda: None)))))()
+        for i in range(int(secs / 0.1)):
+            z.tick(_Ctx(), 0.1 * i)
+            if m.state != "GOTO":
+                return 0.1 * i
+        return None
+
+    def test_good_enough_and_blocked_digs_soon(self):
+        self.assertLess(self.run_blocked(-0.3, True, 20.0), 3.5)
+
+    def test_not_blocked_keeps_the_old_patience(self):
+        self.assertGreater(self.run_blocked(-0.3, False, 20.0) or 99.0, 10.0)
+
+    def test_too_far_from_the_point_is_not_accepted(self):
+        self.assertIsNone(self.run_blocked(-0.9, True, 10.0))
+
+
 if __name__ == "__main__":
     unittest.main()
