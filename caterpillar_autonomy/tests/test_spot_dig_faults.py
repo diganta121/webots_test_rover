@@ -123,6 +123,16 @@ class ArmUpBeforeDriving(IsolatedTest):
         self.assertEqual(r.finish(), DONE)
         self.assertNotIn("ARM_UP", r.log)
 
+    def test_manual_during_a_long_scoop_waits_for_the_busy_board(self):
+        r = Rig(one(), Board(dur=8.0))
+        r.scoop()
+        r.manual = True
+        [r.tick() for _ in range(5)]
+        r.manual = False
+        self.assertEqual(r.finish(), DONE)
+        self.assertEqual(r.moved_busy, [])
+        self.assertEqual(r.b.done, ["EXCAVATE", "ARM_UP", "EXCAVATE", "EXCAVATE", "DUMP"])
+
     def test_a_normal_start_does_not_touch_the_arm(self):
         r = Rig(one())
         r.m.start(0.0)

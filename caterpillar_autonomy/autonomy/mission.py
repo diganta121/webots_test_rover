@@ -246,6 +246,7 @@ class Mission:
         self._mech_pending = None
         self.arm_out = False         # an arm action was sent and nothing says that the arm is up again
         self._arm_was = False
+        self._mech_sent, self._mech_busy = 0.0, False
         self.mech_resend_s = float(mc.get("mech_resend_s", 2.0))
         self._dist = 0.0
         self._was_manual = False
@@ -557,7 +558,7 @@ class Mission:
             if not self.mech_on:
                 return {}, True
             self.seq += 1
-            self._mech_pending = (self.seq, t)
+            self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t), t, False
             self._arm_was, self.arm_out = self.arm_out, True
             return {"mech_action": action, "mech_seq": self.seq}, False
         seq, t0 = self._mech_pending
@@ -565,6 +566,13 @@ class Mission:
             self._mech_pending = None
             self.arm_out = action == "ARM_DOWN"
             return {}, True
+        self._mech_busy = self._mech_busy or (mech.seq == seq and mech.result == "BUSY")      # kept: the late DONE of the old action replaces the BUSY
+        if self._mech_busy and t - t0 <= timeout + float(self.zone.dig_cfg["timeout_s"]):
+            if t - self._mech_sent < self.mech_resend_s:
+                return {}, False                     # still doing the action before this one (a scoop cut off by manual / Stop): stand still, ask again
+            self.seq += 1
+            self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t0), t, False
+            return {"mech_action": action, "mech_seq": self.seq}, False
         if mech.seq == seq and mech.result.startswith(("UNKNOWN", "LIMITS")):
             self.arm_out = self._arm_was             # refused: the board moved nothing
         failed = (f"{action}: {mech.result}" if mech.seq == seq and mech.result and mech.result != "DONE"
