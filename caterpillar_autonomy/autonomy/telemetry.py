@@ -25,7 +25,7 @@ MAX_FRAME = 64 * 1024 * 1024
 # Map-layer channels (v9 VIZ): OPT-IN. A client gets them only when its `subscribe` names them, and the streamer builds one only while at least
 # one connected client asked for it, so they cost nothing when nobody does (TELEMETRY.md "Map layers").
 LAYER_CHANNELS = ("path", "obstacles", "stvl", "terrain")
-CH_ORDER = ("rpc", "event", "hello", "cfg", "state", "app", "viz", "world", "scan", "grid", "camera", "depth") + LAYER_CHANNELS      # send priority, high first
+CH_ORDER = ("rpc", "hello", "event", "cfg", "state", "app", "viz", "world", "scan", "grid", "camera", "depth") + LAYER_CHANNELS      # send priority, high first
 ALL_CHANNELS = ("hello", "cfg", "state", "app", "viz", "world", "event", "scan", "grid", "camera", "depth", "rpc") + LAYER_CHANNELS
 DEFAULT_CHANNELS = tuple(c for c in ALL_CHANNELS if c not in LAYER_CHANNELS)             # what a client that never subscribes receives
 
@@ -102,6 +102,7 @@ class _Client:
         self.subs = set(DEFAULT_CHANNELS)
         self.alive = True
         self.authed = not server.token                         # with a token set, nothing is sent until the first frame {cmd: auth, token}
+        self.greeted = False                                   # True once the hello frame is queued: no data channel may overtake it
         self.dropped = {ch: 0 for ch in ALL_CHANNELS}
         self.sent_bytes = {ch: 0 for ch in ALL_CHANNELS}
         self.sent_msgs = {ch: 0 for ch in ALL_CHANNELS}
@@ -116,7 +117,7 @@ class _Client:
 
     def push(self, ch, data):
         """Queue an encoded frame; the oldest one of that channel is dropped when the queue is full. Never blocks."""
-        if not self.authed or (ch not in self.subs and ch not in ("hello", "rpc")):
+        if not self.authed or (ch not in ("hello", "rpc") and (not self.greeted or ch not in self.subs)):
             return
         with self.cond:
             q = self.q[ch]
@@ -129,6 +130,10 @@ class _Client:
         self.alive = False
         with self.cond:
             self.cond.notify_all()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)               # Linux: close() alone does not end the connection while the reader thread waits in recv
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:
@@ -221,6 +226,10 @@ class TelemetryServer:
         self._run = False
         self.have_client.set()
         try:
+            self.sock.shutdown(socket.SHUT_RDWR)                   # Linux: wakes accept(); without it the port stays taken
+        except (OSError, AttributeError):
+            pass
+        try:
             self.sock.close()
         except (OSError, AttributeError):
             pass
@@ -237,15 +246,16 @@ class TelemetryServer:
                 c = _Client(self, s, addr)
                 with self.lock:
                     self.clients.append(c)
-                if c.authed:
+                if not self.token:                             # with a token the reader thread greets after the auth frame (c.authed may already be True here)
                     self.greet(c)
             except Exception as e:
                 self._fail("accept", e)
 
     def greet(self, c):
         """The client may receive data now (at once without a token, after its auth frame with one): hello first, then every channel."""
-        self._forget_sent()                                           # a new client gets every channel again at once
         c.push("hello", self._hello())
+        c.greeted = True
+        self._forget_sent()                                           # a new client gets every channel again at once
         self.have_client.set()
 
     def _forget_sent(self):
