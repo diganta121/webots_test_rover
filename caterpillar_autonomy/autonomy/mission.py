@@ -565,7 +565,7 @@ class Mission:
                 return {}, True
             self.seq += 1
             self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t), t, False
-            self._arm_was, self.arm_out = self.arm_out, True
+            self._arm_was, self.arm_out = getattr(self, "arm_out", False), True
             return {"mech_action": action, "mech_seq": self.seq}, False
         seq, t0 = self._mech_pending
         if mech.seq == seq and mech.result == "DONE":
@@ -579,7 +579,7 @@ class Mission:
             self.seq += 1
             self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t0), t, False
             return {"mech_action": action, "mech_seq": self.seq}, False
-        if mech.seq == seq and mech.result.startswith(("UNKNOWN", "LIMITS")):
+        if mech.seq == seq and (mech.result or "").startswith(("UNKNOWN", "LIMITS")):
             self.arm_out = self._arm_was             # refused: the board moved nothing
         failed = (f"{action}: {mech.result}" if mech.seq == seq and mech.result and mech.result != "DONE"
                   else f"{action}: timeout" if t - t0 > timeout else "")
