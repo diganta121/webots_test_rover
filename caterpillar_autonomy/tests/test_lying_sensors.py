@@ -116,6 +116,13 @@ class DoubleCounts(unittest.TestCase):
         self.drive(2, v=0, w=0.8)
         self.assertEqual(self.g.enc_k, 1.0)
 
+    def test_slow_up_a_slope_then_flat_ground_is_no_jump(self):
+        self.drive(3, v=0, w=0.8)
+        self.drive(2)
+        self.drive(8, real=0.5)
+        self.drive(5)
+        self.assertEqual(self.g.enc_k, 1.0)
+
     def test_healthy_wheels(self):
         rng = np.random.default_rng(4)
         for i in range(60):                                                             # another speed for every command (dead band), slower uphill, stuck, faster downhill
@@ -145,7 +152,7 @@ class CreepingHeading(unittest.TestCase):
         self.assertAlmostEqual(self.rest(6 * DPM, t0=30.0, secs=2.6)[0], 6 * DPM, delta=1.5 * DPM)
 
     def test_at_rest_no_alarm(self):
-        for k in (dict(rate=1.5 * DPM), dict(rate=0.0, noise=3e-3), dict(rate=30 * DPM, still=False), dict(rate=0, shape=lambda u: 0.02 * math.exp(-u)),      # still coasting
+        for k in (dict(rate=1.5 * DPM), dict(rate=0.0, noise=3e-3), dict(rate=30 * DPM, still=False), dict(rate=math.radians(4)), dict(rate=0, shape=lambda u: 0.02 * math.exp(-u)),      # still coasting
                   dict(rate=0, shape=lambda u: 0.05 * (u > 1.5)), dict(rate=0, shape=lambda u: 0.01 * math.sin(3 * u))):                                       # knocked, rocking
             self.setUp()
             for j in range(4):

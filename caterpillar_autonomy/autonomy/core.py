@@ -1897,7 +1897,7 @@ class AutonomyCore:
             if self.imu.steps != n:
                 self._event_once("imu_step", f"IMU: the heading jumped {self.imu.step_deg:+.0f} deg in one reading, faster than the rover can turn: jump left out. Is the board loose?", "WARN", "imu", 5.0)
             self.guard.unbias(self.imu)
-            still = abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not frame.manual and not (frame.wheels is not None and max(map(abs, self.health._d4 or [0.0])) > 0.025)      # (read jitter)
+            still = self.mission.running and abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not frame.manual and not (frame.wheels is not None and max(map(abs, self.health._d4 or [0.0])) > 0.025)      # (read jitter). Not running: somebody may be moving the rover
             rate = self.guard.imu_rest(t, still, self.imu.raw if self.imu.fresh(t) else None)
             if rate:
                 self._imu_drift(rate, t, "measured while standing still")

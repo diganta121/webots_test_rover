@@ -217,7 +217,7 @@ class SensorGuard:
         if abs(m) + 3 * err < lim:
             self.rest_ok_t, self.rest_was = t, None
             return None
-        if abs(m) - 3 * err < lim or max(abs(x - m) - 2 * e for x, e in third) > 0.4 * abs(m) or abs(m) > math.radians(10):
+        if abs(m) - 3 * err < lim or max(abs(x - m) - 2 * e for x, e in third) > 0.4 * abs(m) or abs(m) > math.radians(1):          # (faster: somebody turns the rover)
             return None
         was, self.rest_was = self.rest_was, m
         return m if abs(m) > 10 * DEG_MIN or (was is not None and abs(m - was) < 0.4 * abs(m)) else None
@@ -285,12 +285,13 @@ class SensorGuard:
         q, way = self.run[2] / self.run[3], self.run[2]
         self.run[2] = self.run[3] = 0.0
         same = [r for v, r in self.runs if abs(v - v_cmd) < 0.15 * abs(v_cmd)]
-        if len(same) < 5:
+        if len(same) < 12:                                        # 1 m at this command
             if self.enc_k == 1.0:
                 self.runs.append((v_cmd, q))
             return 0.0
+        fastest = q / float(np.percentile(same, 90))              # against its fast stretches: up a slope and then on flat ground is no jump
         q /= float(np.median(same))
-        if q > c["enc_jump"] and self.enc_k == 1.0:
+        if fastest > c["enc_jump"] and self.enc_k == 1.0:
             self.fast.append((q, way))
             if len(self.fast) >= 2:
                 self.enc_k, self.enc_sure = self.fast[-1][0], False          # (the first one may hold a part from before the jump)
