@@ -1963,6 +1963,8 @@ class AutonomyCore:
         try:
             pose = tuple(float(v) for v in self.ekf.x)
             z = self.zonemap.readout(pose, self.ekf.pos_std)
+            if self.start_fix is not None:                           # start not known yet (+-2.8 m): no zone. It said "outside the arena (67 % sure)"
+                z = None
             self.zone = z
             if z and z["key"] != self._zone_key and z["conf"] >= 0.6:
                 if self._zone_key is not None:

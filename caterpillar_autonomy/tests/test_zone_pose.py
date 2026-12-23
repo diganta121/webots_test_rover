@@ -225,5 +225,16 @@ class OneLineTests(unittest.TestCase):
         self.assertIsNone(one_line(np.random.default_rng(0).uniform(-1, 1, (40, 2))))
 
 
+class UnknownStartTests(unittest.TestCase):
+    def test_no_zone_is_claimed_while_the_start_is_being_looked_for(self):
+        core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}}))
+        core.ekf.init_pose(0.8, 4.2, 0.0, 0.05, 0.05)
+        core._zone_update(0.0)
+        self.assertIsNotNone(core.zone)
+        core.forget_pose()
+        core._zone_update(0.1)
+        self.assertIsNone(core.zone)
+
+
 if __name__ == "__main__":
     unittest.main()
