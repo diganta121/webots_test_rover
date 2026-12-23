@@ -183,6 +183,12 @@ def _v(name, state, text, fixes=None):
     return dict(name=name, state=state, text=text, fixes=dict(fixes or {}))
 
 
+def veers(mv):
+    """True = it drives, only not straight: both sides run the same way, the weaker one at least 0.4 x the stronger (sides 0.3 m from the middle).
+    With wrong wiring or a dead side the weaker one stands still or runs backwards."""
+    return abs(math.radians(mv["turn"])) * 0.3 <= 0.43 * abs(mv["move"])
+
+
 def response(mv, lim):
     """What the rover really did in this motion: F B L R, '0' = nothing, '' = not clear (mv['unclear'] says why)."""
     if not mv or mv.get("turn") is None or mv.get("move") is None:
@@ -190,6 +196,8 @@ def response(mv, lim):
     a, d = abs(mv["turn"]) / lim["min_turn_deg"], abs(mv["move"]) / lim["min_move_m"]
     if a < 1.0 and d < 1.0:
         return "0"
+    if d >= 1.0 and veers(mv):
+        return "F" if mv["move"] > 0 else "B"
     if max(a, d) < 1.7 * min(a, d):
         return ""
     return ("L" if mv["turn"] > 0 else "R") if a > d else ("F" if mv["move"] > 0 else "B")
@@ -234,7 +242,12 @@ def judge(m, cur, lim=None):
     out += _vo(turns, drive, rulers, cur, lim, floor_ok, why)
     out += _lidar(turns, drive, rulers, cur, lim, why)
     out += _speed(drive, rulers, cur, lim)
-    out += _arena(m.get("arena"), cur, lim)
+    if drive and abs(drive["turn"]) > 25.0 * abs(drive["move"]) + 3.0:
+        out.append(_v("Straight line", WARNING, f"told to drive straight it turned {drive['turn']:+.0f} deg in {drive['move']:.2f} m: one side is stronger, or slips. The auto-tuner ('straight') measures hardware.trim_right"))
+    arena = _arena(m.get("arena"), cur, lim)
+    if size_ok is False and arena[0]["state"] == WRONG:                  # a wrong tag size stretches every distance between tags
+        arena = [_v("Tag positions", UNKNOWN, "first settle the tag size: it changes every distance between tags")]
+    out += arena
     return out
 
 
@@ -330,10 +343,14 @@ def _camera_mount(rest, drive, cur, lim):
         return out, not fx
     if axis and axis[2] <= 1.5:
         p = axis[0]
-        bad = abs(p - cur["cam_pitch"]) > max(4.0, 3.0 * axis[2])
+        tol = max(4.0, 3.0 * axis[2])
+        fx = {"camera.pitch_deg": round(p, 1)} if abs(p - cur["cam_pitch"]) > tol else {}
+        if cur["depth_on"] and cur["one_camera"] and abs(p - cur["depth_pitch"]) > tol:       # one device: the depth camera points the same way
+            fx["depth.pitch_deg"] = round(p, 1)
+        bad = bool(fx)
         plausible = lim["pitch_range"][0] <= p <= lim["pitch_range"][1]
         out.append(_v("Camera angle", (WRONG if plausible else UNKNOWN) if bad else OK, f"the way the tag came nearer says {p:+.1f} deg (+ = down, +-{max(1.0, axis[2]):.0f}); set: {cur['cam_pitch']:+.1f} deg",
-                      {"camera.pitch_deg": round(p, 1)} if bad and plausible else {}))
+                      fx if plausible else {}))
         return out, not bad
     out.append(_v("Camera angle", UNKNOWN, "needs the floor in the depth picture, or 0.15 m driven towards the tag"))
     return out, False
@@ -511,6 +528,8 @@ def _camera_yaw(drive, imu_ok, cur, lim):
     ax = drive.get("axis") if drive and abs(drive["move"]) >= lim["min_ruler_m"] else None
     if ax is None or not imu_ok or drive.get("imu") is None:
         return [_v("Camera direction", UNKNOWN, "needs the drive towards the tag and a good IMU (without it a slightly curved drive looks the same)")]
+    if abs(drive["turn"]) > 10.0:
+        return [_v("Camera direction", UNKNOWN, "the rover did not drive straight")]
     y = ax[1]
     bad = abs(y - cur["cam_yaw"]) > lim["yaw_tol_deg"]
     return [_v("Camera direction", WARNING if bad else OK, f"driving straight ahead looks like {y:+.1f} deg (+ = camera points left), set: {cur['cam_yaw']:+.1f} deg"

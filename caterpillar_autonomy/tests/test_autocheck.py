@@ -69,6 +69,20 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(ac.proposals(v), {})
         self.assertFalse([x for x in v if x["state"] in (ac.WRONG, ac.WARNING)], v)
 
+    def test_a_veer_is_a_warning_and_not_a_wrong_wiring(self):
+        m = measured()
+        m["forward"].update(turn=-18.0, imu=-18.0, gyro=-18.0, pic_deg=-18.0, vo=(0.3, -18.0, 30, 30), axis=None)
+        self.assertEqual(verdict(m, "Motor directions")["state"], ac.OK)
+        self.assertEqual(verdict(m, "Straight line")["state"], ac.WARNING)
+        m["forward"].update(turn=19.0, imu=19.0, gyro=19.0, pic_deg=19.0, move=0.03)                     # one side stands still
+        self.assertEqual(verdict(m, "Motor directions")["state"], ac.UNKNOWN)
+
+    def test_tag_positions_wait_for_a_doubtful_tag_size(self):
+        m = measured()
+        m["rest"]["tag_ratio"] = 0.86
+        m["arena"] = {0: (2.0, 0.0, 2.2), 1: (2.0, 0.6, 2.1)}
+        self.assertEqual(verdict(m, "Tag positions")["state"], ac.UNKNOWN)
+
     def test_tag_size_is_only_a_warning(self):
         m = measured()
         m["rest"]["tag_ratio"] = 1.15
@@ -173,6 +187,24 @@ class RosTests(unittest.TestCase):
         self.assertIn("rover.sh calibrate", why)
 
 
+class HardwareEncoderTests(unittest.TestCase):
+    def test_swap_sides_exchanges_the_wheels_and_a_live_switch_does_not_jump(self):
+        from tests.test_encoders_hw import enc_line, hw_cfg, motor
+        cfg = hw_cfg()
+        m = motor(cfg)
+
+        def ang():
+            return [round(a / math.pi, 3) for a in m.wheel_angles(cfg["encoders"])[0]]
+        m._on_line(enc_line(100, (0, 0, 0, 0)))
+        m._on_line(enc_line(120, (1000, 0, 2000, 0)))
+        self.assertEqual(ang(), [1.0, 0.0, 2.0, 0.0])
+        cfg["encoders"]["swap_sides"] = True
+        m._on_line(enc_line(140, (1000, 0, 2000, 0)))
+        a = ang()
+        m._on_line(enc_line(160, (2000, 0, 3000, 0)))                             # the plug called left turns: it is the right side
+        self.assertEqual([round(x - y, 3) for x, y in zip(ang(), a)], [0.0, 1.0, 0.0, 1.0])
+
+
 class SimTests(IsolatedTest):
     def start(self, fault, **kw):
         a = rover(fault, **kw)
@@ -216,7 +248,7 @@ class SimTests(IsolatedTest):
         self.assertLess(max(abs(math.degrees(math.remainder(y - math.pi, 2 * math.pi))) for y in first), 14.0)
         a.app.selftest.step("auto_check")["status"] = "pending"
         s, _ = check(a)
-        self.assertEqual({c["path"]: c["after"] for c in s["changes"]}, {"hardware.invert_turn": True})
+        self.assertEqual({c["path"]: c["after"] for c in s["changes"]}, {"hardware.invert_turn": True}, s["msg"])
         self.assertEqual(s["status"], PASS, s["msg"])
 
     def test_reversed_forward_backs_up_a_few_centimetres_only(self):
@@ -305,6 +337,17 @@ class SimTests(IsolatedTest):
         a.app.command("estop")
         st.worker.join(20)
         self.assertFalse(a.cfg["hardware"].get("invert_turn"))
+        self.assertEqual(st.fixes, {})
+
+    def test_a_value_that_was_not_set_before_is_unset_again(self):
+        a = self.start("encoder scale not set")
+        st = a.app.selftest
+        def answer(text, opts):
+            if "Apply" in opts[0]:
+                a.sim.hidden = {0, 1, 2}                                          # nothing can be proven in the second run
+            return opts[0]
+        s, _ = check(a, answer)
+        self.assertIsNone(a.cfg["encoders"].get("counts_per_rev"), s["msg"])
         self.assertEqual(st.fixes, {})
 
     def test_no_tag_means_no_motion(self):

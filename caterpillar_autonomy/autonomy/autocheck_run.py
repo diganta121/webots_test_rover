@@ -6,6 +6,7 @@ every control tick (SelfTest.notify): a motion that goes the wrong way ends afte
 time limit that also sits in the override itself. E-stop, CH5, a lost link and every Stop button end the whole check. No tag in view = no motion.
 Settings: applied live only after the operator confirms (SelfTest.fix), saved only by 'Save fixes' like every other calibration."""
 import collections
+import copy
 import math
 import time
 
@@ -149,7 +150,7 @@ class Measure:
         dp, ratios = DepthProcessor(app.cfg), []
         frames = [d for d in self.depths if t0 <= d[0] <= t1]
         for t, d, obs in frames[:: max(1, len(frames) // 8)]:
-            f = dp.fit_floor(d)
+            f = dp.fit_floor(d, prior_pitch_deg=10.0, max_angle_deg=40.0)          # wide, but a wall (the one the tag hangs on) is no floor
             if f:
                 out["floor"].append(f)
             self.work()
@@ -227,6 +228,9 @@ def tag_motion(pa, pb, driving=False):
     return math.degrees(wrap(ba - bb)), d
 
 
+UNSET = {"encoders.invert": [False] * 4, "imu.yaw_sign": 1.0, "imu.gyro_scale": 1.0, "lidar.yaw_deg": 0.0}      # what a missing setting means
+
+
 class AutoCheck:
     def __init__(self, st, step):
         self.st, self.s, self.app = st, step, st.app
@@ -298,7 +302,7 @@ class AutoCheck:
                 return self._end(g, "done")
             if move <= -lim["wrong_move_m"]:
                 return self._end(g, "it drove backwards")
-            if abs(turn) >= 1.5 * lim["wrong_turn_deg"]:
+            if abs(turn) >= 25.0 or abs(turn) >= 1.5 * lim["wrong_turn_deg"] and not ac.veers(g):          # a veer is not a wrong wiring
                 return self._end(g, "it turned")
         else:
             way = turn * (1.0 if g["goal"] > 0 else -1.0)
@@ -475,7 +479,10 @@ class AutoCheck:
         for name, paths in list(self.pending):
             if names is None or name in names:
                 for p in paths:
+                    ch = next((c for c in self.s["changes"] if c["path"] == p and c["state"] == "applied"), None)
                     self.st.discard(p)
+                    if ch is not None and ch["before"] is None:           # discard() leaves a setting alone that was not set before
+                        self.app.set_param(p, None if p == "encoders.counts_per_rev" else False if isinstance(ch["after"], bool) else copy.deepcopy(UNSET.get(p)), persist=False)
                 self.pending.remove((name, paths))
 
     # ------------------------------------------------------------------ the step
