@@ -218,6 +218,7 @@ class AutonomyCore:
         self.timeline = Timeline()                       # every state change of the mission and the navigator, with its reason (Behaviour tab)
         self.timeline.ctx = lambda: dict(mission=self.mission.state, target=self.nav.target)
         self.nav.tl = self.mission.tl = self.timeline
+        self._enc_cut = 0.0                     # distance taken off the wheel data on suspicion (_encoder_scale)
         self._cs = collections.deque()          # camera stall check: (t, v_cmd, {tag: (range, bearing)})
         self._vo_new = None                    # the newest visual odometry result not used yet (the worker thread may already have replaced vo.last)
         self._vo_t, self._vo_base = None, 0.0    # visual odometry as distance: end of the last camera interval, distance counted since then
@@ -697,6 +698,44 @@ class AutonomyCore:
             why.append(self._raw_txt)
         return ("OK", "") if not why else ("NOT USED" if feed != "ok" else "DEGRADED", "; ".join(why))
 
+    def _encoder_scale(self, dyaw_imu, dt):
+        """Wheels that suddenly count double (sensor_guard.py): divide by the factor, take back what was counted too much."""
+        g, o = self.guard, self.odo
+        k0, sure0 = g.enc_k, g.enc_sure
+        back = g.encoder_scale(o.ds, o.dth, self.v_prev, self.w_prev, dyaw_imu, dt)
+        if g.enc_k != 1.0:
+            o.ds, o.dth, o.vl, o.vr = o.ds / g.enc_k, o.dth / g.enc_k, o.vl / g.enc_k, o.vr / g.enc_k
+            self._enc_cut += abs(o.ds) * (g.enc_k - 1.0) if not g.enc_sure else 0.0
+        o.ds -= back
+        if k0 == 1.0 and g.enc_k != 1.0:
+            self._event(f"wheel encoders: they suddenly count {g.enc_k:.1f} x as much for the same command: divided by {g.enc_k:.1f}. Check the encoder board "
+                        "(counts per revolution)", "ERROR", "enc")
+        elif not sure0 and g.enc_sure and g.enc_k != 1.0:
+            self._event(f"wheel encoders: the IMU says the same, they count {g.enc_k:.1f} x too much", "INFO", "enc")
+        elif k0 != 1.0 and g.enc_k == 1.0:
+            self._event("wheel encoders: they count as before again: used as they are", "WARN", "enc")
+            if not sure0 and self.ekf.initialised:
+                self.pose_error.slipped(float(self.ekf.x[2]), self._enc_cut)          # perhaps that distance was real
+        if g.enc_sure:
+            self._enc_cut = 0.0
+
+    def _imu_drift(self, rate, t, how, head=None):
+        """The heading creeps away by `rate` (rad/s; sensor_guard.py: measured at rest or on the arena walls): take it out from now on and put the heading right.
+        head: heading - IMU heading as the walls show it now; None = it has crept since the last tag / wall or the last rest without drift."""
+        self.guard.bias += rate
+        fix, seen = 0.0, [h for u, h in self.guard.wall_h if t - u < 5.0]
+        if head is None and seen:
+            head = float(np.median(seen))
+        if self.imu.offset is not None:
+            fix = wrap(head - self.imu.offset) if head is not None else -rate * min(t - max(self.imu.t_zero or 0.0, self.guard.rest_ok_t or 0.0), 120.0)
+            self.imu.offset = wrap(self.imu.offset + fix)
+            if self.ekf.initialised:
+                self.ekf.x[2] = wrap(float(self.ekf.x[2]) + fix)
+                self.ekf.P[2, 2] += max(abs(fix) / 3.0, 0.02) ** 2
+        self.guard.wall_h.clear()                                             # those were measured with the old drift
+        self._event(f"IMU: the heading creeps by {math.degrees(rate) * 60:+.0f} deg/min ({how}): taken out"
+                    + (f", heading corrected by {math.degrees(fix):+.1f} deg" if fix else "") + ". Restart the IMU and keep it still for 5 s", "WARN", "imu")
+
     def _odometry(self, frame, dt, t):
         f, cm = self.f, self.cfg["cmd_model"]
         T = self.cfg["robot"]["track_width_m"]
@@ -719,6 +758,7 @@ class AutonomyCore:
         enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
             dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
+            self._encoder_scale(dyaw_imu, dt)
             if frame.wheels is not None:
                 o, was = self.vo.last if self.vo is not None else None, self.guard.side_dead
                 side = self.guard.encoder_side(self.health._d4, self.odo.r, self.odo.T, dyaw_imu, o["speed"] if o and o["ok"] and t - float(self.vo.prev_t or -1e9) < 0.4 else None, dt)
@@ -820,7 +860,8 @@ class AutonomyCore:
             self._lift_s = 0.0
             v_c = abs(self.v_prev)
             if v_c > 0.05 and abs(self.w_prev) < 0.2 and src in ("enc", "vo") and dt > 0:       # drives faster than commanded: brake earlier
-                self._ratio += min(dt / 1.0, 1.0) * (min(abs(ds) / dt / v_c, 4.0) - self._ratio)
+                fast = self.guard.enc_k if src == "enc" and not self.guard.enc_sure else 1.0      # not sure yet that the wheels only count double: brake as if it were true
+                self._ratio += min(dt / 1.0, 1.0) * (min(abs(ds) * fast / dt / v_c, 4.0) - self._ratio)
                 self.safety.speed_ratio = min(max(self._ratio, 1.0), 3.0)
                 if self._ratio > 1.5:
                     self._event_once("fast", f"the rover drives {self._ratio:.1f} x as fast as commanded: hardware.full_pwm_speed_mps is too low "
@@ -1288,6 +1329,9 @@ class AutonomyCore:
             turn = k * wrap(float(self.ekf.x[2]) + r[2] - self.imu.world_yaw)
             self.imu.zero_world(wrap(float(self.ekf.x[2]) + r[2]), weight=k, t=t)         # the line of the wall is a compass
             self.ekf.x[:2] += self.pose_error.swing(turn)                                 # the leg since the last tag was driven with that heading error
+            d = self.guard.imu_wall(t, wrap(float(pre[2]) + r[2] - self.imu.raw))
+            if d is not None:
+                self._imu_drift(d[0], t, "seen on the arena walls", d[1])
         self._redraw_map(abs(r[1]), "corrected from an arena wall")
         if self.slam:
             sg = [2.0, 2.0, 1.0]
@@ -1436,10 +1480,18 @@ class AutonomyCore:
 
     # ------------------------------------------------------------------ depth / yolo
     def _depth(self, frame, t):
+        was = self.guard.state[0]
+        bad = self.guard.picture(self.depth, frame.depth, self.tagdepth.stats() if self.tagdepth is not None else None, t)
+        if self.guard.z_note:
+            self._event_once("depth_z", self.guard.z_note, "WARN", "depth", 60.0)
+        if bad:                                        # nobody may use it: not the safety corridor, not the map, not the position from the walls
+            self.last_depth, self._depth_t, self.safety.no_forward = frame.depth, t, bad
+            if self.guard.wrong:
+                self._event_once("depth_lie", bad, "ERROR", "safety", 5.0)
+            return
         res = self.depth.process(frame.depth, t)
         self.last_depth = frame.depth
         self._depth_t = t
-        was = self.guard.state[0]
         kind, why = self.guard.depth(frame.depth.depth, self.hist.pose_at(t), t)
         self.safety.no_forward = why if kind == "ahead" else ""
         if kind and kind != was:
@@ -1843,6 +1895,11 @@ class AutonomyCore:
             self.imu.update_frame(frame)
             if self.imu.steps != n:
                 self._event_once("imu_step", f"IMU: the heading jumped {self.imu.step_deg:+.0f} deg in one reading, faster than the rover can turn: jump left out. Is the board loose?", "WARN", "imu", 5.0)
+            self.guard.unbias(self.imu)
+            still = abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not frame.manual and not (frame.wheels is not None and max(map(abs, self.health._d4 or [0.0])) > 0.025)      # (read jitter)
+            rate = self.guard.imu_rest(t, still, self.imu.raw if self.imu.fresh(t) else None)
+            if rate:
+                self._imu_drift(rate, t, "measured while standing still")
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.start_fix is None and self.cfg["world"]["use_start_pose"]:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
