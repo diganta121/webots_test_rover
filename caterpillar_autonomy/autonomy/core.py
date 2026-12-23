@@ -863,7 +863,7 @@ class AutonomyCore:
                 fast = self.guard.enc_k if src == "enc" and not self.guard.enc_sure else 1.0      # not sure yet that the wheels only count double: brake as if it were true
                 self._ratio += min(dt / 1.0, 1.0) * (min(abs(ds) * fast / dt / v_c, 4.0) - self._ratio)
                 self.safety.speed_ratio = min(max(self._ratio, 1.0), 3.0)
-                if self._ratio > 1.5:
+                if self._ratio > 1.5 and self.guard.enc_sure:
                     self._event_once("fast", f"the rover drives {self._ratio:.1f} x as fast as commanded: hardware.full_pwm_speed_mps is too low "
                                      f"(about {self._ratio * float((self.cfg.get('hardware') or {}).get('full_pwm_speed_mps', 0.3)):.2f}, measure it with a 2 m drive)", "WARN", "nav", 30.0)
         # per-source dead-reckoning tracks (pattern test / graphs)

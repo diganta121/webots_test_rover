@@ -38,7 +38,7 @@ class SensorGuard:
         self.enc_turn, self.enc_move, self.enc_dead = 0.0, 0.0, False
         self.side_dead, self.side_s, self.side_yaw, self.side_n = "", [0.0, 0.0], 0.0, 0.0
         self.look_t, self.bad, self.good_n, self.wrong = -9.0, [], 0, ""      # last look at the distances; bad looks in a row (kind, factor); good ones; why the pictures are dropped
-        self.floor_z, self.floor_pitch, self.floor_n = None, None, 0          # height and tilt of the camera above the floor as this run has seen them
+        self.floor_z, self.floor_n, self.floor_pitch, self.pitch_t = None, 0, None, 0.0       # height of the camera above the floor as this run has seen it; its last tilt
         self.z_note = ""                                                      # the floor is not where depth.z_m says, and nothing tells which one is right
         self.enc_k, self.enc_sure = 1.0, True                                 # the wheels count this many times too much; confirmed by a turn against the IMU
         self.runs, self.pivots = deque(maxlen=200), deque(maxlen=20)          # normal ratios: (command, wheels / command) driving straight; wheels / IMU turning on the spot
@@ -56,7 +56,7 @@ class SensorGuard:
         if not c["enabled"] or 0.0 <= t - self.look_t < c["look_s"]:
             return self.wrong or (self.bad[-1][0] if self.bad else "")
         self.look_t = t
-        why, k = ("the depth picture is mostly noise, distances jump from pixel to pixel", 0.0) if self._noisy(fr.depth) else self._floor_scale(proc, fr, tag)
+        why, k = ("the depth picture is mostly noise, distances jump from pixel to pixel", 0.0) if self._noisy(fr.depth) else self._floor_scale(proc, fr, tag, t)
         if why == "":                                             # the floor is where it belongs
             self.good_n, self.bad = self.good_n + 1, []
             if self.good_n >= c["looks"]:
@@ -81,36 +81,42 @@ class SensorGuard:
         m = m[:, :-2] & m[:, 1:-1] & m[:, 2:]
         return bool(m.sum() > 100 and np.median(np.abs(s[:, :-2] - 2 * s[:, 1:-1] + s[:, 2:])[m] / s[:, 1:-1][m]) > self.c["noise_rel"])
 
-    def _floor_scale(self, proc, fr, tag):
+    def _floor_scale(self, proc, fr, tag, t):
         """('', 1) floor in its place | (text, factor) | (None, 1) cannot tell."""
         ff, j, d = proc.c.get("floor_fit") or {}, max(1, fr.depth.shape[1] // 160), fr.depth
         small = dataclasses.replace(fr, depth=d[::j, ::j], fx=fr.fx / j, fy=fr.fy / j, cx=fr.cx / j, cy=fr.cy / j)          # 1.5 ms instead of 5
-        known = self.floor_n >= 5
         v0 = float(ff.get("v_min_frac", 0.55))
-        fit = proc.fit_floor(small, v0, (0.25, 8.0), prior_pitch_deg=self.floor_pitch if known else proc.c["pitch_deg"], max_angle_deg=5.0 if known else 15.0)
+        fit = proc.fit_floor(small, v0, (0.25, 8.0), prior_pitch_deg=proc.c["pitch_deg"], max_angle_deg=float(ff.get("max_pitch_dev_deg", 15.0)))
         if fit is None:
             return None, 1.0
         sub = small.depth[int(small.depth.shape[0] * v0)::2, ::2]
-        z, share = fit["z_m"], fit["n"] / max(int((np.isfinite(sub) & (sub > 0.25) & (sub < 8.0)).sum()), 1)
-        ref = self.floor_z if known else float(proc.c["z_m"])
+        return self.floor_look(fit["z_m"], fit["pitch_deg"], fit["n"] / max(int((np.isfinite(sub) & (sub > 0.25) & (sub < 8.0)).sum()), 1), proc.c["z_m"], tag, t)
+
+    def floor_look(self, z, pitch, share, z_cfg, tag, t):
+        """One floor plane: camera height z over it, tilt (deg), share of the lower half of the picture on it. Returns as _floor_scale."""
+        known = self.floor_n >= 5
+        ref = self.floor_z if known else float(z_cfg)
         k, lim = z / ref, self.c["floor_k"]
         if 0.8 < k < 1.25 and share > 0.3:
             self.floor_n += 1
-            a = 1.0 / min(self.floor_n, 20)
-            self.floor_z = z if self.floor_z is None else self.floor_z + a * (z - self.floor_z)
-            self.floor_pitch = fit["pitch_deg"] if self.floor_pitch is None else self.floor_pitch + a * (fit["pitch_deg"] - self.floor_pitch)
+            self.floor_z = z if self.floor_z is None else self.floor_z + (z - self.floor_z) / min(self.floor_n, 20)
+            self.floor_pitch, self.pitch_t = pitch, t
             return "", 1.0
         if not ((k > lim and share > 0.3) or (k < 1.0 / lim and share > 0.5)) or abs(z - ref) < 0.08:
+            return None, 1.0
+        # A wrong scale keeps the tilt of a moment ago (also on a slope); a slanted plane through the foot of a wall does not
+        if known and abs(pitch - self.floor_pitch) > min(5.0 + 2.0 * (t - self.pitch_t), 10.0):
             return None, 1.0
         if not known:                                             # from the start on: a wrong depth.z_m looks the same (2026-12-22: 0.37 m set, 0.60 m real). A tag decides
             r = tag.get("ratio") if tag and tag.get("n", 0) >= 12 else None
             if r is not None and abs(r - 1.0) < 0.15:
-                self.floor_z, self.floor_pitch, self.floor_n, self.z_note = z, fit["pitch_deg"], 5, ""
+                self.floor_z, self.floor_pitch, self.pitch_t, self.floor_n, self.z_note = z, pitch, t, 5, ""
                 return "", 1.0
             if r is None or abs(k * r - 1.0) > 0.2:
                 self.z_note = (f"depth camera: the floor is {z:.2f} m below it, depth.z_m says {ref:.2f} m. Either the camera stands higher / lower than set or all its distances "
                                "are wrong by that factor: measure the height, or show it a tag from 1-3 m")
                 return None, 1.0
+        self.floor_pitch, self.pitch_t = pitch, t
         return "all distances of the depth camera are wrong", k
 
     def depth(self, img, pose, t):

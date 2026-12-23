@@ -55,6 +55,13 @@ class WrongDistances(unittest.TestCase):
         self.assertIn("2.0 x", self.g.state[1])
         self.assertEqual(self.look(5)[-1], "")                                         # right again: used again
 
+    def test_double_distances_on_a_slope(self):
+        self.look(10)
+        self.look(4, pitch=8.0)
+        self.assertEqual(set(self.look(6, pitch=5.0)), {""})                           # nose up on a hill: the floor is tilted, not wrong
+        self.assertTrue(all(self.look(5, pitch=5.0, scale=2.0)))
+        self.assertIn("2.0 x", self.g.wrong)
+
     def test_other_factors(self):
         for k in (0.5, 1.6, 3.3):
             self.setUp()
