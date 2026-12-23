@@ -955,6 +955,13 @@ class AutonomyCore:
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
             fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
+            q = self._tag_angle_misread(o0, m, delta, (fx, fy)) if pr is None else None
+            if q is not None:
+                self._event_once(f"flat{o.id}", f"tag {o.id}: distance and direction fit the pose, its angle does not ({math.degrees(wrap(fyaw - float(self.ekf.x[2]))):+.0f} deg): "
+                                 "position used, angle not", "INFO", "ekf", 10.0)
+                sp = math.hypot(self.ekf.tag_sigmas(o.range_m)[0], m.get("sigma_m", 0.05), o.range_m * math.sqrt(max(float(self.ekf.P[2, 2]), 0.0)))
+                self.ekf.update_pose(q, [sp, sp, 3.0])                  # 3 rad: says nothing about the heading
+                continue
             if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"]:
                 w = 1.0 if self.imu.offset is None else None
                 if w is not None or self.mission.zone.active:       # zone mission: average the sightings (the far leg has no tag to correct it)
@@ -1262,6 +1269,20 @@ class AutonomyCore:
         w = np.stack([self.ekf.x[0] + c * pts[:, 0] - sn * pts[:, 1], self.ekf.x[1] + sn * pts[:, 0] + c * pts[:, 1]], 1)
         inside = (w[:, 0] > rect[0] + m) & (w[:, 0] < rect[1] - m) & (w[:, 1] > rect[2] + m) & (w[:, 1] < rect[3] - m)
         return pts[~inside]
+
+    def _tag_angle_misread(self, o0, m, delta, fix):
+        """The position from this tag with the rover's OWN heading, when distance and direction fit the pose and only the tag's apparent angle does not;
+        else None. Measured in Webots against the truth (2026-12-23, 0.4 m tag): distance and direction right to 1 cm, the angle 7-11 deg off, the same
+        way over 2 m of driving, and some pictures 22-30 deg off to the other side. At 2.8 m that is 0.5 m to the side, and "three rejected fixes agree"
+        re-initialised a right pose to it. Close to the tag (3 x its size) the angle is right to 1-4 deg and is believed. A wrong position or heading
+        does not fit distance and direction, so a really wrong pose is still re-initialised."""
+        if not self.ekf.initialised or self.ekf.pos_std > 0.3 or o0.range_m < 3.0 * float(m.get("size_m") or self.cfg["vision"]["tag_size_m"]):
+            return None
+        x = self.ekf.x
+        d = math.hypot(fix[0] - x[0], fix[1] - x[1])
+        q = compose_pose(tag_fix_with_yaw(o0, m, wrap(float(x[2]) - delta[2])), delta)
+        dq = math.hypot(q[0] - x[0], q[1] - x[1])
+        return q if d > 0.2 and dq < min(0.35, 0.8 * d) else None           # 0.35: the tag may also stand 0.2-0.3 m beside its place in the map
 
     def _plausible_match(self, r, t):
         """Zone mission: a match may not move the pose further than the pose can be wrong (30 depth points fit a wrong place with score 0.98:
