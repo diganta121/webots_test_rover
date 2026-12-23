@@ -244,6 +244,8 @@ class Mission:
         self.t_state = 0.0
         self.seq = 0
         self._mech_pending = None
+        self.arm_out = False         # an arm action was sent and nothing says that the arm is up again
+        self._arm_was = False
         self.mech_resend_s = float(mc.get("mech_resend_s", 2.0))
         self._dist = 0.0
         self._was_manual = False
@@ -556,11 +558,15 @@ class Mission:
                 return {}, True
             self.seq += 1
             self._mech_pending = (self.seq, t)
+            self._arm_was, self.arm_out = self.arm_out, True
             return {"mech_action": action, "mech_seq": self.seq}, False
         seq, t0 = self._mech_pending
         if mech.seq == seq and mech.result == "DONE":
             self._mech_pending = None
+            self.arm_out = action == "ARM_DOWN"
             return {}, True
+        if mech.seq == seq and mech.result.startswith(("UNKNOWN", "LIMITS")):
+            self.arm_out = self._arm_was             # refused: the board moved nothing
         failed = (f"{action}: {mech.result}" if mech.seq == seq and mech.result and mech.result != "DONE"
                   else f"{action}: timeout" if t - t0 > timeout else "")
         if failed and self.zone.mech_failed(failed, t):
@@ -689,7 +695,10 @@ class Mission:
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done and (self.mech_on or t - self.t_state >= float(dg["hold_s"])):
                 self.zone.scoop_done(c)
-                self._set(SETTLE, t, "scoop finished: hold")
+                if self.zone.arm_failed and self.arm_out:
+                    self._set(ARM_UP, t, "the scoop did not end properly: raising the arm before driving")
+                else:
+                    self._set(SETTLE, t, "scoop finished: hold")
         elif st == DUMP and self.arm is not None:
             if self._arm_run("dump", mech, t, out):
                 self._set(SETTLE, t, "dumped")
@@ -718,7 +727,8 @@ class Mission:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._set(RETREAT if self._ex()["retreat"] else SETTLE, t, "arm is up" + (": backing out" if self._ex()["retreat"] else ""))
+                back = self._ex()["retreat"] and not self.zone.spot_dig      # a spot dig did not drive into the sand: nothing to back out of
+                self._set(RETREAT if back else SETTLE, t, "arm is up" + (": backing out" if back else ""))
         elif st == RETREAT:
             self._dist += -c.ds
             ex = self._ex()

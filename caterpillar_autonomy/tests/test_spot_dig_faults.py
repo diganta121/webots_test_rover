@@ -107,6 +107,22 @@ class ScoopOnlyOnce(IsolatedTest):
 
 
 class ArmUpBeforeDriving(IsolatedTest):
+    def test_a_scoop_without_an_answer_raises_the_arm_before_the_way_to_the_dump(self):
+        r = Rig(one(timeout_s=5.0))
+        r.m.start(0.0)
+        r.until(lambda: r.m.state == ARM_DOWN)
+        r.b.request = lambda a, s, t: r.log.append(a)              # the board is silent from here on
+        r.until(lambda: r.m.plan[r.m.idx]["phase"] == "dump")
+        self.assertIn("ARM_UP", r.log)
+        self.assertNotIn("EXC_RETREAT", r.log)                     # raising it must not drive the chassis
+
+    def test_a_refused_command_moves_nothing(self):
+        r = Rig(one())
+        r.b.request = lambda a, s, t: (r.log.append(a), setattr(r.b, "st", MechStatus("error", s, a, "UNKNOWN_ACTION" if a == "EXCAVATE" else "DONE")))
+        r.m.start(0.0)
+        self.assertEqual(r.finish(), DONE)
+        self.assertNotIn("ARM_UP", r.log)
+
     def test_a_normal_start_does_not_touch_the_arm(self):
         r = Rig(one())
         r.m.start(0.0)
