@@ -225,6 +225,40 @@ class OneLineTests(unittest.TestCase):
         self.assertIsNone(one_line(np.random.default_rng(0).uniform(-1, 1, (40, 2))))
 
 
+class EncoderHeadingTests(unittest.TestCase):
+    """Webots, 39 runs: the wheels say 1.91 x the real turn (skidding), so every turn was reported as an encoder fault."""
+    def turn(self, seen, sign=1.0):
+        from autonomy.encoders import EncoderHealth, EncoderOdometry
+        cfg = load_config(profile="webots")
+        r, T = cfg["robot"]["wheel_radius_m"], cfg["robot"]["track_width_m"]
+        odo, h, a, w, states = EncoderOdometry(cfg), EncoderHealth(cfg), 0.0, 0.4, []
+        for i in range(100):
+            a += seen * w * 0.064 * T / 2 / r
+            if odo.update((-a, a), 0.064):
+                states.append(h.update(i * 0.064, 0.064, -w * T / 2, w * T / 2, odo, sign * w * 0.064))
+        return states, h
+
+    def test_a_normal_turn_is_no_encoder_fault_and_real_slip_still_is(self):
+        self.assertEqual(set(self.turn(1.91)[0]), {"OK"})
+        self.assertEqual(set(self.turn(1.14)[0]), {"OK"})
+        self.assertIn("DEGRADED", self.turn(5.0)[0])                        # beyond any skidding: the wheels spin
+
+    def test_a_change_of_the_ratio_is_slip(self):
+        t = 0.0
+        from autonomy.encoders import EncoderHealth, EncoderOdometry
+        cfg = load_config(profile="webots")
+        odo, h = EncoderOdometry(cfg), EncoderHealth(cfg)
+        for seen, want in ((1.91, "OK"), (0.0, "DEGRADED")):                # the wheels go on turning, the rover does not
+            for _ in range(60):
+                t += 0.064
+                odo.dth = 1.91 * 0.4 * 0.064
+                state = h.update(t, 0.064, 0.0, 0.0, odo, 0.4 * 0.064 if seen else 0.0)
+            self.assertEqual(state, want)
+
+    def test_a_wrong_turn_sign_is_still_found(self):
+        self.assertTrue(self.turn(1.91, -1.0)[1].opposite)
+
+
 class UnknownStartTests(unittest.TestCase):
     def test_no_zone_is_claimed_while_the_start_is_being_looked_for(self):
         core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}}))

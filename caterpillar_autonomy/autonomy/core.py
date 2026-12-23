@@ -735,7 +735,7 @@ class AutonomyCore:
             self.motion.observe_speed(vo["speed"], self.cfg["vo"]["speed_tau_s"])
         # which source drives the pose prediction
         if enc_good:
-            ds, dth_enc, src, scale = self.odo.ds, self.odo.dth, "enc", 1.0 / max(self.health.trust, 0.2)
+            ds, dth_enc, src, scale = self.odo.ds, self.odo.dth / self.health.skid, "enc", 1.0 / max(self.health.trust, 0.2)
         elif f["imu"] and self.motion.valid:
             ds, dth_enc, src, scale = self.motion.ds, dth_cmd, "imu", 1.5
         else:

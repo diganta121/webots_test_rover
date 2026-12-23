@@ -93,6 +93,7 @@ class EncoderHealth:
         self.trust = 1.0                 # weight for encoder distance (1 = fully trusted)
         self._stall_l = self._stall_r = 0.0
         self._win = deque()              # (t, d_enc_yaw, d_imu_yaw)
+        self.skid, self._turn_s = 1.0, 0.0   # turn the wheels say / real turn (IMU), learned while turning: fixed wheels skid sideways (Webots: 1.91)
         self.stalled = ""                # "", "left", "right"
         self.opposite_s = 0.0            # how long the IMU and the encoders have measured turns in OPPOSITE directions
         self._rates = deque()            # (t, encoder yaw rate, IMU yaw rate) for the direction check
@@ -192,7 +193,11 @@ class EncoderHealth:
             self._win.popleft()
         resid = 0.0
         if self._win:
-            resid = abs(sum(w[1] for w in self._win) - sum(w[2] for w in self._win))
+            enc, imu = sum(w[1] for w in self._win), sum(w[2] for w in self._win)
+            if abs(imu) > 0.15 and enc * imu > 0 and dyaw_imu is not None:                # a steady ratio is normal skidding; only a change of it is slip
+                self._turn_s = min(self._turn_s + dt, 8.0)
+                self.skid += dt / max(self._turn_s, dt) * (min(max(enc / imu, 0.8), 2.5) - self.skid)
+            resid = abs(enc / self.skid - imu)
         if dyaw_imu is not None and dt > 0:
             self._rates.append((t, odo.dth / dt, dyaw_imu / dt))
         while self._rates and t - self._rates[0][0] > float(c.get("opposite_window_s", 4.0)):
