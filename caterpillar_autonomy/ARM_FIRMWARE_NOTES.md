@@ -120,8 +120,12 @@ The board clamps without a reply (FW:174). `BAD_ANGLE` is sent only outside 0..2
 ## New command the rover sends (2026-12-23)
 
 The zone mission no longer pushes with the chassis. It stands still and sends `ACTION,<seq>,EXCAVATE` (name: `mission.zones.dig.action`), then waits up to
-60 s for `DONE,<seq>,EXCAVATE`. The firmware read here does not know that command and answers NACK: nothing moves, the rover logs it, does no second scoop in that cycle and
-drives to dump. The firmware has to do the whole scoop (down, dig, up, stowed for driving) before it says DONE. After a switch to manual, or when a dig is broken off, the rover sends `ARM_UP`.
+60 s for `DONE,<seq>,EXCAVATE`. The firmware read here does not know that command and answers `NACK,<seq>,UNKNOWN_ACTION`: EXCAVATE moves nothing, the rover logs it, does no
+second scoop in that cycle and drives to dump. **At the dump it still sends `DUMP`, which this firmware carries out with the old-arm pose (finding 3): with `mechanism: true` the arm
+does move, even though EXCAVATE is refused.** The firmware has to do the whole scoop (down, dig, up, stowed for driving) before it says DONE. After a switch to manual, when a dig is broken off,
+times out or ends in any other NACK, and at Start / Retry after a Stop in the middle of a scoop, the rover sends `ARM_UP` before it drives (on this firmware: to `HOME_DEG`, and the first
+command after power-up jumps there, finding 6). `NACK,<seq>,BUSY` = the rover stands still and asks again with a new number every 2 s. The new firmware should keep the codes `BUSY`,
+`UNKNOWN_ACTION`, `LIMITS_NOT_CONFIRMED`, and answer `NACK,<seq>,ABORTED` when a scoop is stopped.
 With `arm.enabled: true` the host moves the joints itself (`autonomy/arm/excavate.py`) instead of sending EXCAVATE.
 
 ## Questions for the owner
