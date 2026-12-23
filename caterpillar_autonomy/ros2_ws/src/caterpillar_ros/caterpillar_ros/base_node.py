@@ -21,6 +21,8 @@ from . import common
 RELIABLE10 = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=10)
 RELIABLE1 = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=1)
 WHEELS = ("front_left_wheel_joint", "front_right_wheel_joint", "rear_left_wheel_joint", "rear_right_wheel_joint")
+# drawn pose of the 4-DOF arm (rad, CAD zero): folded up in front of the rover. NOT measured: no board reports the joint angles yet, display only
+ARM_POSE = {"arm_yaw_joint": 1.571, "arm_shoulder_joint": 1.9, "arm_elbow_joint": 2.35, "arm_wrist_joint": 0.45}
 EXTRA_KEYS = ("mech", "aux", "truth", "health")
 
 
@@ -102,8 +104,8 @@ class BaseNode(Node):
             self.pub_gate.publish(gate_to_msg(s["gate"], t))
         js = JointState()
         js.header.stamp = common.stamp(t)
-        js.name = list(WHEELS) + ["arm_joint", "gate_slide_joint"]
-        js.position = joint_wheels(s) + [0.2, 0.0]
+        js.name = list(WHEELS) + list(ARM_POSE) + ["gate_slide_joint"]
+        js.position = joint_wheels(s) + list(ARM_POSE.values()) + [0.0]
         self.pub_joints.publish(js)
 
     # ------------------------------------------------------------------ from ROS
