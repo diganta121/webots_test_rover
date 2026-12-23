@@ -34,7 +34,7 @@ class VirtualWall(unittest.TestCase):
         return e, e.fence_points(pose, std, half_len=c["robot"]["length_m"] / 2, give=e.give)
 
     def setUp(self):
-        self.c = cfg(sim={"arena": {"w": 9.0, "h": 5.0, "cx": 4.5, "cy": 2.5}})
+        self.c = cfg(sim={"arena": {"w": 9.0, "h": 5.0, "cx": 4.5, "cy": 2.5}}, robot={"width_m": 0.45})      # the width these poses were chosen for
 
     def test_the_rover_can_turn_and_leave_when_the_position_is_inside_the_wall(self):
         for pose in ((0.4, 4.9, math.radians(-36)), (0.2, 5.0, math.radians(-26)), (2.4, -0.1, math.radians(97))):
@@ -44,6 +44,30 @@ class VirtualWall(unittest.TestCase):
                 self.assertGreater(abs(drive(s, pts, w=w, src="fence").w), 0.3, f"{pose} {w} {s.info}")
         _, pts = self.fence(self.c, (0.4, 4.9, math.radians(-90)))                        # heading back in
         self.assertGreater(drive(SafetySupervisor(self.c), pts, v=0.1, src="fence").v, 0.05)
+
+    def test_with_the_real_width_it_is_never_trapped(self):
+        """CAD width 0.51 m: as wide as long, facing the wall it is "in" the corners could not come round either way."""
+        c = cfg(sim={"arena": {"w": 9.0, "h": 5.0, "cx": 4.5, "cy": 2.5}})
+        self.assertEqual(c["robot"]["width_m"], 0.51)
+
+        def sup(e):
+            s = SafetySupervisor(c)
+            s.in_fence = e.inside
+            return s
+        for x, y, inward in ((4.0, 4.9, -90), (4.0, 0.1, 90), (0.1, 2.5, 0), (8.9, 2.5, 180), (2.4, -0.1, 90), (0.4, 4.9, -45), (0.2, 5.0, -45)):
+            for deg in range(-180, 180, 12):
+                e, pts = self.fence(c, (x, y, math.radians(deg)))
+                for w in (0.4, -0.4):
+                    self.assertGreater(abs(drive(sup(e), pts, w=w, src="fence").w), 0.3, f"trapped at {(x, y, deg)}")
+            e, pts = self.fence(c, (x, y, math.radians(inward)))
+            self.assertGreater(drive(sup(e), pts, v=0.1, src="fence").v, 0.05, f"cannot leave {(x, y)}")
+            e, pts = self.fence(c, (x, y, math.radians(inward + 180)))
+            self.assertEqual(drive(sup(e), pts, v=0.15, src="fence").v, drive(SafetySupervisor(c), pts, v=0.15, src="fence").v)      # further out: as before
+            rock = np.array([[0.25, 0.30], [0.27, 0.31], [0.24, 0.32]])                 # something the camera sees still stops the turn
+            s = sup(e)
+            self.assertEqual(drive(s, rock, w=0.4).w, 0.0)
+        e, _ = self.fence(c, (4.0, 4.70, math.radians(90)))                              # near a wall, not in it: the wall counts
+        self.assertFalse(e.inside)
 
     def test_driving_further_out_stays_blocked_and_does_not_push_the_wall(self):
         e, pose = ArenaEdge(self.c), [4.0, 4.9, math.radians(90)]
@@ -70,7 +94,7 @@ class VirtualWall(unittest.TestCase):
 
 class TurnCheck(unittest.TestCase):
     def setUp(self):
-        self.c = cfg()
+        self.c = cfg(robot={"width_m": 0.45})                                       # the rocks below are placed around this body
         self.s = SafetySupervisor(self.c)
 
     def w(self, pts, w):

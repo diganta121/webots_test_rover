@@ -1917,6 +1917,7 @@ class AutonomyCore:
         # reports a 0.3 m std: the wall built from it stopped a rover 0.8 m from the real wall (test_ai far-tag search, after the merge),
         # and it could not protect anything either (FINDINGS_FUZZ.md: stage 1 is not wall-safe).
         self.edge_stats["fence"] = len(fence)
+        self.safety.in_fence = bool(len(fence)) and getattr(self.edge, "inside", False)
         self.safety.set_extra("fence", t, fence)               # virtual layout walls (acrylic walls: the LiDAR may not see them)
         out = self.safety.filter(t, dt, raw, frame)
         lim = self.safety.info.get("limit", "")

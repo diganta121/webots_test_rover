@@ -104,16 +104,18 @@ class SafetySupervisor:
             return f"only {clear:.2f} m is free ahead; the test needs {need_front_m:.2f} m"
         return ""
 
+    in_fence = False           # core: arena_edge.inside
+
     def set_extra(self, name, t, pts):
         self.extra[name] = (t, pts)
 
-    def _points(self, t):
+    def _points(self, t, skip=None):
         """LiDAR scan + fresh extra sources (depth, yolo, craters) in the robot frame."""
         parts = []
         if self.scan is not None and self.use_lidar:
             parts.append(self.scan.xy)
         for name, (ts, pts) in list(self.extra.items()):
-            if t - ts <= self.sc.get("extra_max_age_s", 1.0) and pts is not None and len(pts):
+            if name != skip and t - ts <= self.sc.get("extra_max_age_s", 1.0) and pts is not None and len(pts):
                 parts.append(pts)
         return np.vstack(parts) if parts else np.zeros((0, 2))
 
@@ -227,6 +229,8 @@ class SafetySupervisor:
                         info["blocked"] = a < 0.5 * abs(cmd.v)
             elif abs(w) > 1e-3:
                 rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + 0.5 * self.sc["margin_m"]
+                if self.in_fence:         # the estimate has the body IN a wall of the arena file: impossible, so that wall says nothing about this turn
+                    pts = self._points(t, skip="fence")      # (the rover is as wide as long: it could not turn away either way). Sensors still count
                 if circle_clearance(pts, rad):
                     if cmd.pivot_clear:
                         info["limit"] = "pivot clearance ignored (first full turn)"     # e-stop / manual / link / stale LiDAR / tilt still stop it

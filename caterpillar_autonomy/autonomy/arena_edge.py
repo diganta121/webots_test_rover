@@ -40,7 +40,7 @@ class ArenaEdge:
         It moves only when the body is in it, so driving never pushes it outward, and it is back in place once the rover is clear of it."""
         r = self.rect()
         if r is None or not self.c.get("virtual_walls", True) or pos_std > float(self.c.get("max_std_m", 0.6)):
-            self.give, self.over = [0.0] * 4, 0.0
+            self.give, self.over, self.inside = [0.0] * 4, 0.0, False
             return
         rb = self.cfg["robot"]
         hl, hw = rb["length_m"] / 2.0, rb["width_m"] / 2.0
@@ -50,6 +50,7 @@ class ArenaEdge:
         m = float(self.cfg["safety"]["margin_m"]) + 0.01
         room = (pose[0] - ex - r[0], r[1] - pose[0] - ex, pose[1] - ey - r[2], r[3] - pose[1] - ey)     # body to layout wall; < 0 = in it
         self.over = max(0.0, -min(room))
+        self.inside = self.over > 0.0 or (getattr(self, "inside", False) and any(self.give))      # until the rover is clear of that wall again
         for i, q in enumerate(room):
             q -= d
             if q >= m:

@@ -22,7 +22,7 @@ hardware:
     v_max_mps: 0.15            # step 6 of FIELD_TEST.md raises this to 0.20, then 0.25
   robot:
     v_max_mps: 0.15            # ... and this one with it
-    wheel_radius_m: 0.08       # EDIT from the 2 m drive: new = old x (tape distance / distance the rover shows)
+    wheel_radius_m: 0.0845     # CAD model of 2026-12-19; EDIT from the 2 m drive: new = old x (tape distance / distance the rover shows)
   vision:
     pass_mode: fallback        # 'all' took 69 ms per frame at 1280x720 on the laptop (14 fps), this takes 12 ms
     tag_size_m: 0.18           # EDIT: ruler, black square edge

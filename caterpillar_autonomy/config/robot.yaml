@@ -1361,7 +1361,7 @@ profiles:
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
     robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
-      wheel_radius_m: 0.08         # was 0.80 (typo, 2026-12-02): 160 mm wheels; 50 RPM x 2 pi x 0.08 / 60 = 0.419 m/s as stated above
+      wheel_radius_m: 0.0845       # CAD model of 2026-12-19 (BOT_URDF): 169 mm over the wheel. Was 0.08. The 2 m drive decides
       track_width_m: 0.60      # CALIBRATE: effective skid-steer track on sand
       length_m: 0.50           # CALIBRATE
       width_m: 0.51             # CAD model of 2026-12-19 (BOT_URDF): 0.507 m over the wheels, 0.47 m long. Was 0.45: the rover believed it fits through gaps it does not. The arm is NOT included
