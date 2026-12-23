@@ -61,6 +61,7 @@ META = {
     "mechanism": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=3, todo="Connect the mechanism ESP32 (stage 6) and set its servo limits."),
     # the two steps below had no META entry (default mode / no 'what to do' text): added with the detail panel (v10 GUI)
     "encoders": dict(deps=["links"], mode="move", quick=False, passive=False, est_s=40, todo="Wheels raised and power cut-off in reach. A wrong sign is fixed by encoders.invert; no ENC lines means motor_esp32_v2 is not flashed or the encoders feature is off."),
+    "auto_check": dict(deps=[], mode="move", quick=False, passive=False, est_s=25, todo="Read the lines marked WRONG and CHECK. Wheels on the floor, 1 m free all round, a tag upright 1.5-3 m straight ahead, nobody in view, then run it again."),
     "imu_compare": dict(deps=["imu"], mode="adjust", quick=False, passive=False, est_s=35, todo="Both IMUs must stream (imu.source bno055 or realsense). Keep still 20 s, then turn the rover smoothly about 90 degrees by hand."),
 }
 
@@ -138,6 +139,8 @@ class SelfTest:
         ("turn_cal", "Search-turn PWM calibration", "Ramps the pivot PWM until the rover turns. Sets search.turn_pwm and the turn rate.", None),
         ("watchdog", "Command watchdog", "Motors must stop when commands stop arriving.", None),
         ("mechanism", "Mechanism board", "Handshake with the arm/dump ESP32 (stage 6).", "mechanism"),
+        ("auto_check", "Automatic check (motors, encoders, IMU, cameras)", "Small moves by itself (about 20 s): finds mixed-up or reversed motors, dead or wrong encoders, a silent or "
+         "mirrored IMU, a wrong camera angle, VO and LiDAR faults. Asks before it changes anything, then checks again.", None),
     ]
 
     def __init__(self, app):
@@ -164,6 +167,7 @@ class SelfTest:
         self.quick_result = None
         self.mode = None                 # "all" | "quick" | "step" while running
         self.auto_answer = None          # tests: callable(text, options) -> answer, answers every prompt automatically
+        self.on_tick = None              # called in every control tick while the automatic check runs (autocheck_run.py: its motion guard)
         self.allow_small = False         # full self-test: may the unattended steps pivot the rover by 20-35 degrees (see MOTION_ANSWERS)
         self.last_refusal = ""           # why the last run / full request was not started ("" = it was)
         self.full_result = None          # last full self-test report (full_report())
@@ -187,6 +191,9 @@ class SelfTest:
         self._tl.cur = v
 
     def notify(self):
+        cb = self.on_tick
+        if cb is not None:
+            cb()
         with self.cv:
             self.cv.notify_all()
 
@@ -2302,6 +2309,10 @@ class SelfTest:
                 msg += (". Commanded counter-clockwise turned CLOCKWISE: hardware.invert_turn toggled and applied (the motor mapping step decides swap_sides; "
                         "this one only reverses the turn direction). Run 'Turn direction and size' to verify.")
         return PASS, msg, dict(start_pwm=found, rate=rate_meas)
+
+    def t_auto_check(self, s):
+        from .autocheck_run import AutoCheck
+        return AutoCheck(self, s).run()
 
     def t_watchdog(self, s):
         m = getattr(self.app.io, "motor", None)

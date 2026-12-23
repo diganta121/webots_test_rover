@@ -594,6 +594,16 @@ function stPlot(cv, series) {
     c.fillStyle = cols[i % 4]; c.fillText(`${n}: ${pts[pts.length - 1][1]}  (${lo.toFixed(3)} .. ${hi.toFixed(3)})`, 10, 24 + i * 24);
   });
 }
+function acRun() { openST(); stSel = 'auto_check'; stNeedScroll = true; stPost('run', 'auto_check'); }       // it asks for Start before anything moves
+const AC_STATE = {ok: ['right', 'pass'], wrong: ['WRONG', 'fail'], warning: ['CHECK', 'warn'], unknown: ['not measured', 'skipped'], off: ['off', 'disabled']};
+function acTable(d) {                                                   // result of the automatic check: one line per part, first run -> last run
+  if (!d || !d.verdicts) return '';
+  const first = d.runs && d.runs.length > 1 ? d.runs[0] : null;
+  return `<table class="tbl">${first ? '<tr><th>part</th><th>before</th><th>now</th><th></th></tr>' : ''}` + d.verdicts.map(v => {
+    const b = s => { const a = AC_STATE[s] || [s || '-', '']; return `<span class="badge ${a[1]}">${esc(a[0])}</span>`; };
+    return `<tr><td>${esc(v.name)}</td>${first ? `<td>${b(first[v.name])}</td>` : ''}<td>${b(v.state)}</td><td>${esc(v.text)}${Object.keys(v.fixes || {}).length ? `<br><b>proposed:</b> ${esc(Object.entries(v.fixes).map(([k, x]) => k + ' = ' + fmtv(x)).join(', '))}` : ''}</td></tr>`;
+  }).join('') + '</table>';
+}
 function stDetail(t, x, byId) {
   const d = x.detail || {};
   const mode = ST_MODE[x.mode] || ST_MODE.check;
@@ -606,6 +616,7 @@ function stDetail(t, x, byId) {
   h += sec('What it needs before you start', esc(d.needs));
   const pr = t.prompt && t.prompt.step === x.id ? t.prompt : null;
   if (pr) h += `<div class="prompt stprompt"><div class="small">Action needed for this step</div><div style="margin:4px 0 8px;font-size:15px">${esc(pr.text)}</div>${pr.number ? `<input id="pnum" type="number" step="0.01" placeholder="value" value="${esc(stPromptValue)}" oninput="stPromptValue=this.value"> ` : ''}${pr.options.map((o, i) => `<button class="acc" onclick="answer(${i})">${esc(o)}</button>`).join(' ')}</div>`;
+  if (x.id === 'auto_check') h += sec('Result of each part', acTable(x.data));
   h += sec('What it measures', esc(d.measures));
   const lim = (d.limits || []).map(l => `<li>${esc(l)}</li>`).join('');
   const nums = (d.numbers || []).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(fmtv(v))}</td></tr>`).join('');
