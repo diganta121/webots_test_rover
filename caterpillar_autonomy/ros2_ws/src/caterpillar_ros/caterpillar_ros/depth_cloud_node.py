@@ -2,7 +2,8 @@
 
 Subscribes /camera/depth/image_rect_raw and /camera/depth/camera_info; publishes /depth/points (PointCloud2 x, y, z in camera_optical:
 x right, y down, z forward). Parameters: stride (4, every n-th pixel in each direction, on top of the camera node's own stride),
-max_range (5.0 m), min_range (0.15 m). Values come from the launch file, which reads them from robot.yaml's depth section.
+/depth/obstacles is the same view for Nav2 in explorer mode: base_link, z = height above the ground the point stands on (DepthProcessor.above_ground),
+so a slope is not a wall. max_range (5.0 m), min_range (0.15 m). Values come from the launch file, which reads them from robot.yaml's depth section.
 """
 import sys
 
@@ -47,6 +48,10 @@ class DepthCloudNode(Node):
         self.min_range = float(self.get_parameter("min_range").value)
         self.intr = None                       # (fx, fy, cx, cy) from the latest depth camera_info
         self.pub = self.create_publisher(PointCloud2, "/depth/points", qos_profile_sensor_data)
+        cfg, _ov, _lc = common.load_for(str(self.get_parameter("source").value), int(self.get_parameter("stage").value))
+        from autonomy.depth import DepthProcessor
+        self.proc = DepthProcessor(cfg)
+        self.pub_obst = self.create_publisher(PointCloud2, "/depth/obstacles", qos_profile_sensor_data)
         self.create_subscription(CameraInfo, "/camera/depth/camera_info", self._on_info, qos_profile_sensor_data)
         self.create_subscription(Image, "/camera/depth/image_rect_raw", self._on_image, qos_profile_sensor_data)
         self.get_logger().info(f"depth_cloud_node: stride {self.stride}, range {self.min_range}..{self.max_range} m")
@@ -62,6 +67,10 @@ class DepthCloudNode(Node):
         stride = self.stride or max(1, int(m.width) // 160)
         pts = deproject(mm, fx, fy, cx, cy, stride, self.min_range, self.max_range)
         self.pub.publish(common.make_cloud(Header(frame_id=OPTICAL, stamp=m.header.stamp), CLOUD_FIELDS, pts))
+        if self.pub_obst.get_subscription_count() > 0:             # only the explorer's costmaps listen
+            from autonomy.types import DepthFrame
+            fr = DepthFrame(0.0, mm.astype(np.float32) * 0.001, fx, fy, cx, cy)
+            self.pub_obst.publish(common.make_cloud(Header(frame_id="base_link", stamp=m.header.stamp), CLOUD_FIELDS, self.proc.above_ground(fr)))
 
 
 def main(argv=None):
