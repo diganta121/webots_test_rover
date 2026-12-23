@@ -448,11 +448,16 @@ class LyingSensors(unittest.TestCase):
         rng = np.random.default_rng(3)
         rock = floor.copy()
         rock[18:24, 20:26] = 0.7
-        cases = [(floor, ""), (np.where(floor > 0, floor + rng.normal(0, 0.003, floor.shape), 0.0), "hold"), (rock, "hold"), (np.full((30, 53), 0.8), "hold")]
+        edge = np.where(np.arange(53)[None, :] < 40 - 60 * (v - 0.5), 0.0, floor)          # the ground ends in one corner of the picture
+        cases = [(floor, ""), (edge, ""), (np.where(floor > 0, floor + rng.normal(0, 0.003, floor.shape), 0.0), "hold"), (rock, "hold"), (np.full((30, 53), 0.8), "hold")]
         for pic, want in cases:
             g = self.guard()
             g.depth(pic, (0, 0, 0), 0.0)
             self.assertEqual(g.depth(pic, (0.3, 0, 0), 1.0)[0], want)
+        g, other = self.guard(), rock.copy()
+        other[19, 21] = 0.75                                    # one pixel differs: a new picture
+        g.depth(rock, (0, 0, 0), 0.0)
+        self.assertEqual(g.depth(other, (0.3, 0, 0), 1.0)[0], "")
 
     def test_a_covered_lens_holds_the_rover(self):
         g = self.guard()

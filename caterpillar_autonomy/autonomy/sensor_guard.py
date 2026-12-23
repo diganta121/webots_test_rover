@@ -31,8 +31,7 @@ class SensorGuard:
         d = np.asarray(img)
         ok = np.isfinite(d) & (d > 0)
         h, w = d.shape
-        s = d[::7, ::5]
-        key = (d.shape, float(np.nansum(np.where(np.isfinite(s), s, 0.0), dtype=float)), s.tobytes())
+        key = (d.shape, d.tobytes())               # every pixel: a frozen camera repeats them all, a sample of them can be equal by chance on bare floor
         valid = float(ok.mean())
         if key == self.key and valid > 0.0:
             if self._moved(pose, self.key_pose) and not self._perfect_floor(d, ok):
@@ -76,7 +75,7 @@ class SensorGuard:
         same while the rover drives (2026-12-23: every large flat Webots arena ended in "frozen"). A real picture has noise and holes, so a
         real frozen picture still stops the rover."""
         v, u = np.nonzero(ok & (d < 2.0))
-        if len(v) < 50 or ok[int(d.shape[0] * 0.75):].mean() < 0.999:
+        if len(v) < 50 or ok[int(d.shape[0] * 0.75):].mean() < 0.5:
             return False
         z = d[v, u].astype(float)
         A = np.stack([np.ones(len(z)), u / d.shape[1], v / d.shape[0]], 1)         # a plane: 1/z is linear in the pixel
