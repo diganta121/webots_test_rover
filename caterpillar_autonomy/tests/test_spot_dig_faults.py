@@ -159,6 +159,17 @@ class ArmUpBeforeDriving(IsolatedTest):
         r.m.start(r.t)
         self.assertEqual(r.m.state, GOTO)
 
+    def test_the_tilt_escape_waits_for_the_arm(self):
+        r = Rig(one(), Board(dur=20.0))
+        r.scoop()
+        rec, fr = r.m.recovery, NS(link_ok=True)
+        rec.core = NS(ekf=NS(initialised=False), safety=NS(info={}))
+        rec._plan = lambda kind, n, why: iter(())
+        for i in range(150):
+            r.t += 0.1
+            self.assertEqual(rec.gate(fr, True, r.t), "tilt too large")
+        self.assertEqual((r.m.state, rec.tilt_escape), (ARM_DOWN, False))
+
 
 if __name__ == "__main__":
     unittest.main()
