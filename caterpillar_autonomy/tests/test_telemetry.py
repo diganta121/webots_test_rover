@@ -87,6 +87,9 @@ class _StuckSock:
         self.release.wait(5)
         raise OSError("gone")
 
+    def shutdown(self, how):
+        pass
+
     def close(self):
         pass
 
@@ -110,7 +113,7 @@ class SlowClientTests(unittest.TestCase):
         from autonomy.telemetry import ALL_CHANNELS
         from collections import deque
         c.q = {ch: deque(maxlen=4) for ch in ALL_CHANNELS}
-        c.subs, c.alive = set(ALL_CHANNELS), True
+        c.subs, c.alive, c.greeted = set(ALL_CHANNELS), True, True       # greeted: hello is through, data may follow (new since 9872326)
         c.dropped = {ch: 0 for ch in ALL_CHANNELS}
         c.sent_bytes, c.sent_msgs = dict(c.dropped), dict(c.dropped)
         threading.Thread(target=c._writer, daemon=True).start()

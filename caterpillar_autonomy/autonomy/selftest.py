@@ -1592,13 +1592,13 @@ class SelfTest:
                 cand = [o for o in core.obs_all if (tid is None or o.id == tid) and o.size_px > 0]
                 if cand:
                     o = min(cand, key=lambda o: o.range_m)
-                    rows.append((o.size_px, math.atan2(o.p_robot[1], o.p_robot[0]), o.range_m, o.id))
+                    rows.append((o.size_px, math.atan2(o.p_robot[1], o.p_robot[0]), o.range_m, math.hypot(o.center_px[0] - core.cam.cx, o.center_px[1] - core.cam.cy), o.id))
             self.sleep(0.02)
         if len(rows) < max(5, n // 3):
             return None
-        a = np.array([r[:3] for r in rows])
-        return dict(size_px=float(np.median(a[:, 0])), bearing=float(np.median(a[:, 1])), range=float(np.median(a[:, 2])), n=len(rows),
-                    id=int(rows[-1][3]), spread_pct=round(100.0 * float(np.std(a[:, 0]) / max(np.median(a[:, 0]), 1e-6)), 2))
+        a = np.array([r[:4] for r in rows])
+        return dict(size_px=float(np.median(a[:, 0])), bearing=float(np.median(a[:, 1])), range=float(np.median(a[:, 2])), off_px=float(np.median(a[:, 3])), n=len(rows),
+                    id=int(rows[-1][4]), spread_pct=round(100.0 * float(np.std(a[:, 0]) / max(np.median(a[:, 0]), 1e-6)), 2))
 
     def _number(self, text, default=None):
         a = self.ask(text, ("Submit", "Skip"), number=True)
@@ -1641,8 +1641,16 @@ class SelfTest:
             return FAIL, (f"need the tag at 2-3 clearly different measured distances: they span {spread:.2f} m, at least {need:.1f} m is needed "
                           "(did the rover or the tag really move?). Nothing changed"), dict(points=pts)
         d = np.array([p["d"] for p in pts])
-        side = np.array([p["size_px"] for p in pts])
-        a_, b_ = np.polyfit(d, 1.0 / side, 1)                      # 1/side = (d + c) / (fx * size)
+        side, away = np.array([p["size_px"] for p in pts]), np.array([p["off_px"] for p in pts])
+        # A tag beside the image centre looks bigger than in it (flat picture plane: 1/cos across, 1/cos^2 along the way out). A camera tilted down 12 deg
+        # sees every tag there: the focal length came out 3 % too long (2026-12-23). So the size is first turned into the size at the centre.
+        for _ in range(4):
+            a_, b_ = np.polyfit(d, 1.0 / side, 1)                  # 1/side = (d + c) / (fx * size)
+            if a_ <= 0:
+                break
+            sec = np.hypot(1.0, away * a_ * size)                  # 1/cos of the angle off the centre, with the focal length found so far
+            side = np.array([p["size_px"] for p in pts]) * 2.0 / (sec + sec ** 2)
+        a_, b_ = np.polyfit(d, 1.0 / side, 1)
         fx0 = float(np.median(side * d / size))                      # no offset: side = fx * size / d
         off = float(b_ / a_) if a_ > 0 else None
         if off is None or abs(off) > 0.60:

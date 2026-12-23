@@ -26,8 +26,9 @@ def cfg_(**ov):
 
 class DepthTests(unittest.TestCase):
     def setUp(self):
-        # the mount is pinned here: the base z_m in robot.yaml is the REAL rover's and is edited for it (0.199 -> 0.67)
-        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "z_m": 0.199, "pitch_deg": 0.0})
+        # the mount is pinned here: the base z_m in robot.yaml is the REAL rover's and is edited for it (0.199 -> 0.67). crater_min_depth too: robot.yaml
+        # went from 0.05 to 0.20 m (real camera noise), the 0.10 m pit here checks that the search itself works
+        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "x_m": 0.0, "y_m": 0.011, "z_m": 0.199, "pitch_deg": 0.0, "crater_min_depth": 0.05})
         self.sim = KinSim(self.cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
         self.sim.obstacles = [dict(x=4.0, y=1.8, r=0.15)]
         self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.10)]
@@ -74,7 +75,8 @@ class LiveFloorFitTests(unittest.TestCase):
     TILT_ERROR_DEG = 4.5
 
     def setUp(self):
-        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "pitch_deg": 8.0})
+        # mount and crater_min_depth pinned to the rover the bug was found on (the webots profile has the 0.6 m high mount since 2026-12-23)
+        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "x_m": 0.0, "y_m": 0.011, "z_m": 0.199, "pitch_deg": 8.0, "crater_min_depth": 0.05})
         self.sim = KinSim(self.cfg, start=dict(x=3.0, y=1.5, yaw=0.0))     # renders with the TRUE mount (pitch 8 deg)
         self.sim.obstacles, self.sim.craters = [], []
 
@@ -85,14 +87,14 @@ class LiveFloorFitTests(unittest.TestCase):
         cfg["depth"] = dict(self.cfg["depth"], pitch_deg=8.0 + self.TILT_ERROR_DEG, floor_fit=dict(self.cfg["depth"]["floor_fit"], enabled=fit))
         return DepthProcessor(cfg)
 
-    def test_a_tilt_error_without_the_fit_shows_craters_on_flat_floor(self):
+    def test_a_tilt_error_without_the_fit_shows_holes_on_flat_floor(self):
         r = self.believing(False).process(self.sim.render_depth())
-        self.assertGreater(len(r.craters), 20)                              # the bug: the reason the fit exists
+        self.assertGreater(len(r.edges), 20)                                # the bug: the reason the fit exists (craters are judged against the local floor since 3232880: the false holes are drop-offs now)
 
     def test_the_live_fit_removes_them(self):
         dp = self.believing(True)
         r = dp.process(self.sim.render_depth())
-        self.assertEqual(len(r.craters), 0)
+        self.assertEqual((len(r.craters), len(r.edges)), (0, 0))
         self.assertAlmostEqual(r.floor_fit["dpitch_deg"], -self.TILT_ERROR_DEG, delta=0.7)    # and reports how wrong the config was
 
     def test_a_real_pit_is_still_found_with_the_fit_on(self):
@@ -155,6 +157,19 @@ class YoloTests(unittest.TestCase):
         self.assertAlmostEqual(out["crater"][0], 2.0, delta=0.35)
         self.assertAlmostEqual(out["crater"][1], -0.3, delta=0.15)
 
+    def test_a_rock_cut_off_by_the_image_edge_counts_from_the_camera_not_the_rover_middle(self):
+        """The camera sits 0.2 m ahead and 0.16 m left of the middle: a rock straight ahead was put 0.16 m to the right of where it is."""
+        cfg = cfg_(yolo={"enabled": True}, camera={"x_m": 0.2, "y_m": 0.16, "z_m": 0.6, "pitch_deg": 12.0})
+        sim = KinSim(cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
+        gp = GroundProjector(cfg, sim.cam)
+        for left in (-0.1, 0.0, 0.15):
+            sim.obstacles = [dict(x=4.0, y=1.5 + left, r=0.15)]
+            det = sim_detections(sim, drop=0, px_noise=0)[0]
+            x, y, _ = gp.project_disc(det, cfg["yolo"]["nominal_r"])
+            self.assertTrue(det.cut)
+            self.assertAlmostEqual(x, 1.0, delta=0.08)
+            self.assertAlmostEqual(y, left, delta=0.05)
+
     def test_pitch_calibration_from_one_rock(self):
         cfg = cfg_(camera={"pitch_deg": 6.0, "z_m": 0.35})
         sim = KinSim(cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
@@ -181,14 +196,14 @@ class YoloTests(unittest.TestCase):
     def test_manager_end_to_end_with_sim_backend(self):
         cfg = cfg_(yolo={"enabled": True, "backend": "sim"})
         sim = KinSim(cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
-        sim.obstacles = [dict(x=4.2, y=1.6, r=0.15)]
+        sim.obstacles = [dict(x=4.8, y=1.6, r=0.15)]       # 1.8 m: at 1.2 m the high mount (0.6 m) no longer sees where the rock meets the floor
         ym = YoloManager(cfg, sim.cam)
         for k in range(3):
             ym.submit(None, float(k), (sim.x, sim.y, sim.yaw), lambda: sim_detections(sim, drop=0))
             ym.integrate(ym.poll(), sim.cam.hfov)
         rocks = [i for i in ym.map.confirmed() if i["kind"] == "rock"]
         self.assertEqual(len(rocks), 1)
-        self.assertAlmostEqual(rocks[0]["x"], 4.2, delta=0.12)
+        self.assertAlmostEqual(rocks[0]["x"], 4.8, delta=0.12)
         self.assertAlmostEqual(rocks[0]["y"], 1.6, delta=0.12)
 
     def test_missing_model_disables_cleanly(self):
