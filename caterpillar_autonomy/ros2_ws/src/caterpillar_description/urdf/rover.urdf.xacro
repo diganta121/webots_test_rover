@@ -4,9 +4,11 @@
 
   Source: https://github.com/MOVIS-VITC/caterpillar_2027 , branch origin/navigation_simulation, commit 1dbcdd9,
           file src/cac_sim/urdf/cac_bot/cac_bot.urdf.xacro and meshes/cac_bot/*.stl (the meshes are byte-identical copies).
+          Body and 4-DOF arm: the CAD export BOT_URDF (2026-12-19), urdf/BOT_URDF.xacro. Its chassis frame, wheels and gate are the same
+          as in the older file; the body mesh is new and the arm has five links and four joints instead of one.
 
   Kept from the CAD model: the link names of the body, wheels, gate and arm, the joint names, the joint origins and axes
-  (the CAD numbers), the wheel and arm limits, and the visual meshes.
+  (the CAD numbers), the wheel and arm limits, and the visual meshes. The arm links and joints are renamed (the CAD name is in the comment).
 
   Changed for this stack (REP-103 frames):
     - base_link is on the GROUND, centred between the four wheel contacts (the CAD file's base_footprint).
@@ -110,21 +112,46 @@
     <limit lower="0.0" upper="0.13" effort="100" velocity="100"/>
   </joint>
 
-  <!-- Arm + bucket: one revolute joint, 0 .. 2.4086 rad (positive raises the bucket). -->
-  <link name="arm_link">
-    <visual>
-      <origin xyz="-0.172632 -0.215689 -0.04" rpy="0 0 0"/>
-      <geometry><mesh filename="${mesh_dir}/Arm_1.stl" scale="0.001 0.001 0.001"/></geometry>
-      <material name="arm_yellow"/>
-    </visual>
-  </link>
-  <joint name="arm_joint" type="revolute">
-    <origin xyz="0.172632 0.215689 0.04" rpy="0 0 0"/>
+  <!-- 4-DOF arm at the front right corner. All joints at 0 = the CAD pose: the arm stretched out level to the RIGHT of the rover (CAD +X).
+       Positive yaw turns it to the front (+90 deg = straight ahead), positive shoulder and wrist raise, positive elbow lowers.
+       The CAD limits are the export's default of +-135 deg, NOT the servo limits (robot.yaml arm.joints). -->
+  <xacro:macro name="cad_arm_link" params="name mesh mesh_xyz">
+    <link name="${name}">
+      <visual>
+        <origin xyz="${mesh_xyz}" rpy="0 0 0"/>
+        <geometry><mesh filename="${mesh_dir}/${mesh}.stl" scale="0.001 0.001 0.001"/></geometry>
+        <material name="arm_yellow"/>
+      </visual>
+    </link>
+  </xacro:macro>
+  <xacro:macro name="cad_arm_joint" params="name parent child xyz axis">
+    <joint name="${name}" type="revolute">
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <parent link="${parent}"/>
+      <child link="${child}"/>
+      <axis xyz="${axis}"/>
+      <limit lower="-2.356194" upper="2.356194" effort="100" velocity="100"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:cad_arm_link name="arm_base_link" mesh="arm_1_1" mesh_xyz="-0.177632 -0.145689 -0.09"/>
+  <joint name="arm_base_joint" type="fixed">                                                       <!-- CAD Rigid 20 -->
+    <origin xyz="0.177632 0.145689 0.09" rpy="0 0 0"/>
     <parent link="chassis_link"/>
-    <child link="arm_link"/>
-    <axis xyz="1 0 0"/>
-    <limit lower="0.0" upper="2.408554" effort="100" velocity="100"/>
+    <child link="arm_base_link"/>
   </joint>
+  <xacro:cad_arm_link name="arm_yaw_link" mesh="arm_2_1" mesh_xyz="-0.231632 -0.145637 -0.102988"/>
+  <xacro:cad_arm_joint name="arm_yaw_joint" parent="arm_base_link" child="arm_yaw_link"
+                       xyz="0.054 -0.000052 0.012988" axis="0 0 1"/>                               <!-- CAD Revolute 16 -->
+  <xacro:cad_arm_link name="arm_upper_link" mesh="arm_3_1" mesh_xyz="-0.342801 -0.161451 -0.089899"/>
+  <xacro:cad_arm_joint name="arm_shoulder_joint" parent="arm_yaw_link" child="arm_upper_link"
+                       xyz="0.111169 0.015814 -0.013089" axis="-0.015658 -0.999877 0"/>            <!-- CAD Revolute 17 -->
+  <xacro:cad_arm_link name="arm_fore_link" mesh="arm_4_1" mesh_xyz="-0.547474 -0.153494 -0.08991"/>
+  <xacro:cad_arm_joint name="arm_elbow_joint" parent="arm_upper_link" child="arm_fore_link"
+                       xyz="0.204673 -0.007957 0.000011" axis="0.015658 0.999877 0"/>              <!-- CAD Revolute 18 -->
+  <xacro:cad_arm_link name="collector_link" mesh="collector_1" mesh_xyz="-0.72737 -0.162929 -0.089929"/>
+  <xacro:cad_arm_joint name="arm_wrist_joint" parent="arm_fore_link" child="collector_link"
+                       xyz="0.179896 0.009435 0.000019" axis="-0.015658 -0.999877 0"/>             <!-- CAD Revolute 21 -->
 
   <!-- ================================ SENSOR FRAMES (from robot.yaml) ================================ -->
   <link name="imu_link"/>

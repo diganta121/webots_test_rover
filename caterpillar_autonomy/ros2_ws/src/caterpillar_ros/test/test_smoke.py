@@ -248,3 +248,29 @@ class TestParams:
         d = ai_advisor_node.hint_dict(a)
         assert d["cmd"] == "hint" and d["task"] == "marker" and d["img_t"] == 3.5
         assert d["bearing_deg"] == pytest.approx(math.degrees(0.5))
+
+
+class TestRobotModel:
+    """caterpillar_description/urdf/rover.urdf.xacro (CAD export BOT_URDF, 2026-12-19) and /joint_states belong together."""
+
+    def model(self):
+        xacro = pytest.importorskip("xacro")
+        import xml.etree.ElementTree as ET
+        src = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "caterpillar_description"))
+        text = xacro.process_file(os.path.join(src, "urdf", "rover.urdf.xacro")).toxml()
+        return src, ET.fromstring(text)
+
+    def test_every_moving_joint_is_published_and_inside_its_limits(self):
+        _, r = self.model()
+        moving = {j.get("name"): j for j in r.findall("joint") if j.get("type") != "fixed"}
+        assert set(moving) == set(base_node.WHEELS) | set(base_node.ARM_POSE) | {"gate_slide_joint"}
+        for name, pos in base_node.ARM_POSE.items():
+            lim = moving[name].find("limit")
+            assert float(lim.get("lower")) <= pos <= float(lim.get("upper")), name
+
+    def test_every_mesh_exists(self):
+        src, r = self.model()
+        names = [m.get("filename") for m in r.iter("mesh")]
+        assert len(names) == 11
+        for n in names:
+            assert os.path.isfile(n.replace("package://caterpillar_description", src)), n

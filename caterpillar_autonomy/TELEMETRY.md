@@ -56,7 +56,7 @@ ROS `cmd_vel` is NOT a channel in v1 (manual driving stays on the RC transmitter
   (= POST /api/param, same validation), `toggle` (= the `feature` command), `subscribe`. A failing command is counted in
   `TelemetryServer.errors` and logged as a WARN event; it never reaches the control loop.
 * Queues: per client and channel a deque (`telemetry.queue_len`, events `event_queue_len`); a full queue drops its OLDEST message
-  (counted per channel). A client that accepts nothing for `send_timeout_s` is disconnected. Priority when sending: rpc, event, hello, cfg,
+  (counted per channel). A client that accepts nothing for `send_timeout_s` is disconnected. Priority when sending: rpc, hello, event, cfg,
   state, app, viz, scan, grid, camera, depth.
 * Cost to the rover: the control loop never calls the server (no hook in `App.tick`). The streamer thread sleeps on an Event while no
   client is connected. The streamer reads the core's live objects without locks (like the HTTP dashboard did); a snapshot taken while the core
