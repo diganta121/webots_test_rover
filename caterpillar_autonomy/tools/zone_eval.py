@@ -123,6 +123,8 @@ def make_run(case, seed, tmp):
         "start_pose": dict(x=told[0], y=told[1], yaw=told[2], sigma_m=0.1, sigma_yaw=0.08), "yolo": {"enabled": False}, "features": {"lidar": False},
         "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - told[0], y_m=dig[1] - told[1], tol_m=ACCEPT_DIG),
                                               "dump": dict(x_m=dump[0] - told[0], y_m=dump[1] - told[1], tol_m=ACCEPT_DUMP)}}})
+    if "tag18" in case["opts"]:
+        rover = deep_merge(rover, {"vision": {"tag_size_m": 0.18}})         # else every tag looks 2.2 x as far away as it is
     if "untold" in case["opts"]:
         rover = deep_merge(rover, {"world": {"kind": "learned", "learned": {"box": [-4.0, -4.0, W + 8.0, H + 8.0]}}})
     else:

@@ -62,6 +62,14 @@ Still open, no contact but the mission fails:
 - [ ] Depth values x 2 or 15 % noise: the dig is not reached.
 - [ ] One side's encoders dead: dig missed, or a wrong "turn direction mismatch" fault.
 
+## B2c. Position error and lost time in the simulation (2026-12-23, found while the user watched)
+- [x] Corner tag inside the walls of the test arena: it could not be read, so the start search had two tags instead of three (used in 1 of 37 runs). Moved to 0.20 m from both walls. **fixed**; the walled Webots runs before b52cdfe had this handicap and are repeated.
+- [x] 1-2 m position error in the first runs with 18 cm tags: a test mistake, the rover was still set to 40 cm tags and saw everything 2.2 x too far away. **fixed** in `tools/zone_eval.py` (`tag18`). The real rover's settings are right (18 cm in both files).
+- [x] The software believed such a position ("the tags fit the arena file to 170 cm"). It now refuses above 35 cm and says to check the tags and the tag size. **fixed** in a test; Webots: pending.
+- [ ] Lost time: the start search takes 70-105 s of a 160 s mission. The simulated tags are 40 cm and are cut off at the top of the picture nearer than 1.05-1.4 m, so the first full turn often sees none. The real tags are 18 cm. Being measured with 18 cm tags.
+- [ ] Arenas without walls in view: 1 deg heading error at the start becomes 0.3-0.5 m at a dig 16 m away; nothing corrects it on the way. In 9x5 the walls do (1-4 cm at the dig).
+- [ ] Two of eight runs did not start ("the brain did not answer" after 9-11 s, ROS stopped while starting). Cause open.
+
 ## B3. Calibration
 - [x] Under ROS on the real rover every step that moves it is refused, on purpose. Use `bash scripts/rover.sh calibrate`. **needs the rover** to confirm; only a dry run was possible.
 - [ ] Allow those steps under ROS: **needs your answer** (it removes a safety block).

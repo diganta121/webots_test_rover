@@ -11,6 +11,7 @@ from .mathutil import wrap
 
 MIN_N = 8                  # sightings of one tag before it counts
 MIN_BASE_M = 0.6           # two tags closer together than this give no usable heading
+MAX_MISFIT_M = 0.35        # tags farther than this from their places in the arena file: no position (a tag board badly measured misses by 0.2 m; a wrong tag size by 1 m)
 
 
 class StartFix:
@@ -62,6 +63,9 @@ class StartFix:
         c, s = math.cos(th), math.sin(th)
         R = np.array([[c, -s], [s, c]])
         misfit = float(np.max(np.hypot(*(P @ R.T - Q).T))) if len(g) > 1 else 0.0
+        if misfit > MAX_MISFIT_M:
+            return dict(bad=f"the tags {sorted(g)} do not stand as the arena file says (they miss their places by {100 * misfit:.0f} cm): measure the tags, "
+                            "and check the tag size (vision.tag_size_m)")
         p = R @ (np.array(odo[:2]) - a0) + b0
         sm = 0.04 + 0.02 * float(r.min()) + 0.5 * misfit + (sy * float(np.hypot(*(p - b0))) if len(g) == 1 else 0.0)
         return dict(x=float(p[0]), y=float(p[1]), yaw=wrap(odo[2] + th), sigma_m=sm, sigma_yaw=sy, tags=sorted(g), misfit=round(misfit, 3), note=note, bad="")

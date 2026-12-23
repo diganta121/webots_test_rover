@@ -564,6 +564,22 @@ class RandomStart(unittest.TestCase):
             self.assertLess(math.hypot(r["x"] - p[0], r["y"] - p[1]), 0.08)
             self.assertLess(abs(math.degrees(math.remainder(r["yaw"] - p[2], 2 * math.pi))), 4.0)
 
+    def test_tags_that_do_not_fit_the_arena_file_give_no_position(self):
+        """Webots with a wrong tag size: "position found ... the tags fit the arena file to 170 cm", then 1-2 m off all the way."""
+        from autonomy.start_fix import StartFix
+        p = (0.9, 4.0, 0.3)
+        for scale, ok in ((1.0, True), (2.2, False)):
+            f = StartFix(self.M)
+            for k in (0, 1, 2):
+                dx, dy = scale * (self.M[k]["x"] - p[0]), scale * (self.M[k]["y"] - p[1])
+                for i in range(10):
+                    f.add(k, (math.cos(p[2]) * dx + math.sin(p[2]) * dy, -math.sin(p[2]) * dx + math.cos(p[2]) * dy), self.M[k]["normal_yaw"] - p[2], math.hypot(dx, dy), (0, 0, 0))
+            self.assertEqual(not f.solve((0, 0, 0))["bad"], ok)
+
+        near = {**self.M, 1: dict(x=0.1, y=3.8, normal_yaw=0.0)}               # the real field of 2026-12-22: tags 0 and 1 stand 1.10 m apart, the file says 1.50
+        f, o = self.sights((1.2, 4.0, 0.5), (0, 1), markers=near)
+        self.assertFalse(f.solve(o)["bad"])
+
     def test_one_tag_is_only_taken_with_a_larger_error(self):
         f, o = self.sights((1.2, 4.0, 0.5), (0,))
         self.assertFalse(f.ready())
