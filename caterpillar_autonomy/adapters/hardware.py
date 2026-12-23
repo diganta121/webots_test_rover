@@ -366,10 +366,19 @@ class MotorEsp32:
 
 # ----------------------------------------------------------------------------- mechanism ESP32
 class MechanismEsp32:
-    """HELLO,1 -> HELLO_ACK,1,ESP32_MECHANISM,1 ; ACTION,seq,ARM_DOWN|ARM_UP|DUMP -> ACK,ACTION,seq ... DONE,seq,NAME | NACK,seq,CODE"""
+    """HELLO,1 -> HELLO_ACK,1,ESP32_MECHANISM,1 ; ACTION,seq,ARM_DOWN|ARM_UP|DUMP -> ACK,ACTION,seq ... DONE,seq,NAME | NACK,seq,CODE
+    With cfg (connect_mechanism) the 4-DOF board is guarded by autonomy/arm/guard.py; without it this is the bare line protocol."""
+    OLD_ARM_ACTIONS = ("ARM_DOWN", "ARM_UP", "DUMP")           # the 4-DOF firmware still has the poses of the previous arm for these
+    act_base = 0                                               # board number = act_base + mission number
 
-    def __init__(self, link):
+    def __init__(self, link, cfg=None, v2=False):
         self.link = link
+        self.guard = None
+        if cfg is not None:
+            from autonomy.arm.guard import ArmGuard
+            self.guard = ArmGuard(cfg)
+        self.act_base = int(time.time()) % 2000000 * 1000      # another range for every program start: the board answers a number it had without moving
+        self._jrep = None                                      # sequence number of the last ARM line
         self.st = MechStatus("idle")
         self.last_seq = 0
         self.jseq = 0                                          # JOINTS / SPEED / HOLD sequence (v2 board)
@@ -377,7 +386,7 @@ class MechanismEsp32:
         self.arm_cur = []                                      # CurSample since the last frame (host monotonic time)
         self.arm_servo = None                                  # last actual servo angles reported by ARM,...
         self.arm_state, self.arm_nack, self.arm_ovl = "", "", ""
-        self.v2 = False                                        # the board has sent a v2 line (CUR / ARM)
+        self.v2 = v2                                           # the board said so in HELLO_ACK or has sent a v2 line (CUR / ARM)
         self._sent = (None, None, 0.0)                         # last JOINTS angles, speed, time (re-sent as a heartbeat)
         link.on_line = self._on_line
 
@@ -394,6 +403,9 @@ class MechanismEsp32:
                         del self.arm_cur[:-500]
                 elif isinstance(m, ArmReport):
                     self.v2, self.arm_servo, self.arm_state = True, m.servo_deg, m.state
+                    if m.jseq > self.jseq and m.jseq == self._jrep:
+                        self.jseq = m.jseq                     # the board counts on from before a host restart (two equal lines: not a garbled one)
+                    self._jrep = m.jseq
                     if m.state != "LOCKED":
                         self.arm_nack = ""
                 elif isinstance(m, Overload):
@@ -406,6 +418,10 @@ class MechanismEsp32:
             seq = int(p[1]) if len(p) >= 3 else None
         except ValueError:
             return                                             # garbled sequence number: ignore the line (the action keeps waiting / times out)
+        if seq is not None:
+            seq -= self.act_base
+            if not 0 < seq <= self.last_seq:
+                return                                         # the answer to an action of an earlier program
         if p[0] == "DONE" and seq is not None:
             self.st = MechStatus("idle", seq, p[2], "DONE")
         elif p[0] == "NACK" and seq is not None:
@@ -415,22 +431,51 @@ class MechanismEsp32:
         if seq == self.last_seq:
             return                                             # never replay a command (review: idempotent)
         self.last_seq = seq
+        why = ""
+        if self.v2:
+            why = (f"the 4-DOF board would drive {action} to a pose of the old arm" if action in self.OLD_ARM_ACTIONS
+                   else self.guard.block() if self.guard is not None else "")
+        if why:
+            self.st = MechStatus("error", seq, action, f"REFUSED, nothing sent: {why}")
+            return
         self.st = MechStatus("busy", seq, action, "")
-        self.link.write_line(f"ACTION,{seq},{action}")
+        self.link.write_line(f"ACTION,{self.act_base + seq},{action}")
 
     def abort(self):
-        self.link.write_line(f"ABORT,{self.last_seq}")
+        self.link.write_line(f"ABORT,{self.act_base + self.last_seq}")
+        if self.guard is not None:
+            self.guard.halt()
         if self.v2:
-            self.jseq += 1
-            self.link.write_line(f"HOLD,{self.jseq}")
+            self._hold()
+
+    def _hold(self):
+        self.jseq += 1
+        self.link.write_line(f"HOLD,{self.jseq}")
+        self._sent = (None, None, 0.0)                         # the next target is new for the board, also when it is the same one
 
     # ---- v2 board: joint targets and current stream (autonomy/arm/protocol.py)
     def send_joints(self, servo_deg, speed_dps, now=None):
-        """Send the target servo angles (and the slew limit when it changed). Re-sent as a heartbeat every 0.25 s, otherwise only when changed."""
-        from autonomy.arm import protocol as ap
+        """Send the target servo angles (and the slew limit when it changed). Re-sent as a heartbeat every 0.25 s, otherwise only when changed.
+        False = nothing sent (unchanged, not a number, or the guard refuses: guard.block() says why)."""
         now = time.monotonic() if now is None else now
+        servo, speed_dps = [round(float(a), 1) for a in servo_deg], float(speed_dps or 0.0)
+        if self.guard is not None:
+            why = self.guard.admit(servo, speed_dps, now)
+            self._flush_hold()
+            if why:
+                return False
+        elif not all(math.isfinite(a) for a in servo + [speed_dps]):
+            return False
+        return self._write_joints(servo, speed_dps, now)
+
+    def _flush_hold(self):
+        if self.guard.hold_due:
+            self.guard.hold_due = False
+            self._hold()
+
+    def _write_joints(self, servo, speed_dps, now):
+        from autonomy.arm import protocol as ap
         last, lspeed, tl = self._sent
-        servo = [round(float(a), 1) for a in servo_deg]
         if servo == last and speed_dps == lspeed and now - tl < 0.25:
             return False
         if speed_dps and speed_dps != lspeed:
@@ -448,8 +493,29 @@ class MechanismEsp32:
         from autonomy.types import ArmFeedback
         with self.arm_lock:
             cur, self.arm_cur = self.arm_cur, []
-            return ArmFeedback(servo_deg=list(self.arm_servo) if self.arm_servo else None, cur=cur, state=self.arm_state,
-                               limits_ok=self.arm_nack != "LIMITS_NOT_CONFIRMED", nack=self.arm_nack, ovl=self.arm_ovl)
+            fb = ArmFeedback(servo_deg=list(self.arm_servo) if self.arm_servo else None, cur=cur, state=self.arm_state,
+                             limits_ok=self.arm_nack != "LIMITS_NOT_CONFIRMED", nack=self.arm_nack, ovl=self.arm_ovl)
+        g = self.guard
+        if g is not None:
+            now = time.monotonic()
+            back = g.poll(now, fb.cur, fb.servo_deg, fb.state, fb.ovl)
+            self._flush_hold()
+            if back is not None:
+                self._write_joints([round(a, 1) for a in back], float(g.g["backoff_dps"]), now)
+            fb.block = g.block()
+        return fb
+
+    def operator(self, action):
+        """The operator's word from the Arm tab: confirm_home | clear_stop. -> "" (done) or why not."""
+        g, now = self.guard, time.monotonic()
+        if g is None or not self.v2:
+            return "this is not the 4-DOF board"
+        if action == "confirm_home":
+            return g.confirm_home(self.arm_servo, now)
+        why = g.clear_stop(now)
+        if not why:
+            self.arm_ovl = ""
+        return why
 
     def close(self):
         self.link.close()
@@ -621,6 +687,8 @@ class HardwareIO:
         self.stream.lc, self.stream.ic = cfg["lidar"], cfg["imu"]
         if self.motor is not None:
             self.motor.cfg = cfg
+        if self.mech is not None and self.mech.guard is not None:
+            self.mech.guard.cfg = cfg
         if self.cam is not None and hasattr(self.cam, "reconfigure"):
             try:
                 self.cam.reconfigure(cfg)                     # RealSense filters / emitter / preset follow the config live
@@ -945,7 +1013,7 @@ class HardwareIO:
                 link.write_line("HELLO,1")
                 time.sleep(0.6)
                 if any("ESP32_MECHANISM" in g for g in got):
-                    self.mech, self.used["mechanism"] = MechanismEsp32(link), p
+                    self.mech, self.used["mechanism"] = MechanismEsp32(link, self.cfg, v2=not any(x.strip() == "HELLO_ACK,1,ESP32_MECHANISM,1" for x in got)), p
                     self.log(f"mechanism ESP32 on {p}")
                     self._clear("mechanism")
                     return True
@@ -1236,6 +1304,8 @@ class HardwareIO:
         lb = self.h["lidar_baud"] if sl is not None and sl.__class__.__name__ == "SerialLink" else None
         cam = self.cam
         m = self.motor
+        guard = getattr(self.mech, "guard", None)
+        arm_stop = guard.stop_why if guard is not None and self.mech.v2 else ""
         return dict(
             motor=dict(connected=m is not None, link_ok=bool(m and m.link_ok), ch5=m.rc[0] if m else None, rc_valid=bool(m and m.rc_valid),
                        manual=bool(m and m.manual), sent_pwm=list(m.sent) if m else None, acks=m.acks if m else 0, errs=m.errs if m else 0,
@@ -1252,13 +1322,13 @@ class HardwareIO:
                         backend=getattr(cam, "backend", None) if cam else None, decode_ms=round(getattr(cam, "decode_ms", 0.0), 1) if cam else None,
                         requested_fps=self.cfg["camera"].get("fps"), diagnosis=(cam.diagnosis() if cam is not None and hasattr(cam, "diagnosis") else None)),
             encoders=self._encoder_health(),
-            mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism")),
+            mechanism=dict(connected=self.mech is not None, port=self.used.get("mechanism"), stop=arm_stop),
             imu=dict(source=self._imu_src, wanted=str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)), driver=self._imu_driver(),
                      lines=self._imu_lines(time.monotonic()),
                      realsense=cam.imu_status() if (cam is not None and hasattr(cam, "imu_status")) else None),
             bno085=self.bno.status() if self.bno is not None else None,
             realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
-            problems=list(self.problems) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
+            problems=list(self.problems) + ([f"arm: {arm_stop}"] if arm_stop else []) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
             + self._imu_problems())
 
     def _encoder_health(self):

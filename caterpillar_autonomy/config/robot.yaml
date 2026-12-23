@@ -1101,6 +1101,19 @@ arm:
     inrush_s: 0.3                                             # ignore the detector this long after a move starts (servo inrush)
     stale_s: 0.5                                              # no CUR line for this long while the arm moves = sensor lost (hold, report)
     firmware_hard_mA: 4500.0                                  # firmware last line (mechanism_esp32_v2.ino): total above this for 200 ms -> hold + OVL
+  guard:                                                      # protection of the REAL arm (autonomy/arm/guard.py, ARM_FIRMWARE_NOTES.md); not used in simulation
+    # what the 270 degree firmware has compiled in, board order yaw, shoulder, elbow, wrist, spare. Not measured on the arm. An angle
+    # outside these or outside arm.joints.*.limit_* is refused, never clamped; arm.joints.*.home_deg has to agree with home_deg here.
+    limit_lo_deg: [45.0, 16.0, 30.0, 40.0, 0.0]
+    limit_hi_deg: [225.0, 180.0, 260.0, 250.0, 180.0]
+    home_deg: [135.0, 135.0, 200.0, 135.0, 90.0]
+    home_tol_deg: 5.0
+    rest_mA: 1000.0                                           # CALIBRATE: left, right, total and arm current at rest must be within +- this
+    rest_s: 1.0                                               # ...averaged over this long
+    backoff_deg: 3.0                                          # overload: one step back along the path just travelled (largest joint change)
+    backoff_dps: 20.0
+    backoff_settle_s: 0.4                                     # then look at the current again
+    backoff_max: 3                                            # at most this many steps, then stop and ask the operator in any case
   sim:                                                        # simulated soil (autonomy/arm/sim.py): resistance grows with depth and speed
     idle_mA: 120.0
     move_mA_per_dps: 4.0

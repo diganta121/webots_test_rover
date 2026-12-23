@@ -50,7 +50,7 @@ const ARM = (() => {
   async function poll() {
     D = await getj('/api/arm');
     if (!D.ok) { $('armChip').textContent = D.error; return; }
-    $('armChip').textContent = (D.enabled ? 'enabled' : 'DISABLED (arm.enabled)') + (D.hardware ? ' | hardware' : ' | simulator') + (D.board_state ? ' | board ' + D.board_state : '') + (D.nack ? ' | NACK ' + D.nack : '') + (D.ovl ? ' | board OVL ' + D.ovl : '');
+    $('armChip').textContent = (D.enabled ? 'enabled' : 'DISABLED (arm.enabled)') + (D.hardware ? ' | hardware' : ' | simulator') + (D.board_state ? ' | board ' + D.board_state : '') + (D.nack ? ' | NACK ' + D.nack : '') + (D.ovl ? ' | board OVL ' + D.ovl : '') + (D.block ? ' | STOPPED: ' + D.block : '');
     if (D.actual) { const r = await post('/api/arm', {action: 'fk', servo: D.actual.slice(0, D.order.length)}); D.pose_actual = r; }
     $('armTask').textContent = D.task ? JSON.stringify(D.task, null, 1) : 'no excavation task (arm.enabled and stage 6 start one)';
     drawCur(); draw();
@@ -73,6 +73,10 @@ const ARM = (() => {
       q = r.servo_deg; buildJog(); pose = r.pose; $('armMsg').textContent = `IK ${r.method}: pitch ${r.pitch_deg.toFixed(1)} deg, error ${(r.error_m * 1000).toFixed(2)} mm`; draw();
     },
     async sendJog() { const r = await post('/api/arm', {action: 'jog', servo: q}); $('armMsg').textContent = r.ok ? 'sent' : 'not sent: ' + r.reason; },
+    async operator(action) {
+      if (action === 'confirm_home' && !confirm('Is the arm really at home, and is everybody clear of it?')) return;
+      const r = await post('/api/arm', {action}); $('armMsg').textContent = r.ok ? 'accepted' : 'not accepted: ' + r.reason;
+    },
     async param(path, v) { const r = await post('/api/param', {path, value: isNaN(+v) ? v : +v}); if (r.error) $('armMsg').textContent = r.error; D = await getj('/api/arm'); refreshPose(); },
     async link(name, i, v) { const l = D.joints[name].link.slice(); l[i] = +v; await ARM.param('arm.joints.' + name + '.link', l); },
   };

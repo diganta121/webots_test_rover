@@ -832,7 +832,9 @@ class App:
             old_core.close()
             self.core = AutonomyCore(self.cfg, logger=self.logger)
             self.core.estop = old_core.estop                      # changing a setting must not release an E-stop
-            self.core.mission.seq, self.core.mission.arm_out = old_core.mission.seq, old_core.mission.arm_out    # a used number is ignored by the board
+            self.core.mission.seq = old_core.mission.seq          # a used number is ignored by the board
+            if old_core.mission.mech_on or not self.core.mission.hw:      # (mechanism just switched on, real arm: its position is unknown)
+                self.core.mission.arm_out = old_core.mission.arm_out
             self.core.narr_hist.extend(old_core.narr_hist)
             self.core.control_hz = self.control_hz
 
@@ -1237,14 +1239,14 @@ class App:
         if arm.cur:
             m = self.arm_mon
             self.arm_hist.append([round(frame.t, 2), round(m.arm_mA), round(m.left), round(m.right), round(m.total), round(m.mV)])
-        self.arm_seen = (list(arm.servo_deg) if arm.servo_deg else None, arm.state, arm.limits_ok, arm.nack, arm.ovl)
+        self.arm_seen = (list(arm.servo_deg) if arm.servo_deg else None, arm.state, arm.limits_ok, arm.nack, arm.ovl, arm.block)
 
     def arm_state(self):
         from .arm import tool
         d = tool.describe(self.cfg)
         seen = getattr(self, "arm_seen", None)
         d.update(actual=seen[0] if seen else None, board_state=seen[1] if seen else "", limits_ok=seen[2] if seen else False,
-                 nack=seen[3] if seen else "", ovl=seen[4] if seen else "", hist=list(getattr(self, "arm_hist", [])),
+                 nack=seen[3] if seen else "", ovl=seen[4] if seen else "", block=seen[5] if seen else "", hist=list(getattr(self, "arm_hist", [])),
                  hardware=not hasattr(self.io, "sim"))
         ex = getattr(self.core.mission, "arm", None)
         if ex is not None:
@@ -1277,10 +1279,22 @@ class App:
                     full[j.channel] = v
                 speed = float(self.cfg["arm"]["speed"]["joint_dps"])
                 if hw:
-                    mech.send_joints(full, speed)
+                    g = getattr(mech, "guard", None)
+                    why = (g.block() or g.bad_target(full, speed)) if g is not None else ""
+                    if why or (not mech.send_joints(full, speed) and g is not None and g.block()):
+                        return dict(ok=False, reason=why or g.block())
                 else:
                     mech.arm_command(full, speed)
                 return dict(ok=True, sent=full)
+            if a in ("confirm_home", "clear_stop"):                      # the operator's word for the real 4-DOF arm (autonomy/arm/guard.py)
+                mech = getattr(self.io, "mech", None)
+                if not hasattr(mech, "operator"):
+                    return dict(ok=False, reason="no 4-DOF arm board is connected to this program")
+                if self.core.mission.running:
+                    return dict(ok=False, reason="a mission is running: stop it first")
+                why = mech.operator(a)
+                self.core._event(f"arm {a}: " + (why or "accepted"), "WARN" if why else "INFO", "arm")
+                return dict(ok=not why, reason=why)
         return dict(ok=False, reason=f"unknown action {a!r}")
 
     def fsm_action(self, a):
