@@ -3,6 +3,9 @@
 `python tools/calib_lab.py --case all --out calib_lab_out` (about 12 minutes, headless Webots; never edits `worlds/*.wbt`,
 `config/` or `data/`). Results of the last run: `calib_lab_out/run3/calib_lab.json` + sample frames.
 
+**The numbers below are from the small robot used until 2026-12-23** (camera 0.199 m high, level). The tool now takes the camera from `config/robot.yaml`
+(0.60 m high, 12 deg down) and sets the boards higher to match. Not run in Webots since.
+
 ## The setup
 
 A copy of `lunar_arena.wbt` with the rocks, craters and arena tags removed, and:

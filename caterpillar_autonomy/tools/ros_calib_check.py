@@ -3,29 +3,38 @@
     bash tools/ros_calib_check.sh                       # starts Webots + ROS, runs every step, stops both
     python tools/ros_calib_check.py --steps depth_floor cam_focal vo_scale      # a Webots + ROS run that is already open
 
-The rover starts on the axis of corner tag 0 (3.7 m of floor without a rock), not in front of a rock: the earlier start (5.6, 2.5) had rock_15
+The rover starts on the axis of corner tag 0 (4 m of floor without a rock), not in front of a rock: the earlier start (5.6, 2.5) had rock_15
 0.4 m ahead, so the safety stop held the rover, the three focal-length distances were all 3.05 m and the depth camera saw no floor.
-'Tape' distances come from the simulator truth. Nothing is saved ('Save fixes' is never pressed)."""
+'Tape' distances come from the simulator truth and the camera position in profiles.webots of config/robot.yaml, which is also
+the world's. Nothing is saved ('Save fixes' is never pressed)."""
 import argparse
 import json
 import math
+import os
 import re
 import sys
+import tempfile
 import time
 import urllib.request
+
+os.environ.setdefault("CATERPILLAR_CONFIG_DIR", tempfile.mkdtemp(prefix="ros_calib_cfg_"))      # the world knows nothing of your own settings
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from autonomy.config import load_config  # noqa: E402
 
 TAG = 0                                                # its board and the way it faces, as in worlds/lunar_arena.wbt
 TAG_X, TAG_Y, TAG_N = 0.10, 4.90, -math.pi / 4
 FACE_M = 0.24                                          # Webots draws boards thinner than 0.1 m 0.6 m thick: the tag face is this far in front
-START_M, FOCAL_M, VO_START_M = 3.0, (3.0, 2.4, 1.8), 3.6      # lens to tag face; VO drives 1.5 m, and nearer than 1.4 m the tag leaves the picture
-TRUE_HFOV = 1.04                                       # fieldOfView of the camera in the world file
-HFOV_TOL = 0.03
-FIRST = ["links", "depth_floor", "cam_yaw", "filter_cal", "cam_lidar", "camera", "depth_tag", "imu", "imu_drift", "gyro_scale", "cam_focal", "vo_check", "vo_scale"]
+START_M, FOCAL_M, VO_START_M = 3.0, (3.0, 2.4, 1.8), 2.6      # lens to tag face; VO drives 1.5 m. Going back out further than that, a rock beside the way stops the 0.51 m wide rover
+_C = load_config(profile="webots")
+CAM, DEPTH = _C["camera"], _C["depth"]                  # tools/cad_rover.py writes the same numbers into the world
+TRUE_HFOV = CAM["hfov_rad"]
+HFOV_TOL, FLOOR_Z_TOL, FLOOR_PITCH_TOL = 0.03, 0.02, 1.0
+FIRST = ["links", "depth_floor", "cam_yaw", "filter_cal", "cam_lidar", "camera", "depth_tag", "imu", "imu_drift", "gyro_scale", "vo_check", "cam_focal", "vo_scale"]       # cam_focal drives in to 1.8 m, vo_scale starts from there
 MUST_PASS = ("depth_floor", "cam_focal", "vo_scale")
 
 
 def start_pose(dist=START_M, face=FACE_M):
-    s = dist + face
+    s = dist + face + CAM["x_m"]                          # the lens is ahead of the rover's centre
     return TAG_X + s * math.cos(TAG_N), TAG_Y + s * math.sin(TAG_N), math.atan2(-math.sin(TAG_N), -math.cos(TAG_N))
 
 
@@ -56,9 +65,11 @@ class Operator:
     def truth(self):
         return self.get("/api/state")["truth"][:3]
 
-    def dist(self):
-        """Camera lens (at the rover's centre) to the tag face, along the tag's normal."""
-        x, y, _ = self.truth()
+    def dist(self, yaw=None):
+        """Camera lens to the tag face, along the tag's normal; yaw = as if the rover stood in that direction."""
+        x, y, th = self.truth()
+        th = th if yaw is None else yaw
+        x, y = x + CAM["x_m"] * math.cos(th) - CAM["y_m"] * math.sin(th), y + CAM["x_m"] * math.sin(th) + CAM["y_m"] * math.cos(th)
         return (x - TAG_X) * math.cos(TAG_N) + (y - TAG_Y) * math.sin(TAG_N) - self.face_m
 
     def drive(self, v, w, sec):
@@ -77,19 +88,19 @@ class Operator:
 
     def go_to(self, want, tol=0.04):
         """Closed loop on the true distance to the tag; raises Blocked instead of letting a step measure from the same place again."""
-        still = 0
+        still, to_tag = 0, TAG_N + math.pi                     # the measurement is taken facing the tag, also while the rover drives away from it
         for _ in range(80):
-            d = self.dist()
+            d = self.dist(to_tag)
             away = d < want - tol                             # further out: turn round and drive forward, the safety filter stops a reverse after 0.5 m
             self.face(away)
             if abs(d - want) <= tol:
                 time.sleep(0.8)
                 return
             self.drive(0.12, 0.0, min(2.0, max(0.25, abs(d - want) / 0.12)))
-            still = still + 1 if abs(self.dist() - d) < 0.01 else 0
+            still = still + 1 if abs(self.dist(to_tag) - d) < 0.01 else 0
             if still >= 4:
                 break
-        raise Blocked(f"the rover stays {self.dist():.2f} m from the tag, {want:.2f} m was asked (safety stop? look at the events on the website)")
+        raise Blocked(f"the rover stays {self.dist(to_tag):.2f} m from the tag, {want:.2f} m was asked (safety stop? look at the events on the website)")
 
     def answer(self, sid, text, options):
         if sid == "imu_axes":
@@ -158,6 +169,12 @@ def verdict(results, need=MUST_PASS):
         h = f["fixes"].get("camera.hfov_rad")
         if h is None or abs(h / TRUE_HFOV - 1.0) > HFOV_TOL:
             bad.append(f"cam_focal: passed with hfov {h} rad, the world has {TRUE_HFOV} (+-{HFOV_TOL * 100:.0f} %)")
+    f = by.get("depth_floor")
+    if f and f["status"] == "pass":
+        for key, tol in (("z_m", FLOOR_Z_TOL), ("pitch_deg", FLOOR_PITCH_TOL)):
+            v = f["fixes"].get("depth." + key)
+            if v is not None and abs(v - DEPTH[key]) > tol:
+                bad.append(f"depth_floor: passed with depth.{key} {v}, the world has {DEPTH[key]} (+-{tol})")
     return bad
 
 

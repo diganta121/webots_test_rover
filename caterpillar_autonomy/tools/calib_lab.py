@@ -2,8 +2,8 @@
 """Calibration LAB in headless Webots: a chessboard set and a tag PATTERN at known positions, the robot teleported to known poses,
 the raw camera frames + the true pose captured, then every camera calibration is compared with the TRUTH of the world.
 
-    python tools/calib_lab.py --case clean                  # the world's camera as it is (truth: fov 1.04, mount 0 / 0.011 / 0.199 m, level)
-    python tools/calib_lab.py --case lens_tilt              # + radial lens distortion, camera pitched 6 deg down and yawed 3 deg
+    python tools/calib_lab.py --case clean                  # the world's camera as it is (truth: profiles.webots.camera of config/robot.yaml, as in the world)
+    python tools/calib_lab.py --case lens_tilt              # + radial lens distortion, camera pitched 6 deg further down and yawed 3 deg
     python tools/calib_lab.py --case all --out calib_lab_out
 
 What it measures (CALIB_LAB.md has the reasoning and the numbers):
@@ -34,13 +34,17 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
+from autonomy.config import load_config  # noqa: E402
 from autonomy.extrinsics import solve_mount, to_robot_frame  # noqa: E402
 
 CHESS = dict(cols=9, rows=6, square_m=0.03)                  # inner corners 9 x 6 = 10 x 7 squares, 0.30 x 0.21 m
-TRUE_MOUNT = dict(x_m=0.0, y_m=0.011, z_m=0.199)             # from worlds/lunar_arena.wbt: CAMERA_SLOT (-0.027, 0, 0.165) + camera rgb (0.027, 0.011, 0.034)
+CAM = load_config(profile="webots")["camera"]                # tools/cad_rover.py writes these numbers into the worlds (CAMERA_SLOT), so they are the truth
+TRUE_MOUNT = {k: float(CAM[k]) for k in ("x_m", "y_m", "z_m")}
+# the board and tag heights below were chosen for a level camera 0.199 m up; LIFT puts them at the same place in the picture of today's camera, 0.9 m ahead
+LIFT = TRUE_MOUNT["z_m"] - 0.199 - 0.9 * math.tan(math.radians(CAM["pitch_deg"]))
 CASES = {
-    "clean": dict(fov=1.04, lens=None, pitch_deg=0.0, yaw_deg=0.0),
-    "lens_tilt": dict(fov=1.04, lens=(-0.22, 0.06), pitch_deg=6.0, yaw_deg=3.0),
+    "clean": dict(fov=CAM["hfov_rad"], lens=None, pitch_deg=CAM["pitch_deg"], yaw_deg=0.0),
+    "lens_tilt": dict(fov=CAM["hfov_rad"], lens=(-0.22, 0.06), pitch_deg=CAM["pitch_deg"] + 6.0, yaw_deg=3.0),
 }
 # the lab: west of x = 4.6 the floor is cleared of rocks / craters; boards and tags face WEST (normal_yaw = pi)
 WALL_X = 4.6
@@ -51,11 +55,19 @@ BOARDS = [dict(name="chessA", y=0.8, z=0.20, tilt=0.0, roll=0.0), dict(name="che
 WEST_X = 1.0
 BOARDS_W = [dict(name="chessHigh", y=1.2, z=0.42, tilt=-18.0, roll=-10.0), dict(name="chessLow", y=2.6, z=0.06, tilt=40.0, roll=8.0)]
 # (first version: at 0.45-0.8 m these were outside the +-23 deg vertical view and gave no views at all)
-MOUNT_POSE = (WALL_X - 1.7, 3.9, 0.0)              # where the cam_mount self-test is run (robot facing the tag pattern)
+
+
+def robot_at(x, y, yaw):
+    """Robot pose that puts the camera LENS at (x, y): the lens is not at the robot's centre."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    return x - c * TRUE_MOUNT["x_m"] + s * TRUE_MOUNT["y_m"], y - s * TRUE_MOUNT["x_m"] - c * TRUE_MOUNT["y_m"], yaw
+
+
+MOUNT_POSE = robot_at(WALL_X - 1.7, 3.9, 0.0)      # where the cam_mount self-test is run (robot facing the tag pattern)
 TAG = 0.16
-PATTERN = [dict(id=10 + k, x=WALL_X, y=3.9 + dy, z=z, normal_yaw=math.pi, tilt_deg=0.0, size_m=TAG)
+PATTERN = [dict(id=10 + k, x=WALL_X, y=3.9 + dy, z=z + LIFT, normal_yaw=math.pi, tilt_deg=0.0, size_m=TAG)
            for k, (dy, z) in enumerate([(-0.45, 0.14), (0.0, 0.14), (0.45, 0.14), (-0.45, 0.48), (0.0, 0.48), (0.45, 0.48)])]
-PATTERN += [dict(id=16 + k, x=WALL_X - 0.55, y=3.9 + dy, z=0.07, normal_yaw=math.pi, tilt_deg=45.0, size_m=TAG)
+PATTERN += [dict(id=16 + k, x=WALL_X - 0.55, y=3.9 + dy, z=0.07 + LIFT, normal_yaw=math.pi, tilt_deg=45.0, size_m=TAG)
             for k, dy in enumerate([-0.35, 0.0, 0.35])]
 
 
@@ -104,9 +116,9 @@ def lab_world(text, case):
             text = text[:m.start()] + text[end:].lstrip("\n")
     side = (CHESS["cols"] + 3) * CHESS["square_m"]
     for b in BOARDS:
-        text += panel(b["name"], "chess.png", WALL_X, b["y"], b["z"], math.pi, b["tilt"], side, b["roll"])
+        text += panel(b["name"], "chess.png", WALL_X, b["y"], b["z"] + LIFT, math.pi, b["tilt"], side, b["roll"])
     for b in BOARDS_W:
-        text += panel(b["name"], "chess.png", WEST_X, b["y"], b["z"], 0.0, b["tilt"], side, b["roll"])
+        text += panel(b["name"], "chess.png", WEST_X, b["y"], b["z"] + LIFT, 0.0, b["tilt"], side, b["roll"])
     for t in PATTERN:
         text += panel(f"tag{t['id']}", f"tag{t['id']}.png", t["x"], t["y"], t["z"], t["normal_yaw"], t["tilt_deg"], TAG * 10 / 8)
     i = text.index('name "camera rgb"')
@@ -114,7 +126,8 @@ def lab_world(text, case):
     block = text[i - 120:j]
     block = re.sub(r"fieldOfView [0-9.]+", f"fieldOfView {case['fov']}", block, count=1)
     from autonomy.extrinsics import R_from_ypr, R0
-    R = R_from_ypr(math.radians(case["yaw_deg"]), math.radians(case["pitch_deg"])) @ R0.T     # Webots camera: x forward (FLU), like the robot
+    slot = R_from_ypr(0.0, math.radians(CAM["pitch_deg"])) @ R0.T                              # the world's CAMERA_SLOT is already pitched
+    R = slot.T @ R_from_ypr(math.radians(case["yaw_deg"]), math.radians(case["pitch_deg"])) @ R0.T     # Webots camera: x forward (FLU), like the robot
     rv, _ = cv2.Rodrigues(R)
     ang = float(np.linalg.norm(rv))
     ax = (rv.ravel() / ang) if ang > 1e-9 else np.array([0, 0, 1.0])
@@ -133,16 +146,16 @@ def board_poses():
             for dyaw in (-17.0, 0.0, 17.0):
                 for lat in ((-0.12, 0.12) if d < 0.9 else (0.0,)):
                     yaw = math.pi + math.pi + math.radians(dyaw)          # facing EAST (the boards face west) + a yaw offset
-                    out.append((b["name"], WALL_X - d, b["y"] + lat, math.atan2(math.sin(yaw), math.cos(yaw))))
+                    out.append((b["name"], *robot_at(WALL_X - d, b["y"] + lat, math.atan2(math.sin(yaw), math.cos(yaw)))))
     for b in BOARDS_W:
         for d in (0.8, 0.95, 1.1):
             for dyaw in (-18.0, 0.0, 18.0):
-                out.append((b["name"], WEST_X + d, b["y"], math.atan2(math.sin(math.pi + math.radians(dyaw)), math.cos(math.pi + math.radians(dyaw)))))
+                out.append((b["name"], *robot_at(WEST_X + d, b["y"], math.atan2(math.sin(math.pi + math.radians(dyaw)), math.cos(math.pi + math.radians(dyaw))))))
     return out
 
 
 def pattern_poses():
-    return [("pattern", WALL_X - d, 3.9 + lat, math.radians(dy)) for d in (1.3, 1.7, 2.2) for lat, dy in ((0.0, 0.0), (0.3, -8.0), (-0.3, 8.0))]
+    return [("pattern", *robot_at(WALL_X - d, 3.9 + lat, math.radians(dy))) for d in (1.3, 1.7, 2.2) for lat, dy in ((0.0, 0.0), (0.3, -8.0), (-0.3, 8.0))]
 
 
 def grab(wb):
@@ -208,7 +221,6 @@ def mount_from_pattern(shots, cam):
 
 def tag_accuracy(shots, cam, case, cam_cfg_over):
     """The REAL TagDetector (pupil_apriltags + the project's pose code) on the pattern frames: tag centre in the robot frame vs truth."""
-    from autonomy.config import load_config
     from autonomy.vision import TagDetector
     cfg = load_config(profile="webots", stage=1, overrides={"camera": dict(cam_cfg_over), "vision": {"tag_size_m": TAG, "min_decision_margin": 8.0}})
     cam = cam if not cam_cfg_over else cam                  # intrinsics come from `cam`; the mount (pitch / yaw / z / x / y) from cam_cfg_over
@@ -315,8 +327,8 @@ def run_case(name, out, port):
         for k, s in enumerate(boards[:3] + pats[:2]):
             cv2.imwrite(os.path.join(out, f"{name}_{k}_{s['name']}.png"), s["img"])
         res["A_chess_offline"] = chess_calib(boards)
-        hf = CameraModel.from_fov(W, H, 1.04)                        # what the config says (camera.hfov_rad 1.04, no distortion)
-        true_mount = {"pitch_deg": case["pitch_deg"], "yaw_deg": case["yaw_deg"], "z_m": TRUE_MOUNT["z_m"], "y_m": TRUE_MOUNT["y_m"], "x_m": 0.0}
+        hf = CameraModel.from_fov(W, H, CAM["hfov_rad"])               # what the config says (no distortion)
+        true_mount = {"pitch_deg": case["pitch_deg"], "yaw_deg": case["yaw_deg"], "z_m": TRUE_MOUNT["z_m"], "y_m": TRUE_MOUNT["y_m"], "x_m": TRUE_MOUNT["x_m"]}
         res["C_mount_uncalibrated"] = cu = mount_from_pattern(pats, hf)
         res["D_tags_config_mount_hfov"] = tag_accuracy(pats, hf, case, {})                # what the rover would do before calibrating
         res["D_tags_true_mount_hfov"] = tag_accuracy(pats, hf, case, true_mount)           # isolates the lens / intrinsics part
