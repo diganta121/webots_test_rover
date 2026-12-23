@@ -158,7 +158,7 @@ class ZoneRun:
             x, y = p[0] + q * (x - p[0]), p[1] + q * (y - p[1])
         name = f"z_dig_{st['cycle']}_{k}"
         m.cfg["waypoints"][name] = dict(wp, x=x, y=y, yaw=None, arrive_m=float(d["arrive_m"]))
-        m.plan[m.idx + 1:m.idx + 1] = [dict(kind="goto_waypoint", target=f"w:{name}", cycle=st["cycle"], phase="dig", scoop=k),
+        m.plan[m.idx + 1:m.idx + 1] = [dict(kind="goto_waypoint", target=f"w:{name}", cycle=st["cycle"], phase="dig", scoop=k, move_m=round(far, 3)),
                                        dict(kind="excavate", cycle=st["cycle"], phase="dig", scoop=k)]
         self._note(f"scoop {k}/{int(d['scoops'])} done: next spot {far:.2f} m away at {math.degrees(math.atan2(y - p[1], x - p[0])):.0f} deg{why}", "INFO")
 
@@ -257,6 +257,11 @@ class ZoneRun:
                 return self.go_dump(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)")
             if self.cyc_s > float(L["cycle_s"]) - back:
                 return self.go_dump(t, f"{self.cyc_s:.0f} s used and the way back needs about {back:.0f} s")
+        if st.get("scoop") and state == "GOTO" and self.scooped is not None:
+            p = self._pose()
+            if math.dist(p[:2], self.scooped) >= float(st.get("move_m", math.inf)) - 0.03 and self._close_enough(st, wp, d, float(L["accept_margin_m"])):
+                m._after_arrival(t)                              # moved far enough: stop here (it is aimed further; Webots: one move was 0.68 m)
+                return
         # close enough for the rules and no longer getting closer: work here instead of fighting for the last centimetres
         if d < self.best - float(L["progress_m"]) or self.best_t is None:
             self.best, self.best_t = min(d, self.best), self.cyc_s

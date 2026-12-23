@@ -83,6 +83,23 @@ class SpotDigTests(IsolatedTest):
         m, sent, states, spots = self.run_mission(make(mech=False))
         self.assertEqual((m.state, sent, len(spots)), (DONE, [], 4))
 
+    def test_the_move_ends_when_it_is_long_enough(self):
+        m = Mission(make(), _Nav())
+        pose = [6.0, 2.5]
+        m.zone._pose = lambda: (pose[0], pose[1], 0.0)
+        m.start(0.0)
+        m.zone.looked = True
+        m.idx = 1                                                # at the excavate step of cycle 1
+        m._enter_step(0.0)
+        m.zone.scoop_done(_Ctx())
+        m._next(0.1)
+        far, w = m.plan[m.idx]["move_m"], m.cfg["waypoints"][m.plan[m.idx]["target"][2:]]
+        h = math.atan2(w["y"] - 2.5, w["x"] - 6.0)
+        for i, (r, want) in enumerate(((0.5 * far, GOTO), (far, SETTLE))):
+            pose[:] = [6.0 + r * math.cos(h), 2.5 + r * math.sin(h)]
+            m.zone.tick(_Ctx(), 0.2 + 0.1 * i)
+            self.assertEqual(m.state, want)
+
     def test_old_method_is_still_there(self):
         states = self.run_mission(make(method="advance"))[2]
         self.assertIn("EXC_ADVANCE", states)
