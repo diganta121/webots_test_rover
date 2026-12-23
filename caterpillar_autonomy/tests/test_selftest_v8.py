@@ -10,7 +10,7 @@ from tests import IsolatedTest
 from tests.apprun import SimApp
 from tests.harness import front_of_cfg
 from autonomy import calreport
-from autonomy.selftest import BLOCKED, FAIL, PASS, SKIPPED, WARN
+from autonomy.selftest import BLOCKED, FAIL, PASS, SKIPPED, WARN, SelfTest
 
 NOISE0 = {"marker_noise_m": 0.0, "marker_noise_deg": 0.0, "depth_tag_boards": True}
 PART = {"x": 0.45, "y": 0.0, "r": 0.03, "z0": 0.08, "z1": 0.30}
@@ -116,6 +116,14 @@ class StepTests(IsolatedTest):
             self.assertEqual(sa.cfg["vision"]["tag_size_m"], size)
         finally:
             sa.stop()
+
+
+class ReceiverTests(unittest.TestCase):
+    def test_a_missing_receiver_is_skipped_in_webots_and_still_warned_about_on_the_rover(self):
+        from types import SimpleNamespace as NS
+        for webots, want in ((True, "skipped"), (False, "warn")):
+            st = NS(health=dict(motor=dict(connected=True, rc_valid=False)), is_webots=webots)
+            self.assertEqual(SelfTest.t_rc(st, {})[0], want)
 
 
 class FrameworkTests(IsolatedTest):

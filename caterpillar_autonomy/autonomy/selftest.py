@@ -678,6 +678,8 @@ class SelfTest:
         if not m["connected"]:
             return SKIPPED, "no motor board (simulation?)"
         if not m["rc_valid"]:
+            if self.is_webots:
+                return SKIPPED, "Webots: the simulated rover has no radio receiver", m
             return WARN, "no valid iBUS frames (transmitter off?). Firmware then allows host autonomy.", m
         a = self.ask("Set the CH5 switch to MANUAL (high), then press Done.")
         m1 = self.health["motor"]["manual"]
