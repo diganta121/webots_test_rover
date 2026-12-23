@@ -1,6 +1,7 @@
 # FIELD SETTINGS for the zone mission (made 2026-12-22 from the rover's saved settings of 2026-12-16).
-# Use:  cp config/user_overrides.field.yaml config/user_overrides.yaml      (this replaces the live file: keep a copy of yours first)
-# Lines marked EDIT must be set on the day. The steps are in FIELD_TEST.md.
+# Use:  cp -n config/user_overrides.field.yaml config/user_overrides.yaml      (-n: a file that is already there is kept)
+# Lines marked EDIT must be set on the day, values marked MEASURE are known to be doubtful. The steps are in FIELD_TEST.md.
+# MEASURE, not set in this file: encoders.counts_per_rev (never measured), and the position of the rear webcam (camera_rear, off).
 hardware:
   world:
     arena_file: config/arena_2026_zones.yaml   # EDIT that file: arena size, start pose, tag positions. It lists no rocks on purpose
@@ -19,7 +20,7 @@ hardware:
   approach:
     k_w: 1.2
     kd_w: 0.2
-    v_max_mps: 0.15            # step 6 of FIELD_TEST.md raises this to 0.20, then 0.25
+    v_max_mps: 0.15            # FIELD_TEST_DETAILS.md, "Faster", raises this to 0.20, then 0.25
   robot:
     v_max_mps: 0.15            # ... and this one with it
     wheel_radius_m: 0.0845     # CAD model of 2026-12-19; EDIT from the 2 m drive: new = old x (tape distance / distance the rover shows)
@@ -30,7 +31,8 @@ hardware:
     odom_source: fused         # Nav2 explorer: the setting all Webots runs of 2026-12-22 used
   camera:
     source: realsense
-    z_m: 0.366
+    z_m: 0.366                 # MEASURE: old value, it was about 0.60 on 2026-12-22. Set depth.z_m to the same number
+                               # MEASURE pitch_deg (was 5.6 deg UP = -5.6) and y_m (CAD: 0.16 = left, setting: 0): not set here, same in camera and depth
   depth:
     enabled: true
   features:
@@ -39,10 +41,11 @@ hardware:
     lidar: false
     mechanism: false
   hardware:
+    # MEASURE full_pwm_speed_mps (0.30, not set here): the rover drove 2.3 x the commanded speed
     camera_index: 0
     invert_left: false
     invert_right: false
-    invert_turn: true          # measured on the recording of 2026-12-22: left and right were mixed up, forward was right
+    invert_turn: true          # checked on the recording of 2026-12-22: with this and invert_forward left is left and forward is forward
     lidar_baud: 921600
     lidar_port: auto
     motor_port: auto

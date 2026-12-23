@@ -72,18 +72,18 @@ Done items are ticked.
 - [x] Webots tags: flat printed tags in `tools/make_world.py` (the AdvertisingBoard hid part of the tag off-axis; also the 0.24 m offset)
 
 ### P0: on the rover, before anything new
-- [ ] Push the branch (commits are local)
+- [x] Push the branch (8ff634e is on GitHub in `origin/cac-autonomy-v4`)
 - [ ] `Turn direction and size` (turn_check)
-- [ ] Measure the printed tag; run `Camera focal length`; reset `vision.tag_size_m` to the real size
+- [ ] Run `Camera focal length`. Done: printed tag measured, `vision.tag_size_m` 0.18 (owner, 2026-12-09)
 - [ ] Measure `camera.pitch_deg` (`tools/vision_accuracy.py --photo pic.jpg --dist 2.5`)
 - [ ] Check the camera delivers 1280x720 @ 30 fps (Connections tab), the Timing table at 50 Hz
 - [ ] 10 approaches to a tag: record success rate and final error
 
 ### P1: software, small and high value
-- [ ] Fix `NO_PATH` (fault after `lidar.avoid_timeout_s`)
+- [x] Fix `NO_PATH` (fault after `lidar.avoid_timeout_s`): competition mode recovers instead of a fault (50ff19c)
 - [ ] Pitch from tag elevation, online average + display
 - [ ] Pothole model advisory (label only) until fine-tuned
-- [ ] `.gitignore`: `__pycache__/`, `*.pyc`, `models/*.pt`, `data/`
+- [x] `.gitignore`: `__pycache__/`, `*.pyc`, `data/` (the two `models/*.pt` are kept in git on purpose, see `models/README.md`)
 - [ ] De-flake / separate the timing and chaotic tests
 - [ ] Wrong start pose is never corrected (0.8 m / 25 deg start error -> 0.4-1.3 m at the end, every filter): check the tag gate / re-init rule
 - [ ] ArUco (OpenCV) fallback pass for small / oblique tags (pupil misses 9 views ArUco reads in Webots)

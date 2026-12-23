@@ -30,7 +30,9 @@ from autonomy.depth import DepthProcessor  # noqa: E402
 from autonomy.sim.kinsim import KinSim  # noqa: E402
 
 TERRAINS = ("flat", "easy", "easy2", "easy3", "medium", "hard", "real")
-MOUNTS = {"rover": (0.583, -5.6), "low": (0.366, 0.0), "down15": (0.583, 15.0), "webots": (0.199, 0.0)}       # webots: the simulated rover, blind closer than 0.6 m, 53 x 30 pixels
+MOUNTS = {"rover": (0.583, -5.6), "low": (0.366, 0.0), "down15": (0.583, 15.0)}
+_D = load_config(profile="webots")["depth"]
+MOUNTS["webots"] = (_D["z_m"], _D["pitch_deg"])                                       # the simulated rover: height and angle from config/robot.yaml
 ERRS = (0.0, 6.0, -8.7)
 
 
@@ -38,9 +40,9 @@ def frame(ter, mount, k):
     z, p = MOUNTS[mount]
     rng = np.random.default_rng([TERRAINS.index(ter), list(MOUNTS).index(mount), k])
     cfg = load_config(profile="webots", stage=6, overrides={
-        "sim": {"terrain": {"enabled": True, "preset": ter, "seed": k % 3, "clear_start_m": 0, "depth": {"width": 53 if mount == "webots" else 320, "height": 30 if mount == "webots" else 240, "gray": False}},
+        "sim": {"terrain": {"enabled": True, "preset": ter, "seed": k % 3, "clear_start_m": 0, "depth": {"width": 320, "height": 240, "gray": False}},
                 "craters": []}, "arena_edge": {"walls": "solid"},
-        "depth": {"enabled": True, "pitch_deg": p, "z_m": z, "x_m": 0.0, "min_range_m": 0.6 if mount == "webots" else 0.3}})
+        "depth": {"enabled": True, "pitch_deg": p, "z_m": z, "x_m": 0.0, "min_range_m": _D["min_range_m"] if mount == "webots" else 0.3}})
     if not ter.startswith(("easy2", "easy3")):
         cfg["sim"]["obstacles"] = [dict(x=3 + 0.9 * i, y=1.0 + (i * 1.7) % 3.2, r=.1 + .02 * (i % 4), h=.12 + .02 * (i % 4)) for i in range(5)]
     for _ in range(200):

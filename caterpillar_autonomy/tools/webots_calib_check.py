@@ -131,7 +131,7 @@ def case_cam_focal(args):
 
         def ans2(text, opts):
             if "Optional range check" in text:
-                return "1.76"                     # tape from the lens to the board plane: 2.0 m from the robot origin minus the 0.24 m the fit above found
+                return f"{2.0 - 0.24 - load_config(profile='webots')['camera']['x_m']:.2f}"     # tape from the lens to the board plane: robot origin at 2.0 m, the 0.24 m the fit found, the lens x_m further ahead
             if "Which?" in text:
                 return "Fix the focal length"
             return opts[0]

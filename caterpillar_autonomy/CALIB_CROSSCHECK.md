@@ -259,7 +259,7 @@ Need code changes (listed in `TODO.md`):
 * **F3:** `cam_mount` is blind to the pitch / height / forward trade-off. Cheapest cure: let `depth_floor` (and the tape) provide z and pitch, and
   make the cam_mount step compare with them and warn on disagreement (> 1.5 cm, > 0.7 deg); optionally fit with z fixed.
 * **F4:** `cam_mount` measures `camera.x_m` / `y_m` (4 mm in the simulator) but only reports them. Propose them with Discard, like the other fixes.
-* **F5:** `vo_scale` proposes `camera.z_m` for any ratio error, including those caused by pitch (proposals up to 1.19 m); refuse to propose z beyond +-30 %, and say
+* **F5** (fixed 2026-12-23: a height more than 30 % from the setting is not proposed any more)**:** `vo_scale` proposes `camera.z_m` for any ratio error, including those caused by pitch (proposals up to 1.19 m); refuse to propose z beyond +-30 %, and say
   "pitch" when `cam_mount` / `depth_floor` exist. The step's +-5 % pass band is smaller than the simulated VO's own 20 % offset.
 * **F6:** the principal-point warning of `cam_intrinsics` (3 % of the image size) does not protect the floor distance: a y shift of 10 px (1.5 %) gives 80 % error at 5 m. Make it a
   config key (it is a literal in the step today) and tighten it, or fold cy into the pitch check.

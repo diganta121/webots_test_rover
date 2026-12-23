@@ -45,9 +45,7 @@ The exact test state changes as code and dependencies change. Run the suite agai
 
 ## Missing branches
 
-`rules-2026` and `calib-lab` exist only on the friend's laptop and are not present in this repository. Do not assume they are merged into `main`.
-
-The friend recommends `calib-lab` for real-rover work. Merge or import those branches only after the owner obtains them and reviews conflicts.
+None. `rules-2026` and `calib-lab` are contained in `v7-realsense-3d`, which is in `main` (see `BRANCHES.md`, "Update 2026-12-06"). For the real rover use `nav/realsense-explorer`.
 
 ## Duplicate and superseded code
 
@@ -84,7 +82,7 @@ Use focused tests while triaging. The full suite is slow and contains known edge
 
 ## Rover readiness checklist
 
-1. Import missing branches and confirm the intended branch.
+1. Confirm the intended branch.
 2. Lift wheels and confirm the power cut-off.
 3. Compile both ESP32 sketches.
 4. Confirm CH5/manual and dashboard E-STOP.

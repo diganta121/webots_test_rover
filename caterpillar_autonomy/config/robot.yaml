@@ -1245,6 +1245,8 @@ calibration:
   drift_fail_deg_min: 10.0
   drift_halves_ratio: 0.5      # the two 10 s halves of the drift measurement may differ by this share (repeatability) before it is called unsteady
   focal_min_spread_m: 0.5      # focal length step: the tape distances must span at least this, else it fails and changes nothing
+  vo_max_z_change: 0.30        # camera motion step: a camera height further than this (relative) from the setting is not proposed, the pitch is the suspect
+  principal_max_frac: 0.03     # chessboard step: warn when the principal point is further from the image centre than this share of the image size
   floor_rms_warn_m: 0.015      # depth floor plane flatness (RMS): warn above, fail above floor_rms_fail_m
   floor_rms_fail_m: 0.03
   floor_z_spread_m: 0.02       # the camera height of the individual fits may scatter this much (repeatability)
