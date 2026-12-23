@@ -21,6 +21,9 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [ ] `encoders.counts_per_rev`, front encoder wiring, camera angle, `depth.x_m` (0.0) against `camera.x_m` (0.2) for the same camera, speed, arena and tag positions: FIELD_TEST.md, page 1.
 - [x] Left and right were mixed up on the real rover (reported by the owner). Measured on the recording of 2026-12-22, 3686 picture pairs: the command "turn right" turned it left in 96 % of 217 pairs, never right; "forward" drove forward. `hardware.invert_turn: true` is now set in `user_overrides.yaml` (backup: `user_overrides.backup_2026-12-23.yaml`) and in the field file, whose old setting would have driven backwards. **needs the rover**: confirm with wheels raised, then the turn check (90 deg left must be left). It also explains part of faults 1 and 2: every correction turned the wrong way.
 - [ ] Preflight has never given GO with the real boards and camera.
+- [x] Rover width: the setting was 0.45 m, the CAD model (`BOT_URDF`, 2026-12-19) says 0.507 m over the wheels. Now 0.51 for the real rover. **fixed**; measure once with the tape: **needs the rover**.
+- [ ] Wheel radius: CAD 0.0845 m, your setting 0.08 (distances 5 % short). Not changed, the 2 m drive decides: **needs the rover**.
+- [ ] In the CAD model the arm sits on ONE SIDE of the chassis and sticks out about 0.6 m sideways in the drawn pose. The software does not know the arm: obstacles beside the rover are judged without it. How is the arm carried while driving, and which side of the rover is the front in the model? **needs your answer**. Until then drive with the arm removed or folded inside the outline.
 
 ## B2. Known faults in software
 - [x] Stuck in front of bare slopes in Webots (easy3): coarse depth image. **fixed**, 2 of 2 cycles.
