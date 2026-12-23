@@ -460,9 +460,13 @@ class Recovery:
                 n0 = {k: len(v) for k, v in core.start_fix.seen.items()}
                 yield from self._hold(0.4)
                 free.append((core.hist.pose_at(self.t)[2], self._free_ahead()))
-                t0 = self.t                                   # a tag in view: stand still until it was measured often enough
-                while any(len(v) > n0.get(k, 0) for k, v in core.start_fix.seen.items()) and len(core.start_fix.good()) < len(core.start_fix.seen) and self.t - t0 < 2.0:
+                t0 = t_new = self.t                           # a tag in view: stand still until it was measured often enough
+                n1 = sum(map(len, core.start_fix.seen.values()))
+                while (any(len(v) > n0.get(k, 0) for k, v in core.start_fix.seen.items()) and len(core.start_fix.good()) < len(core.start_fix.seen)
+                       and self.t - t0 < 2.0 and self.t - t_new < 0.8):       # nothing new for 0.8 s: it is out of the picture again, turn on
                     yield STOP
+                    n2 = sum(map(len, core.start_fix.seen.values()))
+                    n1, t_new = n2, (self.t if n2 > n1 else t_new)
             if core.safety.hold and not core.start_fix.ready():
                 continue
             ok, msg = core.take_start_fix(self.t)
