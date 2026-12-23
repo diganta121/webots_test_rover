@@ -199,6 +199,13 @@ class Dashboard(IsolatedTest):
         self.assertEqual(len(app.fsm_state()["plan"]["generated"]), 4)
         self.assertEqual(app.cfg["waypoints"]["z_dig_0"], before)
 
+    def test_a_changed_setting_does_not_restart_the_command_numbers(self):
+        """The board (and the adapter) ignore a number they had already: the first scoop would count as done without digging."""
+        app = self.app()
+        app.core.mission.seq, app.core.mission.arm_out = 1, True
+        app.rebuild()
+        self.assertEqual((app.core.mission.seq, app.core.mission.arm_out), (1, True))
+
 
 if __name__ == "__main__":
     unittest.main()

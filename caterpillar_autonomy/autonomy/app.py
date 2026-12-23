@@ -832,6 +832,7 @@ class App:
             old_core.close()
             self.core = AutonomyCore(self.cfg, logger=self.logger)
             self.core.estop = old_core.estop                      # changing a setting must not release an E-stop
+            self.core.mission.seq, self.core.mission.arm_out = old_core.mission.seq, old_core.mission.arm_out    # a used number is ignored by the board
             self.core.narr_hist.extend(old_core.narr_hist)
             self.core.control_hz = self.control_hz
 
