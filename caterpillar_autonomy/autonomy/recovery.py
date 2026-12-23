@@ -294,7 +294,7 @@ class Recovery:
     def _front_free(self):
         """True when the safety supervisor is not vetoing forward motion (the last command's limit is not 'obstacle ahead')."""
         core = self.core
-        return core is not None and core.safety.info.get("limit") not in ("obstacle ahead", "blind ahead") and not core.safety.no_forward
+        return core is not None and core.safety.info.get("limit") not in ("obstacle ahead", "blind ahead") and not getattr(core.safety, "no_forward", "")
 
     def _drive_forward(self, dist, label="forward out of the rear block", stop_on_tag=False):
         """Drive forward `dist` m at dither_clear_speed_mps (safety still decides; time-out as in _back).

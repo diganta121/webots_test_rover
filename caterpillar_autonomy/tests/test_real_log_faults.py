@@ -460,8 +460,11 @@ class LyingSensors(unittest.TestCase):
         self.assertEqual((r[0], r[-1]), ("", "ahead"))
         self.assertEqual(g.depth(self.picture(40), (0, 0, 1.6), 1.6)[0], "")
 
-    def test_one_distance_everywhere_is_impossible(self):
-        self.assertEqual(self.guard().depth(np.full((48, 64), 6.0), (0, 0, 0), 0.0)[0], "hold")
+    def test_one_distance_everywhere_may_be_a_wall_but_not_while_the_rover_moves(self):
+        g = self.guard()
+        self.assertEqual(g.depth(np.full((48, 64), 0.8), (0, 0, 0), 0.0)[0], "")                 # a wall straight ahead: it must be able to turn away
+        self.assertEqual(g.depth(np.full((48, 64), 6.0), (0, 0, 0), 0.1)[0], "")
+        self.assertEqual(g.depth(np.full((48, 64), 6.0), (0.08, 0, 0), 0.5)[0], "hold")
 
     def test_frozen_imu_and_dead_encoders(self):
         g, s = self.guard(), NS(q=(1.0, 0, 0, 0), gyro=(0.01, 0, 0), acc=(0, 0, 9.8))

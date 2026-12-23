@@ -41,11 +41,8 @@ class SensorGuard:
         self.key, self.key_pose = key, tuple(pose)
         band, bok = d[int(h * 0.45):, int(w * 0.25):int(w * 0.75)], ok[int(h * 0.45):, int(w * 0.25):int(w * 0.75)]
         frac = float(bok.mean())
-        flat = valid > 0.5 and float(np.ptp(d[ok])) < 0.01                                    # floor AND everything else at one distance: impossible
         blind = valid < self.c["min_valid"] or (frac < self.c["band_min"] and self.ref > 4.0 * self.c["band_min"])
-        if flat:
-            self.state = ("hold", "the depth picture has no structure (one distance everywhere)")
-        elif blind:
+        if blind:
             self.bad_t = t if self.bad_t is None else self.bad_t
             if self.near < self.c["near_m"]:
                 self.state = ("ahead", "the depth camera sees nothing in front: something is closer than it can measure")

@@ -34,6 +34,9 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 - [x] Drove off without knowing where it is; the start is random in the competition. It now turns on the spot until the tags give the position, else it does not drive. **fixed** (fast simulator 6 of 6 starts, within 4 cm and 2 deg); **needs the rover**: real tags and light. Off: `mission.zones.limits.find_start: false`.
 - [ ] Random start: the dig and dump offsets are counted from `start_pose` in the arena file, a fixed point, NOT from where the rover stands. If the rules count from the actual start spot this is wrong. **needs your answer**.
 - [x] A corner could swing into a rock when a blocked drive command kept its turn (Webots, 5 mm). **fixed** in a test; Webots: pending.
+- [x] Start search found no tag at the start spot and drove into the corner (Webots flat seed 2: tags nearer than about 1.3 m are cut off at the top of the picture). It now looks again from the open side. **fixed**; Webots: pending.
+- [x] Rocks touched: only their front was remembered, and rocks nearer than the camera can measure left just a part of the picture empty. **fixed** (fast simulator, 36 of 36 runs near rocks without contact); Webots: pending.
+- [ ] Medium terrain, fast simulator: 7 of 12 runs drive onto a 31-33 deg edge (limit 28) at the rim of the flat circle that `tools/zone_eval.py` cuts into the hill around the dig point. Nothing recognises steep ground ahead: the 3D terrain map (`terrain.enabled`) is off and was never verified. Hard terrain: 0 of 12, not traced. Does the real arena have slopes this steep? **needs your answer**. World not changed.
 - [ ] Tilt stop, exception "one straight reverse is allowed to get off a slope" (EXPLORER.md, 2026-12-16): was marked as needing your approval before a merge. **needs your answer**.
 - [ ] Reversing in recovery stops only for remembered rocks: there is no rear sensor. **needs the rover** (a sensor).
 - [ ] "Moved by hand" may trigger falsely when somebody walks past the parked rover. The position error then grows and the virtual walls are off until a tag is seen. Not tested with images.
@@ -44,7 +47,8 @@ covered depth camera was driven 16 m blind without a word. After: no contact in 
 
 | Fault | What the rover does now |
 |---|---|
-| Depth camera frozen, covered, silent or without structure | stands still, says why, goes on when it is good again |
+| Depth camera frozen, covered or silent | stands still, says why, goes on when it is good again |
+| Half of the depth picture covered | does not drive forward ("blind in a part of the way ahead"): the mission is not finished |
 | IMU silent, frozen or impossible values | stands still, goes on when it answers, fault after 90 s |
 | All encoders dead | says so, finishes on the motor commands; the dig can be missed |
 | Encoders reversed | fault with the reason |
@@ -54,6 +58,7 @@ covered depth camera was driven 16 m blind without a word. After: no contact in 
 Still open, no contact but the mission fails:
 - [ ] IMU drifting 3 deg/s: not recognised, 3-5 m off. Encoders x 2 (wrong `counts_per_rev`): it says it drives too fast but goes on, 2-4 m off. Do the 2 m drive. **needs the rover**.
 - [ ] IMU knocked round by 60 deg on the way: 3 m off until it sees a tag again.
+- [ ] Unit test `test_realsense` (test_depth_only_rover_holds_when_depth_stops) fails since the frozen-picture stop: it sends one identical picture for 3 s while the rover drives, which is what a frozen camera looks like. Give its pictures a little noise? **needs your answer**; neither the test nor the stop was changed.
 - [ ] Depth values x 2 or 15 % noise: the dig is not reached.
 - [ ] One side's encoders dead: dig missed, or a wrong "turn direction mismatch" fault.
 
