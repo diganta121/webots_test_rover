@@ -9,7 +9,7 @@ import tests  # noqa: F401,E402
 from tests import IsolatedTest
 from autonomy import navigator as nv
 from autonomy.config import load_config
-from tests.harness import front_of_cfg, run_mission, test_overrides
+from tests.harness import front_of_cfg, passable_layout, run_mission, test_overrides
 
 
 def _loop(secs, start, mode="competition", beats=None, link=None, stage=5, overrides=None, hook=None, dt=0.05):
@@ -45,13 +45,23 @@ TOUR = {"mission": {"mode": "tour", "tour": [1]}}
 
 class ArenaAcceptance(IsolatedTest):
     def test_cluttered_full_cycle_finishes_in_competition_and_faults_in_debug(self):
-        ov = {"mission": {"cycles_total": 1}}
-        r = run_mission(6, seed=4, secs=400, clutter=True, overrides=dict(ov, autonomy={"mode": "competition"}))
+        """The layout used to produce the blocked route by chance (none any more on cbd7839, no way through at all for the 0.51 m wide rover), so now the
+        route is reported blocked once, at 10 s, in a layout the rover fits through."""
+        def run(mode):
+            st = dict(n=0)
+
+            def blocked_once(i, t, cfg, io, core, cmd):
+                if t > 10.0 and not st["n"] and core.mission.state == "GOTO" and core.nav.mode not in nv.END_MODES and core.nav.mode != nv.IDLE:
+                    st["n"] = 1
+                    core.nav._go(nv.NO_PATH, "forced by the test")
+            return run_mission(6, seed=4, secs=400, clutter=True, hook=blocked_once,
+                               overrides={"mission": {"cycles_total": 1}, "autonomy": {"mode": mode}, "sim": passable_layout()})
+        r = run("competition")
         self.assertEqual(r["state"], "DONE", r["reason"])
         self.assertFalse(r["collided"])
         self.assertEqual([m for _, m in r["mech"]], ["ARM_DOWN", "ARM_UP", "DUMP"])
         self.assertGreaterEqual(sum(r["core"].mission.recovery.by_kind.values()), 1)   # total is net of the per-step refund
-        d = run_mission(6, seed=4, secs=400, clutter=True, overrides=dict(ov, autonomy={"mode": "debug"}))
+        d = run("debug")
         self.assertEqual(d["state"], "FAULT")
         self.assertEqual(d["core"].mission.recovery.total, 0)
 

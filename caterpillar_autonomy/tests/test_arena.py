@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
-from tests.harness import assert_median_and_worst, run_mission
+from tests.harness import assert_median_and_worst, passable_layout, run_mission      # (passable_layout: the full one is too tight for the 0.51 m wide rover)
 
 
 def pose_errors():
@@ -29,7 +29,7 @@ class ArenaTests(unittest.TestCase):
         max_err = {}
         for seed in (1, 2, 3, 4):
             errs, hook = pose_errors()
-            r = run_mission(5, seed=seed, secs=300, clutter=True, hook=hook, overrides={"mission": {"tour": [2, 0]}})
+            r = run_mission(5, seed=seed, secs=300, clutter=True, hook=hook, overrides={"mission": {"tour": [2, 0]}, "sim": passable_layout()})
             self.assertEqual(r["state"], "DONE", (seed, r["reason"]))
             self.assertFalse(r["collided"], seed)
             self.assertEqual(r["craters"], 0, seed)
@@ -44,7 +44,7 @@ class ArenaTests(unittest.TestCase):
         errs, hook = pose_errors()
         r = run_mission(5, seed=3, secs=300, clutter=True, hook=hook,
                         overrides={"mission": {"tour": [2, 0]}, "depth": {"enabled": True}, "yolo": {"enabled": True, "use_layout_prior": False},
-                                   "slam": {"use_prior_map": False}})
+                                   "slam": {"use_prior_map": False}, "sim": passable_layout()})
         self.assertEqual(r["state"], "DONE", r["reason"])
         self.assertFalse(r["collided"])
         self.assertEqual(r["craters"], 0)
@@ -54,11 +54,11 @@ class ArenaTests(unittest.TestCase):
     def test_without_depth_or_yolo_unknown_craters_are_hit(self):
         """Control for the test above: the 2D LiDAR alone cannot see craters."""
         r = run_mission(5, seed=3, secs=300, clutter=True, overrides={"mission": {"tour": [2, 0]}, "yolo": {"use_layout_prior": False},
-                                                                     "slam": {"use_prior_map": False}})
+                                                                     "slam": {"use_prior_map": False}, "sim": passable_layout()})
         self.assertGreater(r["craters"], 0)
 
     def test_full_cycle_with_mechanism_in_cluttered_arena(self):
-        r = run_mission(6, seed=4, secs=400, clutter=True, overrides={"mission": {"cycles_total": 1}, "autonomy": {"mode": "competition"}})
+        r = run_mission(6, seed=4, secs=400, clutter=True, overrides={"mission": {"cycles_total": 1}, "autonomy": {"mode": "competition"}, "sim": passable_layout()})
         self.assertEqual(r["state"], "DONE", r["reason"])
         self.assertEqual([m for _, m in r["mech"]], ["ARM_DOWN", "ARM_UP", "DUMP"])
         self.assertFalse(r["collided"])

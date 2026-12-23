@@ -22,7 +22,7 @@ from autonomy.core import AutonomyCore  # noqa: E402
 from autonomy.lidar_proc import OccupancyGrid  # noqa: E402
 from autonomy.mathutil import Pose2D  # noqa: E402
 from autonomy.sim.kinsim import SimIO  # noqa: E402
-from tests.harness import test_overrides  # noqa: E402
+from tests.harness import SMALL_ROVER, test_overrides  # noqa: E402
 
 
 def _avoiding_nav(cfg):
@@ -117,10 +117,11 @@ def _selffix_run(fault, secs=70.0, dt=0.05):
     """The selffix tour (config/robot.yaml selffix.overrides: tag 2, depth on, dim-render tag gate) in DEBUG mode on the layout arena, from the
     arena start pose, with one fault injected through FaultWrap. Returns (core, sim)."""
     ov = test_overrides(clutter=True, fast=False)
+    ov.update({k: dict(v) for k, v in SMALL_ROVER.items()})              # the place is between two things 0.37 m from the route: only the small rover fits
     ov["autonomy"] = {"mode": "debug"}
     ov["mission"] = {"mode": "tour", "tour": [2]}
     ov["vision"] = {"min_decision_margin": 8.0}
-    ov["depth"] = {"enabled": True}
+    ov["depth"]["enabled"] = True
     cfg = load_config(profile="webots", stage=6, overrides=ov)
     io = FaultWrap(SimIO(cfg, seed=0), parse_schedule([fault]))
     core = AutonomyCore(cfg)
