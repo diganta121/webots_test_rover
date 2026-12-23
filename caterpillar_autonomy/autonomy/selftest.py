@@ -981,7 +981,9 @@ class SelfTest:
                        "(needs the tag to stay in view). Press Pivot or Skip.", ("Pivot", "Skip"))
         if piv == "Pivot":
             u0 = [o.center_px[0] for o in core.obs_all][:1]
-            tr1 = self._pivot(20.0)
+            # towards the tag's side, so that it crosses the picture: with the camera 16 cm left of the middle the tag stands right of the picture's
+            # centre, always turning left pushed it out of view and the check was left out without a word
+            tr1 = self._pivot(-20.0 if u0 and u0[0] > cam.cx else 20.0)
             self.sleep(0.6)
             o1 = [o.center_px[0] for o in core.obs_all][:1]
             self._pivot(-math.degrees(tr1["turned"]))
@@ -995,6 +997,8 @@ class SelfTest:
             dev = abs(fx_rot / cam.fx - 1.0)
             info["fov_check_pct"] = round(dev * 100, 1)
             r["text"] += f". Pivot check: focal length {fx_rot:.0f} px vs {cam.fx:.0f} px in use ({dev * 100:+.1f} %)" + ("" if dev < 0.04 else " - the field of view IS off")
+        elif piv == "Pivot":
+            r["text"] += ". The field-of-view turn gave no result: the tag left the picture, the turn failed or it was too small"
         for path, val in r["fix"].items():
             if path == "vision.tag_size_m" and not self.readonly:       # a printed tag has the size it has: never changed without a person saying so
                 a = ("Keep" if getattr(self._tl, "batch", False) else
