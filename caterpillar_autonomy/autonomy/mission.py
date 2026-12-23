@@ -244,7 +244,8 @@ class Mission:
         self.t_state = 0.0
         self.seq = 0
         self._mech_pending = None
-        self.arm_out = False         # an arm action was sent and nothing says that the arm is up again
+        self.hw = cfg.get("profile") == "hardware"
+        self.arm_out = self.mech_on and self.hw      # an arm action was sent and nothing says that the arm is up again (real arm: unknown after a program start)
         self._arm_was = False
         self._mech_sent, self._mech_busy = 0.0, False
         self.mech_resend_s = float(mc.get("mech_resend_s", 2.0))
@@ -579,19 +580,20 @@ class Mission:
             self.seq += 1
             self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t0), t, False
             return {"mech_action": action, "mech_seq": self.seq}, False
-        if mech.seq == seq and (mech.result or "").startswith(("UNKNOWN", "LIMITS")):
+        if mech.seq == seq and (mech.result or "").startswith(("UNKNOWN", "LIMITS", "REFUSED")):
             self.arm_out = self._arm_was             # refused: the board moved nothing
         failed = (f"{action}: {mech.result}" if mech.seq == seq and mech.result and mech.result != "DONE"
                   else f"{action}: timeout" if t - t0 > timeout else "")
-        if failed and self.zone.mech_failed(failed, t):
+        not_up = action == "ARM_UP" or (action == "DUMP" and self.arm_out)       # the arm may be down or out: never drive on, ask the operator
+        if failed and not not_up and self.zone.mech_failed(failed, t):
             self._mech_pending = None                # zone mission, competition mode: logged; the rover still goes to dump
             return {}, True
         if mech.seq == seq and mech.result and mech.result != "DONE":
-            self.fault(f"mechanism {action}: {mech.result}", t)
+            self.fault(f"mechanism {action}: {mech.result}" + ("; look at the arm, then Retry" if not_up else ""), t)
             self._mech_pending = None
             return {}, False
         if t - t0 > timeout:
-            self.fault(f"mechanism {action}: timeout", t)
+            self.fault(f"mechanism {action}: timeout" + ("; look at the arm, then Retry" if not_up else ""), t)
             self._mech_pending = None
             return {}, False
         if mech.seq != seq and t - t0 >= self.mech_resend_s:
@@ -599,10 +601,19 @@ class Mission:
             return {"mech_action": action, "mech_seq": seq}, False
         return {}, False
 
+    def _arm_block(self, mech):
+        """Why the real 4-DOF arm waits for the operator ("" = it does not, or there is none)."""
+        if not self.mech_on or not self.hw:
+            return ""
+        fb = mech.arm if mech is not None else None
+        if fb is None:
+            return "no feedback from the arm board" if self.arm is not None else ""
+        return fb.block
+
     def _arm_run(self, task, mech, t, out):
         """Run one arm task (dig | dump | stow) on the excavation machine. Returns True when the mission may go on.
-        Competition mode never faults the mission over the arm: a failed scoop is logged and the mission continues (the machine already
-        retried shallower / slower); debug mode faults with the reason."""
+        Competition mode does not fault the mission over a failed scoop: it is logged and the mission continues (the machine already
+        retried shallower / slower), unless the arm is not back in its stow pose: then the rover must not drive; debug mode faults with the reason."""
         ex = self.arm
         if self._arm_task != task:
             ex.start(task, t)
@@ -627,6 +638,10 @@ class Mission:
         if o.ok:
             self.arm_out = False                     # every arm task ends stowed
             return True
+        off = [abs(fb.servo_deg[j.channel] - h) for j, h in zip(ex.chain.joints, ex.chain.home_servo())] if fb is not None and fb.servo_deg else [math.inf]
+        if ex.competition and not max(off) <= float(self.cfg["arm"]["dig"]["tracking_tol_deg"]):
+            self.fault(f"arm {task} failed and the arm is not stowed ({o.info.get('why') or o.fault or why}): look at the arm, then Retry", t)
+            return False
         if ex.competition:
             self.log(f"arm {task} failed ({o.info.get('why') or o.fault or why}): continuing the mission", "WARN", "arm")
             return True
@@ -655,6 +670,11 @@ class Mission:
             else:
                 self._resume_step(t, "back from manual")
         if not self.running:
+            return out
+        block = self._arm_block(mech)
+        if block:
+            self._arm_task = self._mech_pending = None           # Retry begins the arm task again
+            self.fault(f"arm: {block}", t)
             return out
         self.zone.tick(c, t)                         # may end the dig leg (time limit) or accept / turn at the dig point
         if not self.running:

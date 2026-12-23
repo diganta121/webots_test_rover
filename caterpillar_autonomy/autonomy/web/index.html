@@ -345,6 +345,8 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <div class="small" id="armMsg"></div>
     <h2 style="margin-top:10px">Jog (servo degrees)</h2><div id="armJog"></div>
     <div class="row"><button class="acc" onclick="ARM.sendJog()">Send to arm</button><button onclick="ARM.toHome()">Home pose</button>
+      <button onclick="ARM.operator('confirm_home')" title="real arm: needed once after every program start, before the first motion">Arm is at home</button>
+      <button onclick="ARM.operator('clear_stop')" title="real arm: after an overload or lost current data, when you have looked at the arm">Clear arm stop</button>
       <label class="small">target x <input id="armTx" size="5" value="1.0"> y <input id="armTy" size="5" value="0.0"> z <input id="armTz" size="5" value="0.1"> pitch <input id="armTp" size="5" value="55"></label>
       <button onclick="ARM.solve()">Solve IK</button></div>
     <h2 style="margin-top:10px">Current (mA): arm, left, right, total</h2>

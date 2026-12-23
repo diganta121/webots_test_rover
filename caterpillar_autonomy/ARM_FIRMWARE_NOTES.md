@@ -15,6 +15,42 @@
 - Turning the mechanism on (or stage 6) with `arm.enabled: false` makes the mission send `ACTION ARM_DOWN` / `DUMP` (`autonomy/mission.py:688-719`). The pasted firmware would carry them out with old-arm poses.
 - The sure way is to leave the board or servo supply disconnected.
 
+## What the host protects now (2026-12-23)
+
+Code: `autonomy/arm/guard.py` (rules), `adapters/hardware.py` `MechanismEsp32` (sends), `autonomy/mission.py` (stops the rover), settings `arm.guard` in
+`config/robot.yaml`. Tested only against a simulated board (`tests/test_arm_protection.py`), **never on the real one**. Firmware unchanged, arm still off by
+default. Where the findings below say "host workaround", this table says what was built. "Stop" = one HOLD, then no arm command until the operator
+presses "Clear arm stop" on the Arm tab; the mission goes to FAULT and says why. RELAX is never sent.
+
+| # | Protection | What it does |
+|---|---|---|
+| 1 | JOINTS numbers | Go on from the number in the ARM line. A higher number counts only when two ARM lines in a row agree (a garbled one would block the board). |
+| 2 | ACTION on the 4-DOF board | ARM_DOWN, ARM_UP and DUMP are refused (`REFUSED, nothing sent: ...`). The board is known from HELLO_ACK, before its first line. The 1-DOF board still gets them. |
+| 3 | ACTION numbers | Program start time x 1000 + mission number; answers from an earlier program are ignored. |
+| 4 | Limits | `arm.guard.limit_*` (270 degree table) and `arm.joints.*.limit_*`, the tighter one. Outside, NaN or a wrong count: refused and stop. |
+| 5 | Resting currents | At the confirmation: left, right, total and total - left - right must be within +-1000 mA (1 s mean). No data = refused too. |
+| 6 | "Arm is at home" | Needed after every program start, reconnect or board restart. Refused when the board reports other angles than home, or when `arm.joints.*.home_deg` is not the board's home. |
+| 7 | OVL, lost or old current data (0.5 s), brown-out | Stop. After OVL there is no back-off: the board drops commands while the current is high. |
+| 8 | Overload seen by the host | At once 3 degrees back along the reported path, again after 0.4 s if the current is still high, at most 3 steps. Then always stop. Never after an emergency stop. |
+
+Mission: when ARM_UP fails, a DUMP does not end, or an arm task fails with the arm not in its stow pose, the rover stops and asks instead of driving on.
+On the hardware profile the arm position is unknown after a program start: the arm is raised first; if that is refused, nothing drives.
+
+**Safe choices made, the owner may want others**
+- On the real board every overload ends at the operator. The automatic "shallower and slower" retries of `excavate.py` now happen only in simulation.
+- `arm.joints` still describes the old arm, because its geometry (`zero_deg`, links) is not measured. So the confirmation is refused with the shipped file and
+  the arm cannot move. To use it: copy limits and home from `arm.guard`, set `servo_max_deg: 270`, and measure `zero_deg`, `sign`, links and mount.
+- After a program crash with the arm away from home: support the arm, switch the board off, place it at home, switch it on.
+
+**Not protected**
+- The board reports ordered angles, not measured ones: "stowed", "home" and "back 3 degrees" are what was ordered. The operator has to look.
+- After a stop the servos stay powered and may still push. If OVL comes before the host sees the overload, nothing unloads them.
+- A dead sensor that reads about 0 mA passes the resting check. The board's own limit still uses uncalibrated constants (finding 5).
+- A hung host, a lost USB cable, damaged JOINTS text (no checksum), the elbow pulse at power-up, a missing E-stop input (finding 8), another program on the port.
+- A board restart is seen only after it happened, and only if an ARM line with LOCKED arrives; the servos are without power until then.
+- ROS split (brain and base in two programs): arm feedback and the two buttons are not carried over the link, so with `arm.enabled` the mission refuses to start.
+- The numbers in `arm.guard` (1000 mA, 3 degrees, 0.4 s, 3 steps) are estimates, not measurements.
+
 ## The 8 findings
 
 ### 1. Overload hold keeps pushing. Confirmed.

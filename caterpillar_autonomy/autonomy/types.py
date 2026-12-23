@@ -64,6 +64,7 @@ class ArmFeedback:
     limits_ok: bool = False           # the board accepts joint commands (LIMITS_CONFIRMED)
     nack: str = ""                    # last JOINTS refusal (LIMITS_NOT_CONFIRMED ...), "" = none
     ovl: str = ""                     # the board's own last-line stop reason ("" = none)
+    block: str = ""                   # real arm: why the host sends no arm command until the operator acts (autonomy/arm/guard.py), "" = free
 
 
 @dataclass
