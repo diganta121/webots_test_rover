@@ -84,7 +84,7 @@ DEFAULTS = {
                                      # lethal stays a superset of the old depth obstacles on flat ground. Applies up AND down.
         "max_roughness_m": 0.03,     # RMS of the ground about its plane under the footprint: 3 cm RMS ~ 10 cm peak-to-valley = the
                                      # guessed clearance (high-centering). CALIBRATE with the clearance.
-        "max_drop_m": 0.08,          # depth of a hole / crater below the local ground: a wheel (r 0.08) that drops deeper than its radius
+        "max_drop_m": 0.085,          # depth of a hole / crater below the local ground: a wheel (r 0.08) that drops deeper than its radius
                                      # cannot roll out and the body sits on the rim. Sharp-walled holes are also caught by max_step.
         "unknown": "cost",           # lethal | cost | allowed_near_known. 'cost': the global planner may route through unseen ground (it
                                      # must, to explore) at unknown_cost; occlusion shadows behind a lip are lethal drops anyway; the
