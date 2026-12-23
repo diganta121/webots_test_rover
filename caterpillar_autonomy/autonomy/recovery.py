@@ -876,7 +876,9 @@ class Recovery:
             if self._tilt_on_t is None:
                 self._tilt_on_t = t
             stuck_s = float(self._a("tilt_stuck_s"))
-            if stuck_s > 0 and t - self._tilt_on_t >= stuck_s and ms.running:
+            zone = getattr(ms, "zone", None)
+            digging = zone is not None and zone.spot_dig and ms.mech_on and ms.state in ("EXC_ARM_DOWN", "EXC_ARM_UP")   # arm in the sand: stay held
+            if stuck_s > 0 and t - self._tilt_on_t >= stuck_s and ms.running and not digging:
                 if not (self.active and self.kind == "tilt"):
                     self.engage("tilt", f"tilt held {t - self._tilt_on_t:.0f} s: backing down the slope", t)
                 if self.active and self.kind == "tilt":

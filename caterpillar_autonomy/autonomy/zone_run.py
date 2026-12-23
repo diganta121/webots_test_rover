@@ -143,7 +143,11 @@ class ZoneRun:
     def scoop_done(self, c):
         """One excavate command is finished. More to do in this cycle: put "drive to the next spot, excavate" in front of the way back."""
         st, m, d, p = self.step, self.m, self.dig_cfg, self._pose()
-        if not self.active or d["method"] != "spot" or self.arm_failed:
+        if not self.active:
+            return
+        self.done = True                                         # at once, not in the next tick: a manual switch in between would dig twice
+        self.summary[-1]["dug"] = self.summary[-1]["dug"] or not self.arm_failed
+        if d["method"] != "spot" or self.arm_failed:
             return
         k = int(st.get("scoop", 0)) + 1
         self.summary[-1]["scoops"] = k
@@ -370,7 +374,11 @@ class ZoneRun:
             self.shifted = True
             wp["x"] += (sp["x"] - wp["x"]) / d * s
             wp["y"] += (sp["y"] - wp["y"]) / d * s
-            self._note(f"the excavation point is blocked: one try {s:.2f} m nearer the start")
+            if "cx" in wp and self.dig_cfg["method"] == "spot":     # random spot + shift may be too far from the given point to count
+                r, keep = math.hypot(wp["x"] - wp["cx"], wp["y"] - wp["cy"]), float(wp["tol_m"]) - float(self.dig_cfg["keep_in_m"])
+                if r > keep > 0:
+                    wp["x"], wp["y"] = wp["cx"] + (wp["x"] - wp["cx"]) * keep / r, wp["cy"] + (wp["y"] - wp["cy"]) * keep / r
+            self._note(f"the excavation point is blocked: one try up to {s:.2f} m nearer the start")
             m._enter_step(t, "dig point moved")
         else:
             self.dump_fails += 1

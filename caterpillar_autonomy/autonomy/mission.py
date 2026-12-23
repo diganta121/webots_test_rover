@@ -244,6 +244,9 @@ class Mission:
         self.t_state = 0.0
         self.seq = 0
         self._mech_pending = None
+        self.arm_out = False         # an arm action was sent and nothing says that the arm is up again
+        self._arm_was = False
+        self._mech_sent, self._mech_busy = 0.0, False
         self.mech_resend_s = float(mc.get("mech_resend_s", 2.0))
         self._dist = 0.0
         self._was_manual = False
@@ -328,7 +331,7 @@ class Mission:
         if self.state in (STOPPED, DONE, FAULT):
             self.idx, self.cycle, self.reason = 0, 0, ""
             self.route = None
-            self._arm_task = None
+            self._arm_task = self._mech_pending = None           # an old DONE must not count for a new command
             self.recovery.reset_run()
             self.deferred, self._retried = [], set()
             self.zone.reset()
@@ -337,6 +340,9 @@ class Mission:
             self.running = True
             self._scanned = False                # the first tag step of this run starts with a full look-around (search.scan_first)
             self._enter_step(t, "Start")
+            if self.running and self.mech_on and self.arm_out:   # stopped in the middle of a scoop: never drive with the arm in the sand
+                self._scanned = False                            # (the step begins again after this)
+                self._set(RECOVER_ARM, t, "Start: the arm may still be down: raising the arm first")
 
     def stop(self):
         self.running = False
@@ -350,6 +356,9 @@ class Mission:
             self.running = True
             self.nav.retry()
             self.step_t0 = t                     # a fresh time budget, or a step time-out faults again at once
+            if self.state == FAULT and self.mech_on and self.arm_out:
+                self._mech_pending = self._arm_task = None
+                return self._set(RECOVER_ARM, t, "Retry: the arm may still be down: raising the arm first")
             self._set(GOTO, t, f"Retry: searching / approaching again ({self.step_text()})")
 
     def fault(self, why, t, kind=None):
@@ -417,7 +426,7 @@ class Mission:
             self._mech_pending = None
             self._set(RECOVER_ARM, t, "recovery done: raising the arm first")
         else:
-            self._enter_step(t, "recovery done")
+            self._resume_step(t, "recovery done")
 
     # -------------------------------------------------------------- internals
     def _to(self, state, why="", force=False):
@@ -526,6 +535,13 @@ class Mission:
         self.idx += 1
         self._enter_step(t, why)
 
+    def _resume_step(self, t, why):
+        """Go on after an interruption (manual, recovery): the step again, or the next one when its dig / dump was already done."""
+        if self.zone.work_done():
+            self._next(t, why + ", this step's work was already done")
+        else:
+            self._enter_step(t, why)
+
     def _hold_done(self, t, why=""):
         if self.route and self.route["i"] < len(self.route["wps"]) - 1:
             self._next_wp(t)
@@ -548,12 +564,23 @@ class Mission:
             if not self.mech_on:
                 return {}, True
             self.seq += 1
-            self._mech_pending = (self.seq, t)
+            self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t), t, False
+            self._arm_was, self.arm_out = getattr(self, "arm_out", False), True
             return {"mech_action": action, "mech_seq": self.seq}, False
         seq, t0 = self._mech_pending
         if mech.seq == seq and mech.result == "DONE":
             self._mech_pending = None
+            self.arm_out = action == "ARM_DOWN"
             return {}, True
+        self._mech_busy = self._mech_busy or (mech.seq == seq and mech.result == "BUSY")      # kept: the late DONE of the old action replaces the BUSY
+        if self._mech_busy and t - t0 <= timeout + float(self.zone.dig_cfg["timeout_s"]):
+            if t - self._mech_sent < self.mech_resend_s:
+                return {}, False                     # still doing the action before this one (a scoop cut off by manual / Stop): stand still, ask again
+            self.seq += 1
+            self._mech_pending, self._mech_sent, self._mech_busy = (self.seq, t0), t, False
+            return {"mech_action": action, "mech_seq": self.seq}, False
+        if mech.seq == seq and (mech.result or "").startswith(("UNKNOWN", "LIMITS")):
+            self.arm_out = self._arm_was             # refused: the board moved nothing
         failed = (f"{action}: {mech.result}" if mech.seq == seq and mech.result and mech.result != "DONE"
                   else f"{action}: timeout" if t - t0 > timeout else "")
         if failed and self.zone.mech_failed(failed, t):
@@ -579,7 +606,7 @@ class Mission:
         ex = self.arm
         if self._arm_task != task:
             ex.start(task, t)
-            self._arm_task, self._arm_t0 = task, t
+            self._arm_task, self._arm_t0, self.arm_out = task, t, True
         fb = mech.arm if mech is not None else None
         o = ex.step(t, fb)
         for e in ex.drain_log():
@@ -598,6 +625,7 @@ class Mission:
             return False
         self._arm_task = None
         if o.ok:
+            self.arm_out = False                     # every arm task ends stowed
             return True
         if ex.competition:
             self.log(f"arm {task} failed ({o.info.get('why') or o.fault or why}): continuing the mission", "WARN", "arm")
@@ -625,7 +653,7 @@ class Mission:
             if self.mech_on:
                 self._set(RECOVER_ARM, t, "back from manual: raising the arm first")
             else:
-                self._enter_step(t, "back from manual")
+                self._resume_step(t, "back from manual")
         if not self.running:
             return out
         self.zone.tick(c, t)                         # may end the dig leg (time limit) or accept / turn at the dig point
@@ -671,7 +699,7 @@ class Mission:
                 self._hold_done(t, "settle time over")
         elif st == RECOVER_ARM and self.arm is not None:
             if self._arm_run("stow", mech, t, out):
-                self._enter_step(t, "arm is stowed")
+                self._resume_step(t, "arm is stowed")
         elif st == ARM_DOWN and self.arm is not None:
             if self._arm_run("dig", mech, t, out):
                 self.zone.scoop_done(c)
@@ -682,7 +710,10 @@ class Mission:
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done and (self.mech_on or t - self.t_state >= float(dg["hold_s"])):
                 self.zone.scoop_done(c)
-                self._set(SETTLE, t, "scoop finished: hold")
+                if self.zone.arm_failed and self.arm_out:
+                    self._set(ARM_UP, t, "the scoop did not end properly: raising the arm before driving")
+                else:
+                    self._set(SETTLE, t, "scoop finished: hold")
         elif st == DUMP and self.arm is not None:
             if self._arm_run("dump", mech, t, out):
                 self._set(SETTLE, t, "dumped")
@@ -690,10 +721,7 @@ class Mission:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                if self.zone.work_done():            # interrupted after the dig / dump itself: do not do it twice
-                    self._next(t, "arm is up, this step's work was already done")
-                else:
-                    self._enter_step(t, "arm is up")
+                self._resume_step(t, "arm is up")
         elif st == ARM_DOWN:
             f, done = self._mech("ARM_DOWN", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
@@ -714,7 +742,8 @@ class Mission:
             f, done = self._mech("ARM_UP", mech, t, mc["excavate"]["action_timeout_s"])
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
             if done:
-                self._set(RETREAT if self._ex()["retreat"] else SETTLE, t, "arm is up" + (": backing out" if self._ex()["retreat"] else ""))
+                back = self._ex()["retreat"] and not self.zone.spot_dig      # a spot dig did not drive into the sand: nothing to back out of
+                self._set(RETREAT if back else SETTLE, t, "arm is up" + (": backing out" if back else ""))
         elif st == RETREAT:
             self._dist += -c.ds
             ex = self._ex()
