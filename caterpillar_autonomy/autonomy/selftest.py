@@ -1760,8 +1760,12 @@ class SelfTest:
                 sus.append("both are off: check camera.hfov_rad ('Camera focal length' step) first, then camera.z_m / pitch_deg")
         else:
             sus.append(f"VO reads {'more' if ratio > 1 else 'less'} than the tag range: VO scales with camera.z_m (now {cc['z_m']}), the range with the printed tag size")
-        a = self.ask(f"{'; '.join(sus)}. Apply camera.z_m = {z_new} (was {cc['z_m']}), set vo.scale = {round(1.0 / ratio, 3)} instead (last resort), or keep?",
-                     ("Set camera.z_m", "Set vo.scale", "Keep"))
+        cal = self.app.cfg.get("calibration") or {}
+        z_ok = abs(z_new / cc["z_m"] - 1.0) <= float(cal.get("vo_max_z_change", 0.30))      # 3 deg of pitch error alone asked for z = 1.19 m (CALIB_CROSSCHECK.md F5)
+        if not z_ok:
+            sus.append(f"a camera height of {z_new} m is far from the setting: measure the height with a tape and check camera.pitch_deg (now {cc['pitch_deg']}) with 'Depth camera floor calibration'")
+        a = self.ask(f"{'; '.join(sus)}. " + (f"Apply camera.z_m = {z_new} (was {cc['z_m']}), set" if z_ok else "Set") + f" vo.scale = {round(1.0 / ratio, 3)} instead (last resort), or keep?",
+                     ("Set camera.z_m", "Set vo.scale", "Keep") if z_ok else ("Keep", "Set vo.scale"))
         if a == "Set camera.z_m":
             self.fix("camera.z_m", z_new)
         elif a == "Set vo.scale":
@@ -1843,7 +1847,7 @@ class SelfTest:
         # principal point far from the image centre = too few views near the top / bottom / sides (calib_lab: 16 px off in cy gave a
         # 1.2-1.7 deg pitch error downstream). Real lenses are rarely > 4 % off centre.
         off = max(abs(res["cx"] - size[0] / 2) / size[0], abs(res["cy"] - size[1] / 2) / size[1])
-        if off > 0.03:
+        if off > float((self.app.cfg.get("calibration") or {}).get("principal_max_frac", 0.03)):
             return WARN, msg + (f": the principal point is {off * 100:.0f} % from the image centre (cx {res['cx']:.0f}, cy {res['cy']:.0f}); usually "
                                 "too few views near the image edges: redo with the board also at the TOP, BOTTOM and each SIDE, tilted both ways"), res
         return (PASS if rms < 0.8 else WARN), msg + ("" if rms < 0.8 else ": rms is high, redo with a flatter board / more light"), res
