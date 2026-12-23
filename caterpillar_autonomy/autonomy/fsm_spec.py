@@ -338,6 +338,7 @@ def _mission_edges():
     M = _E
     return [
         M([ms.STOPPED, ms.DONE, ms.FAULT], ENTER_STEP, "Start (the plan begins at step 1)", [], "", "start>ENTER_STEP"),
+        M([ms.STOPPED, ms.DONE, ms.FAULT], ms.RECOVER_ARM, "Start / Retry after a stop in the middle of an arm action: raise the arm first", [], "", "start>RECOVER_ARM"),
         M(ms.FAULT, ms.GOTO, "Retry: search / approach again with a fresh time budget", [], "", "FAULT>GOTO"),
         M(ENTER_STEP, ms.GOTO, "the step is a goto / waypoint / route step"),
         M(ENTER_STEP, ms.PAUSE, "the step is a pause"),

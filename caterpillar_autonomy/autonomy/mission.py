@@ -331,7 +331,7 @@ class Mission:
         if self.state in (STOPPED, DONE, FAULT):
             self.idx, self.cycle, self.reason = 0, 0, ""
             self.route = None
-            self._arm_task = None
+            self._arm_task = self._mech_pending = None           # an old DONE must not count for a new command
             self.recovery.reset_run()
             self.deferred, self._retried = [], set()
             self.zone.reset()
@@ -340,6 +340,9 @@ class Mission:
             self.running = True
             self._scanned = False                # the first tag step of this run starts with a full look-around (search.scan_first)
             self._enter_step(t, "Start")
+            if self.running and self.mech_on and self.arm_out:   # stopped in the middle of a scoop: never drive with the arm in the sand
+                self._scanned = False                            # (the step begins again after this)
+                self._set(RECOVER_ARM, t, "Start: the arm may still be down: raising the arm first")
 
     def stop(self):
         self.running = False
@@ -353,6 +356,9 @@ class Mission:
             self.running = True
             self.nav.retry()
             self.step_t0 = t                     # a fresh time budget, or a step time-out faults again at once
+            if self.state == FAULT and self.mech_on and self.arm_out:
+                self._mech_pending = self._arm_task = None
+                return self._set(RECOVER_ARM, t, "Retry: the arm may still be down: raising the arm first")
             self._set(GOTO, t, f"Retry: searching / approaching again ({self.step_text()})")
 
     def fault(self, why, t, kind=None):
@@ -600,7 +606,7 @@ class Mission:
         ex = self.arm
         if self._arm_task != task:
             ex.start(task, t)
-            self._arm_task, self._arm_t0 = task, t
+            self._arm_task, self._arm_t0, self.arm_out = task, t, True
         fb = mech.arm if mech is not None else None
         o = ex.step(t, fb)
         for e in ex.drain_log():
@@ -619,6 +625,7 @@ class Mission:
             return False
         self._arm_task = None
         if o.ok:
+            self.arm_out = False                     # every arm task ends stowed
             return True
         if ex.competition:
             self.log(f"arm {task} failed ({o.info.get('why') or o.fault or why}): continuing the mission", "WARN", "arm")

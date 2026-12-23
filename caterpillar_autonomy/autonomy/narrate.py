@@ -71,7 +71,7 @@ def narrate(n):
     if ms == "DUMP":
         return head + "dumping the load.", "dump"
     if ms == "RECOVER_ARM":
-        return "Back in autonomy after manual control: raising the arm first.", "recover_arm"
+        return "Going on after an interruption: raising the arm first.", "recover_arm"
     if ms != "GOTO":
         return f"{ms}.", ms
     target = n.get("target_desc") or _tag(n)

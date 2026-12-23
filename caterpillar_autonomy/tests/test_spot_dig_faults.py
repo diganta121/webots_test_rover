@@ -133,6 +133,25 @@ class ArmUpBeforeDriving(IsolatedTest):
         self.assertEqual(r.moved_busy, [])
         self.assertEqual(r.b.done, ["EXCAVATE", "ARM_UP", "EXCAVATE", "EXCAVATE", "DUMP"])
 
+    def test_stop_and_start_during_a_scoop(self):
+        r = Rig(one())
+        r.scoop()
+        r.m.stop()
+        r.tick()
+        r.m.start(r.t)
+        self.assertEqual(r.m.state, RECOVER_ARM)
+        self.assertEqual(r.finish(), DONE)
+        self.assertEqual(r.moved_busy, [])
+        self.assertEqual(r.b.done, ["EXCAVATE", "ARM_UP", "EXCAVATE", "EXCAVATE", "DUMP"])
+
+    def test_retry_after_a_fault_during_a_scoop(self):
+        r = Rig(one())
+        r.scoop()
+        r.m.fault("test", r.t)
+        self.assertEqual(r.m.state, FAULT)
+        r.m.retry(r.t)
+        self.assertEqual(r.m.state, RECOVER_ARM)
+
     def test_a_normal_start_does_not_touch_the_arm(self):
         r = Rig(one())
         r.m.start(0.0)
