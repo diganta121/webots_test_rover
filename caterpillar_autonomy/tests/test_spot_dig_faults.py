@@ -183,5 +183,22 @@ class SpotsStayInside(IsolatedTest):
             self.assertLessEqual(math.dist((w["x"], w["y"]), (w["cx"], w["cy"])), 0.351, seed)
 
 
+class Dashboard(IsolatedTest):
+    def app(self):
+        from tests.apprun import SimApp
+        cfg = one()
+        a = SimApp(stage=6, overrides=dict(start_pose=cfg["start_pose"], mission=cfg["mission"]))
+        self.addCleanup(a.stop)
+        return a.app
+
+    def test_looking_at_the_behaviour_tab_does_not_move_the_dig_spot(self):
+        app = self.app()
+        app.core.mission.start(0.0)
+        before = dict(app.cfg["waypoints"]["z_dig_0"])
+        self.assertGreater(math.dist((before["x"], before["y"]), (before["cx"], before["cy"])), 0.001)
+        self.assertEqual(len(app.fsm_state()["plan"]["generated"]), 4)
+        self.assertEqual(app.cfg["waypoints"]["z_dig_0"], before)
+
+
 if __name__ == "__main__":
     unittest.main()

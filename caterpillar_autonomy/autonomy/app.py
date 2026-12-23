@@ -1218,7 +1218,7 @@ class App:
                         timeline=dict(epoch=tl.epoch, seq=tl.seq, entries=entries, lost=lost, max=tl.ring.maxlen),
                         values={p: get_path(cfg, p) for p in paths},
                         recovery=dict(order=order or list(RECOVERY_OPTIONS), options=list(RECOVERY_OPTIONS), labels=RECOVERY_LABELS),
-                        plan=dict(waypoints=sorted(cfg.get("waypoints", {})), routes=sorted(cfg.get("routes", {})), steps=copy.deepcopy(c.mission.plan), custom=bool(cfg["mission"].get("plan")), generated=default_plan(cfg, c.mission.mode, c.mission.mech_on),
+                        plan=dict(waypoints=sorted(cfg.get("waypoints", {})), routes=sorted(cfg.get("routes", {})), steps=copy.deepcopy(c.mission.plan), custom=bool(cfg["mission"].get("plan")), generated=default_plan(dict(cfg, waypoints={}), c.mission.mode, c.mission.mech_on),   # own waypoints: it writes them
                                   error=c.mission.plan_error, running=c.mission.running, markers=sorted(cfg["markers"]), tasks=sorted(cfg["tasks"])))
 
     # ------------------------------------------------------------ arm tab (logic in autonomy/arm/tool.py; the page only draws)
