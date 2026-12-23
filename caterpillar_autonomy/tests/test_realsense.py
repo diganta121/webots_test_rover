@@ -736,11 +736,13 @@ class DepthStaleTests(unittest.TestCase):
         core = AutonomyCore(cfg)
         self.addCleanup(core.close)
         core.start(0.0)
-        d = np.full((60, 80), 3.0, np.float32)
+        rng = np.random.default_rng(0)
         for k in range(1, 61):
             t = k * 0.05
             f = SensorFrame(t=t, link_ok=True)
             if t <= depth_t:
+                # a D435 never sends the same picture twice; one repeated picture is what sensor_guard rightly calls frozen once the rover moves
+                d = (3.0 + rng.normal(0.0, 0.01, (60, 80))).astype(np.float32)
                 f.depth, f.depth_new = DepthFrame(t=t, depth=d, fx=60.0, fy=60.0, cx=40.0, cy=30.0), True
             core.step(f)
         return core
