@@ -19,7 +19,7 @@ Also found: the rover drives about 2.3 x faster than commanded (`hardware.full_p
 ## B1. Before the real rover moves (needs the rover)
 - [ ] RealSense udev rule on this laptop (`dialout` is done).
 - [ ] `encoders.counts_per_rev`, front encoder wiring, camera angle, `depth.x_m` (0.0) against `camera.x_m` (0.2) for the same camera, speed, arena and tag positions: FIELD_TEST.md, page 1.
-- [ ] Motor direction: `user_overrides.yaml` (saved on the rover) and `user_overrides.field.yaml` are opposite. Do not copy the field file. Check with wheels raised.
+- [x] Left and right were mixed up on the real rover (reported by the owner). Measured on the recording of 2026-12-22, 3686 picture pairs: the command "turn right" turned it left in 96 % of 217 pairs, never right; "forward" drove forward. `hardware.invert_turn: true` is now set in `user_overrides.yaml` (backup: `user_overrides.backup_2026-12-23.yaml`) and in the field file, whose old setting would have driven backwards. **needs the rover**: confirm with wheels raised, then the turn check (90 deg left must be left). It also explains part of faults 1 and 2: every correction turned the wrong way.
 - [ ] Preflight has never given GO with the real boards and camera.
 
 ## B2. Known faults in software

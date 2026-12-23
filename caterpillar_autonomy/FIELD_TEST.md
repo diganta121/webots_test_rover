@@ -13,7 +13,7 @@ Wheels raised until step 6. One person keeps a hand on the power cut-off. RC tra
 |---|---|---|---|---|
 | 1 | before | USB rule (commands under "Tonight"), RealSense in a USB 3 port, then unplug and plug it in again | file `/etc/udev/rules.d/99-realsense-libusb.rules` exists | the IMU gave no data all day |
 | 2 | 0-3 | `bash scripts/rover.sh calibrate`, look at the **IMU** row | it shows roll and pitch and they change when you tilt the rover. "NO DATA" = a zone mission will not start | no tags at the far side: without the IMU it does not find back |
-| 3 | 3-8 | Wheels raised. Self-test **Motor mapping**, **Save fixes**. Then **front encoders:** turn each front wheel by hand and watch its number in the ENC lines (Dashboard, Motor ESP32 traffic). No change: check plug, 3.3/5 V and A/B wires | a forward command turns all wheels forwards. Front encoders not solved in 5 min: go on, the rear ones are enough | both front ones gave 0 |
+| 3 | 3-8 | Wheels raised. **Turn left on the drive pad: the left wheels must run backwards, the right ones forwards** (turning was mirrored until 2026-12-23). Self-test **Motor mapping**, **Save fixes**. Then **front encoders:** turn each front wheel by hand and watch its number in the ENC lines (Dashboard, Motor ESP32 traffic). No change: check plug, 3.3/5 V and A/B wires | a forward command turns all wheels forwards. Front encoders not solved in 5 min: go on, the rear ones are enough | both front ones gave 0 |
 | 4 | 8-13 | Self-test **Wheel encoders**: it turns the wheels, then asks for 5 full turns of ONE wheel by hand. **Save fixes** | `encoders.counts_per_rev` is in `config/user_overrides.yaml`. FAIL is normal while a front encoder is dead. Expected 2200-2400 if the wheels are 16 cm across: far off = count the turns again | was never set |
 | 5 | 13-17 | **Camera angle:** measured 0.60 m high and tilted 5.6 deg UP, so it sees no floor nearer than about 1.4 m. Tilt it DOWN by 15-20 deg and fix it. Write the rough new angle (+ = down, about 12) as `depth.pitch_deg` and `camera.pitch_deg` in `config/user_overrides.yaml` FIRST, restart, then **Depth camera floor calibration** on clear floor, **Save fixes** | the step says PASS (it refuses angles more than 25 deg from the setting) | settings said 14.3 deg and 0.37 / 0.58 m |
 | 6 | 17-24 | **2 m drive** on the ground, 3 m clear, with a tape and a stopwatch (details below) | shown distance within 5 % of the tape, speed within 20 % of 0.12 m/s | it drove about 2.3 x too fast |
@@ -58,7 +58,7 @@ sudo curl -fsSL https://raw.githubusercontent.com/IntelRealSense/librealsense/ma
 sudo udevadm control --reload-rules && sudo udevadm trigger
 cd ~/webots_test_rover/caterpillar_autonomy
 export PYTHONPATH=$HOME/.local/share/caterpillar-pylib
-cp -n config/user_overrides.yaml config/user_overrides.backup.yaml      # a backup. Do NOT copy user_overrides.field.yaml over it: opposite motor direction
+cp -n config/user_overrides.yaml config/user_overrides.backup.yaml      # a backup. Do NOT copy user_overrides.field.yaml over it: yours holds the calibration of this rover
 python3 tools/rover_preflight.py --stage 6 --mode competition --camera-source realsense --depth
 ```
 

@@ -42,12 +42,13 @@ hardware:
     camera_index: 0
     invert_left: false
     invert_right: false
-    invert_turn: false
+    invert_turn: true          # measured on the recording of 2026-12-22: left and right were mixed up, forward was right
     lidar_baud: 921600
     lidar_port: auto
     motor_port: auto
     pwm_min: 50
-    swap_sides: true
+    swap_sides: false
+    invert_forward: true
   imu:
     gyro_scale: 0.017453
     mount_matrix:
