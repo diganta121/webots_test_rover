@@ -53,7 +53,7 @@ META = {
     "depth_tag": dict(batch="late", deps=["camera", "depth_floor"], mode="adjust", quick=True, passive=True, est_s=5, todo="Hold a flat tag 1-3 m ahead, facing the camera, rover still; tag size and focal length disagree with the depth camera otherwise."),
     "yolo_cal": dict(deps=["cam_mount"], mode="adjust", quick=False, passive=False, est_s=30, todo="One rock at a measured distance straight ahead."),
     "vo_check": dict(deps=["camera"], mode="move", quick=False, passive=False, est_s=15, todo="Textured floor, good light; wheels on the ground."),
-    "vo_scale": dict(deps=["cam_focal", "depth_floor"], mode="move", quick=False, passive=False, est_s=25, todo="Textured floor, a tag 2-3 m ahead; it blames the camera height / pitch or the tag size."),
+    "vo_scale": dict(deps=["cam_focal", "depth_floor"], mode="move", quick=False, passive=False, est_s=25, todo="Textured floor, nothing in the way, a tag 3-3.5 m ahead that stays in view while the rover drives 1.5 m; it blames the camera height / pitch or the tag size."),
     "motors": dict(deps=["links", "rc"], mode="move", quick=False, passive=False, est_s=20, todo="Wheels lifted, power cut-off in reach: a swapped or reversed side is fixed in hardware.swap_sides / invert_*."),
     "turn_check": dict(deps=["motors", "imu_axes"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor 1 m around the rover; a wrong direction / size is fixed by invert_turn / yaw_scale."),
     "turn_cal": dict(deps=["turn_check"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor, rover on its normal surface."),
@@ -361,7 +361,7 @@ class SelfTest:
     def apply_proposals(self):
         """The one button of the full self-test. Every proposal goes through the same path as 'Save fixes' (app.set_param with persist,
         recorded in the calibration ledger; a change that needs it triggers one rebuild). selfmask.mask is NOT applied here: it stores the
-        mask of what the rover sees at that moment, so it needs the self-detection step run on its own. Refused while a self-test runs."""
+        mask of what the rover sees at that moment, so it needs the self-detection step run on its own; nor is the tag size. Refused while a self-test runs."""
         if self.worker and self.worker.is_alive():
             return dict(ok=False, msg="refused: a self-test is running")
         from . import calreport
@@ -370,7 +370,7 @@ class SelfTest:
             for ch in s["changes"]:
                 if ch["state"] != "proposed":
                     continue
-                if ch["path"] == "selfmask.mask":
+                if ch["path"] in ("selfmask.mask", "vision.tag_size_m"):          # the tag size: only after a person confirmed it in its step
                     skipped.append(ch["path"])
                     continue
                 self.app.set_param(ch["path"], ch["after"], persist=True)
@@ -678,6 +678,8 @@ class SelfTest:
         if not m["connected"]:
             return SKIPPED, "no motor board (simulation?)"
         if not m["rc_valid"]:
+            if self.is_webots:
+                return SKIPPED, "Webots: the simulated rover has no radio receiver", m
             return WARN, "no valid iBUS frames (transmitter off?). Firmware then allows host autonomy.", m
         a = self.ask("Set the CH5 switch to MANUAL (high), then press Done.")
         m1 = self.health["motor"]["manual"]
@@ -987,6 +989,13 @@ class SelfTest:
             info["fov_check_pct"] = round(dev * 100, 1)
             r["text"] += f". Pivot check: focal length {fx_rot:.0f} px vs {cam.fx:.0f} px in use ({dev * 100:+.1f} %)" + ("" if dev < 0.04 else " - the field of view IS off")
         for path, val in r["fix"].items():
+            if path == "vision.tag_size_m" and not self.readonly:       # a printed tag has the size it has: never changed without a person saying so
+                a = ("Keep" if getattr(self._tl, "batch", False) else
+                     self.ask(f"The tag and the depth camera disagree. Only if you MEASURED the black square and it is {val:.4f} m: set vision.tag_size_m "
+                              f"(now {float(cfg['vision']['tag_size_m']):.4f})? Otherwise keep it.", ("Set the tag size", "Keep")))
+                if a != "Set the tag size":
+                    r["text"] += ". The tag size was NOT changed"
+                    continue
             self.fix(path, val)
         if r.get("depth_scale") and abs(r["depth_scale"] - 1.0) > 0.03 and not r["fix"]:
             self.fix("tagdepth.depth_scale", round(float(c.get("depth_scale", 1.0)) * r["depth_scale"], 4))
@@ -1371,7 +1380,7 @@ class SelfTest:
                 if r:
                     fits.append(r)
         if len(fits) < 3:
-            return FAIL, "could not fit a floor plane (too few valid depth pixels near the floor)", {}
+            return FAIL, "could not fit a floor plane (too few valid depth pixels near the floor). A rock, wall or person close in front of the camera hides the floor", {}
         z = round(float(np.median([f["z_m"] for f in fits])), 3)
         p = round(float(np.median([f["pitch_deg"] for f in fits])), 2)
         rms = float(np.median([f["rms"] for f in fits]))
@@ -1554,10 +1563,10 @@ class SelfTest:
             info.update(hfov_new=hfov_new, tag_size_new=tag_new, choice=ch)
             if ch == "Fix the focal length":
                 self.fix("camera.hfov_rad", hfov_new)
-                return PASS, err + f": camera.hfov_rad set to {hfov_new} (applied live). Run 'Camera focal length' for a proper fit.", info
+                return WARN, err + f": camera.hfov_rad set to {hfov_new} (applied live) from ONE distance, which cannot tell a wrong tape distance from a wrong lens. Run 'Camera focal length' to confirm it.", info
             if ch == "Fix the tag size":
                 self.fix("vision.tag_size_m", tag_new)
-                return PASS, err + f": vision.tag_size_m set to {tag_new}. (This hides a wrong field of view at this one distance; visual odometry stays wrong if the FOV is.)", info
+                return WARN, err + f": vision.tag_size_m set to {tag_new}, from ONE distance. (This hides a wrong field of view at this one distance; visual odometry stays wrong if the FOV is.)", info
             return WARN, err + ": nothing changed", info
         return PASS, f"range accurate ({meas:.2f} m vs {true_r:.2f} m), {fps:.1f} fps", info
 
@@ -1619,27 +1628,31 @@ class SelfTest:
                 return FAIL, f"no tag detected at distance {k + 1} (is it in view and sharp?)", dict(points=pts)
             pts.append(dict(d=d, **m))
             self.step("cam_focal")["msg"] = f"{len(pts)} point(s) measured"
-        if len(pts) < 2 or len({round(p["d"], 2) for p in pts}) < 2:
-            return FAIL, "need the tag at 2-3 different measured distances", dict(points=pts)
+        spread, need = max([p["d"] for p in pts], default=0.0) - min([p["d"] for p in pts], default=0.0), float((cfg.get("calibration") or {}).get("focal_min_spread_m", 0.5))
+        if len(pts) < 2 or spread < need:
+            # nearly the same distance three times fits ANY focal length / offset pair (Webots through ROS: the rover was blocked, 3.06 / 3.05 / 3.05 m, "pass" with +363 cm)
+            return FAIL, (f"need the tag at 2-3 clearly different measured distances: they span {spread:.2f} m, at least {need:.1f} m is needed "
+                          "(did the rover or the tag really move?). Nothing changed"), dict(points=pts)
         d = np.array([p["d"] for p in pts])
         side = np.array([p["size_px"] for p in pts])
         a_, b_ = np.polyfit(d, 1.0 / side, 1)                      # 1/side = (d + c) / (fx * size)
         fx0 = float(np.median(side * d / size))                      # no offset: side = fx * size / d
+        off = float(b_ / a_) if a_ > 0 else None
+        if off is None or abs(off) > 0.60:
+            return FAIL, ("the tag does not get smaller with the typed distance" if off is None else f"the fit wants an absurd range offset of {off * 100:+.0f} cm") + (
+                ": the tape distances or the tag size are wrong, so no focal length can be trusted. Nothing changed; measure again"), dict(
+                points=pts, offset_cm=None if off is None else round(off * 100, 1), tag_size_m=size, tag_size_measured=size_measured)
         offset = None
-        if len(pts) >= 3 and a_ > 0:
-            fx_free, offset = 1.0 / (a_ * size), float(b_ / a_)
+        if len(pts) >= 3:
+            fx_free, offset = 1.0 / (a_ * size), off
         else:
             fx_free = fx0
         warn = []
-        if offset is not None and abs(offset) > 0.60:
-            fx, mode = fx0, "without the offset"
-            warn.append(f"the fit wants an absurd range offset of {offset * 100:+.0f} cm: the tape distances or the tag size are wrong; using the fit without an offset")
-        else:
-            fx, mode = fx_free, "with the offset" if offset is not None else "no offset"
-            if offset is not None and abs(offset) > 0.10:
-                warn.append(f"the fit wants a range offset of {offset * 100:+.0f} cm: the distances were not measured from where the camera really is (camera.x_m wrong?), "
-                            f"or the printed tag size is wrong; the focal length is fitted WITH that offset")
-        pred = fx * size / (d + (offset if (offset is not None and mode == "with the offset") else 0.0))
+        fx, mode = fx_free, "with the offset" if offset is not None else "no offset"
+        if offset is not None and abs(offset) > 0.10:
+            warn.append(f"the fit wants a range offset of {offset * 100:+.0f} cm: the distances were not measured from where the camera really is (camera.x_m wrong?), "
+                        f"or the printed tag size is wrong; the focal length is fitted WITH that offset")
+        pred = fx * size / (d + (offset or 0.0))
         res = [abs(float(p) - float(m)) / float(m) * 100.0 for p, m in zip(pred, side)]
         hfov = 2.0 * math.atan2(W / 2.0, fx)
         info = dict(points=pts, fx_px=round(fx, 1), hfov_deg=round(math.degrees(hfov), 2), offset_cm=None if offset is None else round(offset * 100, 1),
@@ -1686,13 +1699,14 @@ class SelfTest:
             return SKIPPED, "visual odometry off (turn it on in Sensors on / off)"
         cc = self.app.cfg["camera"]
         self.ask("Next: the rover drives straight FORWARD about 1.5 m toward a tag, slowly (0.12 m/s, about 12 s), and stops by itself. Put a tag STRAIGHT AHEAD "
-                 "3.5-5 m away with clear floor (2 m) in front of the rover. Press Ready.", ("Ready",))
+                 "about 3-3.5 m away (it must stay in view until the end, 1.5 m nearer) with clear floor (2 m) in front of the rover. Press Ready.", ("Ready",))
         t0m = self._collect_tag(n=12)
         if t0m is None:
             return FAIL, "no tag in view (it must be visible before and after the drive)", {}
         vo0 = core.vo.total
         core.override = (0.12, 0.0, 1e18)
         t_end = self.now() + 22.0
+        held = ""                                                     # why the safety stop held the rover, if it did
         try:
             while self.now() < t_end:
                 if self._cancel:
@@ -1702,6 +1716,8 @@ class SelfTest:
                     break
                 if core.vo.total - vo0 > 2.2:
                     break
+                if core.safety.info.get("blocked") or core.safety.info.get("held"):
+                    held = core.safety.info.get("limit") or held
                 self.sleep(0.05)
         finally:
             core.override = (0.0, 0.0, 1e18)
@@ -1713,7 +1729,8 @@ class SelfTest:
             return FAIL, "the tag was lost during the drive", dict(vo_m=round(dvo, 3))
         dtag = t0m["range"] - t1m["range"]
         if dtag < 0.5 or dvo < 0.2:
-            return FAIL, f"too little motion to compare (tag range changed {dtag:.2f} m, VO measured {dvo:.2f} m: {core.vo.last['reason']})", dict(vo_m=round(dvo, 3), tag_m=round(dtag, 3))
+            return FAIL, (f"too little motion to compare (tag range changed {dtag:.2f} m, VO measured {dvo:.2f} m: {core.vo.last['reason']})"
+                          + (f". The safety stop held the rover: {held}" if held else "")), dict(vo_m=round(dvo, 3), tag_m=round(dtag, 3))
         ratio = dvo / dtag
         info = dict(vo_m=round(dvo, 3), tag_range_change_m=round(dtag, 3), ratio=round(ratio, 3), z_m=cc["z_m"], pitch_deg=cc["pitch_deg"],
                     hfov_deg=round(math.degrees(core.cam.hfov), 2), tag_size_m=self.app.cfg["vision"]["tag_size_m"])

@@ -10,7 +10,7 @@ from tests import IsolatedTest
 from tests.apprun import SimApp
 from tests.harness import front_of_cfg
 from autonomy import calreport
-from autonomy.selftest import BLOCKED, FAIL, PASS, SKIPPED, WARN
+from autonomy.selftest import BLOCKED, FAIL, PASS, SKIPPED, WARN, SelfTest
 
 NOISE0 = {"marker_noise_m": 0.0, "marker_noise_deg": 0.0, "depth_tag_boards": True}
 PART = {"x": 0.45, "y": 0.0, "r": 0.03, "z0": 0.08, "z1": 0.30}
@@ -95,6 +95,35 @@ class StepTests(IsolatedTest):
             self.assertTrue(s["todo"])
         finally:
             sa.stop()
+
+    def test_the_tag_size_is_never_changed_without_a_person_saying_so(self):
+        sa = app({"camera_true": {"tag_size_m": 0.30}})
+        try:
+            sa.wait_sim(1.0)
+            size = sa.cfg["vision"]["tag_size_m"]
+            stt = run(sa, "depth_tag", lambda t, o: "Keep" if "Keep" in o else ("Skip" if "Skip" in o else o[0]))
+            self.assertIn("NOT changed", stt.step("depth_tag")["msg"])
+            self.assertNotIn("vision.tag_size_m", stt.fixes)
+            stt.auto_answer = None                                            # the guided run: a passive batch, nobody is asked
+            stt._exec(stt.step("depth_tag"), batch=True)
+            self.assertIn("NOT changed", stt.step("depth_tag")["msg"])
+            self.assertNotIn("vision.tag_size_m", stt.fixes)
+            stt.readonly = True                                               # the full self-test proposes it; its one 'apply all' button leaves it out
+            stt._exec(stt.step("depth_tag"), batch=True)
+            stt.readonly = False
+            self.assertEqual([c["path"] for c in stt.step("depth_tag")["changes"]], ["vision.tag_size_m"])
+            self.assertEqual(stt.apply_proposals()["skipped"], ["vision.tag_size_m"])
+            self.assertEqual(sa.cfg["vision"]["tag_size_m"], size)
+        finally:
+            sa.stop()
+
+
+class ReceiverTests(unittest.TestCase):
+    def test_a_missing_receiver_is_skipped_in_webots_and_still_warned_about_on_the_rover(self):
+        from types import SimpleNamespace as NS
+        for webots, want in ((True, "skipped"), (False, "warn")):
+            st = NS(health=dict(motor=dict(connected=True, rc_valid=False)), is_webots=webots)
+            self.assertEqual(SelfTest.t_rc(st, {})[0], want)
 
 
 class FrameworkTests(IsolatedTest):
