@@ -129,7 +129,8 @@ def make_run(case, seed, tmp):
         rover = deep_merge(rover, {"world": {"kind": "learned", "learned": {"box": [-4.0, -4.0, W + 8.0, H + 8.0]}}})
     else:
         rover = deep_merge(rover, {"lidar": {"grid_origin": [-0.5, -0.5], "grid_size_m": [W + 1.0, H + 1.0]}})
-    return dict(text=text, T=T, layers=T.truth_layers(), rover=rover, start=start, dig=dig, dump=dump, cfg=cfg)
+    return dict(text=text, T=T, layers=T.truth_layers(), rover=rover, start=start, dig=dig, dump=dump, cfg=cfg,
+                scoops=int((cfg["mission"]["zones"].get("dig") or {}).get("scoops", 1)))
 
 
 # ------------------------------------------------------------------------------------------------ scoring
@@ -229,7 +230,8 @@ def score(rows, run, case, cycles):
                path_ratio=round(tot / sh, 2) if sh else None, dist_true_m=round(true_len, 2), dist_odo_m=round(odo, 2),
                dist_err_pct=round(100 * abs(odo - true_len) / max(true_len, 0.1), 1), time_s={k: round(v) for k, v in slot.items()})
     fails = []
-    want_dig = 0 if "stuck" in case["opts"] else cycles
+    scoops = int(run.get("scoops", 1))                           # excavate commands per cycle (mission.zones.dig, 2026-12-23)
+    want_dig = 0 if "stuck" in case["opts"] else cycles * scoops
     if "stuck" not in case["opts"] and len(digs) != want_dig:
         fails.append(f"{len(digs)} digs, planned {want_dig}")
     if len(dumps) != cycles:

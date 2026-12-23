@@ -38,6 +38,17 @@ mission:
     enabled: false
     excavation: {x_m: 3.0, y_m: 0.0, tol_m: 0.5}      # CALIBRATE: from the organisers' brief
     dump: {x_m: 0.5, y_m: 2.0, tol_m: 0.3}            # CALIBRATE
+    dig:                       # HOW one cycle digs (4-DOF arm, 2026-12-23): stand still, send the excavate command, move, stand still, send it again, go back
+      method: spot             # spot = the arm digs, the chassis stands still. advance = the old way (arm down, drive excavate.advance_m, arm up, back out)
+      scoops: 2                # n: excavate commands per cycle
+      move_m: 0.5              # between two scoops: this far in a random direction with free floor (shorter when it would leave excavation.tol_m)
+      random_m: 0.25           # the first spot of every cycle is random, up to this far from the excavation point (replaces dig_shift_m)
+      keep_in_m: 0.15          # planned spots stay this far inside excavation.tol_m (room for arrival and position error)
+      arrive_m: 0.12
+      action: EXCAVATE         # ACTION,<seq>,EXCAVATE to the mechanism board, DONE when the arm is stowed again. NOT in the firmware yet: see ARM_FIRMWARE_NOTES.md
+      timeout_s: 60.0
+      hold_s: 3.0              # mechanism off: stand still this long instead
+      seed: null               # a number = the same "random" spots every run
     dig_shift_m: 0.15          # small enough that shift + arrival + pose error stays inside excavation.tol_m
     dig_shift_max_m: 0.15
     dig_arrive_m: 0.20         # stop driving this close to the dig point (tol_m is what the rules accept; the rest is room for pose error)

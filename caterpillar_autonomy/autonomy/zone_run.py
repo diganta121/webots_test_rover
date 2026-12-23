@@ -12,12 +12,16 @@ again for ever. This object belongs to the Mission and only acts on steps that c
 Nothing here bypasses the SafetySupervisor: it only changes which step the mission is on. Limits: mission.zones.limits.
 """
 import math
+import random
 
 from .mathutil import wrap
 
 DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
                 max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True)
+
+
+DIG = dict(method="advance", scoops=1, move_m=0.5, random_m=0.0, keep_in_m=0.15, arrive_m=0.12, action="EXCAVATE", timeout_s=60.0, hold_s=3.0, seed=None)
 
 
 class ZoneRun:
@@ -39,12 +43,23 @@ class ZoneRun:
         self.block_s = 0.0
         self.looked = False            # the start heading was checked against a tag (once per run)
         self.best, self.best_t, self.goal = math.inf, None, None
+        self.rng = random.Random(self.dig_cfg["seed"])     # seed null = different spots every run
+        self.scooped = None            # where the last scoop of this cycle was taken
         self.summary = []              # one dict per cycle: what happened (telemetry, scoring)
 
     # ---------------------------------------------------------------- helpers
     @property
     def c(self):
         return {**DEFAULTS, **((self.m.cfg["mission"].get("zones") or {}).get("limits") or {})}
+
+    @property
+    def dig_cfg(self):
+        return {**DIG, **((self.m.cfg["mission"].get("zones") or {}).get("dig") or {})}
+
+    @property
+    def spot_dig(self):
+        """This excavate step is one arm command with the chassis standing still (zone mission, zones.dig.method spot)."""
+        return self.active and self.step.get("kind") == "excavate" and self.dig_cfg["method"] == "spot"
 
     @property
     def step(self):
@@ -102,13 +117,68 @@ class ZoneRun:
             self.near_best, self.stall_s = math.inf, 0.0
             self.shifted = self.reloc = self.late = False
             self.dump_fails = 0
-            self.summary.append(dict(cycle=n + 1, dug=False, dumped=False, why=""))
+            self.summary.append(dict(cycle=n + 1, dug=False, dumped=False, why="", scoops=0))
+            self.scooped = None
+            if st["phase"] == "dig" and st["kind"] == "goto_waypoint" and self.dig_cfg["method"] == "spot":
+                self._random_spot(str(st["target"])[2:])
+        if st.get("scoop"):
+            self.near_best, self.stall_s = math.inf, 0.0         # a new short way: its own "not getting closer" clock
         if st["phase"] == "dump" and st["kind"] == "goto_waypoint" and not self.reloc and self.competition:
             std = self.pose_std()
             if std > float(self.c["reloc_std_m"]) and self._reloc_point():
                 self.reloc = True
                 self.m.plan.insert(self.m.idx, dict(kind="goto_waypoint", target="w:z_tags", cycle=n, phase="reloc"))
                 self._note(f"position error about {std:.2f} m: passing the start tags before the dump", "INFO")
+
+    def _random_spot(self, name):
+        """First dig spot of a cycle: random inside zones.dig.random_m around the given point (evenly over the area)."""
+        wp, d = self._wp(name), self.dig_cfg
+        if wp is None or "cx" not in wp:
+            return
+        r = max(0.0, min(float(d["random_m"]), float(wp["tol_m"]) - float(d["keep_in_m"]))) * math.sqrt(self.rng.random())
+        a = self.rng.uniform(-math.pi, math.pi)
+        wp.update(x=wp["cx"] + r * math.cos(a), y=wp["cy"] + r * math.sin(a), arrive_m=min(float(wp["tol_m"]), float(d["arrive_m"])))
+        self._note(f"dig spot {r:.2f} m from the excavation point (random)", "INFO")
+
+    def scoop_done(self, c):
+        """One excavate command is finished. More to do in this cycle: put "drive to the next spot, excavate" in front of the way back."""
+        st, m, d, p = self.step, self.m, self.dig_cfg, self._pose()
+        if not self.active or d["method"] != "spot" or self.arm_failed:
+            return
+        k = int(st.get("scoop", 0)) + 1
+        self.summary[-1]["scoops"] = k
+        self.scooped = None if p is None else p[:2]
+        wp = self._wp(f"z_dig_{st['cycle']}")
+        if k >= int(d["scoops"]) or p is None or wp is None or "cx" not in wp:
+            return
+        x, y, why = self.next_spot(c, p, (wp["cx"], wp["cy"]), float(wp["tol_m"]) - float(d["keep_in_m"]), float(d["move_m"]))
+        name = f"z_dig_{st['cycle']}_{k}"
+        m.cfg["waypoints"][name] = dict(wp, x=x, y=y, yaw=None, arrive_m=float(d["arrive_m"]))
+        m.plan[m.idx + 1:m.idx + 1] = [dict(kind="goto_waypoint", target=f"w:{name}", cycle=st["cycle"], phase="dig", scoop=k),
+                                       dict(kind="excavate", cycle=st["cycle"], phase="dig", scoop=k)]
+        self._note(f"scoop {k}/{int(d['scoops'])} done: next spot {math.hypot(x - p[0], y - p[1]):.2f} m away at {math.degrees(math.atan2(y - p[1], x - p[0])):.0f} deg{why}", "INFO")
+
+    def next_spot(self, c, p, centre, keep, move):
+        """Point `move` m from the pose p in a random direction: inside `keep` m of the given point, floor free that far plus room for the front
+        of the rover and the arm. No such direction: a shorter move, then the direction with the most free floor."""
+        k, rect = self.core, None
+        if (self.m.cfg.get("arena_edge") or {}).get("virtual_walls", True) and k is not None:
+            rect = k.edge.rect()
+        room = float(self.m.cfg["robot"]["length_m"]) / 2 + float(self.m.cfg["safety"]["margin_m"]) + 0.2
+        turn = self.rng.uniform(-math.pi, math.pi)
+        dirs = [wrap(turn + i * math.radians(10.0)) for i in range(36)]
+        self.rng.shuffle(dirs)
+        free = {h: self._free(p[0], p[1], h, rect, c.grid) for h in dirs}
+        for f in (1.0, 0.85, 0.7, 0.5):
+            for h in dirs:
+                x, y = p[0] + f * move * math.cos(h), p[1] + f * move * math.sin(h)
+                if math.hypot(x - centre[0], y - centre[1]) <= keep and free[h] >= f * move + room:
+                    return x, y, "" if f == 1.0 else " (shorter: a full move leaves the accepted area or has no free floor)"
+        inside = [h for h in dirs if math.hypot(p[0] + 0.5 * move * math.cos(h) - centre[0], p[1] + 0.5 * move * math.sin(h) - centre[1]) <= keep]
+        if inside:
+            h = max(inside, key=lambda q: free[q])
+            return p[0] + 0.5 * move * math.cos(h), p[1] + 0.5 * move * math.sin(h), " (little room: the freest direction)"
+        return centre[0], centre[1], " (back to the excavation point)"
 
     def _reloc_point(self):
         """Writes waypoint z_tags: reloc_dist_m in front of the start-zone tag nearest to the dump point, facing it. False without tags."""
@@ -141,7 +211,7 @@ class ZoneRun:
         kind, state = st["kind"], m.state
         if kind == "excavate" and state in ("EXC_ARM_UP", "EXC_RETREAT", "SETTLE") and not self.done:
             self.done = True
-            self.summary[-1]["dug"] = not self.arm_failed
+            self.summary[-1]["dug"] = self.summary[-1]["dug"] or not self.arm_failed
         elif kind == "dump" and state == "SETTLE" and not self.done:
             self.done = True
             self.summary[-1]["dumped"] = True
@@ -168,7 +238,7 @@ class ZoneRun:
                 m.recovery.first_look(t, b)
                 return
         if st["phase"] == "dig":
-            if d < 1.2 and state == "GOTO" and m.nav.kind == "point" and m.nav.point is not None and m.nav.point[2] is None:
+            if d < 1.2 and not st.get("scoop") and state == "GOTO" and m.nav.kind == "point" and m.nav.point is not None and m.nav.point[2] is None:
                 m.nav.point = (m.nav.point[0], m.nav.point[1], self.dig_heading(c))
             if d < float(L["near_m"]):
                 self.near_s += c.dt
@@ -186,9 +256,18 @@ class ZoneRun:
         # close enough for the rules and no longer getting closer: work here instead of fighting for the last centimetres
         if d < self.best - float(L["progress_m"]) or self.best_t is None:
             self.best, self.best_t = min(d, self.best), self.cyc_s
-        elif state == "GOTO" and d <= float(wp["tol_m"]) - float(L["accept_margin_m"]) and self.cyc_s - self.best_t > float(L["no_progress_s"]):
+        elif state == "GOTO" and self._close_enough(st, wp, d, float(L["accept_margin_m"])) and self.cyc_s - self.best_t > float(L["no_progress_s"]):
             self._note(f"{d:.2f} m from the point (accepted within {wp['tol_m']:g} m) and not getting closer: working here", "INFO")
             m._after_arrival(t)
+
+    def _close_enough(self, st, wp, d, margin):
+        """Inside what the rules accept. Random dig spots: judged from the GIVEN point, and a further scoop must be away from the last one."""
+        if st["phase"] == "dig" and "cx" in wp and self.dig_cfg["method"] == "spot":
+            p = self._pose()
+            d = math.hypot(wp["cx"] - p[0], wp["cy"] - p[1])
+            if st.get("scoop") and self.scooped is not None and math.hypot(p[0] - self.scooped[0], p[1] - self.scooped[1]) < 0.5 * float(self.dig_cfg["move_m"]):
+                return False
+        return d <= float(wp["tol_m"]) - margin
 
     def first_tag(self, t):
         """Bearing (rad, robot frame) of the start tag that needs the smallest turn; None when tags were seen just now or none is near enough.
@@ -251,7 +330,7 @@ class ZoneRun:
         if j is None:
             return False
         self.summary[-1]["why"] = why
-        self._note(f"{why}: going to dump without digging")
+        self._note(f"{why}: going to dump " + (f"after {self.summary[-1]['scoops'] or 1} scoop(s)" if self.summary[-1]["dug"] else "without digging"))
         m.recovery.cancel()
         digging, m.idx = self.step.get("kind") == "excavate", j
         self.done = False
@@ -277,7 +356,7 @@ class ZoneRun:
             wp, sp = self._wp(str(st["target"])[2:]), m.cfg["start_pose"]
             s = float(self.c["retry_shift_m"])
             d = math.hypot(sp["x"] - wp["x"], sp["y"] - wp["y"])
-            if self.shifted or s <= 0 or d < 2 * s:
+            if self.shifted or st.get("scoop") or s <= 0 or d < 2 * s:
                 return self.go_dump(t, f"the excavation point is blocked ({why[:80]})")
             self.shifted = True
             wp["x"] += (sp["x"] - wp["x"]) / d * s

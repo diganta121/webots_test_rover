@@ -47,7 +47,16 @@ controller_server:
       stateful: true
 
     FollowPath:
-      plugin: "dwb_core::DWBLocalPlanner"
+      # Turn towards the path first, then drive. DWB alone twitched on the spot for up to 60 s when the path began behind the rover: turning left
+      # and right score the same there (Webots 2026-12-23, moved rocks: dig 3 skipped at the dump, flat ground)
+      plugin: "nav2_rotation_shim_controller::RotationShimController"
+      primary_controller: "dwb_core::DWBLocalPlanner"
+      angular_dist_threshold: 1.0     # path more than 57 deg to the side: turn on the spot ...
+      angular_disengage_threshold: 0.4      # ... until it is within 23 deg
+      forward_sampling_distance: 0.5
+      rotate_to_heading_angular_vel: __W_MAX__
+      max_angular_accel: __ALPHA__
+      simulate_ahead_time: 1.0
       debug_trajectory_details: false
       min_vel_x: 0.0                  # the rover does not reverse on its own (retrace is the navigator's, through the core)
       min_vel_y: 0.0

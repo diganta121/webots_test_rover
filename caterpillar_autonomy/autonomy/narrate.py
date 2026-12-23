@@ -61,7 +61,7 @@ def narrate(n):
     if ms in ("PAUSE", "SETTLE"):
         return head + f"arrived at {n.get('target_desc') or _tag(n)}; settling before the next step.", "settle:" + str(i)
     if ms == "EXC_ARM_DOWN":
-        return head + "excavate: lowering the arm.", "exc_down"
+        return head + "excavate: standing still while the arm works.", "exc_down"
     if ms == "EXC_ADVANCE":
         return head + "excavate: driving forward into the sand.", "exc_adv"
     if ms == "EXC_ARM_UP":

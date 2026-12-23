@@ -2,7 +2,7 @@
 
 tour  : visit each tag in `mission.tour`, stop at its standoff, pause, next.   (default below stage 6)
 cycle : per cycle  goto excavation tag -> excavate -> goto dump tag -> dump.   (default at stage 6)
-Excavate = ARM_DOWN, advance, ARM_UP, retreat (retrace).  Dump = DUMP.  Mechanism steps are skipped when the
+Excavate = ARM_DOWN, advance, ARM_UP, retreat (retrace); zone mission with zones.dig.method spot: one EXCAVATE command, standing still.  Dump = DUMP.  Mechanism steps are skipped when the
 mechanism stage is off.
 """
 import copy
@@ -72,6 +72,7 @@ def zone_waypoints(cfg, cycles):
         o = dig_offset(zc, n)
         wps[f"z_dig_{n}"] = dict(x=ex + px * o, y=ey + py * o, yaw=None, tol_m=max(0.05, float(zc["excavation"]["tol_m"])), pass_through=False)
         # tol_m is what the rules accept; arrive_m is where the rover stops driving, so the pose error still fits inside tol_m
+        wps[f"z_dig_{n}"].update(cx=ex, cy=ey)            # the given point: ZoneRun places the random dig spots around it
         wps[f"z_dig_{n}"]["arrive_m"] = min(wps[f"z_dig_{n}"]["tol_m"], float(zc.get("dig_arrive_m", 0.20)))
     wps["z_dump"] = dict(x=sx + float(zc["dump"]["x_m"]), y=sy + float(zc["dump"]["y_m"]), yaw=None,
                          tol_m=max(0.05, float(zc["dump"]["tol_m"])), pass_through=False)
@@ -673,7 +674,15 @@ class Mission:
                 self._enter_step(t, "arm is stowed")
         elif st == ARM_DOWN and self.arm is not None:
             if self._arm_run("dig", mech, t, out):
+                self.zone.scoop_done(c)
                 self._set(SETTLE, t, "scoop finished (arm stowed): hold")
+        elif st == ARM_DOWN and self.zone.spot_dig:          # the arm digs on its own, the chassis stands still (v = w = 0)
+            dg = self.zone.dig_cfg
+            f, done = self._mech(str(dg["action"]), mech, t, float(dg["timeout_s"]))
+            out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
+            if done and (self.mech_on or t - self.t_state >= float(dg["hold_s"])):
+                self.zone.scoop_done(c)
+                self._set(SETTLE, t, "scoop finished: hold")
         elif st == DUMP and self.arm is not None:
             if self._arm_run("dump", mech, t, out):
                 self._set(SETTLE, t, "dumped")
