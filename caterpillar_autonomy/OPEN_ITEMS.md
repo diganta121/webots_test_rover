@@ -142,3 +142,13 @@ Done and merged: position jumps by a misread tag angle (d7d6256), start position
 - [ ] ROS calibration at the real size; speed; final 48-run series; one-page FIELD_TEST.md.
 - [ ] **needs the rover:** front encoders 0 all day, IMU (udev rule), speed 2.3 x the command, motor directions. The CAD model has the camera post 0.16 m left of the middle, `camera.y_m` says 0: measure it. Rear webcam: position, height, tilt and field of view.
 - [ ] **needs your answer:** the arm cannot move with the shipped settings (`arm.joints` describes the old arm; see ARM_FIRMWARE_NOTES.md); name of the "excavate" command; how the arm is carried while driving; is a full stop at every arm overload what you want.
+
+### Rough ground: is there a way at all? (2026-12-23, true terrain of the 9 x 5 m layouts, seeds 1-3)
+Shortest route start -> dig / dig -> dump that stays off ground the rover cannot climb (tools/zone_eval.py, `shortest`):
+| Ground | rover body (0.51 m wide) | body + safety margin (0.12 m) |
+|---|---|---|
+| easy, easy2, easy3 | yes, 3 of 3 | yes, 3 of 3 |
+| medium | yes, 3 of 3 | seed 1: **none**; seeds 2, 3: yes |
+| hard | **none**, 3 of 3 | **none**, 3 of 3 |
+- [x] hard: no way for this rover; not a software fault. medium seed 1: only without the safety margin, which stays.
+- [ ] medium seeds 2 and 3: a way exists (8.2 m), the rover still enters ground that is too steep, skips digs or runs out of time (0 of 4 runs pass). Turning on a slope makes it slide 0.1-0.2 m per radian; the position error estimate now contains that.

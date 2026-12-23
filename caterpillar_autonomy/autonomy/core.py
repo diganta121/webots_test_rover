@@ -1869,6 +1869,8 @@ class AutonomyCore:
         if self.ekf.initialised:
             th = float(self.ekf.x[2]) + dth / 2.0
             self.pose_error.moved(ds * math.cos(th), ds * math.sin(th), osrc_key)
+            if f["imu"] and self.imu.fresh(t) and self.motion.valid:
+                self.pose_error.slid(dth, math.hypot(self.motion.roll, self.motion.pitch))
             self.ekf.predict(ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dt)
             if f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
                 # one yaw measurement per control step: the same information per second at any control rate (20 Hz = reference)

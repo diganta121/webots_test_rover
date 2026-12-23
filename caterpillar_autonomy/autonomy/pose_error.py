@@ -7,6 +7,7 @@ import numpy as np
 
 SCALE_STD = {"enc": 0.05, "vio": 0.06, "vo": 0.08, "imu": 0.20, "cmd": 0.25}       # 1-sigma distance scale error of each odometry source
 FLOOR_STD = 0.04                                                                    # never better than this: tag placement, camera mount, delays (m)
+SLOPE_MIN, SLIDE_M_PER_RAD = math.radians(3.0), 0.9                                   # turning on a slope: 1-sigma slide per radian = 0.9 m x sin(tilt)
 YAW_STD = 0.035                                                                     # heading offset left after the tag fixes (rad)
 
 
@@ -22,6 +23,7 @@ class PoseError:
         self._ref = None                # (fix xy, odometry xy, source) the next scale measurement starts from
         self.odo = np.zeros(2)          # unscaled odometry position (world)
         self.src = "cmd"
+        self.slide = 0.0                # possible slide downhill while turning, since the last tag fix (m)
         self.lost = 0.0                 # wheel travel that was slip, since the last tag fix (m)
         self._by = {}                   # source -> distance driven since the last scale measurement started
         self._wall_d = 0.0              # distance over which the last wall measured the scale
@@ -81,10 +83,20 @@ class PoseError:
         match was wrong by about that much, until a tag or a wall says which (Webots, hilly: 0.35 m to the wrong place while the filter got surer)."""
         self.S += np.outer(d[:2], d[:2])
 
+    def slid(self, turn, tilt):
+        """A tracked rover that turns on a slope slides downhill, and no wheel measures it. Webots, 2026-12-23, 10 turns on 3-17 deg: 0.1-0.2 m per
+        radian; 75 turns on flat ground: 0. Seen: 0.7 m off within 4 s while the ellipse said 0.05 m, so the walls and tags that would have
+        corrected it were refused. Until the next fix; all of it one way (the slope stays)."""
+        if tilt < SLOPE_MIN:
+            return
+        a = self.slide
+        self.slide += SLIDE_M_PER_RAD * math.sin(min(tilt, 0.6)) * abs(turn)
+        self.S += (self.slide ** 2 - a ** 2) * np.eye(2)
+
     def tag_fix(self, x, y, sigma, rng=0.0, pose=None):
         """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale.
         pose: the filter's position after this fix."""
-        self.S[:], self.D[:], self.leg[:], self.lost = 0.0, 0.0, 0.0, 0.0
+        self.S[:], self.D[:], self.leg[:], self.lost, self.slide = 0.0, 0.0, 0.0, 0.0, 0.0
         self.floor = max(FLOOR_STD, 0.022 * rng)                # 5 m away: 11 cm, the same in every frame (tag angle, camera mounting)
         p = np.array([x, y], float)
         if self._ref is None:

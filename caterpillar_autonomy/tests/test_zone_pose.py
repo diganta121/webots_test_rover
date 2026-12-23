@@ -313,6 +313,22 @@ class CreepingWheelTests(unittest.TestCase):
         self.assertGreater(self.counted(0.04, noise=0.04), 0.72)
 
 
+class SlideOnASlope(unittest.TestCase):
+    def test_turning_on_a_slope_makes_the_position_less_certain_until_a_fix(self):
+        """Webots medium, 2026-12-23: 0.7 m downhill in 4 s of turning on 13 deg, the ellipse said 0.05 m."""
+        e = PoseError()
+        s0 = e.S.copy()
+        for _ in range(100):
+            e.slid(0.03, math.radians(1.5))                                     # flat enough: nothing
+        self.assertTrue(np.allclose(e.S, s0))
+        for _ in range(100):
+            e.slid(0.03, math.radians(13.0))                                    # 3 rad
+        self.assertTrue(0.4 < math.sqrt(e.S[0, 0]) < 0.8 and 0.4 < math.sqrt(e.S[1, 1]) < 0.8)
+        e.tag_fix(0.0, 0.0, 0.05, 1.0)
+        self.assertTrue(np.allclose(e.S, 0.0))
+        self.assertEqual(e.slide, 0.0)
+
+
 class WallStretchAfterAFarTag(unittest.TestCase):
     """Webots easy2, 2026-12-23: the last tag fix before the tag-free leg came from 5 m away and was 0.48 m off (the pose only 0.16 m); the arena
     walls seen after it then "measured" right wheels as 0.83 x, and the rover counted 9 % too little way."""
