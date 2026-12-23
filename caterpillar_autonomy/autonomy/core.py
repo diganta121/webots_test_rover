@@ -1253,15 +1253,15 @@ class AutonomyCore:
         inside = (w[:, 0] > rect[0] + m) & (w[:, 0] < rect[1] - m) & (w[:, 1] > rect[2] + m) & (w[:, 1] < rect[3] - m)
         return pts[~inside]
 
-    def _plausible_match(self, r):
+    def _plausible_match(self, r, t):
         """Zone mission: a match may not move the pose further than the pose can be wrong (30 depth points fit a wrong place with score 0.98:
         0.27 m off before the first metre), and the same view counts once: standing still, 10 matches a second made the filter sure of it."""
-        x, last = self.ekf.x, getattr(self, "_match_at", None)
-        if last is not None and math.hypot(x[0] - last[0], x[1] - last[1]) < 0.05 and abs(wrap(x[2] - last[2])) < math.radians(3):
+        x, odo, last = self.ekf.x, self.hist.pose_at(t), getattr(self, "_match_at", None)       # moved: by the odometry. By the pose, each match that
+        if last is not None and math.hypot(odo[0] - last[0], odo[1] - last[1]) < 0.05 and abs(wrap(odo[2] - last[2])) < math.radians(3):    # moved it allowed the next one
             return None
         if math.hypot(r["z"][0] - x[0], r["z"][1] - x[1]) > max(0.08, 1.5 * self.pose_error.std(self.ekf)):
             return None
-        self._match_at = x.copy()
+        self._match_at = tuple(odo)
         return dict(r, sig=np.maximum(np.asarray(r["sig"], float), [0.05, 0.05, 0.02]))
 
     def _drop_along_wall(self, r, xy):
@@ -1296,11 +1296,12 @@ class AutonomyCore:
                 self.slam_last = dict(self.slam.last)
                 if r is not None and self.mission.zone.active:
                     r = self._drop_along_wall(r, scan.xy)
-                    r = self._plausible_match(r) if r is not None else None
+                    r = self._plausible_match(r, t) if r is not None else None
                 if r is not None:
                     pre = self.ekf.x.copy()
                     if self.ekf.update_pose(r["z"], r["sig"]):
                         self._set_track("slam", r["z"])
+                        self.pose_error.pulled(self.ekf.x - pre)
                         if self.slam.stats["accepted"] % 5 == 0:
                             self.slam.add_prior_now(r["z"], r["sig"], pre)
                     else:

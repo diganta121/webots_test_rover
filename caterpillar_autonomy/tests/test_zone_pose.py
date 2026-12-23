@@ -270,5 +270,29 @@ class UnknownStartTests(unittest.TestCase):
         self.assertIsNone(core.zone)
 
 
+class ScanMatchTests(unittest.TestCase):
+    def test_standing_still_the_same_view_counts_once_even_when_it_moved_the_pose(self):
+        core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}}))
+        core.ekf.init_pose(3.0, 2.0, 0.0, 0.3, 0.05)
+        core.hist.step(0.0, 0.0, 0.0)
+        z = lambda: dict(z=core.ekf.x + (0.07, 0.0, 0.0), sig=(0.02, 0.02, 0.01))          # noqa: E731
+        self.assertIsNotNone(core._plausible_match(z(), 0.0))
+        core.ekf.x[0] += 0.07                                               # the match moved the pose, the rover stands still
+        self.assertIsNone(core._plausible_match(z(), 0.0))
+        core.hist.step(0.1, 0.06, 0.0)                                      # 6 cm driven: a new view
+        self.assertIsNotNone(core._plausible_match(z(), 0.1))
+
+    def test_a_pose_pulled_by_its_own_map_is_less_sure_until_the_next_fix(self):
+        e, p = ekf_at(5.0, 2.5, 0.0), PoseError()
+        a0 = p.ellipse(e)["a"]
+        for _ in range(100):
+            p.pulled(np.array([0.002, 0.0, 0.0]))                           # ordinary small matches add nothing worth seeing
+        self.assertLess(p.ellipse(e)["a"], a0 + 0.02)
+        p.pulled(np.array([0.3, 0.0, 0.0]))
+        self.assertGreater(p.ellipse(e)["a"], 0.7)
+        p.tag_fix(5.0, 2.5, 0.04)
+        self.assertAlmostEqual(p.ellipse(e)["a"], a0, delta=0.01)
+
+
 if __name__ == "__main__":
     unittest.main()
