@@ -361,7 +361,7 @@ class SelfTest:
     def apply_proposals(self):
         """The one button of the full self-test. Every proposal goes through the same path as 'Save fixes' (app.set_param with persist,
         recorded in the calibration ledger; a change that needs it triggers one rebuild). selfmask.mask is NOT applied here: it stores the
-        mask of what the rover sees at that moment, so it needs the self-detection step run on its own. Refused while a self-test runs."""
+        mask of what the rover sees at that moment, so it needs the self-detection step run on its own; nor is the tag size. Refused while a self-test runs."""
         if self.worker and self.worker.is_alive():
             return dict(ok=False, msg="refused: a self-test is running")
         from . import calreport
@@ -370,7 +370,7 @@ class SelfTest:
             for ch in s["changes"]:
                 if ch["state"] != "proposed":
                     continue
-                if ch["path"] == "selfmask.mask":
+                if ch["path"] in ("selfmask.mask", "vision.tag_size_m"):          # the tag size: only after a person confirmed it in its step
                     skipped.append(ch["path"])
                     continue
                 self.app.set_param(ch["path"], ch["after"], persist=True)
@@ -987,6 +987,13 @@ class SelfTest:
             info["fov_check_pct"] = round(dev * 100, 1)
             r["text"] += f". Pivot check: focal length {fx_rot:.0f} px vs {cam.fx:.0f} px in use ({dev * 100:+.1f} %)" + ("" if dev < 0.04 else " - the field of view IS off")
         for path, val in r["fix"].items():
+            if path == "vision.tag_size_m" and not self.readonly:       # a printed tag has the size it has: never changed without a person saying so
+                a = ("Keep" if getattr(self._tl, "batch", False) else
+                     self.ask(f"The tag and the depth camera disagree. Only if you MEASURED the black square and it is {val:.4f} m: set vision.tag_size_m "
+                              f"(now {float(cfg['vision']['tag_size_m']):.4f})? Otherwise keep it.", ("Set the tag size", "Keep")))
+                if a != "Set the tag size":
+                    r["text"] += ". The tag size was NOT changed"
+                    continue
             self.fix(path, val)
         if r.get("depth_scale") and abs(r["depth_scale"] - 1.0) > 0.03 and not r["fix"]:
             self.fix("tagdepth.depth_scale", round(float(c.get("depth_scale", 1.0)) * r["depth_scale"], 4))

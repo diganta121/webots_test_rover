@@ -96,6 +96,27 @@ class StepTests(IsolatedTest):
         finally:
             sa.stop()
 
+    def test_the_tag_size_is_never_changed_without_a_person_saying_so(self):
+        sa = app({"camera_true": {"tag_size_m": 0.30}})
+        try:
+            sa.wait_sim(1.0)
+            size = sa.cfg["vision"]["tag_size_m"]
+            stt = run(sa, "depth_tag", lambda t, o: "Keep" if "Keep" in o else ("Skip" if "Skip" in o else o[0]))
+            self.assertIn("NOT changed", stt.step("depth_tag")["msg"])
+            self.assertNotIn("vision.tag_size_m", stt.fixes)
+            stt.auto_answer = None                                            # the guided run: a passive batch, nobody is asked
+            stt._exec(stt.step("depth_tag"), batch=True)
+            self.assertIn("NOT changed", stt.step("depth_tag")["msg"])
+            self.assertNotIn("vision.tag_size_m", stt.fixes)
+            stt.readonly = True                                               # the full self-test proposes it; its one 'apply all' button leaves it out
+            stt._exec(stt.step("depth_tag"), batch=True)
+            stt.readonly = False
+            self.assertEqual([c["path"] for c in stt.step("depth_tag")["changes"]], ["vision.tag_size_m"])
+            self.assertEqual(stt.apply_proposals()["skipped"], ["vision.tag_size_m"])
+            self.assertEqual(sa.cfg["vision"]["tag_size_m"], size)
+        finally:
+            sa.stop()
+
 
 class FrameworkTests(IsolatedTest):
     def test_quick_check_changes_nothing_and_is_short(self):
