@@ -301,7 +301,11 @@ class Recovery:
         stop_on_tag: end as soon as a tag is in view (the rescan explore step)."""
         v = float(self._a("dither_clear_speed_mps"))
         done, t0 = 0.0, self.t
+        mem = getattr(self.core, "near_mem", None)
         while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
+            if mem is not None and mem.old_ahead(self.core.hist.pose_at(self.t), min(0.1, dist - done)):
+                self._note(f"{label}: a rock was seen here before and not looked at since: not driving on")
+                break
             yield (v, 0.0, None, False, f"recovery: {label}")
             done += self.c.ds
             if self.core is not None and self.core.safety.info.get("limit") in ("obstacle ahead", "blind ahead"):

@@ -5,7 +5,7 @@
 # Differences from nav2_params.yaml (the native / nav2 mode):
 #   - the local planner is DWB (dwb_core::DWBLocalPlanner, the DWA successor used by realsense_explorer_bot's base_local_planner); the
 #     goal checker's yaw tolerance is wide because OUR navigator aligns the rover on the tag (the goal is handed over, not the heading)
-#   - no LiDAR and no STVL: the obstacles come from the depth cloud (/depth/points) only, and the global costmap takes the RTAB-Map grid
+#   - no LiDAR and no STVL: the obstacles come from the depth cloud (/depth/obstacles) only, and the global costmap takes the RTAB-Map grid
 #     on /map (the static layer, transient local)
 #   - no collision monitor: the velocity smoother publishes straight to /cmd_vel (the brain's supervisor stays the last check)
 #   - the planner is NavFn with unknown space allowed (the map is still filling in)
@@ -149,7 +149,7 @@ velocity_smoother:
     deadband_velocity: [0.0, 0.0, 0.0]
     velocity_timeout: 1.0
 
-# Local costmap: rolling 4 m window in odom. Obstacles from the depth cloud only (/depth/points, the same cloud the STVL uses in nav2 mode).
+# Local costmap: rolling 4 m window in odom. Obstacles from the depth cloud only (/depth/obstacles).
 local_costmap:
   local_costmap:
     ros__parameters:
@@ -171,11 +171,11 @@ local_costmap:
         enabled: true
         observation_sources: depth
         depth:
-          topic: /depth/points
+          topic: /depth/obstacles   # z = height above the ground it stands on: hills are not walls
           data_type: "PointCloud2"
           marking: true
           clearing: true
-          min_obstacle_height: 0.10
+          min_obstacle_height: 0.06   # = depth.obstacle_min_h
           max_obstacle_height: 2.0
           obstacle_max_range: 3.0
           obstacle_min_range: 0.0
@@ -239,11 +239,11 @@ global_costmap:
         enabled: true
         observation_sources: depth
         depth:
-          topic: /depth/points
+          topic: /depth/obstacles   # z = height above the ground it stands on: hills are not walls
           data_type: "PointCloud2"
           marking: true
           clearing: true
-          min_obstacle_height: 0.10
+          min_obstacle_height: 0.06   # = depth.obstacle_min_h
           max_obstacle_height: 2.0
           obstacle_max_range: 3.0
           obstacle_min_range: 0.0

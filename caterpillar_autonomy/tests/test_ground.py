@@ -9,6 +9,17 @@ from autonomy.ground import GroundModel
 C = {"obstacle_min_h": 0.06, "edge_min_drop_m": 0.15}
 
 
+def picture(f, w=53, h=30, fx=28.0, cam_z=0.2):
+    """Depth image of the surface z = f(x, y) from a level camera cam_z above the wheels."""
+    from autonomy.types import DepthFrame
+    v, u = np.mgrid[0:h, 0:w]
+    a, b = (u - w / 2) / fx, (v - h / 2) / fx
+    d = np.zeros((h, w), np.float32)
+    for z in np.arange(0.3, 5.0, 0.01):
+        d[(d == 0) & (cam_z - b * z <= f(z, -a * z))] = z
+    return DepthFrame(0.0, d, fx, fx, w / 2, h / 2)
+
+
 def scene(f, seed=0, cam_h=0.58):
     """What a camera cam_h up sees of the surface z = f(x, y): points on a fan of rays, nothing hidden behind something higher."""
     rng = np.random.default_rng(seed)
@@ -76,6 +87,28 @@ class GroundTests(unittest.TestCase):
         self.assertTrue(off[z < -0.15].all())
         _, _, z, _, off = obstacles(lambda x, y: -np.clip(x - 0.6, 0, None) * math.tan(math.radians(9)))
         self.assertFalse((off & (z < -0.15)).any())
+
+
+class TestNav2Cloud(unittest.TestCase):
+    """Nav2's obstacle cloud: height above the ground, because its map is flat (Webots 2026-12-23: easy hills closed the way in 24 of 32 looks)."""
+
+    def cloud(self, f):
+        from autonomy.config import load_config
+        from autonomy.depth import DepthProcessor
+        return DepthProcessor(load_config(profile="webots")).above_ground(picture(f)).astype(float)
+
+    def test_a_hill_is_not_an_obstacle(self):
+        hill = lambda x, y: np.clip((x - 1.0) * math.tan(math.radians(10)), 0.0, 0.3)         # noqa: E731
+        p = self.cloud(hill)
+        self.assertGreater(hill(p[:, 0], p[:, 1]).max(), 0.15)                                 # the hill is in the picture
+        self.assertEqual(int((p[:, 2] > 0.06).sum()), 0)
+
+    def test_a_rock_on_flat_ground_stays_one(self):
+        rock = lambda x, y: np.where(np.hypot(x - 1.5, y) < 0.12, 0.15, 0.0)                   # noqa: E731
+        p = self.cloud(rock)
+        q = p[(p[:, 2] > 0.06) & (p[:, 2] < 2.0)]
+        self.assertGreater(len(q), 0)
+        self.assertLess(float(np.hypot(q[:, 0] - 1.5, q[:, 1]).max()), 0.25)
 
 
 if __name__ == "__main__":

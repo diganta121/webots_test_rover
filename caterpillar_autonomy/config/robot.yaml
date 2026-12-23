@@ -472,7 +472,7 @@ explorer:
     cell_m: 0.05               # Grid/CellSize
     range_max_m: 4.0           # Grid/RangeMax: depth beyond this is not mapped (D435 noise grows with range squared)
     max_ground_angle_deg: 35.0 # Grid/MaxGroundAngle: steeper surfaces are obstacles (CALIBRATE: the rover's real climb limit on sand; 20 turned the v7_terrain hills into walls)
-    max_ground_height_m: 0.15  # Grid/MaxGroundHeight: points below this (above the local floor) are ground (v7_terrain hills reach 0.15-0.3 m over metres; 0.06 made them obstacles)
+    max_ground_height_m: 0.40  # Grid/MaxGroundHeight: FLAT surfaces lower than this above the wheels are ground; steep faces (rocks, walls) stay obstacles. 0.15 drew hills as walls (easy 18x10: 1461 false cells, 0.40: 84; 0 = off is worse)
     max_obstacle_height_m: 1.0 # Grid/MaxObstacleHeight: points above this are ignored (not an obstacle the rover can hit)
     detection_rate_hz: 2.0     # Rtabmap/DetectionRate: map / loop-closure updates per second (CPU in WSL)
 

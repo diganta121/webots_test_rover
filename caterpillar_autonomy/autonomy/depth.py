@@ -79,6 +79,15 @@ class DepthProcessor:
         p = cl.pts
         return p[:, 0], p[:, 1], p[:, 2], cl.rng, cl.valid_frac
 
+    def above_ground(self, fr):
+        """(N, 3) points in the robot frame whose z is the height above the ground they stand on (GroundModel), not above the wheels:
+        the obstacle cloud for Nav2. Its map is flat, so on a slope the plain cloud turned bare ground into walls."""
+        self._update_floor(fr)
+        x, y, hgt, _, _ = self.points_robot(fr)
+        if len(x):
+            hgt = hgt - GroundModel(self.c).level(x, y, hgt, self._stride(fr) / fr.fy, self._live[0] if self._live is not None else self.c["z_m"])[0]
+        return np.stack([x, y, hgt], 1).astype(np.float32)
+
     def process(self, fr, t=0.0):
         c = self.c
         res = DepthResult()
