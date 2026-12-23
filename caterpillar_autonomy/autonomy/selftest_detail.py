@@ -143,7 +143,7 @@ INFO = {
         proposes="camera.z_m (after the Apply answer). Warns when VO cannot see the floor."),
     "vo_scale": dict(
         does="Drives the rover about 1.5 m straight toward a tag: visual odometry and the tag range must agree on the change.",
-        needs="Textured floor, tag 2-3 m ahead and in view before and after, wheels on the ground, free space. The rover drives at 0.12 m/s, about 12 s.",
+        needs="Textured floor, tag 3-3.5 m ahead and in view before and after, wheels on the ground, free space. The rover drives at 0.12 m/s, about 12 s.",
         measures="Change of range to the tag vs the visual odometry distance; which of camera height, pitch or tag size disagrees.",
         proposes="camera.z_m and vo.scale, each offered with the reason (answer Apply to set them)."),
     "motors": dict(

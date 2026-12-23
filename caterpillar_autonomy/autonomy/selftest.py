@@ -53,7 +53,7 @@ META = {
     "depth_tag": dict(batch="late", deps=["camera", "depth_floor"], mode="adjust", quick=True, passive=True, est_s=5, todo="Hold a flat tag 1-3 m ahead, facing the camera, rover still; tag size and focal length disagree with the depth camera otherwise."),
     "yolo_cal": dict(deps=["cam_mount"], mode="adjust", quick=False, passive=False, est_s=30, todo="One rock at a measured distance straight ahead."),
     "vo_check": dict(deps=["camera"], mode="move", quick=False, passive=False, est_s=15, todo="Textured floor, good light; wheels on the ground."),
-    "vo_scale": dict(deps=["cam_focal", "depth_floor"], mode="move", quick=False, passive=False, est_s=25, todo="Textured floor, a tag 2-3 m ahead; it blames the camera height / pitch or the tag size."),
+    "vo_scale": dict(deps=["cam_focal", "depth_floor"], mode="move", quick=False, passive=False, est_s=25, todo="Textured floor, nothing in the way, a tag 3-3.5 m ahead that stays in view while the rover drives 1.5 m; it blames the camera height / pitch or the tag size."),
     "motors": dict(deps=["links", "rc"], mode="move", quick=False, passive=False, est_s=20, todo="Wheels lifted, power cut-off in reach: a swapped or reversed side is fixed in hardware.swap_sides / invert_*."),
     "turn_check": dict(deps=["motors", "imu_axes"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor 1 m around the rover; a wrong direction / size is fixed by invert_turn / yaw_scale."),
     "turn_cal": dict(deps=["turn_check"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor, rover on its normal surface."),
@@ -1380,7 +1380,7 @@ class SelfTest:
                 if r:
                     fits.append(r)
         if len(fits) < 3:
-            return FAIL, "could not fit a floor plane (too few valid depth pixels near the floor)", {}
+            return FAIL, "could not fit a floor plane (too few valid depth pixels near the floor). A rock, wall or person close in front of the camera hides the floor", {}
         z = round(float(np.median([f["z_m"] for f in fits])), 3)
         p = round(float(np.median([f["pitch_deg"] for f in fits])), 2)
         rms = float(np.median([f["rms"] for f in fits]))
@@ -1699,13 +1699,14 @@ class SelfTest:
             return SKIPPED, "visual odometry off (turn it on in Sensors on / off)"
         cc = self.app.cfg["camera"]
         self.ask("Next: the rover drives straight FORWARD about 1.5 m toward a tag, slowly (0.12 m/s, about 12 s), and stops by itself. Put a tag STRAIGHT AHEAD "
-                 "3.5-5 m away with clear floor (2 m) in front of the rover. Press Ready.", ("Ready",))
+                 "about 3-3.5 m away (it must stay in view until the end, 1.5 m nearer) with clear floor (2 m) in front of the rover. Press Ready.", ("Ready",))
         t0m = self._collect_tag(n=12)
         if t0m is None:
             return FAIL, "no tag in view (it must be visible before and after the drive)", {}
         vo0 = core.vo.total
         core.override = (0.12, 0.0, 1e18)
         t_end = self.now() + 22.0
+        held = ""                                                     # why the safety stop held the rover, if it did
         try:
             while self.now() < t_end:
                 if self._cancel:
@@ -1715,6 +1716,8 @@ class SelfTest:
                     break
                 if core.vo.total - vo0 > 2.2:
                     break
+                if core.safety.info.get("blocked") or core.safety.info.get("held"):
+                    held = core.safety.info.get("limit") or held
                 self.sleep(0.05)
         finally:
             core.override = (0.0, 0.0, 1e18)
@@ -1726,7 +1729,8 @@ class SelfTest:
             return FAIL, "the tag was lost during the drive", dict(vo_m=round(dvo, 3))
         dtag = t0m["range"] - t1m["range"]
         if dtag < 0.5 or dvo < 0.2:
-            return FAIL, f"too little motion to compare (tag range changed {dtag:.2f} m, VO measured {dvo:.2f} m: {core.vo.last['reason']})", dict(vo_m=round(dvo, 3), tag_m=round(dtag, 3))
+            return FAIL, (f"too little motion to compare (tag range changed {dtag:.2f} m, VO measured {dvo:.2f} m: {core.vo.last['reason']})"
+                          + (f". The safety stop held the rover: {held}" if held else "")), dict(vo_m=round(dvo, 3), tag_m=round(dtag, 3))
         ratio = dvo / dtag
         info = dict(vo_m=round(dvo, 3), tag_range_change_m=round(dtag, 3), ratio=round(ratio, 3), z_m=cc["z_m"], pitch_deg=cc["pitch_deg"],
                     hfov_deg=round(math.degrees(core.cam.hfov), 2), tag_size_m=self.app.cfg["vision"]["tag_size_m"])
