@@ -294,5 +294,24 @@ class ScanMatchTests(unittest.TestCase):
         self.assertAlmostEqual(p.ellipse(e)["a"], a0, delta=0.01)
 
 
+class CreepingWheelTests(unittest.TestCase):
+    def counted(self, true_v, wheel_v=0.04, noise=0.0, secs=20.0):
+        core = AutonomyCore(load_config(profile="webots", overrides={"yolo": {"enabled": False}, "vo": {"enabled": True}}))
+        rng, d, t = np.random.default_rng(0), 0.0, 0.0
+        while t < secs:
+            t += 0.064
+            core.vo.last, core.vo.prev_t = dict(ok=True, speed=true_v + rng.normal(0, noise)), t
+            d += core._wheelspin(wheel_v * 0.064, 0.064, t, 1.0)[0]
+        return d
+
+    def test_stuck_with_creeping_wheels_is_not_counted_as_driving(self):
+        self.assertLess(self.counted(0.0), 0.06)                            # was 0.80 m
+        self.assertLess(self.counted(0.0, noise=0.003), 0.15)
+
+    def test_real_creeping_is_counted_also_with_a_noisy_camera(self):
+        self.assertAlmostEqual(self.counted(0.04), 0.80, delta=0.02)
+        self.assertGreater(self.counted(0.04, noise=0.04), 0.72)
+
+
 if __name__ == "__main__":
     unittest.main()

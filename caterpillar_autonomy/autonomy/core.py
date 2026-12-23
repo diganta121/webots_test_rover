@@ -649,15 +649,17 @@ class AutonomyCore:
 
     def _wheelspin(self, ds, dt, t, scale):
         """Wheels turning while the camera sees the floor stand still (slope, block): count what the camera sees and let the error grow by the rest.
-        Only driving straight, and only after 0.6 s of clear disagreement (camera below half the wheel speed)."""
+        Only driving straight, and only after 0.6 s of clear disagreement (camera below half the wheel speed; creeping: below a fifth, the camera is
+        noisy there. Stuck on a slope with the wheels creeping at 0.04 m/s, not checked before, moved the pose 3 m in 130 s)."""
         v = ds / dt if dt > 0 else 0.0
         o = self.vo.last if self.vo is not None else None
-        if (o is None or not o["ok"] or t - float(self.vo.prev_t or -1e9) > 0.4 or abs(v) < 0.06 or abs(self.w_prev) > 0.15):
+        if (o is None or not o["ok"] or t - float(self.vo.prev_t or -1e9) > 0.4 or abs(v) < 0.02 or abs(self.w_prev) > 0.15):
             self._spin_s = max(0.0, self._spin_s - dt)
             return ds, scale
-        r = min(max(o["speed"] / v, 0.0), 1.0)
+        creep = abs(v) < 0.06
+        r = min(abs(o["speed"] / v) if creep else max(o["speed"] / v, 0.0), 1.0)
         self._spin_r += min(dt / 0.4, 1.0) * (r - self._spin_r)
-        self._spin_s = min(self._spin_s + dt, 1.0) if self._spin_r < 0.5 else max(0.0, self._spin_s - 2 * dt)
+        self._spin_s = min(self._spin_s + dt, 1.0) if self._spin_r < (0.2 if creep else 0.5) else max(0.0, self._spin_s - 2 * dt)
         if self._spin_s < 0.6:
             return ds, scale
         real = ds * self._spin_r
