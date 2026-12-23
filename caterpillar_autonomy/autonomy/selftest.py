@@ -1619,27 +1619,31 @@ class SelfTest:
                 return FAIL, f"no tag detected at distance {k + 1} (is it in view and sharp?)", dict(points=pts)
             pts.append(dict(d=d, **m))
             self.step("cam_focal")["msg"] = f"{len(pts)} point(s) measured"
-        if len(pts) < 2 or len({round(p["d"], 2) for p in pts}) < 2:
-            return FAIL, "need the tag at 2-3 different measured distances", dict(points=pts)
+        spread, need = max([p["d"] for p in pts], default=0.0) - min([p["d"] for p in pts], default=0.0), float((cfg.get("calibration") or {}).get("focal_min_spread_m", 0.5))
+        if len(pts) < 2 or spread < need:
+            # nearly the same distance three times fits ANY focal length / offset pair (Webots through ROS: the rover was blocked, 3.06 / 3.05 / 3.05 m, "pass" with +363 cm)
+            return FAIL, (f"need the tag at 2-3 clearly different measured distances: they span {spread:.2f} m, at least {need:.1f} m is needed "
+                          "(did the rover or the tag really move?). Nothing changed"), dict(points=pts)
         d = np.array([p["d"] for p in pts])
         side = np.array([p["size_px"] for p in pts])
         a_, b_ = np.polyfit(d, 1.0 / side, 1)                      # 1/side = (d + c) / (fx * size)
         fx0 = float(np.median(side * d / size))                      # no offset: side = fx * size / d
+        off = float(b_ / a_) if a_ > 0 else None
+        if off is None or abs(off) > 0.60:
+            return FAIL, ("the tag does not get smaller with the typed distance" if off is None else f"the fit wants an absurd range offset of {off * 100:+.0f} cm") + (
+                ": the tape distances or the tag size are wrong, so no focal length can be trusted. Nothing changed; measure again"), dict(
+                points=pts, offset_cm=None if off is None else round(off * 100, 1), tag_size_m=size, tag_size_measured=size_measured)
         offset = None
-        if len(pts) >= 3 and a_ > 0:
-            fx_free, offset = 1.0 / (a_ * size), float(b_ / a_)
+        if len(pts) >= 3:
+            fx_free, offset = 1.0 / (a_ * size), off
         else:
             fx_free = fx0
         warn = []
-        if offset is not None and abs(offset) > 0.60:
-            fx, mode = fx0, "without the offset"
-            warn.append(f"the fit wants an absurd range offset of {offset * 100:+.0f} cm: the tape distances or the tag size are wrong; using the fit without an offset")
-        else:
-            fx, mode = fx_free, "with the offset" if offset is not None else "no offset"
-            if offset is not None and abs(offset) > 0.10:
-                warn.append(f"the fit wants a range offset of {offset * 100:+.0f} cm: the distances were not measured from where the camera really is (camera.x_m wrong?), "
-                            f"or the printed tag size is wrong; the focal length is fitted WITH that offset")
-        pred = fx * size / (d + (offset if (offset is not None and mode == "with the offset") else 0.0))
+        fx, mode = fx_free, "with the offset" if offset is not None else "no offset"
+        if offset is not None and abs(offset) > 0.10:
+            warn.append(f"the fit wants a range offset of {offset * 100:+.0f} cm: the distances were not measured from where the camera really is (camera.x_m wrong?), "
+                        f"or the printed tag size is wrong; the focal length is fitted WITH that offset")
+        pred = fx * size / (d + (offset or 0.0))
         res = [abs(float(p) - float(m)) / float(m) * 100.0 for p, m in zip(pred, side)]
         hfov = 2.0 * math.atan2(W / 2.0, fx)
         info = dict(points=pts, fx_px=round(fx, 1), hfov_deg=round(math.degrees(hfov), 2), offset_cm=None if offset is None else round(offset * 100, 1),

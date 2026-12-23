@@ -82,6 +82,36 @@ class CamFocalTests(IsolatedTest):
         finally:
             sa.stop()
 
+    def test_an_untrustworthy_fit_fails_and_changes_nothing(self):
+        """Webots through ROS, 2026-12-23: the rover was blocked, the three "distances" were 3.060 / 3.053 / 3.053 m and the step said
+        "pass" with a +363 cm offset and stored a focal length."""
+        cases = {"not moved": ((3.05, 3.060), (3.05, 3.053), (3.05, 3.053)),              # (where the rover stands, what is typed)
+                 "absurd offset": ((2.6, 1.0), (2.8, 1.5), (3.0, 2.0)),
+                 "tag grows": ((3.0, 1.0), (2.6, 1.5), (2.2, 2.0))}
+        sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0)}).start()
+        try:
+            sa.wait_sim(1.0)
+            hfov = sa.cfg["camera"]["hfov_rad"]
+            for name, pts in cases.items():
+                def answers(text, opts, pts=pts):
+                    m = re.search(r"Distance (\d) of 3", text)
+                    if m:
+                        real, typed = pts[int(m.group(1)) - 1]
+                        _place(sa, 1, real)
+                        sa.wait_sim(0.4)
+                        return str(typed)
+                    if "Measure the PRINTED tag" in text:
+                        return "0.36"                                                 # a new tag size must not slip through either
+                    return "Skip" if "Optional 4th" in text else opts[0]
+                s, stt = self._run(sa, "cam_focal", answers)
+                self.assertEqual(s["status"], "fail", f"{name}: {s['msg']}")
+                self.assertIn("Nothing changed", s["msg"])
+                self.assertEqual(len(s["data"]["points"]), 3, name)
+                self.assertEqual(stt.fixes, {}, name)                                    # nothing that 'Save fixes' could store
+                self.assertEqual(sa.cfg["camera"]["hfov_rad"], hfov, name)
+        finally:
+            sa.stop()
+
     def test_camera_step_offers_the_focal_fix_not_only_the_tag_size(self):
         sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0, camera_true={"hfov_rad": 0.80})}).start()
         try:
