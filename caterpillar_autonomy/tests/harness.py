@@ -19,9 +19,9 @@ SMALL_ROVER = {"robot": {"wheel_radius_m": 0.043, "track_width_m": 0.14, "length
 
 def passable_layout():
     """sim.obstacles / craters the 0.51 m wide rover can get through: the rocks and craters of the competition drawing (arena.yaml, first block) and
-    of the extra ones only the crater ON the straight way. The crater 0.3 m from the stand-off of tag 2 (nearer than the rover's corners) is moved 0.7 m."""
+    of the extra ones only the crater ON the straight way (0.25 m further north, or it closes the way past the next one). The crater 0.3 m from the stand-off of tag 2 (nearer than the rover's corners) is moved 0.7 m."""
     sim = load_config(profile="webots", stage=5)["sim"]
-    craters = [dict(c, y=1.6) if c["x"] > 8.0 else dict(c) for c in sim["craters"][:3]] + [dict(c) for c in sim["craters"][3:] if abs(c["x"] - 3.3) < 0.01]
+    craters = [dict(c, y=1.6) if c["x"] > 8.0 else dict(c) for c in sim["craters"][:3]] + [dict(c, y=3.75) for c in sim["craters"][3:] if abs(c["x"] - 3.3) < 0.01]
     assert len(craters) == 4 and len(sim["obstacles"]) == 13, "config/arena.yaml changed: choose the rocks and craters again"
     return {"obstacles": [dict(o) for o in sim["obstacles"][:9]], "craters": craters}
 
