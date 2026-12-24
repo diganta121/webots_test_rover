@@ -12,7 +12,10 @@ on the real rover safer or more reliable? If none, do not do it.
 | up to 120 | not using the arena cameras |
 
 Run time **10 min** (finale 15), one attempt, the rover must move within 5 min, start position and heading are drawn by the judges.
-Order of work: reliable 2 cycles in 10 min > sand that really arrives > speed > anything else.
+**Our target (owner, 2026-12-25): 3 full cycles in 10 minutes**, sand on the berm, no rock, crater or wall touched, at a speed the real rover drives. A run
+over 600 s is a FAIL. That is 200 s per cycle: about 16 m of driving, the turns and both arm moves. Two cycles already score 600; the third is berm volume
+and reserve. Never risk cycle 2 for cycle 3.
+Order of work: reliable 2 cycles in 10 min > the third cycle > sand that really arrives > speed > anything else.
 
 ## What loses (never build on these)
 - **Arena walls must not be used** for mapping, navigation or collision avoidance, and we must PROVE it. Conflicts today: `ekf.wall_fix`,

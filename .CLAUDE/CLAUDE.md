@@ -24,7 +24,7 @@ Before touching stack code: `caterpillar_autonomy/CLAUDE.md` (invariants, frames
 
 ## Directives of the owner that still bind (2026-12-14, full text: PROJECT_DETAILS.md)
 No LiDAR in the explorer setup, real 3D map, **depend less on walls**; lost = spin and find a tag; dither = change the recovery; zones are x,y offsets from
-the start; 4 cycles within 1800 s in the simulator; check behaviour in a visible run; failed targets are queued again, never given up.
+the start; **3 cycles within 600 s** (2026-12-25, replaces 4 within 1800 s); check behaviour in a visible run; failed targets are queued again, never given up.
 
 ## Records (same commit as the change)
 `TODO.md` (open work), `docs/DECISIONS.md` (decisions), `.CLAUDE/CLAUDE-LOG.md` (a few lines per session; append, never read whole),

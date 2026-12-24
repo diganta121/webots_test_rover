@@ -308,6 +308,51 @@ class TerrainCostTests(unittest.TestCase):
         self.assertEqual(out.tolist(), [[60, 60, 60]])
 
 
+class NavWatchTests(unittest.TestCase):
+    """Nav2's lifecycle manager gives up for good when one node is late (Webots 2026-12-25): somebody has to ask again, and the rover stands until then."""
+
+    def watch(self):
+        from autonomy.explorer import NavWatch
+        return NavWatch({"explorer": {"nav2_start_s": 45.0, "nav2_restart_s": 40.0}})
+
+    def test_a_failed_start_is_tried_again_and_again(self):
+        w = self.watch()
+        acts = [(t, w.update(float(t), False)) for t in range(0, 140, 2)]
+        self.assertEqual([t for t, a in acts if a], [46, 86, 126])
+        self.assertFalse(w.active)
+
+    def test_an_active_nav2_is_left_alone_and_a_missing_answer_is_no_failure(self):
+        w = self.watch()
+        self.assertIsNone(w.update(0.0, None))
+        self.assertIsNone(w.update(10.0, True))
+        self.assertTrue(w.active)
+        self.assertTrue(all(w.update(10.0 + t, None) is None for t in range(1, 200)))
+        self.assertTrue(w.active)
+
+    def test_going_down_later_is_noticed(self):
+        w = self.watch()
+        w.update(0.0, True)
+        w.update(100.0, False)
+        self.assertFalse(w.active)
+        self.assertIsNone(w.update(120.0, False))
+        self.assertEqual(w.update(146.0, False), "restart")
+
+    def test_the_rover_stands_and_counts_nothing_until_nav2_is_active(self):
+        from autonomy.explorer import ExternalDrive
+        from autonomy.config import load_config
+        from autonomy.mathutil import Pose2D
+        e = ExternalDrive(load_config(profile="webots"))
+        e.ready = False
+        for i in range(200):
+            v, why = e.drive(0.1 * i, ("w:g", 1), (3.0, 0.0), None, Pose2D(0.0, 0.0, 0.0), dt=0.1)
+            self.assertEqual((v, why), ((0.0, 0.0), None))
+        self.assertIsNone(e.pending())
+        self.assertEqual(e.fails, 0)
+        e.ready = True
+        e.drive(20.0, ("w:g", 1), (3.0, 0.0), None, Pose2D(0.0, 0.0, 0.0), dt=0.1)
+        self.assertIsNotNone(e.pending())
+
+
 class PathGapTests(unittest.TestCase):
     LINE = [(0.12 * i, 0.0) for i in range(51)]               # 6 m along x
 

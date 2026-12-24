@@ -1,8 +1,18 @@
 # TODO
 
+## Later (owner, 2026-12-25: noted, do not start yet)
+- [ ] 🟢 Skills: a subagent adapts the Antigravity skills for Claude, and writes one skill for working efficiently on this project with Webots (start, watch, score, replay, sync the simulator copy)
+- [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
+
+## Next session: go on here
+- [ ] 🔴 Clear-wall runs with 3 cycles / 600 s: `logs/results_clear.txt` in the simulator copy `webots_floor` (easy, easy3, easy2, medium; wall fix off, virtual walls still on)
+- [ ] 🟡 Nav2 watch (`autonomy/explorer.py NavWatch`, `brain_node._tick_navwatch`): Nav2 that failed to start is started again, the rover stands until then; check in Webots (`explorer.nav2_start_s / nav2_restart_s` still have to be committed in `config/robot.yaml`, defaults are in the code)
+- [ ] 🟡 Agents were at work when the session ended, their files may be half done and are NOT committed: dump on the berm (`mission.py`, `zone_run.py`, `tools/berm_score.py`), no walls (`arena_edge.py`, `wall_fix.py`, `tools/no_wall_proof.py`), realistic simulator (`tools/zone_eval.py`, `sim_real:`), real recordings (`tools/replay_*.py`, `docs/REAL_DATA_*.md`), fault tables, `perf/terrain-step`
+- [ ] 🟡 Full test suite on the final code, then push (nothing of 2026-12-24/25 is pushed)
+
 ## Competition rules against the code (2026-12-25, found in the review)
 - [ ] 🔴 **Walls may not be used** (CAC 2027): `ekf.wall_fix`, `arena_edge.virtual_walls` and walls in the maps. Make the rover pass with both off and `:acrylic`; write the proof for the judges
-- [ ] 🔴 Run time is 10 minutes: 2 full cycles inside 600 s at a speed the real rover can drive (today the field setting is 0.15 m/s)
+- [ ] 🔴 **3 full cycles inside 600 s** (owner 2026-12-25) at a speed the real rover can drive (field setting today: 0.15 m/s), with arm times counted
 - [ ] 🔴 `medium`: still drives into the small crater in some runs (fin2 layout 1, 2026-12-25): -30 each in the competition
 
 ## Nav2 on the 3D floor map is the default (2026-12-25; branch `nav/realsense-explorer`, results in `caterpillar_autonomy/EXPLORER.md`)

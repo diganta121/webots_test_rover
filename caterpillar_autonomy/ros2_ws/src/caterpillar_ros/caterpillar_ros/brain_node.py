@@ -49,8 +49,8 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformL
 from visualization_msgs.msg import Marker, MarkerArray
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import FollowPath, NavigateToPose
-from nav2_msgs.srv import ClearEntireCostmap
-from std_srvs.srv import Empty
+from nav2_msgs.srv import ClearEntireCostmap, ManageLifecycleNodes
+from std_srvs.srv import Empty, Trigger
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.time import Time
@@ -257,7 +257,13 @@ class BrainNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.nav_client = ActionClient(self, NavigateToPose, NAV2_ACTION)
-        from autonomy.explorer import ActionChooser, ActionSlot
+        from autonomy.explorer import ActionChooser, ActionSlot, NavWatch
+        self.navwatch = NavWatch(self.cfg)
+        self.cli_active = self.create_client(Trigger, "/lifecycle_manager_navigation/is_active")
+        self.cli_manage = self.create_client(ManageLifecycleNodes, "/lifecycle_manager_navigation/manage_nodes")
+        self._nav_answer = None          # the last answer of is_active not used yet
+        self.app.core.ext.ready = False
+        self.create_timer(2.0, self._tick_navwatch, clock=STEADY)
         self.follow_client = ActionClient(self, FollowPath, FOLLOW_ACTION)
         # Our route is in the arena frame = odom only with odom_source fused; otherwise NavigateToPose always (ActionChooser.use_route)
         self.chooser = ActionChooser(self.cfg, use_route=self.odom_fused)
@@ -458,6 +464,28 @@ class BrainNode(Node):
                 self._cancel_inflight()
         if self._want is not None and time.monotonic() >= self._map_wait:
             self._advance_want()
+
+    def _tick_navwatch(self):
+        """Every 2 s: ask the lifecycle manager whether Nav2 is active; restart it when it gave up. Until it is active the rover stands."""
+        answer, self._nav_answer = self._nav_answer, None
+        was, act = self.navwatch.active, self.navwatch.update(time.monotonic(), answer)
+        with self.app.lock:
+            if self.app.core.ext is not None:
+                self.app.core.ext.ready = self.navwatch.active
+        if self.navwatch.active != was:
+            self.get_logger().info("explorer: Nav2 is " + ("active" if self.navwatch.active else "NOT active: the rover stands until it is back"))
+        if act == "restart" and self.cli_manage.service_is_ready():
+            self.get_logger().warn(f"explorer: Nav2 did not come up, starting it again (try {self.navwatch.restarts})")
+            fut = self.cli_manage.call_async(ManageLifecycleNodes.Request(command=ManageLifecycleNodes.Request.RESET))
+            fut.add_done_callback(lambda _f: self.cli_manage.call_async(ManageLifecycleNodes.Request(command=ManageLifecycleNodes.Request.STARTUP)))
+        if self.cli_active.service_is_ready():
+            self.cli_active.call_async(Trigger.Request()).add_done_callback(self._on_nav_active)
+
+    def _on_nav_active(self, fut):
+        try:
+            self._nav_answer = bool(fut.result().success)
+        except Exception:                                # noqa: BLE001  no answer: asked again in 2 s
+            self._nav_answer = None
 
     def _advance_want(self):
         """One step towards sending self._want: send it when nothing is in flight, else cancel what is and wait for its answer."""

@@ -20,5 +20,6 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 **Open for the owner:** may the rover respect a boundary computed from its own position and the drawn arena size? Ask the judges.
 
 ## Taken by the owner
+- 2026-12-25: the target is **3 full cycles in 10 minutes** (replaces 4 cycles in 1800 s); keep tuning until it works. Runs over 600 s are failures.
 - 2026-12-25: Nav2 (Smac 2D + Regulated Pure Pursuit) on the 3D floor map is the default; 1-3 simulators at a time instead of one.
 - 2026-12-14: no LiDAR in the explorer setup; lost = spin and look for a marker; failed targets are queued again, never given up; no blind reverse.
