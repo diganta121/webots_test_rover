@@ -42,6 +42,7 @@ class ZoneRun:
         self.near_s = 0.0              # seconds near the dig point without digging, this cycle
         self.near_best, self.stall_s = math.inf, 0.0       # closest so far on this dig leg, seconds since it got closer
         self.shifted = False           # the dig point of this cycle was already moved once
+        self.shift_n = 0               # ... how often (limits.retry_sides: nearer the start, then to either side of it)
         self.reloc = False             # this cycle already passed the start tags
         self.dump_fails = 0
         self.late = False
@@ -153,6 +154,7 @@ class ZoneRun:
             self.cyc, self.cyc_s, self.near_s = n, 0.0, 0.0
             self.near_best, self.stall_s = math.inf, 0.0
             self.shifted = self.reloc = self.late = False
+            self.shift_n = 0
             self.dump_fails = 0
             self.summary.append(dict(cycle=n + 1, dug=False, dumped=False, why="", scoops=0))
             self.scooped = None
@@ -466,7 +468,7 @@ class ZoneRun:
         if self.bank_short(t) and st["phase"] == "dig":
             return self.go_dump(t, f"time bank: {self.time_left(t):.0f} s left, the dumps need {self.reserve_s():.0f} s ({why[:60]})")
         near = d <= float(self.lanes["far_m"])
-        if near and st["phase"] == "dig" and not self.shifted and not st.get("scoop") and self._shift_dig_point(t, why):
+        if near and st["phase"] == "dig" and not st.get("scoop") and self._shift_dig_point(t, why):
             return True
         if near and st["phase"] == "dump" and self.dump_fails < int(self.c["dump_tries"]) - 1:
             self.dump_fails += 1
@@ -551,21 +553,25 @@ class ZoneRun:
         return True
 
     def _shift_dig_point(self, t, why):
-        """The dig point of this cycle moves retry_shift_m nearer the start (once per cycle) and the leg starts again. False = not possible."""
+        """The dig point of this cycle moves retry_shift_m, nearer the start first, then to its sides (retry_sides_deg, each once per cycle), and the leg starts again. False = not possible."""
         m, st = self.m, self.step
         wp, sp = self._wp(str(st["target"])[2:]), m.cfg["start_pose"]
         s = float(self.c["retry_shift_m"])
-        d = math.hypot(sp["x"] - wp["x"], sp["y"] - wp["y"])
-        if self.shifted or s <= 0 or d < 2 * s:
+        if self.shift_n == 0:
+            self.shift0 = (wp["x"], wp["y"])
+        d = math.hypot(sp["x"] - self.shift0[0], sp["y"] - self.shift0[1])
+        sides = list(self.c.get("retry_sides_deg", [0.0]))[:None if self.bank else 1]      # direction of each try, seen from the first point towards the start
+        if self.shift_n >= len(sides) or s <= 0 or d < 2 * s:
             return False
-        self.shifted = True
-        wp["x"] += (sp["x"] - wp["x"]) / d * s
-        wp["y"] += (sp["y"] - wp["y"]) / d * s
+        ux, uy, a = (sp["x"] - self.shift0[0]) / d, (sp["y"] - self.shift0[1]) / d, math.radians(float(sides[self.shift_n]))
+        self.shifted, self.shift_n = True, self.shift_n + 1
+        wp["x"] = self.shift0[0] + s * (ux * math.cos(a) - uy * math.sin(a))
+        wp["y"] = self.shift0[1] + s * (ux * math.sin(a) + uy * math.cos(a))
         if "cx" in wp and self.dig_cfg["method"] == "spot":     # random spot + shift may be too far from the given point to count
             r, keep = math.hypot(wp["x"] - wp["cx"], wp["y"] - wp["cy"]), float(wp["tol_m"]) - float(self.dig_cfg["keep_in_m"])
             if r > keep > 0:
                 wp["x"], wp["y"] = wp["cx"] + (wp["x"] - wp["cx"]) * keep / r, wp["cy"] + (wp["y"] - wp["cy"]) * keep / r
-        self._note(f"the excavation point is blocked: one try up to {s:.2f} m nearer the start")
+        self._note(f"the excavation point is blocked: try {self.shift_n}: up to {s:.2f} m " + ("nearer the start" if self.shift_n == 1 else "to the side"))
         m._enter_step(t, "dig point moved")
         return True
 
@@ -594,6 +600,12 @@ class ZoneRun:
     def advance_blocked(self, c):
         self.block_s = self.block_s + c.dt if (self.active and c.blocked) else 0.0
         return self.block_s > float(self.c["advance_blocked_s"])
+
+    def ladder_owns(self, kind):
+        """Explorer mode: the ladder (ladder.py) has done what can be done at this spot. No recovery on top of it and no try counted: on_skip changes
+        something else (approach side of the dig point) or drives the leg again, and the ladder goes on with its next round there."""
+        return bool(kind == "no_path" and self.active and self.competition and self.step.get("phase") is not None
+                    and getattr(getattr(self.core, "ext", None), "lad", None) is not None)
 
     def no_more_tries(self, kind, n):
         """On the dig leg a blocked spot gets ONE recovery, not the whole ladder; digging on a slope that trips the tilt stop gets two."""

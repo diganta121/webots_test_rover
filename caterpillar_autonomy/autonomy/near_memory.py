@@ -149,6 +149,7 @@ class NearMemory:
             self.pts = np.vstack([self.pts, new])
             self.ts = np.concatenate([self.ts, float(t) - head])
             self.first = np.concatenate([self.first, np.full(len(obstacles), float(t))])
+            self._merge()
         was_blind = self.blind
         self.blind = bool(c.get("blind_stop", True)) and self._blind_check(fr)
         self.blind_new = np.zeros((0, 2))
@@ -164,6 +165,28 @@ class NearMemory:
                 self.blind_new = row
         else:
             self.blind_pts = np.zeros((0, 2))
+
+    def _merge(self, cell=0.05):
+        """One point per 5 cm: the newest sighting, with the time of the first. Standing in front of something for a minute had piled up 10,000 points."""
+        k = np.floor(self.pts / cell).astype(np.int64)
+        key = k[:, 0] * 1000003 + k[:, 1]
+        order = np.lexsort((self.ts, key))                       # per cell: the newest last
+        last = np.r_[key[order][1:] != key[order][:-1], True]
+        start = np.r_[True, last[:-1]]
+        first = np.minimum.reduceat(self.first[order], np.nonzero(start)[0])
+        i = order[last]
+        self.pts, self.ts, self.first = self.pts[i], self.ts[i], first
+
+    def forget_floor(self, pose, odo_now, floor):
+        """Drop remembered points that lie on ground the floor map has measured: floor(world points) -> bool. Only the memory: what the camera sees now
+        stops the rover as before. Without this a glimpse of a slope, by now in the blind zone, held it for 80 s in front of nothing (medium 2026-12-25)."""
+        if not len(self.pts):
+            return 0
+        r = self._to_robot(self.pts, odo_now)
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        ok = floor(np.stack([pose[0] + c * r[:, 0] - s * r[:, 1], pose[1] + s * r[:, 0] + c * r[:, 1]], 1))
+        self.pts, self.ts, self.first = self.pts[~ok], self.ts[~ok], self.first[~ok]
+        return int(ok.sum())
 
     def blind_points(self, odo_now):
         """The blind stop row alone, robot frame of NOW (empty when the camera is not blind). The core hands it to the safety corridor as its own

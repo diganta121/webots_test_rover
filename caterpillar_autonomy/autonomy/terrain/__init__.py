@@ -27,6 +27,7 @@ DEFAULTS = {
         "low_frames": 2,           # consecutive frames that read clearly LOWER before the cell is replaced (obstacle left)
         "low_every_s": 0.25,       # ... counted at most this often
         "confirm_range_m": 2.0,    # ground measured from this near counts as known; farther away it costs but never closes a way
+        "edge_min_m": 0.045,       # a height difference between neighbouring cells of ONE picture from here is a real step
         "split_m": 0.04,           # a cell whose points spread more than split_m + 3 sigma holds an edge: its measurement is the top
         "min_pts_new": 2,          # a cell never seen before needs this many points in one frame (a lone noisy pixel is ignored)
         "n_cap": 4,                # points in one cell are correlated (spatial filter): at most n_cap count as independent
@@ -54,6 +55,10 @@ DEFAULTS = {
         "half_m": 3.0,             # local (robot-centric, odometry frame) map: square of +-half_m, scrolls with the robot
         "keep_s": 10.0,            # cells not seen for this long are forgotten (odometry drift ~ cm over this time)
         "res_m": 0.05,
+        "tilt_doubt_k": 1.0,       # safety judge: a step / hole within what the rocking of the rover could fake is not a thing (0 = off, the plain judge)
+        "tilt_doubt_max_m": 0.03,  # ... the doubt of one cell never exceeds this
+        "tilt_doubt_seam_s": 0.05, # ... and only between cells measured by different pictures
+        "tilt_doubt_lag_s": 0.12,  # attitude and picture may be this far apart in time
     },
     "scan": {
         "band": [0.06, 0.5],       # pseudo-scan: points this high above the LOCAL ground are obstacles (like depth.obstacle_min/max_h)

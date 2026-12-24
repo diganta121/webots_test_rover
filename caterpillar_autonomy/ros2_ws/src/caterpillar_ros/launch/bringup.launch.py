@@ -4,7 +4,7 @@
     ros2 launch caterpillar_ros bringup.launch.py source:=webots              # Webots (its controller runs the IoServer)
     ros2 launch caterpillar_ros bringup.launch.py source:=hw stage:=5 nav:=nav2   # the REAL rover: wheels up, power cut-off in reach
 
-Arguments: source (sim | webots | hw, default sim), nav (native | nav2 | explorer, default native), rviz (true), gui (true), stage (-1 = default).
+Arguments: source (sim | webots | hw, default sim), nav (native | nav2 | explorer, default explorer), rviz (true), gui (true), stage (-1 = default).
     ros2 launch caterpillar_ros bringup.launch.py source:=sim nav:=explorer    # RTAB-Map maps, Nav2 drives, the brain picks the goals
 use_sim_time is true for sim and webots (the /clock comes from the source), false for hw. Every node gets it.
 
@@ -147,7 +147,7 @@ def native_costmap(source, stage, use_sim):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("source", default_value="sim", description="sim | webots | hw"),
-        DeclareLaunchArgument("nav", default_value="native", description="native | nav2 | explorer"),
+        DeclareLaunchArgument("nav", default_value="explorer", description="native | nav2 | explorer"),
         DeclareLaunchArgument("rviz", default_value="true"),
         DeclareLaunchArgument("gui", default_value="true"),
         DeclareLaunchArgument("dashboard", default_value="true", description="the calibration website at http://127.0.0.1:8765"),

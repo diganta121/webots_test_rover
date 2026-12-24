@@ -77,7 +77,12 @@ class ElevationMap:
         # only the cells that have a stamp). Not in LAYERS: the robot-centric crops and the local map do not use it.
         self.ds = np.full(shp, np.nan, np.float32)
         self.anchor_dist = None
+        self.edge_n = np.zeros(shp, np.int8)     # pictures that showed a step at this cell WITHIN one picture, minus those that showed none (0..5): _see_edges
         self.close = np.zeros(shp, bool)         # measured from within fuse.confirm_range_m at least once in this run
+        # height the pictures behind a cell could be wrong by because of the rover's rocking or a picture that did not fit the map (m, only kept
+        # when track_tilt: the local map). Fused like h, so a good picture lowers it. The safety judge does not call a step a thing while it is
+        # within what this can fake (runtime._tilt_doubt).
+        self.terr = np.zeros(shp, np.float32)
 
     # working state, class-level so that blank() / copy() have it too
     _att_last, _att_rate = None, 0.0            # _tilt_sigma: (t, roll, pitch) of the last picture, tilt rate (rad/s)
@@ -86,7 +91,9 @@ class ElevationMap:
     skip_bad = True                             # a picture that does not fit the map is not written (the safety layer's local map takes every one)
     _z_pose = _z_dist = None                    # _ground_height: where / at which path length z0 was last updated
     _z_var, _z_since = 0.0, 0.0                 # ... its variance, the way driven since the last match
-    LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n")
+    LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n", "terr")
+    track_tilt = False                          # LocalMap switches it on: integrate() then keeps the `terr` layer
+    _fit_off = 0.0                              # this picture was written although it did not fit the map: by how much (m); set by _ground_height
 
     def clear(self):
         self._alloc()
@@ -106,6 +113,7 @@ class ElevationMap:
         m.ny, m.nx = int(shape[0]), int(shape[1])
         m._alloc()
         m.rev, m.frames, m.z0, m.loaded, m.load_why = 0, 0, None, False, ""
+        m.edge_n = None                          # not known for crops: every step counts (copy() brings it along)
         m.stats = dict(ms=0.0, pts=0, cells=0, replaced=0, cleared=0, z0=0.0, z_match=0)
         return m
 
@@ -113,7 +121,7 @@ class ElevationMap:
         m = ElevationMap.blank(self.res, (self.ox, self.oy), (self.ny, self.nx), self.tc)
         for k in self.LAYERS:
             setattr(m, k, getattr(self, k).copy())
-        m.ds, m.anchor_dist, m.close = self.ds.copy(), self.anchor_dist, self.close.copy()
+        m.ds, m.anchor_dist, m.close, m.edge_n = self.ds.copy(), self.anchor_dist, self.close.copy(), self.edge_n.copy()
         m.rev, m.frames, m.z0, m.stats = self.rev, self.frames, self.z0, dict(self.stats)
         return m
 
@@ -155,6 +163,22 @@ class ElevationMap:
         g = np.hypot(gx, gy)
         g[~self.seen] = 0.0
         return g
+
+    # ------------------------------------------------------------------ real steps and seams
+    def _see_edges(self, cy, cx, m, edge, near):
+        """Remember where ONE picture shows a step. A stone, a ledge or a wall shows its step in a single picture. A seam (two visits whose heights
+        differ by a few cm) never does, it exists only between pictures; read as steps, seams closed every way over the hills of `medium`
+        (Webots 2026-12-25). classes.classify calls a step a thing only where a picture has shown it."""
+        P = np.full((self.ny + 2, self.nx + 2), np.nan, np.float32)
+        P[cy + 1, cx + 1] = m
+        lim = float(self.tc["fuse"]["edge_min_m"])
+        with np.errstate(invalid="ignore"):
+            d = np.zeros(len(m), bool)
+            for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                d |= np.abs(P[cy + 1 + dy, cx + 1 + dx] - m) > lim * (1.0 if dy == 0 or dx == 0 else 1.4)
+        d |= edge
+        n = self.edge_n[cy, cx]
+        self.edge_n[cy, cx] = np.where(d, np.minimum(n + 1, 5), np.where(near, np.maximum(n - 1, 0), n)).astype(np.int8)
 
     # ------------------------------------------------------------------ the rover's own height
     def _tilt_sigma(self, cloud, t):
@@ -225,7 +249,10 @@ class ElevationMap:
                     return z + med, 0.0
                 self._z_var += (2.0 * s0) ** 2                   # unsure: a later match may move it further
             self.stats["skipped"] = self.stats.get("skipped", 0) + 1
-            return (None, 0.0) if self.skip_bad else (z, 0.0)
+            if self.skip_bad:
+                return None, 0.0
+            self._fit_off = max(abs(med), max(abs(float(p[1])), abs(float(p[2]))) * float(fu["z_match_range_m"]))     # written anyway: how wrong it may be
+            return z, 0.0
         if moved:
             self._z_since = 0.0
             self._z_var = float(np.linalg.inv(N)[0, 0]) + 0.1 * s0 ** 2
@@ -312,6 +339,9 @@ class ElevationMap:
         np.minimum.at(zmin, lin, pz)
         zmax, zmin = zmax[cells].astype(np.float64), zmin[cells].astype(np.float64)
         sig_c = np.bincount(lin, weights=sig, minlength=N)[cells] / k
+        # what rocking can add to the height of a cell (m): attitude rate x how far the attitude may be from the picture in time x distance from the camera
+        te_c = np.bincount(lin, weights=self._att_rate * float(self.tc["local"].get("tilt_doubt_lag_s", 0.12)) * np.hypot(px - o[0], py - o[1]),
+                           minlength=N)[cells] / k
         edge = (zmax - zmin) > float(fu["split_m"]) + 3.0 * sig_c
         m = np.where(edge, zmax, mean)
         r = np.where(edge, sig_c ** 2, sig_c ** 2 / np.minimum(k, float(fu["n_cap"])))
@@ -321,9 +351,10 @@ class ElevationMap:
         if mn > 1:                                                # a never-seen cell needs a few points (one stray pixel is not ground)
             keep = seen | (k >= mn)
             if not keep.all():
-                cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen = (a[keep] for a in (
-                    cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen))
+                cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen, te_c = (a[keep] for a in (
+                    cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen, te_c))
         # robot ground height: anchor, explicit, or matched against what the map already holds
+        self._fit_off = 0.0
         if z0 is None:
             if fu["z_match"]:
                 z0, tilt = self._ground_height(cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s)
@@ -354,6 +385,7 @@ class ElevationMap:
             self._look_t = t
         near = np.hypot((cx + 0.5) * self.res + self.ox - x, (cy + 0.5) * self.res + self.oy - y) <= float(fu["confirm_range_m"])
         self.close[cy, cx] |= near
+        self._see_edges(cy, cx, m, edge, near)
         # something higher is believed at once when it is near; from far away (a single noisy reading at 3-4 m is 10 cm off) on the second look
         low = self.low_n[cy, cx].astype(np.int16) + (1 if look else 0)
         up_wait = up & ~near & (low < int(fu["low_frames"]))
@@ -375,6 +407,10 @@ class ElevationMap:
         self.low_n[cy, cx] = np.where(down_wait | up_wait, np.minimum(low, 100), 0).astype(np.int8)
         upd = ~down_wait & ~up_wait
         self.last_t[cy[upd], cx[upd]] = t
+        if self.track_tilt:
+            te_c = te_c + self._fit_off
+            t_old = self.terr[cy, cx]
+            self.terr[cy, cx] = np.where(replace, te_c, np.where(kal, (1.0 - K) * t_old + K * te_c, t_old))
         self.n[cy, cx] += k.astype(np.float32)
         self.seen[cy, cx] = True
         if dist is not None:
@@ -569,7 +605,7 @@ class ElevationMap:
 
     # ------------------------------------------------------------------ persistence
     def save(self, path, sig=None):
-        np.savez_compressed(path, version=np.int64(1), h=self.h, var=self.var, n=self.n, hmin=self.hmin, hmax=self.hmax, last_t=self.last_t, seen=self.seen,
+        np.savez_compressed(path, version=np.int64(1), h=self.h, var=self.var, n=self.n, hmin=self.hmin, hmax=self.hmax, last_t=self.last_t, seen=self.seen, edge_n=self.edge_n,
                             res=self.res, ox=self.ox, oy=self.oy, nx=self.nx, ny=self.ny,
                             sig=json.dumps(sig if sig is not None else {}, sort_keys=True, default=str))
 
@@ -596,6 +632,7 @@ class ElevationMap:
                         self.load_why = "foreign"
                         raise ValueError("arena signature differs")
                 layers = {k: d[k] for k in ("h", "var", "n", "hmin", "hmax", "seen")}
+                layers["edge_n"] = d["edge_n"] if "edge_n" in d else np.where(d["seen"], 5, 0)      # an older file: its steps are believed
             for k, v in layers.items():
                 if v.shape != (self.ny, self.nx):
                     raise ValueError(f"layer {k} has shape {v.shape}")
@@ -647,6 +684,7 @@ class LocalMap:
         self.map = ElevationMap(cfg, res=self.res, origin=(-self.half, -self.half), size=(side, side))
         self.shifts = 0
         self.map.skip_bad = False
+        self.map.track_tilt = True
 
     @property
     def rev(self):

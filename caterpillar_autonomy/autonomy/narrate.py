@@ -92,7 +92,7 @@ def narrate(n):
     if mode == "NOT_FOUND":
         return f"Not found after {sr.get('recoveries', 0)} recoveries: {target} could not be located. Press Retry to search again.", "not_found"
     if mode == "NO_PATH":
-        return pre + "No path around the obstacle. Press Retry once it is cleared.", "no_path"
+        return pre + "No way found right now: clearing the map around me, looking again and planning anew by myself.", "no_path"
     if mode == "VISUAL":
         if tags:
             t = tags[0]
@@ -110,6 +110,8 @@ def narrate(n):
         return pre + "Arrived.", "arrived"
     if mode == "AVOID":
         return pre + "Driving around an obstacle (planned path).", "avoid"
+    if mode == "UNBLOCK":
+        return pre + "The way is blocked here: finding another one by myself (another route, a step back, another look).", "unblock"
     if mode == "ESCAPE":
         return pre + "Blocked with no way around from here: turning toward open floor and creeping forward to find one (never reversing).", "escape"
     if mode in ("SEARCH_SCAN", "SEARCH_DWELL", "SEARCH_SWEEP", "SEARCH_TURN", "SEARCH_AIM", "RETRACE", "RECOVER_MOVE", "GOTO_SPOT"):

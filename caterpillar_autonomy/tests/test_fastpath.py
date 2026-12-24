@@ -81,6 +81,120 @@ class SnellTests(unittest.TestCase):
             self.assertLess(r["length_m"], 1.005 * math.dist((0.5, 0.5), g))
 
 
+class NextMoveTests(unittest.TestCase):
+    """No way is no reason to stand still (owner 2026-12-25): tight gap first, then the reachable point nearest to the goal."""
+
+    def solve(self, cls, radius=0.375, start=(0.5, 2.0), goal=(5.5, 2.0)):
+        from autonomy.terrain.route import solve
+        c = cfg()
+        c["terrain"]["route"].setdefault("min_gain", 0.05)
+        return solve(c, ["optimal"], 0.0, cls, None, RES, (0.0, 0.0), None, start, goal, radius)
+
+    def test_a_gap_the_body_just_fits_is_taken_only_when_nothing_else_is_there(self):
+        cls = ground()
+        cls[:, 60:63] = K.OBSTACLE
+        cls[int(1.67 / RES):int(2.33 / RES), 60:63] = K.SMOOTH           # 0.66 m wide: too narrow for 2 x 0.375, wide enough for 2 x 0.30
+        r = self.solve(cls)
+        self.assertEqual((r["ok"], r["level"]), (True, "tight"))
+        self.assertEqual(self.solve(ground())["level"], "full")
+
+    def test_a_closed_way_leads_to_the_nearest_reachable_point(self):
+        cls = ground()
+        cls[:, 60:63] = K.OBSTACLE
+        r = self.solve(cls)
+        self.assertEqual((r["ok"], r["level"]), (True, "partial"))
+        x = r["path"][-1][0]
+        self.assertGreater(x, 60 * RES - 0.75)
+        self.assertLess(x, 60 * RES - 0.25)
+        self.assertEqual(r["goal"], (5.5, 2.0))
+
+    def test_already_at_the_nearest_point_is_no_route(self):
+        cls = ground()
+        cls[:, 60:63] = K.OBSTACLE
+        self.assertFalse(self.solve(cls, start=(60 * RES - 0.45, 2.0))["ok"])
+
+
+class BetterRoutingTests(unittest.TestCase):
+    """What the plain travel time does not know: turning costs time, swapping between equal ways costs time, a stop is information (docs/PLAN_BT.md)."""
+
+    def solve(self, cls, start=(3.0, 2.0), goal=(5.5, 2.0), marks=(), yaw=None, trail=None, prev=None, radius=0.3, **route):
+        from autonomy.terrain.route import solve
+        c = cfg()
+        c["terrain"]["route"].update(dict(min_gain=0.05, turn_s_per_90deg=2.6, turn_free_deg=45.0, turn_look_m=0.6, keep_gain=0.1, keep_s=0.5, mark_cost=4.0), **route)
+        return solve(c, ["optimal"], 0.0, cls, None, RES, (0.0, 0.0), None, start, goal, radius, marks, yaw, trail, prev)
+
+    def two_ways(self):
+        """A wall in front with a way round on either side, exactly equally long."""
+        cls = ground()
+        m = cls.shape[0] // 2
+        cls[m - 16:m + 16, 80:84] = K.OBSTACLE
+        return cls, m * RES
+
+    def side(self, r, y0):
+        return math.copysign(1.0, max((q[1] - y0 for q in r["path"]), key=abs))
+
+    def test_the_side_the_rover_already_looks_to_wins(self):
+        cls, y0 = self.two_ways()
+        for yaw in (1.0, -1.0):
+            r = self.solve(cls, (3.0, y0), (5.5, y0), yaw=yaw)
+            self.assertTrue(r["ok"])
+            self.assertEqual(self.side(r, y0), math.copysign(1.0, yaw))
+
+    def test_it_stays_on_its_way_when_the_other_one_is_only_a_little_better(self):
+        cls, y0 = self.two_ways()
+        a = self.solve(cls, (3.0, y0), (5.5, y0), yaw=1.0)
+        cls2 = cls.copy()
+        cls2[y0_i(y0) + 14:y0_i(y0) + 17, 80:84] = K.OBSTACLE                   # that side became a few cm longer
+        b = self.solve(cls2, (3.0, y0), (5.5, y0), prev=a["path"])
+        c = self.solve(cls2, (3.0, y0), (5.5, y0))
+        self.assertEqual(self.side(c, y0), -1.0)
+        if b["kept"]:
+            self.assertEqual(self.side(b, y0), 1.0)
+        d = self.solve(cls, (3.0, y0), (5.5, y0), prev=a["path"])
+        self.assertTrue(d["kept"])
+        self.assertEqual(self.side(d, y0), 1.0)
+
+    def test_a_way_that_got_closed_is_left_at_once(self):
+        cls, y0 = self.two_ways()
+        a = self.solve(cls, (3.0, y0), (5.5, y0), yaw=1.0)
+        cls[y0_i(y0):, 80:84] = K.OBSTACLE
+        b = self.solve(cls, (3.0, y0), (5.5, y0), prev=a["path"])
+        self.assertTrue(b["ok"] and not b["kept"])
+        self.assertEqual(self.side(b, y0), -1.0)
+
+    def test_a_stop_makes_the_place_dearer_and_the_route_goes_round_it(self):
+        r = self.solve(ground(), (1.0, 2.0), (5.5, 2.0), marks=[(3.0, 2.0, 0.35, 1.0)])
+        self.assertGreater(min(math.hypot(q[0] - 3.0, q[1] - 2.0) for q in r["path"]), 0.3)
+        old = self.solve(ground(), (1.0, 2.0), (5.5, 2.0), marks=[(3.0, 2.0, 0.35, 0.02)])
+        self.assertLess(max(abs(q[1] - 2.0) for q in old["path"]), 0.1, "faded")
+
+    def test_a_mark_in_the_only_gap_is_not_a_wall(self):
+        cls = ground()
+        cls[:, 60:63] = K.OBSTACLE
+        cls[int(1.5 / RES):int(2.5 / RES), 60:63] = K.SMOOTH
+        r = self.solve(cls, (1.0, 2.0), (5.5, 2.0), marks=[(61 * RES, 2.0, 0.35, 1.0)])
+        self.assertEqual((r["ok"], r["level"]), (True, "full"))
+
+    def test_the_own_track_is_never_a_stone(self):
+        cls = ground()
+        cls[:, 60:62] = K.OBSTACLE                                     # a false wall drawn across ground the rover has just driven
+        trail = [(x / 10.0, 2.0) for x in range(5, 45)]
+        r = self.solve(cls, (4.4, 2.0), (1.0, 2.0), trail=trail, radius=0.15)
+        self.assertEqual((r["ok"], r["level"]), (True, "full"))
+        self.assertEqual(self.solve(cls, (4.4, 2.0), (1.0, 2.0), radius=0.15)["level"], "partial")
+
+    def test_corners_are_rounded(self):
+        cls, y0 = self.two_ways()
+        r = self.solve(cls, (1.0, y0), (5.5, y0))
+        P = np.array(r["path"])
+        a = np.unwrap(np.arctan2(*np.diff(P, axis=0).T[::-1]))
+        self.assertLess(np.degrees(np.abs(np.diff(a))).max(), 40.0, "no corner Pure Pursuit stops for")
+
+
+def y0_i(y0):
+    return int(round(y0 / RES))
+
+
 class RouteTests(unittest.TestCase):
     def patch(self, w):
         cls = ground()

@@ -389,9 +389,15 @@ function drawChart(win) {
 }
 
 // ================================================================ VISION / SLAM
-let depthT = 0;
+let depthT = 0, rearT = 0;
 function renderVis(s) {
-  if (s.depth && Date.now() - depthT > 400) { depthT = Date.now(); $('depthImg').src = '/depth.jpg?' + depthT; $('rearImg').src = '/rear.jpg?' + depthT; }
+  if (s.depth && Date.now() - depthT > 400) { depthT = Date.now(); $('depthImg').src = '/depth.jpg?' + depthT; }
+  $('rearCard').style.display = s.rear ? '' : 'none';
+  if (s.rear && Date.now() - rearT > 500) { rearT = Date.now(); $('rearImg').src = '/rear.jpg?' + rearT; }
+  const of = s.odom_fuse, src = of && of.sources || {}, one = n => src[n] ? `${src[n].speed === null ? '-' : fmt(src[n].speed) + ' m/s'}, ${esc(src[n].state)}${src[n].ratio === null ? '' : ' (x' + src[n].ratio + ' of the base)'}` : 'nothing yet';
+  $('rearKv').innerHTML = s.rear ? kvRows([['Tags in view', s.rear.tags.length ? s.rear.tags.join(', ') : 'none'], ['Floor motion', one('rear')], ['Tags used', s.rear.trust ? 'yes' : 'not yet: ' + esc(s.rear.text || 'being checked')]]) : '';
+  $('fuseKv').innerHTML = !of ? '<span class="small">off (odometry.fuse.enabled)</span>' : of.error ? esc(of.error) : kvRows([['Position moves with', esc(s.odo)], ['Fusion', of.steers ? 'moves the position' : 'measures only'],
+    ['Base', esc(of.base)], ['Front camera', one('front')], ['Rear camera', one('rear')], ['LiDAR', one('lidar')], ['True / base distance', 'x' + of.slip], ['Sideways', fmt(of.side_mps) + ' m/s, ' + fmt(of.side_total_m) + ' m so far']]);
   const d = s.depth; $('depthKv').innerHTML = d ? kvRows([['Nearest', fmt(d.min_range) + ' m'], ['Valid pixels', Math.round(d.valid * 100) + '%'], ['Obstacle bins', d.obstacles], ['Crater cells', d.craters], ['Floor residual', fmt(d.floor, 3) + ' m (0 = calibrated)']]) : '<span class="small">depth camera off (Sensors on / off)</span>';
   const ai = s.ai, mdp = s.monodepth, la = ai && ai.last && ai.last.marker;
   $('aiKv').innerHTML = (ai || mdp) ? kvRows([

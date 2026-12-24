@@ -95,7 +95,7 @@ class Nav2TemplateTests(IsolatedTest):
         self.assertFalse(tags & {"BackUp", "Spin", "DriveOnHeading"})
         self.assertTrue({"ComputePathToPose", "FollowPath", "ClearEntireCostmap"} <= tags)
         waits = [float(e.get("wait_duration")) for e in ET.parse(path).iter("Wait")]
-        self.assertLessEqual(max(waits), 1.0)
+        self.assertLessEqual(max(waits, default=0.0), 1.0)
         with open(os.path.join(PKG, "setup.py"), encoding="utf-8") as f:
             self.assertIn("config/*.xml", f.read())                  # else the installed package has no tree
 

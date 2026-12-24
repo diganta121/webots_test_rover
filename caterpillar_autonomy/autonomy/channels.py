@@ -153,11 +153,12 @@ class PoseHistory:
         self.p = collections.deque(maxlen=maxlen)
         self.x = [0.0, 0.0, 0.0]
 
-    def step(self, t, ds, dth):
+    def step(self, t, ds, dth, dl=0.0):
+        """dl: sideways motion (+ = left), measured by the cameras / LiDAR (odomfuse.py)."""
         x = self.x
         th = x[2] + dth / 2.0
-        x[0] += ds * math.cos(th)
-        x[1] += ds * math.sin(th)
+        x[0] += ds * math.cos(th) - dl * math.sin(th)
+        x[1] += ds * math.sin(th) + dl * math.cos(th)
         x[2] = math.atan2(math.sin(x[2] + dth), math.cos(x[2] + dth))
         self.t.append(t)
         self.p.append(tuple(x))

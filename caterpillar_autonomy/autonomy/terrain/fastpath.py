@@ -191,8 +191,9 @@ def simplify(path, slow, res, tol=0.002):
     return P[out]
 
 
-def slowness(cls, res, cfg, radius_m, blocked=None, mode="fastest"):
-    """(time per metre, cost per metre) on the class grid; inf = not drivable. blocked: more impassable cells (bool). radius_m: rover radius."""
+def slowness(cls, res, cfg, radius_m, blocked=None, mode="fastest", extra=None):
+    """(time per metre, cost per metre) on the class grid; inf = not drivable. blocked: more impassable cells (bool). radius_m: rover radius.
+    extra: more cost per metre, in shares of the time on easy ground (places where the rover was stopped, ladder.py); never a wall."""
     tc = cfg["terrain"]
     sp, rt = tc["speed_factor"], tc["route"]
     v = float(cfg["robot"]["v_max_mps"])
@@ -205,19 +206,98 @@ def slowness(cls, res, cfg, radius_m, blocked=None, mode="fastest"):
     lethal = bad | steep | (d <= radius_m)
     speed = np.maximum(fac[cls] * v, float(sp["min_mps"]))
     time = np.where(lethal, INF, 1.0 / speed)
+    more = 0.0 if extra is None else np.asarray(extra, float) / v
     if mode == "fastest":
-        return time, time
+        return time, time + more
     rk = rt["risk"]
     risk = np.array([rk["unknown"], 0.0, rk["medium"], rk["hard"], 0.0, 0.0, 0.0], float)[cls]
     clr = float(rt["clearance_m"])
     near = np.clip(1.0 - (d - radius_m) / clr, 0.0, 1.0) if clr > 0 else 0.0
-    return time, time + (risk + float(rt["clearance_gain"]) * near) / v
+    return time, time + (risk + float(rt["clearance_gain"]) * near) / v + more
 
 
-def plan(cls, res, origin, start, goal, cfg, radius_m, blocked=None, mode=None):
+def _areas(cost):
+    """Labels of the connected drivable areas (4 neighbours, as the travel time spreads); 0 = not drivable."""
+    return cv2.connectedComponents(np.isfinite(cost).astype(np.uint8), connectivity=4)[1]
+
+
+def nearest_reachable(cls, res, origin, start, goal, cfg, radius_m, blocked=None, mode=None, gain_m=0.4, extra=None):
+    """The reachable point (world metres) nearest to a goal no way leads to, or None when no reachable point is at least gain_m nearer than the start.
+    Among points about equally near (0.3 m) the one next to the rover."""
+    _time, cost = slowness(cls, res, cfg, radius_m, blocked, mode or cfg["terrain"]["route"]["mode"], extra)
+    ny, nx = cls.shape
+    s = ((start[0] - origin[0]) / res - 0.5, (start[1] - origin[1]) / res - 0.5)
+    jj, ii = np.nonzero(np.isfinite(cost))
+    if not len(jj):
+        return None
+    k = int(np.argmin(np.hypot(ii - s[0], jj - s[1])))
+    if math.hypot(ii[k] - s[0], jj[k] - s[1]) * res > radius_m + 0.15:
+        return None
+    lab = _areas(cost)
+    jj, ii = np.nonzero(lab == lab[jj[k], ii[k]])
+    x, y = origin[0] + (ii + 0.5) * res, origin[1] + (jj + 0.5) * res
+    d = np.hypot(x - goal[0], y - goal[1])
+    if d.min() > math.dist(start, goal) - gain_m:
+        return None
+    near = np.nonzero(d <= d.min() + 0.3)[0]
+    q = near[int(np.argmin(np.hypot(x[near] - start[0], y[near] - start[1])))]
+    return float(x[q]), float(y[q])
+
+
+def turn_time(angle, rt):
+    """Seconds a turn from the rover's heading to the first piece of the way costs: up to turn_free_deg Pure Pursuit bends into it while driving
+    (a third of the price), above that it turns on the spot. 2.65 s per 90 deg in Webots (148 turns, 2026-12-25)."""
+    a = np.abs((np.asarray(angle, float) + math.pi) % (2 * math.pi) - math.pi)
+    k = float(rt.get("turn_s_per_90deg", 0.0)) / (0.5 * math.pi)
+    return k * np.where(a > math.radians(float(rt.get("turn_free_deg", 45.0))), a, a / 3.0)
+
+
+def _leave(T, cost, s, yaw, rt, res, n=48):
+    """The point a first straight piece leads to, when the start heading is taken into account: least turn + piece + T from there. None = no better than
+    following T from the start. The eikonal equation has no heading in it, so only the start is treated."""
+    r = float(rt.get("turn_look_m", 0.6)) / res
+    a = np.arange(n) * 2 * math.pi / n
+    best, at = math.inf, None
+    for k in range(n):
+        q = (s[0] + r * math.cos(a[k]), s[1] + r * math.sin(a[k]))
+        i, j = int(round(q[0])), int(round(q[1]))
+        if not (0 <= i < T.shape[1] and 0 <= j < T.shape[0]) or not np.isfinite(T[j, i]):
+            continue
+        c = route_time([s, q], cost, res) + float(T[j, i]) + float(turn_time(a[k] - yaw, rt))
+        if c < best:
+            best, at = c, q
+    return at
+
+
+def smooth(path, slow, res, reach_m=0.45, step_m=0.1):
+    """Corners rounded over reach_m, so that Pure Pursuit follows without stopping to turn. A point is moved only where the new place costs about the
+    same; ends stay. path (N, 2) in cells."""
+    P = np.asarray(path, float)
+    if len(P) < 3:
+        return P
+    L = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(P, axis=0).T))]) * res
+    if L[-1] < 4 * step_m:
+        return P
+    s = np.linspace(0.0, L[-1], int(L[-1] / step_m) + 2)
+    Q = np.column_stack([np.interp(s, L, P[:, 0]), np.interp(s, L, P[:, 1])])
+    k = max(1, int(reach_m / step_m / 2))
+    M = Q.copy()
+    for i in range(1, len(Q) - 1):
+        h = min(k, i, len(Q) - 1 - i)
+        M[i] = Q[i - h:i + h + 1].mean(axis=0)
+    ix, iy = np.clip(np.rint(M[:, 0]).astype(int), 0, slow.shape[1] - 1), np.clip(np.rint(M[:, 1]).astype(int), 0, slow.shape[0] - 1)
+    ox, oy = np.clip(np.rint(Q[:, 0]).astype(int), 0, slow.shape[1] - 1), np.clip(np.rint(Q[:, 1]).astype(int), 0, slow.shape[0] - 1)
+    with np.errstate(invalid="ignore"):
+        bad = ~(slow[iy, ix] <= 1.3 * slow[oy, ox])
+    M[bad] = Q[bad]
+    a, b = route_time(M, slow, res), route_time(Q, slow, res)
+    return M if np.isfinite(a) and a <= 1.03 * b + 1e-9 else P
+
+
+def plan(cls, res, origin, start, goal, cfg, radius_m, blocked=None, mode=None, extra=None, yaw=None):
     """Route from start to goal (world metres). dict(ok, path (N,2) m, time_s, cost, length_m, T, mode, why). Never raises for a missing way."""
     mode = mode or cfg["terrain"]["route"]["mode"]
-    time, cost = slowness(cls, res, cfg, radius_m, blocked, mode)
+    time, cost = slowness(cls, res, cfg, radius_m, blocked, mode, extra)
     ny, nx = cls.shape
     to_c = lambda p: ((p[0] - origin[0]) / res - 0.5, (p[1] - origin[1]) / res - 0.5)              # noqa: E731
     s, g = to_c(start), to_c(goal)
@@ -238,11 +318,22 @@ def plan(cls, res, origin, start, goal, cfg, radius_m, blocked=None, mode=None):
     g2 = free_near(g, cost)
     if g2 is None:
         return dict(out, why="the goal is inside impassable ground")
+    lab = _areas(cost)                                      # no way at all is known in a millisecond, before the travel time is computed
+    if free_near(s, np.where(lab == lab[int(round(g2[1])), int(round(g2[0]))], 0.0, INF)) is None:
+        return dict(out, why="no drivable way to the goal")
     T = travel_time(cost, g2, res)
     s2 = free_near(s, T)                                    # not merely free: a pocket between two obstacles is free and leads nowhere
     if s2 is None:
         return dict(out, T=T, why="no drivable way to the goal")
+    via = _leave(T, cost, s2, yaw, cfg["terrain"]["route"], res) if yaw is not None and math.hypot(s2[0] - g2[0], s2[1] - g2[1]) * res > 1.2 else None
     path = descend(T, s2, g2)
+    if via is not None and path is not None:
+        p2 = descend(T, via, g2)
+        if p2 is not None:
+            p2, rt = np.vstack([[s2], p2]), cfg["terrain"]["route"]
+            first = lambda P: math.atan2(*(P[min(len(P) - 1, int(0.4 / res))] - P[0])[::-1]) - yaw      # noqa: E731
+            if (route_time(p2, cost, res) + float(turn_time(first(p2), rt))) < (route_time(path, cost, res) + float(turn_time(first(path), rt))) - 0.2:
+                path = p2
     if path is None:
         return dict(out, T=T, why="the route could not be followed")
     path = simplify(path, cost, res)

@@ -115,7 +115,7 @@ class PosePF(PoseEKF):
         self.x, self.P, self.initialised = np.array(x, float), np.array(P, float), True
         self._spawn(self.x, self.P)
 
-    def predict(self, ds, dth, noise_scale=1.0, dt=None):
+    def predict(self, ds, dth, noise_scale=1.0, dt=None, dl=0.0):
         if not self.initialised:
             return
         c = self.c
@@ -127,8 +127,9 @@ class PosePF(PoseEKF):
         th = self.S[:, 2] + dth / 2.0
         nf, nl = e[:, 0] * sd, e[:, 1] * 0.5 * sd                      # noise in the (forward, lateral) body axes, like the Kalman filters' Q
         cs, sn = np.cos(self.S[:, 2]), np.sin(self.S[:, 2])
-        self.S[:, 0] += ds * np.cos(th) + nf * cs - nl * sn
-        self.S[:, 1] += ds * np.sin(th) + nf * sn + nl * cs
+        nl = nl + e[:, 1] * 0.3 * dl
+        self.S[:, 0] += ds * np.cos(th) - dl * np.sin(th) + nf * cs - nl * sn
+        self.S[:, 1] += ds * np.sin(th) + dl * np.cos(th) + nf * sn + nl * cs
         self.S[:, 2] = _wrap(self.S[:, 2] + dth + e[:, 2] * st)
         self._moments()
 
@@ -289,7 +290,8 @@ class FilterBank:
         c = self.c
         mode = str(c.get("mode", "single")).lower()
         mode = mode if mode in ("single", "shadow", "fuse", "chain") else "single"
-        kind = str(c.get("kind", "ukf")).lower()
+        from .ukf import filter_kind
+        kind = filter_kind(self.cfg)
         kind = kind if kind in KINDS else "ukf"
         bank = [k for k in (c.get("bank") or []) if k in KINDS]
         chain = [k for k in (c.get("chain") or []) if k in KINDS] or ["ukf", "pf"]
@@ -401,9 +403,9 @@ class FilterBank:
             f.init_pose(x, y, yaw, sigma_m, sigma_yaw, t)
         self._refresh()
 
-    def predict(self, ds, dth, noise_scale=1.0, dt=None):
+    def predict(self, ds, dth, noise_scale=1.0, dt=None, dl=0.0):
         for n, f in self.members.items():
-            f.predict(ds, dth, noise_scale * self.scale.get(n, 1.0), dt)
+            f.predict(ds, dth, noise_scale * self.scale.get(n, 1.0), dt, dl)
         self._refresh()
 
     def update_yaw(self, yaw, sigma=None):

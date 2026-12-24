@@ -266,6 +266,7 @@ class Mission:
         self.deferred = []           # skipped step groups, tried once more at the end of the plan (recovery)
         self._retried = set()        # ids of the step dicts that come from `deferred`
         self.recovery = Recovery(cfg, self)
+        nav.ladder_env = self.recovery.ladder_env
         self.zone = ZoneRun(self)    # time limits and the return to dump of the zone mission (zone_run.py); idle for every other plan
 
     GOTO, RECOVER = GOTO, RECOVER      # state names for recovery.py

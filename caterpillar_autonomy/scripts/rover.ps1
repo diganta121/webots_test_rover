@@ -35,7 +35,7 @@
 param(
     [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'build', 'up', 'status', 'down', 'webots-start', 'webots-stop')] [string]$Command = 'check',
     [Parameter(Position = 1)] [ValidateSet('sim', 'webots', 'hw', 'monitor')] [string]$Mode = 'sim',
-    [ValidateSet('native', 'nav2', 'explorer')] [string]$Nav = 'native',
+    [ValidateSet('native', 'nav2', 'explorer')] [string]$Nav = 'explorer',
     [string]$World = 'lunar_arena',
     [switch]$NoRviz,
     [switch]$NoGui,

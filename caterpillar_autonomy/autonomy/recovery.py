@@ -130,6 +130,10 @@ class Recovery:
             return True
         if ms.state not in (ms.GOTO,) and kind not in ("watchdog", "tilt") and ms.state != ms.RECOVER:
             return False                                        # excavate / dump steps keep the old fault (a half-done mechanism action)
+        zone = getattr(ms, "zone", None)
+        if zone is not None and hasattr(zone, "ladder_owns") and zone.ladder_owns(kind):
+            ms.skip_target(t, why)
+            return True
         n = self.counts[kind] = self.counts.get(kind, 0) + 1
         self.t = t                                              # _plan may stamp things (tilt keep-out age) before the first step()
         self.total += 1
@@ -300,6 +304,15 @@ class Recovery:
             return False
         rb = self.cfg["robot"]
         return bool(tr.free_behind((p.x, p.y, p.yaw), float(rb["length_m"]), float(rb["width_m"]), dist))
+
+    def ladder_env(self, c):
+        """What the ladder of explorer mode (ladder.py) may ask, answered from what this module already knows."""
+        from .ladder import Env
+        self.c = c
+        m = getattr(self.core, "motion", None)
+        tilt = math.degrees(max(abs(float(m.roll)), abs(float(m.pitch)))) if m is not None and m.valid else 0.0
+        info = self.core.safety.info if self.core is not None else {}
+        return Env(rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""))
 
     def _rear_on_trail(self, dist):
         return rear_on_trail(getattr(self.core, "trail", None), getattr(self.c, "pose", None), self.cfg["robot"]["length_m"], dist,
@@ -567,6 +580,11 @@ class Recovery:
         if self.mission.zone.active and self.mission.zone.pose_std() < 0.3:
             self._note(f"look around: not needed, the position is known to +-{self.mission.zone.pose_std():.2f} m")      # a lap costs 40 s
             return False
+        m = getattr(self.core, "motion", None)
+        tilt = math.degrees(max(abs(float(m.roll)), abs(float(m.pitch)))) if m is not None and m.valid else 0.0
+        if tilt > float(self.cfg["autonomy"].get("look_around_max_tilt_deg", 6.0)):        # a spin on a side slope slid the rover 0.6 m to a wall (easy, 2026-12-24)
+            self._note(f"look around: not here, the rover stands {tilt:.0f} deg inclined and would slide")
+            return False
         yield from self._hold(float(self._a("turn_settle_s")))
         total = math.radians(float(self._a("look_around_deg")))
         chunk = math.radians(float(self._a("turn_chunk_deg")))
@@ -668,7 +686,8 @@ class Recovery:
         ms = self.mission
         busy = (self.enabled and self.core is not None and ms.running and ms.state == ms.GOTO
                 and ms.plan[ms.idx]["kind"] not in DITHER_NO_TASK)
-        if not busy:
+        lad = getattr(getattr(self.core, "ext", None), "lad", None)
+        if not busy or (lad is not None and lad.active):         # backing out and driving on again is the ladder's work, not dithering
             self._dither_reset()
             return
         v_min = float(self._a("dither_min_v"))

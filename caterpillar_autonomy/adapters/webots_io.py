@@ -43,8 +43,9 @@ class WebotsIO:
         self.acc = self._opt(robot, "imu accelerometer", ts)        # optional devices: missing ones are simply not used
         self.gyro = self._opt(robot, "imu gyro", ts)
         self.depth_dev = self._opt(robot, "camera depth", period)
-        self.rear = self._opt(robot, "camera rear", 4 * period) if (cfg.get("camera_rear") or {}).get("enabled") else None      # about 4 Hz
+        self.rear = self._opt(robot, "camera rear", 2 * period) if (cfg.get("camera_rear") or {}).get("enabled") else None      # about 8 Hz; colour only
         self.rear_tags, self._rear_last, self._rear_next, self.rear_image = None, None, 0.0, None
+        self._rear_vo, self._rear_n = None, 0
         self.view = TruthView(cfg, self._true_cam(cfg), np.random.default_rng(5))
         self.lidar = robot.getDevice("laser")
         self.lidar.enable(period)
@@ -146,9 +147,17 @@ class WebotsIO:
                 if self.rear_tags is None:
                     from adapters.rear_camera import RearTags
                     self.rear_tags = RearTags(self.cfg)
-                self._rear_next = t + 4 * self.period / 1000.0
+                self._rear_next = t + 2 * self.period / 1000.0
                 self.rear_image = np.frombuffer(raw, np.uint8).reshape((self.rear.getHeight(), self.rear.getWidth(), 4))
-                self._rear_last = self.rear_tags.find(self.rear_image, t)
+                self._rear_vo = self.rear_tags.motion(self.rear_image, t)      # floor motion from every picture, tags from every 2nd, the dashboard every 4th
+                if self._rear_n % 2 == 0:
+                    self._rear_last = self.rear_tags.find(self.rear_image, t)
+                if self._rear_n % 4 == 0:
+                    from adapters.rear_camera import jpg_text
+                    f.aux["rear_jpg"] = jpg_text(self.rear_image)
+                self._rear_n += 1
+        if self._rear_vo is not None:
+            f.aux["rear_vo"] = self._rear_vo
         if self._rear_last is not None:
             f.aux["rear_tags"] = self._rear_last
         f.mech = self.mech.status(t)

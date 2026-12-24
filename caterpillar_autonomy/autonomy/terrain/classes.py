@@ -24,7 +24,7 @@ NAMES = ("unknown", "easy", "medium", "hard", "obstacle", "crater", "too steep")
 IMPASSABLE = (OBSTACLE, CRATER, STEEP)
 COLORS = np.array([[92, 98, 106], [84, 160, 92], [236, 200, 64], [236, 124, 36], [200, 40, 52], [122, 74, 176], [200, 40, 52]], np.uint8)   # too steep: red like an obstacle
 DEFAULTS = {"rough_slope_deg": 8.0, "harsh_slope_deg": 14.0, "rough_rms_m": 0.012, "harsh_rms_m": 0.022, "harsh_height_m": 0.15, "footprint_m": 0.5,
-            "min_cells": 3, "edge_only_m": 0.075, "crater_depth_m": 0.065, "crater_reach_m": 0.6, "crater_edge_m": 0.03}
+            "min_cells": 3, "edge_looks": 2, "edge_only_m": 0.075, "crater_depth_m": 0.065, "crater_reach_m": 0.6, "crater_edge_m": 0.03}
 
 
 def params(cfg_terrain=None):
@@ -114,11 +114,17 @@ def classify(emap, trav, cfg_terrain=None):
     # agree) only from edge_only_m. Bare edges of 5.6-5.9 cm on a smooth hillside closed the only way (2026-12-24)
     rises = cv2.dilate((known & (up > 0.5 * float(L["max_step_m"]))).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     step = known & (jump > float(L["max_step_m"])) & (rises | (jump > p["edge_only_m"]))
+    seam = None
+    if getattr(emap, "edge_n", None) is not None and emap.edge_n.shape == seen.shape:         # steps no single picture has shown: two visits disagree
+        seam = ~cv2.dilate((emap.edge_n >= int(p["edge_looks"])).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        step &= ~seam
     out[known & (jump > float(L["max_step_m"])) & ~step] = HARSH
     # a sharp edge belongs to the thing it bounds: the rim of a hole is crater, everything else that is sharp is an obstacle
     near_hole = cv2.dilate(crater.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     crater |= step & near_hole & (down > up)                # a sheer inner wall belongs to its hole
     obst = known & ~crater & (step | (up > float(L["max_step_m"])) & (trav.reason == T.OBSTACLE))
+    if seam is not None:
+        obst &= ~seam
     out[_drop_specks(obst, p["min_cells"])] = OBSTACLE
     out[_drop_specks(crater, p["min_cells"])] = CRATER
     return out

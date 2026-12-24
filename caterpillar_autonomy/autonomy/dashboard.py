@@ -316,7 +316,7 @@ def api_get(app, path, query=""):
         if q.get("cams") and hasattr(io, "probe_cameras"):
             out["cameras"] = io.probe_cameras()
         return 200, out, "application/json"
-    if path == "/rear.jpg":                                      # the webcam that looks backwards (natively; under ROS only its tag sightings travel)
+    if path == "/rear.jpg":                                      # the webcam that looks backwards (under ROS: the small picture of aux rear_jpg, RosIO.rear_image)
         def rear_jpg():
             img = getattr(app.io, "rear_image", None)
             if img is None:

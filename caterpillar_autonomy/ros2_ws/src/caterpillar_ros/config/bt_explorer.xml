@@ -1,26 +1,20 @@
-<!-- NavigateToPose for explorer.controller pursuit. Nav2's default tree turns 90 degrees, waits 5 s and backs up 0.3 m after a failure: minutes on a
-     blocked leg, and a blind reverse. Here: plan again every second, clear the costmap that failed and try once more, then clear both and start over
-     twice. After that the goal is aborted and OUR ladder (autonomy/explorer.py, recovery.py) decides. UNVERIFIED on the rover. -->
+<!-- NavigateToPose for explorer.controller pursuit (only used while there is no fresh route of our own). Nav2's default tree turns 90 degrees, waits 5 s and
+     backs up 0.3 m after a failure: minutes on a blocked leg, and a blind reverse. Here: plan again every second; a failed plan or drive clears the
+     costmap that failed and is tried once more; then the goal is aborted and OUR ladder (autonomy/ladder.py) decides. One retry in one place only:
+     retries here multiplied with retries there cost 10-30 s per block (docs/PLAN_BT.md). UNVERIFIED on the rover. -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="2" name="NavigateRecovery">
-      <PipelineSequence name="NavigateWithReplanning">
-        <RateController hz="1.0">
-          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
-          </RecoveryNode>
-        </RateController>
-        <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="goal_checker" progress_checker_id="progress_checker" error_code_id="{follow_path_error_code}"/>
-          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+    <PipelineSequence name="NavigateWithReplanning">
+      <RateController hz="1.0">
+        <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}"/>
+          <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
         </RecoveryNode>
-      </PipelineSequence>
-      <Sequence name="ClearAndRetry">
-        <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-        <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-        <Wait wait_duration="1.0"/>
-      </Sequence>
-    </RecoveryNode>
+      </RateController>
+      <RecoveryNode number_of_retries="1" name="FollowPath">
+        <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="goal_checker" progress_checker_id="progress_checker" error_code_id="{follow_path_error_code}"/>
+        <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+      </RecoveryNode>
+    </PipelineSequence>
   </BehaviorTree>
 </root>

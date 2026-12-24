@@ -9,7 +9,7 @@ a poor heading; the UKF pushes 2n+1 sigma points through the real functions inst
 Same public API as ekf.PoseEKF (the rest of the code does not care which one runs):
   init_pose, predict, update_yaw, update_tag, update_pose, update_landmark, apply_correction, inflate,
   pos_std, trusted, tag_sigmas, x, P, initialised, accepted, rejected, reinits, last_tag_t
-Choose with ekf.kind: ukf | ekf in config/robot.yaml.
+Choose with ekf.kind: auto | ukf | ekf in config/robot.yaml.
 
 Angles: sigma-point means of yaw use the circular mean, residuals are wrapped, so nothing breaks at +-pi.
 """
@@ -74,14 +74,14 @@ class PoseUKF(PoseEKF):
         return D
 
     # ------------------------------------------------------------ prediction
-    def predict(self, ds, dth, noise_scale=1.0, dt=None):
-        """dt (s) scales the per-step noise FLOOR (q_*_floor are per 0.05 s step) so the filter behaves the same at any control rate."""
+    def predict(self, ds, dth, noise_scale=1.0, dt=None, dl=0.0):
+        """dl (m, + = left): measured sideways motion (odomfuse.py). dt (s) scales the per-step noise FLOOR (q_*_floor are per 0.05 s step) so the filter behaves the same at any control rate."""
         c = self.c
         k = math.sqrt(dt / 0.05) if dt else 1.0
         X = self.sigma_points()
         th = X[:, 2] + dth / 2.0
-        X[:, 0] += ds * np.cos(th)
-        X[:, 1] += ds * np.sin(th)
+        X[:, 0] += ds * np.cos(th) - dl * np.sin(th)
+        X[:, 1] += ds * np.sin(th) + dl * np.cos(th)
         X[:, 2] = (X[:, 2] + dth + math.pi) % (2 * math.pi) - math.pi
         m = self._mean_state(X)
         D = self._dev_state(X, m)
@@ -90,7 +90,7 @@ class PoseUKF(PoseEKF):
         st = (c["q_th_rel"] * abs(dth) + c["q_th_floor"] * k) * noise_scale
         cs, sn = math.cos(m[2]), math.sin(m[2])
         G = np.array([[cs, -sn, 0], [sn, cs, 0], [0, 0, 1]])
-        Qb = np.diag([sd * sd, (0.5 * sd) ** 2, st * st])
+        Qb = np.diag([sd * sd, (0.5 * sd) ** 2 + (0.3 * dl) ** 2, st * st])
         self.x, self.P = m, 0.5 * ((P + G @ Qb @ G.T) + (P + G @ Qb @ G.T).T)
 
     # ------------------------------------------------------------ generic unscented update
@@ -151,11 +151,17 @@ class PoseUKF(PoseEKF):
         return self._unscented(h, np.array([rng, bearing], float), np.diag([s_r ** 2, s_b ** 2]), (1,), gate)
 
 
+def filter_kind(cfg):
+    """The filter ekf.kind asks for; auto = UKF when a LiDAR is there (scan matches and landmarks: strongly bent measurements), else EKF."""
+    k = str(cfg["ekf"].get("kind", "auto")).lower()
+    return ("ukf" if (cfg.get("features") or {}).get("lidar") else "ekf") if k == "auto" else k
+
+
 def make_pose_filter(cfg, log=None):
-    """ekf.kind: ukf (default) | ekf | pf. ekf.mode single (default) returns the plain filter (no overhead); shadow / fuse / chain, or a particle
+    """ekf.kind: auto (default) | ukf | ekf | pf. ekf.mode single (default) returns the plain filter (no overhead); shadow / fuse / chain, or a particle
     filter, return autonomy.filters.FilterBank (the same API, several filters inside)."""
     c = cfg["ekf"]
-    kind = str(c.get("kind", "ukf")).lower()
+    kind = filter_kind(cfg)
     if str(c.get("mode", "single")).lower() != "single" or kind == "pf":
         from .filters import FilterBank
         return FilterBank(cfg, log)

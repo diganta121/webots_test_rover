@@ -286,5 +286,30 @@ class RoverShTests(unittest.TestCase):
         self.assertIn("CATERPILLAR_OVERRIDES", r.stdout + r.stderr)
 
 
+class DefaultNavTests(unittest.TestCase):
+    """The Nav2 stack on the floor map is what starts when nobody says otherwise (owner, 2026-12-25)."""
+
+    def test_the_default_is_the_explorer_everywhere(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "scripts", "rover.sh"), encoding="utf-8") as fh:
+            sh = fh.read()
+        with open(os.path.join(root, "scripts", "rover.ps1"), encoding="utf-8-sig") as fh:
+            ps = fh.read()
+        self.assertIn("local nav=explorer ", sh)
+        self.assertIn("[string]$Nav = 'explorer'", ps)
+        from autonomy.config import load_config
+        self.assertEqual(load_config(profile="webots")["explorer"]["controller"], "pursuit")
+
+    def test_zone_eval_drives_with_the_same_settings_as_rover_sh(self):
+        import json
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "scripts", "rover.sh"), encoding="utf-8") as fh:
+            steer = json.loads(re.search(r"steer\)\s+printf '%s' '(.*?)'", fh.read())[1])
+        sys.path.insert(0, os.path.join(root, "tools"))
+        import zone_eval
+        self.assertEqual(zone_eval.STEER, steer)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,8 @@ import math
 import threading
 import time
 
+import numpy as np
+
 from autonomy.types import DriveCommand, MechStatus, SensorFrame
 
 
@@ -28,6 +30,7 @@ class RosIO:
         self.state = None
         self._state_wall = None
         self._seq = self._used_seq = 0
+        self._rear_jpg = None
         self._imu = []                     # samples not yet in a frame
         self._imu_last = None              # (sample, wall)
         self._scan = self._image = self._depth = None
@@ -37,9 +40,26 @@ class RosIO:
         self.problems = []
 
     # ------------------------------------------------------------------ fed by the node
+    @property
+    def rear_image(self):
+        """The newest small picture of the rear camera (BGR) for the dashboard, None without one. Decoded only when somebody looks."""
+        j = self._rear_jpg
+        if j is None:
+            return None
+        try:
+            import base64
+            import cv2
+            return cv2.imdecode(np.frombuffer(base64.b64decode(j), np.uint8), cv2.IMREAD_COLOR)
+        except Exception:                                 # noqa: BLE001  a broken picture is no picture
+            return None
+
     def on_state(self, t, state):
         """state: dict with manual, link_ok, estop, imu_ok, imu_yaw, wheels, wheel_pos, mech, aux, truth, imu, health (optional)."""
         with self.cond:
+            aux = state.get("aux") or {}
+            if "rear_jpg" in aux:                         # travels in one state message only, and most states are never read: keep it here
+                self._rear_jpg = aux["rear_jpg"]
+                state = dict(state, aux={k: v for k, v in aux.items() if k != "rear_jpg"})
             self.state = dict(state, t=float(t))
             self._state_wall = self.wall()
             self._seq += 1

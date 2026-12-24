@@ -221,8 +221,15 @@ class BrainNode(Node):
         self.pub_hard = self.create_publisher(PointCloud2, "/hazards_hard", RELIABLE2) if explorer else None    # for the global costmap (cleanmap)
         self.pub_hazards = self.create_publisher(PointCloud2, "/hazards", RELIABLE2)   # reliable serves both kinds of subscriber (RViz, costmaps)
         self.tf = TransformBroadcaster(self)
-        self.create_subscription(RoverState, "/rover/state", self._on_state, RELIABLE)
-        self.create_subscription(ImuRaw, "/imu/raw", self._on_imu, RELIABLE100)
+        # The motor state and the IMU have a node, an executor and a thread of their own (_spin_fast). In the common executor one message is handled per
+        # round; with rounds of 90 ms that is 11 of the 31 IMU messages per second: the queue never drained, the IMU counted as silent and the rover
+        # was held for 88 s (Webots medium, 2026-12-25). use_global_arguments False: else the __node remap would give it this node's name.
+        self.fast = Node("brain_fast", use_global_arguments=False)
+        self.fast.create_subscription(RoverState, "/rover/state", self._on_state, RELIABLE)
+        self.fast.create_subscription(ImuRaw, "/imu/raw", self._on_imu, RELIABLE100)
+        self._fast_run = True
+        self._fast_thread = threading.Thread(target=self._spin_fast, daemon=True, name="brain fast")
+        self._fast_thread.start()
         self.create_subscription(PointCloud2, "/scan_points", self._on_scan, RELIABLE5)
         self.create_subscription(CompressedImage, "/camera/image_raw/compressed", self._on_image, RELIABLE2)
         self.create_subscription(CameraInfo, "/camera/factory_info", self._on_factory, RELIABLE)
@@ -291,6 +298,22 @@ class BrainNode(Node):
         self.create_timer(float(self.ros_cfg["report_log_s"]), self._gui_report, clock=STEADY)
 
     # ------------------------------------------------------------------ RosIO side: from ROS to the core (executor thread)
+    def _spin_fast(self):
+        ex = SingleThreadedExecutor()
+        ex.add_node(self.fast)
+        try:
+            while self._fast_run and rclpy.ok():
+                ex.spin_once(timeout_sec=0.1)
+        except (KeyboardInterrupt, ExternalShutdownException):
+            pass
+        except Exception as e:                           # noqa: BLE001  no state and no IMU any more: ros_io calls both stale and the rover holds
+            self.get_logger().error(f"state / IMU thread ended: {e!r}")
+
+    def _stop_fast(self):
+        self._fast_run = False
+        self._fast_thread.join(timeout=1.0)
+        self.fast.destroy_node()
+
     def _on_state(self, m):
         extra = {}
         try:
@@ -404,9 +427,17 @@ class BrainNode(Node):
             goal = g if g is not None else (dict(core.ext.goal) if (self.chooser.cur is not None and core.ext.goal is not None) else None)
             route = getattr(core, "route", None)
             result = None if route is None else route.result
+            if route is not None:
+                route.yaw = float(core.ekf.x[2]) if core.ekf.initialised else None
+                route.marks = core.ext.marks(t)        # places where the rover was stopped cost more (ladder.py), fading
+                if core.ext.lad is not None and core.ext.lad.active:
+                    route.hurry = True                 # the ladder waits for the next route: no waiting for the period
+            core.ext.partial = bool(result and result.get("ok") and result.get("level") == "partial")
             pose_xy = [float(v) for v in core.ekf.x[:2]] if core.ekf.initialised else None
         if epoch != self._pose_epoch:
             self._pose_epoch = epoch
+            if route is not None:
+                route.trail = []                       # the track before the jump lies in the wrong place
             self._restart_maps()
         elif clear:
             self._clear_costmaps()
@@ -631,6 +662,12 @@ class BrainNode(Node):
                 if g is not None:
                     from autonomy.terrain.route import sample_mask
                     solid = sample_mask(g.L > g.thresh, g, e)
+                trail = [] if core.route is None else list(core.route.trail)
+            if trail:                                    # ground the rover stood on is no wall for Nav2 either (as for our route planner)
+                from autonomy.terrain import classes as K
+                from autonomy.terrain.route import own_track
+                own = own_track(trail, cls.shape, res, (ox, oy), float((self.cfg["terrain"].get("route") or {}).get("trail_m", 0.18)))
+                cls[own & np.isin(cls, K.IMPASSABLE)] = K.HARSH
             data = terrain_cost_grid(cls, seen, suspect, terrain_cost_table(self.cfg), solid)
             m = OccupancyGrid()
             m.header = Header(frame_id="odom", stamp=self.get_clock().now().to_msg())
@@ -936,6 +973,7 @@ def main(argv=None):
         pass
     finally:
         node.shutdown_brain()
+        node._stop_fast()
         node.destroy_node()
         rclpy.try_shutdown()
     return code

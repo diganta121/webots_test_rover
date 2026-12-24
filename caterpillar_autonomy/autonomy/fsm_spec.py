@@ -76,7 +76,7 @@ RECOVERY_LABELS = {
 
 # ---------------------------------------------------------------------------------------------------------------- navigator
 SEARCH_IDS = list(nv.SEARCH_NODES)                                   # RETRACE SEARCH_AIM SEARCH_DWELL SEARCH_SWEEP SEARCH_TURN MOVE_TURN RECOVER_MOVE GOTO_SPOT
-APPROACH_IDS = [nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AVOID, nv.ESCAPE]
+APPROACH_IDS = [nv.VISUAL, nv.MAP, nv.BLIND, nv.ALIGN, nv.AVOID, nv.ESCAPE, nv.UNBLOCK]
 END_IDS = [nv.ARRIVED, nv.NO_PATH, nv.NOT_FOUND, nv.TURN_FAULT]
 NAV_IDS = [nv.IDLE, nv.START] + APPROACH_IDS + END_IDS + SEARCH_IDS
 GROUPS = {"@ANY": NAV_IDS, "@SEARCH": SEARCH_IDS, "@APPROACH": APPROACH_IDS}
@@ -102,6 +102,9 @@ _NODES = [
      "Blocked by the safety corridor and no path from here. Never reverses: pivot toward the freer side (lidar.escape.pivot_deg), creep forward "
      "(forward_m) if the front is clear, replan; the sides alternate and the pivot grows; the blocking spot stays a grid obstacle for "
      "cooldown_s. A path -> AVOID, the straight way free -> the approach, all rungs used -> NO_PATH (the mission's recovery)."),
+    (nv.UNBLOCK, "UNBLOCK", "approach", 400, 255, None, None,
+     "Explorer mode (Nav2 drives): the way is blocked. One ladder, each rung once per spot and only when it can help: another route round the marked spot, "
+     "back out over known ground, a small turn to look again (level ground only), farther back, creep, the other way (explorer.ladder). Then the route is driven again."),
     (nv.NO_PATH, "NO_PATH", "end", 905, 255, None, None,
      "No path to the goal for lidar.avoid_timeout_s (the goal point is inside an obstacle, or the rover is walled in): the mission faults, Retry once it is clear. Before the fix the rover cycled MAP -> AVOID -> 'went around' forever (fuzz case 28)."),
     (nv.TURN_FAULT, "TURN_FAULT", "end", 905, 360, None, None,
@@ -184,6 +187,14 @@ def _edges():
           ["lidar.avoid_timeout_s"], "", "approach>NO_PATH"),
         E([nv.VISUAL, nv.MAP, nv.BLIND, nv.AVOID], nv.NO_PATH, "blocked {approach.blocked_cycles} times at the same spot with no progress toward the goal (hand-overs to AVOID / ESCAPE), further than {approach.blocked_arrive_m} m from it: the goal is blocked, the mission faults",
           ["approach.blocked_cycles", "approach.blocked_arrive_m"], "", "approach>NO_PATH(cycle)"),
+        E(nv.MAP, nv.UNBLOCK, "explorer mode: Nav2 aborted, the safety check stops the rover explorer.ladder.blocked_s, or no velocity comes: the ladder starts",
+          [], "", "explorer>UNBLOCK"),
+        E(S, nv.UNBLOCK, "explorer mode: the target is found again (pose trusted again) and the way is blocked at once", [], "", "search>UNBLOCK"),
+        E(nv.UNBLOCK, nv.MAP, "a rung has changed something (another route, another place, another view): Nav2 drives again"),
+        E(nv.UNBLOCK, [nv.VISUAL, nv.ALIGN], "the tag is in view, or the goal is within the tolerance: the approach goes on"),
+        E(nv.UNBLOCK, nv.ARRIVED, "within the tolerance of the goal, facing it"),
+        E(nv.UNBLOCK, nv.NO_PATH, "every rung was used at this spot: the mission changes something else (approach side of the dig point, the leg again)", [], "",
+          "explorer ladder>NO_PATH"),
         E(nv.MAP, nv.NO_PATH, "explorer mode (nav:=explorer): Nav2 failed this leg explorer.max_fails times, or sent no velocity for "
           "explorer.silent_s after the goal: the mission faults, Retry continues", [], "", "explorer>NO_PATH"),
         # ---- closed-loop turn guard

@@ -76,7 +76,8 @@ mission:
       return_speed_frac: 0.5   # way back is planned at this share of approach.v_max_mps ...
       return_extra_s: 40.0     # ... plus this
       no_progress_s: 12.0      # inside tol_m and not getting closer for this long -> work here
-      retry_shift_m: 0.25      # a blocked dig point is tried ONCE more this much nearer the start
+      retry_sides_deg: [0.0, 90.0, -90.0]   # ... directions of the tries: towards the start, then to either side
+      retry_shift_m: 0.25      # a blocked dig point is moved this much and tried again ...
       dump_tries: 4
       reloc_std_m: 0.30        # expected position error above this after the dig -> pass the start tags before the dump
       max_std_m: 2.5           # a waypoint leg keeps driving with a pose up to this bad (no tag is visible there, spinning does not help)
@@ -118,7 +119,7 @@ camera:
                                # (a webcam with automatic exposure in dim light drops to 8-15 fps). Live slider in the dashboard.
   backend: auto                # webcam capture backend: auto (DirectShow, then MSMF, on Windows) | dshow | msmf | any
 # Small webcam on the camera post, looking BACKWARDS (new 2026-12-23). All tags stand in the start zone, so it sees them while the rover drives away from
-# them. Only its tag sightings are used (no obstacles: it has no depth). Position, tilt and field of view are GUESSES until measured: with
+# them, and the floor run away behind it (visual odometry). Colour only: no depth, no obstacles. Position, tilt and field of view are GUESSES until measured: with
 # verified: false its sightings count only after they have agreed with the front camera's position for a while (rear_camera.py).
 camera_rear:
   enabled: false
@@ -136,7 +137,9 @@ camera_rear:
   pitch_deg: 0.0               # + = tilted DOWN
   yaw_deg: 180.0               # straight back
   rotate_180: false
-  hz: 8                        # pictures searched for tags per second
+  hz: 8                        # pictures looked at per second (tags and floor motion)
+  vo: true                     # measure the floor motion (aux rear_vo; used by odometry.fuse)
+  jpg_hz: 2.0                  # small pictures per second for the dashboard
 vision:
   backend: auto                # auto | pupil_apriltags | aruco
   family: tag36h11
@@ -341,7 +344,7 @@ encoders:
   slip_window_s: 2.0
   slip_yaw_tol_rad: 0.12
 ekf:                           # pose filter (the section keeps its old name)
-  kind: ukf                    # the filter that drives the rover: ukf (unscented, default) | ekf (extended). (pf = particle filter: DROPPED,
+  kind: auto                   # the filter that drives the rover: auto (ekf without a LiDAR, ukf with one) | ukf (unscented) | ekf (extended). (pf = particle filter: DROPPED,
                                # unsupported; tools/filter_eval.py found it never better and sometimes worse: PLAN_v6.md Status)
   mode: single                 # single = only `kind` runs | shadow = `kind` drives, the filters in `bank` run on the same inputs for comparison |
                                # fuse = covariance-intersection fusion of `bank` | chain = the first healthy filter of `chain` drives, a lost one hands over
@@ -384,7 +387,40 @@ cmd_model:                     # command-model dead reckoning (not odometry). CA
   w_gain: 0.80
   lag_s: 0.0                   # command -> motion delay (auto-tuner 'latency'); informational for now
 
-odometry:                      # odometry watch (autonomy/odomwatch.py, docs/ODOMETRY_AUDIT.md)
+odometry:
+  fuse:                        # both cameras and the LiDAR correct the wheel distance (autonomy/odomfuse.py, docs/PLAN_ODOM.md)
+    enabled: true              # measure and show
+    steer: true                # ... and move the position with it (needs vo.use_for_odometry too). OFF in profiles.hardware: UNVERIFIED on the rover
+    lidar: true                # scan-to-scan motion as a third source when the LiDAR is on
+    prior: {enc: 0.15, imu: 0.4, cmd: 0.5, vo: 0.15}   # how far the true distance may be from the base source's, before anything was measured (share)
+    q_slip: 0.4                # how fast the slip may change (share per root metre)
+    q_speed: 0.12              # how fast motion the wheels do not see may appear (m/s per root second)
+    q_turn: 0.15               # the same for turning (rad/s per root second); without an IMU only
+    tau_s: 0.5                 # such motion is forgotten this fast when nothing confirms it
+    hold_s: 0.6                # a camera / LiDAR answer counts as fresh this long
+    forget_m: 0.5              # without fresh answers the slip factor goes back to 1 over this distance ...
+    forget_s: 5.0              # ... or this time
+    max_interval_s: 0.7        # longer gaps between two pictures are not a measurement
+    max_step_m: 0.10           # one late answer moves the position by at most this
+    sigma_floor_m: 0.003       # error of one camera answer: this ...
+    sigma_rel: 0.05            # ... and this share of the distance (mount angle, uneven ground)
+    sigma_depth_m: 0.004       # the same with a depth picture
+    sigma_rel_per_deg: 0.05    # floor model only (no depth): this much more per degree of tilt
+    level_deg: 4.0             # the floor model is used only below this tilt (rover, and ground in view as the floor map knows it) ...
+    level_change_deg: 0.7      # ... and while the tilt changes less than this between two pictures
+    max_slip_factor: 1.15      # sound wheels: the rover never drives more than this times what they count
+    gate_chi2: 11.3            # an answer farther off than this is left out ...
+    reject_n: 5                # ... unless it comes this often in a row and no other source contradicts it
+    ratio_window: 16           # answers per source kept to compare the sources with each other
+    ratio_min_n: 8
+    ratio_min_m: 0.008         # only answers over at least this distance are compared
+    ratio_tol: 0.15            # a source off by more than this share against all the others is dropped
+    agree_tol: 0.15            # a source within this share of sound wheels (over its last 10 answers) only confirms them; beyond it, it corrects them
+    agree_way_m: 0.10          # ... judged over at least this much driving; standing wheels: half of it is sliding
+    agree_side_mps: 0.02       # sideways motion counts only when it is faster than this and has added up to 0.4 x agree_way_m
+    key_m: 0.25                # LiDAR: a new reference scan after this distance ...
+    key_deg: 12.0              # ... or this turn
+  # odometry watch (autonomy/odomwatch.py, docs/ODOMETRY_AUDIT.md)
   switch_debounce_s: 0.5       # a source change must last this long before it is logged / shown
   honest_noise: true           # grow the filter's error like drift_rel * distance since the last tag fix (a bias grows linearly, the filter only as a random walk)
   drift_rel:                   # CALIBRATE: error per metre driven since the last tag fix, per source. 0 = leave the filter's own noise alone
@@ -495,6 +531,8 @@ vo:
   min_texture: 3.0             # blurred grey-level std of the floor area below which VO refuses to run (featureless floor)
   speed_tau_s: 0.5             # how strongly VO speed corrects the IMU velocity estimate
   scale: 1.0                   # multiplies the VO translation. LAST RESORT: first make camera.hfov_rad / z_m / pitch_deg right (self-tests 'Camera focal length', 'VO scale')
+  max_hz: 10.0                 # front camera: at most this many motion answers per second (in the vision worker)
+  depth_max_m: 4.0             # with a depth picture of the same moment every feature gets its 3D point (right on hills); up to this distance
   downscale: 1                 # run VO on an image this many times smaller (2 for a 720p webcam)
   visual_gyro: true            # yaw rate from the camera (tracked features) when there is no IMU: counts search turns at stage 1
   visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale
@@ -507,10 +545,23 @@ vo:
 terrain:
   speed_factor: {easy: 1.0, medium: 0.6, hard: 0.3, unknown: 0.7, min_mps: 0.05}   # CALIBRATE: share of robot.v_max_mps the rover drives on each kind
                                # of ground. ONE table for the route planner and for the speed cap, else "fastest" would be a guess
+  max_hz: 8.0                  # depth pictures used for the floor map per second (the camera gives up to 15)
   route:                       # time-optimal route over the ground classes (autonomy/terrain/fastpath.py): bends at class borders like light (Snell)
     enabled: false             # drive our own legs with it (off until proven)
     period_s: 1.0              # computed again this often while the map grows (own thread, both ways: about 0.2-0.6 s on the laptop)
     max_age_s: 4.0             # an older route is not followed
+    tight_radius_m: 0.30       # no way with full clearance: gaps the body just fits (half width 0.255 m + 0.045), before giving up on a full route
+    turn_s_per_90deg: 2.6      # a turn on the spot costs this (Webots: 2.65 s median of 148 turns; CALIBRATE on sand); the first piece of the route takes it into account
+    turn_free_deg: 45.0        # ... up to here the rover bends into the way while driving (Nav2 rotate_to_heading_min_angle)
+    turn_look_m: 0.6           # length of that first piece
+    keep_gain: 0.10            # stay on the way being driven unless the new one is this share ...
+    keep_s: 0.5                # ... plus these seconds better
+    mark_cost: 4.0             # extra cost per metre (x easy ground) at a place where the rover was just stopped (explorer.ladder.mark_*), fading
+    trail_m: 0.18              # ground this near to the rover's own track in this run is never called a stone or a hole (hard ground at most)
+    trail_n: 1500              # track points kept (one per 0.1 m)
+    partial_gain_m: 0.4        # no way at all: drive to the reachable point nearest to the goal when it is at least this much nearer, look, plan again
+    own_process: true          # solve in a separate process (another CPU core): in a thread it starves the control loop
+    shown_every_s: 5.0         # the way that is not driven (fastest | optimal) is computed only this often, for the display
     min_gain: 0.05             # leave the straight way only when it costs at least this share more than the planned one
     min_dist_m: 1.0            # the last metre is always driven straight to the goal
     mode: optimal              # fastest = least driving time | optimal = time plus risk (keeps off hard ground and away from obstacles when that is cheap)
@@ -572,7 +623,7 @@ explorer:
   blocked_s: 4.0             # our safety stopped Nav2's velocity this long on one leg = a failure + a new goal (Nav2 replans)
   inflation_margin_m: 0.25     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.63 m, was a fixed 0.45). 0.15 -> 0.25 (2026-12-16): profiling showed our safety stopping Nav2 "obstacle ahead" ~110 s per run and 6 legs given up; wider keeps its paths outside our corridor. UNVERIFIED until the next easy run
   footprint_padding_m: 0.0    # Nav2 (explorer only, local + global costmap): the robot box 0.47 x 0.51 is grown by this on every side. Reason: Nav2 lets the rover centre come as close as the inscribed radius (half width 0.255 -> 0.235 here) to a rock cell, less than the half width and far less than the corner radius 0.346, so easy3 runs overlapped rocks by 1-6 cm (docs/EASY3_REAL_FOOTPRINT_ANALYSIS.md). The inflation radius total does NOT grow (veto radius + inflation_margin_m, floored at half width + this); 0.0 = the old footprint. Too big closes the 1.1 m passages. UNVERIFIED until an easy3 run
-  controller: dwb              # pursuit | dwb. Which Nav2 planner + controller drive in explorer mode (config/nav2_explorer.yaml, blocks chosen by ros2_ws/.../params.py).
+  controller: pursuit          # pursuit (default since 2026-12-25: easy3 3 of 3 layouts against 1 of 3 with dwb, see EXPLORER.md) | dwb. Which Nav2 planner + controller drive in explorer mode (config/nav2_explorer.yaml, blocks chosen by ros2_ws/.../params.py).
                                # dwb = NavFn + rotation shim + DWB (the setup before 2026-12-24). pursuit = Smac 2D + Regulated Pure Pursuit (allow_reversing false); the numbers
                                # come from github.com/sharon169961/autonomous-docking-and-self-docking, used with the author's permission
   pursuit_inflation_m: 0.55    # pursuit only: Nav2 inflation radius (local + global costmap), the trial's value. dwb keeps the radius computed from inflation_margin_m
@@ -593,6 +644,29 @@ explorer:
   sensors:                     # explorer: RealSense only, LiDAR only or both, chosen by depth.enabled and features.lidar (docs/PLAN_NAV.md). UNVERIFIED
     lidar_only_v_mps: 0.15     # speed cap while the LiDAR is the only range sensor: it cannot see craters, slopes or rocks below its beam
     loss_wait_s: 5.0           # depth lost, LiDAR alive: stand this long (a RealSense restart takes 2-3 s), then go on at that speed
+  ladder:                      # blocked while Nav2 drives: ONE ladder (autonomy/ladder.py, docs/PLAN_BT.md) instead of max_fails x recovery x "same target again".
+                               # Every rung once per spot, skipped when it cannot help. UNVERIFIED on the rover
+    enabled: true              # false = the counting before 2026-12-25 (max_fails, blocked_s, silent_s above)
+    blocked_s: 0.8             # the safety check stops the rover this long = blocked (its short stops pass by themselves)
+    silent_s: 3.0              # no Nav2 velocity this long after a goal = blocked
+    reroute_s: 1.5             # wait at most this long for the next route
+    other_way_m: 0.15          # the new route must differ by this much ...
+    other_way_look_m: 2.0      # ... within this distance, else it is the blocked one again
+    mark_ahead_m: 0.25         # the blocking spot: this far ahead of the nose ...
+    mark_r_m: 0.35             # ... with this radius costs more for the route planner, fading to nothing in
+    mark_ttl_s: 25.0
+    back_m: 0.35               # back out this far, only over ground known free
+    back_far_m: 0.6
+    back_max_m: 1.2            # later rounds at the same spot back out farther (+50 % each), at most this
+    back_mps: 0.12
+    look_deg: 35.0             # a small turn for a new camera view ...
+    look_rad_s: 0.5
+    look_s: 4.0
+    look_max_tilt_deg: 6.0     # ... only on level ground: turning on a side slope slides the rover
+    creep_m: 0.15
+    creep_mps: 0.06
+    same_spot_m: 0.35          # blocks closer together than this are one spot
+    memory_s: 90.0             # what was tried at a spot is remembered this long
   goal_hz: 10.0                # brain_node (ROS): how often the goal hand-over to Nav2 is checked
   align_log_hz: 1.0            # brain_node (ROS): rate of the "ALIGN" log line (RTAB-Map pose vs core pose vs simulator truth)
   rtabmap:                     # filled into ros2_ws/src/caterpillar_ros/config/rtabmap_explorer.yaml at launch
@@ -912,6 +986,7 @@ autonomy:                      # recovery.py: what happens when something falls 
   clear_map_after_n: 3         # no path: from the n-th failure at a step, forget the learned map near the rover (stale phantoms from pose drift) and look around
   clear_map_free_logodds: -0.4  # cleared cells get this log-odds (negative = weakly known free so the back-off may reverse; 0 = unknown, the back-off then refuses)
   clear_map_radius_m: 2.5      # ... within this radius (layout obstacles and tilt keep-outs stay)
+  look_around_max_tilt_deg: 6.0   # no look-around spin on ground steeper than this (it slides)
   look_around_max: 2           # look-arounds per mission step; over it the ladders skip straight to stand-offs / skip
   stuck_backoffs: 3            # this many AVOID back-offs within stuck_radius_m and stuck_window_s = "repeating the same moves near an obstacle"
   stuck_radius_m: 0.6
@@ -1723,6 +1798,7 @@ profiles:
     yolo: {backend: sim}
     depth: {min_range_m: 0.3, x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0, stride: 2}
     camera: {x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0}      # on the CAD model's camera post (front left)
+    vo: {enabled: true, use_for_odometry: true, downscale: 1}
     camera_rear: {enabled: true, verified: true, x_m: 0.18, y_m: 0.16, z_m: 0.6, pitch_deg: 5.0, width: 640, height: 480, hfov_rad: 1.04}
     ros_bridge: {lidar_z_m: 0.13}
     stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
@@ -1763,7 +1839,8 @@ profiles:
       w_max_rad_s: 0.5
     camera: {width: 1280, height: 720, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
-    vo: {downscale: 2}
+    vo: {enabled: true, downscale: 2}          # measured and shown; vo.use_for_odometry (user_overrides) lets the FRONT camera move the position, as before
+    odometry: {fuse: {steer: false}}           # front + rear camera + LiDAR fusion: measured and shown only. true (with vo.use_for_odometry) = it moves the position. UNVERIFIED
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
     memory: {map_load_scale: 0.5}              # a reloaded map starts half as confident, so new scans fix old drift quickly

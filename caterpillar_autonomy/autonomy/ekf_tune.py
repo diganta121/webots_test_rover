@@ -173,7 +173,8 @@ def analyse(fixes, cfg):
     rep = Report()
     rep.filter = filter_consistency(fixes)
     min_n, min_d = int(tune["min_fixes"]), float(tune["min_distance_m"])
-    kind = str(ekf.get("kind", "ukf"))
+    from .ukf import filter_kind
+    kind = filter_kind(cfg)
 
     # --- drift per source (-> odometry.drift_rel.<src>)
     cur_rel = odo.get("drift_rel", {}) or {}

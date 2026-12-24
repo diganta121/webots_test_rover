@@ -160,7 +160,8 @@ class BankApiTests(IsolatedTest):
                 self.assertTrue(hasattr(obj, a), (type(obj).__name__, a))
 
     def test_factory_returns_the_plain_filter_unless_asked(self):
-        self.assertIsInstance(make_pose_filter(cfg_()), PoseUKF)
+        self.assertIsInstance(make_pose_filter(cfg_(kind="ukf")), PoseUKF)
+        self.assertIsInstance(make_pose_filter(cfg_()), PoseEKF)               # auto, stage 4: no LiDAR
         self.assertIsInstance(make_pose_filter(cfg_(kind="ekf")), PoseEKF)
         self.assertIsInstance(make_pose_filter(cfg_(kind="pf")), FilterBank)
         self.assertIsInstance(make_pose_filter(cfg_(mode="shadow")), FilterBank)
@@ -326,7 +327,7 @@ class AppAndCoreTests(IsolatedTest):
         with socket.socket() as so:
             so.bind(("127.0.0.1", 0))
             port = so.getsockname()[1]
-        sa = SimApp(stage=4, speed=10, overrides={"dashboard": {"enabled": True, "port": port}})
+        sa = SimApp(stage=4, speed=10, overrides={"dashboard": {"enabled": True, "port": port}, "ekf": {"kind": "ukf"}})
         sa.app.cfg["dashboard"]["enabled"] = True
         sa.app.start_dashboard()
         sa.start()
@@ -359,7 +360,7 @@ class AppAndCoreTests(IsolatedTest):
     def test_noise_scale_acts_on_a_plain_filter_too(self):
         stds = {}
         for sc in (1.0, 4.0):
-            r = run_mission(4, seed=1, secs=3, start=front_of_cfg(1, 3.0), overrides={"ekf": {"noise_scale": {"ukf": sc}}, "mission": {"tour": []}})
+            r = run_mission(4, seed=1, secs=3, start=front_of_cfg(1, 3.0), overrides={"ekf": {"kind": "ukf", "noise_scale": {"ukf": sc}}, "mission": {"tour": []}})
             stds[sc] = r["core"].ekf.pos_std
             self.assertNotIsInstance(r["core"].ekf, FilterBank)
         self.assertGreater(stds[4.0], stds[1.0])

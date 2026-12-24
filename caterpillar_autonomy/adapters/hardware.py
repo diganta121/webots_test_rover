@@ -1120,8 +1120,8 @@ class HardwareIO:
                 f.depth, f.depth_new = DepthFrame(t=pack[3] if pack[3] is not None else f.t, depth=pack[1], fx=fx, fy=fy, cx=cx, cy=cy), True
                 if pack[4] is not None:
                     f.aux["rs_gray"] = pack[4]                        # (t, gray, (w, h, fx, fy, cx, cy), "ir1" | "color"), registered to f.depth
-        if self.rear is not None and self.rear.latest() is not None:
-            f.aux["rear_tags"] = self.rear.latest()
+        if self.rear is not None:
+            self.rear.fill(f.aux)
         scan = self.stream.take_scan()
         if scan is not None:
             f.lidar, f.lidar_new = scan, True                         # scan.t = time of its last point (host clock)

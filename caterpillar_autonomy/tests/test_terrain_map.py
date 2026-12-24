@@ -97,6 +97,35 @@ class SafetyJudgeTests(unittest.TestCase):
         self.assertEqual(int(((p[:, 0] > 0.3) & (np.abs(p[:, 1]) < 0.5)).sum()), 0)
 
 
+class NearMemoryFloorTests(unittest.TestCase):
+    """Remembered depth obstacles (near_memory.py) on ground the floor map has measured as plain are forgotten, a stone is not."""
+
+    def test_slope_glimpse_goes_stone_stays(self):
+        from autonomy.near_memory import NearMemory
+        sc = synth.Scene().disc(1.9, 0.6, 0.2, 0.15)
+        rt = TerrainRuntime(CFG)
+        for k, x in enumerate(np.arange(0.0, 1.05, 0.1)):
+            rt.emap.integrate(frame_cloud(sc, x, 0.0, 0.0, t=0.3 * k), (x, 0.0, 0.0), 0.0, 0.3 * k)
+        rt.trav.update(rt.emap.despeckled(), None, rt.risk)
+        rt._update_classes()
+        m = NearMemory({"depth": {}})
+        m.pts = np.array([[1.8, -0.2], [1.75, 0.6]])                      # odometry frame = world here
+        m.ts, m.first = np.zeros(2), np.zeros(2)
+        self.assertEqual(m.forget_floor((1.0, 0.0, 0.0), (1.0, 0.0, 0.0), rt.plain_floor), 1)
+        self.assertAlmostEqual(float(m.pts[0, 1]), 0.6)
+
+    def test_the_memory_does_not_grow(self):
+        from autonomy.near_memory import NearMemory
+        m = NearMemory({"depth": {}})
+        r = np.random.default_rng(0)
+        m.pts, m.ts = r.uniform(0.0, 0.5, (5000, 2)), np.arange(5000.0)
+        m.first = m.ts.copy()
+        m._merge()
+        self.assertLessEqual(len(m.pts), 121)
+        self.assertEqual(float(m.ts.max()), 4999.0)
+        self.assertEqual(float(m.first.min()), 0.0)
+
+
 class SaveLoadTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

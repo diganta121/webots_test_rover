@@ -26,7 +26,8 @@ from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
 from .explore import CoverageMap, SearchPlanner
 from .marker_memory import MarkerMemory
-from .ukf import make_pose_filter
+from .ukf import filter_kind, make_pose_filter
+from .odomfuse import LidarOdom, OdomFuse, vo_measurement
 from .workers import VisionWorker
 from .encoders import FAULT, EncoderHealth, EncoderOdometry, RawCounts
 from .explorer import LIDAR as LIDAR_ONLY, ExternalDrive, SensorWatch
@@ -123,6 +124,7 @@ class AutonomyCore:
         self.grid = self._fresh_grid() if (self.range_src or self._md_on) else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.range_src) else None
         self._depth_scan_n = 0
+        self._tr_step_t = -1e9                       # time of the last picture that went into the floor map
         self.route = None                            # terrain.route: the time-optimal way (built with the first floor map)
         self.terrain = None                          # V7 3D terrain (terrain.enabled + depth): local map -> safety, global map -> planner
         if self.f.get("depth") and (cfg.get("terrain") or {}).get("enabled"):
@@ -206,6 +208,14 @@ class AutonomyCore:
         self._spin_s, self._spin_r = 0.0, 1.0
         self.start_refused = False
         self.vo = GroundVO(cfg, self.cam) if (self.f["vo"] and self.f["camera"]) else None
+        fu = cfg["odometry"].get("fuse") or {}
+        self.fuse = OdomFuse(cfg, self._event) if fu.get("enabled") else None      # cameras + LiDAR correct the wheel distance (odomfuse.py)
+        self.lodo = LidarOdom(fu) if self.fuse is not None and self.f["lidar"] and fu.get("lidar", True) else None
+        self._lodo_base, self._dl, self.fuse_error = None, 0.0, ""
+        self._att_log = collections.deque(maxlen=300)          # (t, roll, pitch) of every control step: the attitude of a picture taken a little earlier
+        self._vo_depth = collections.deque(maxlen=6)           # the last depth frames, for the picture of the same moment
+        self._vo_wait, self._vo_ran = collections.deque(maxlen=4), -math.inf
+        self._lvl = (-math.inf, True)
         self.vgyro = VisualGyro(cfg, self.cam) if (self.f["camera"] and cfg["vo"].get("visual_gyro", True)) else None
         self.vg_rate = Channel("camera_gyro", 64, hold_s=cfg["vo"].get("visual_gyro_hold_s", 0.35))
         self.vg_last = None
@@ -427,7 +437,12 @@ class AutonomyCore:
             occ = None
             if t - self.route._last[0] >= float(rc["period_s"]) or self.route.result is None:
                 g = self.grid                            # everything but the terrain layer: the classes say that better (steep is not a solid)
-                occ = sample_mask((g.L > g.thresh) | g.prior | g.blind | g.stvl | g.marks, g, emap)
+                occ = sample_mask((g.L > g.thresh) | g.blind | g.stvl | g.marks, g, emap)
+                if not flat and not self.f["lidar"]:                  # the older layers come from the same depth pictures, one at a time, and take hills for walls:
+                    known = tr.drivable_cells()          # where the floor map has measured the ground from near, it decides (medium, 2026-12-25: a way of
+                    if known is not None:                # 6 m home existed, the old grid had closed it). A LiDAR hit is other evidence and stays.
+                        occ &= ~known
+                occ |= sample_mask(g.prior, g, emap)  # the arena walls always
             if flat:
                 blank = np.zeros((emap.ny, emap.nx), np.uint8)               # class 0 = unknown: slower than easy ground, never a wall
                 return self.route.update(t, emap, blank, None, occ, (pose.x, pose.y), self.nav.goal_w, self.grid.body_radius_m() - float(self.grid.extra))
@@ -676,14 +691,14 @@ class AutonomyCore:
         """ekf.kind / mode / bank / chain / noise_scale changed live: swap or reconfigure the pose filter(s), keeping the current estimate."""
         from .filters import FilterBank
         c = self.cfg["ekf"]
-        need_bank = str(c.get("mode", "single")).lower() != "single" or str(c.get("kind", "ukf")).lower() == "pf"
+        need_bank = str(c.get("mode", "single")).lower() != "single" or filter_kind(self.cfg) == "pf"
         if isinstance(self.ekf, FilterBank):
             self.ekf.configure()
         elif need_bank:
             old = self.ekf
             self.ekf = make_pose_filter(self.cfg, self._event)
             self.ekf.adopt(old)
-        elif self.ekf.kind == str(c.get("kind", "ukf")).lower():
+        elif self.ekf.kind == filter_kind(self.cfg):
             pass                                              # same plain filter (e.g. only a noise scale changed: applied in predict)
         else:
             new = make_pose_filter(self.cfg, self._event)
@@ -709,6 +724,8 @@ class AutonomyCore:
             self.vio.close()
         if self.vworker is not None:
             self.vworker.close()
+        if self.route is not None:
+            self.route.close()
         if self.detector is not None:
             self.detector.close()
         if self.yolo is not None:
@@ -886,7 +903,11 @@ class AutonomyCore:
             w.fix(t)
         sw = w.source(t, dt, osrc)
         if sw:
-            self._event(f"odometry source {sw[0]} -> {sw[1]} (distance since the last tag fix {w.dist_since_fix:.1f} m)", "WARN" if sw[1] in ("imu", "cmd") else "INFO", "ekf")
+            txt = f"odometry source {sw[0]} -> {sw[1]} (distance since the last tag fix {w.dist_since_fix:.1f} m)"
+            if set(sw) <= {"enc", "vo"}:                 # wheels and cameras take turns all the time: the status shows it, the log only now and then
+                self._event_once("odosrc", txt, "INFO", "ekf", 30.0)
+            else:
+                self._event(txt, "WARN" if sw[1] in ("imu", "cmd") else "INFO", "ekf")
         top = "enc" if self.f["encoders"] else ("imu" if self.f["imu"] else "cmd")        # the best source this configuration has: using it is no problem
         line = w.fallback_line(top)
         if line:
@@ -999,7 +1020,24 @@ class AutonomyCore:
             dth, self.yaw_src = dth_enc, src
         if self.yaw_src != "camera":
             self.vg_pending = 0.0                 # a camera angle not used now must not burst in later
-        if self.vo and self.cfg["vo"]["use_for_odometry"] and vo and vo["ok"] and vo.get("_fresh"):
+        self._dl = 0.0
+        if f["imu"] and self.motion.valid:
+            self._att_log.append((float(frame.imu.t) if frame.imu is not None else t, self.motion.roll, self.motion.pitch))
+        if frame.depth is not None and frame.depth_new and self.vo is not None:
+            self._vo_depth.append(frame.depth)
+        fused = self._fuse_step(frame, t, dt, ds, dth, src, vo if vo and vo.get("_fresh") else None)
+        if fused is not None:                                       # the fusion steers: it replaces the front-camera-only path below
+            if vo:
+                vo["_fresh"] = False
+            slip = src == "enc" and not fused["visual"]
+            ds, self._dl = fused["ds"], fused["dl"]
+            if self.yaw_src not in ("imu", "imu-rate", "camera"):
+                dth = fused["dth"]
+            if fused["visual"]:
+                src, scale = "vo", fused["noise"]
+            elif slip:
+                ds, scale = self._wheelspin(ds, dt, t, scale)
+        elif self.vo and self.cfg["vo"]["use_for_odometry"] and vo and vo["ok"] and vo.get("_fresh"):
             # The camera frame covers the time since the frame before it, in which the other source has already been counted step by step:
             # replace that distance, do not add to it (50 Hz control with a 15 Hz camera had counted 1.7 x the true distance).
             # Only after another camera distance: before the first one (or after a gap) the time it covers is unknown, and _vo_base holds the whole
@@ -1011,7 +1049,9 @@ class AutonomyCore:
             vo["_fresh"] = False
         elif self.vo and self.cfg["vo"]["use_for_odometry"]:
             self._vo_base += ds
-        if self._vo_t is not None and t - self._vo_t < 0.35:
+        if fused is not None:
+            pass
+        elif self._vo_t is not None and t - self._vo_t < 0.35:
             src, scale = "vo", 1.0
         elif src == "enc":
             ds, scale = self._wheelspin(ds, dt, t, scale)
@@ -1028,7 +1068,7 @@ class AutonomyCore:
         if raw is not None and self.raw_counts.still and self._idle_s > 0.4:
             # nothing commanded and no wheel turns: the rover does not drive, whatever the camera says (2026-12-22: 6 m in 20 s while it was carried)
             self._lifted(vo, dt, t)
-            ds, src, scale = 0.0, "enc", 1.0
+            ds, src, scale, self._dl = 0.0, "enc", 1.0, 0.0
             if self.yaw_src not in ("imu", "imu-rate"):
                 dth = 0.0
         else:
@@ -1049,6 +1089,102 @@ class AutonomyCore:
         self.wheelm.update(frame.wheels, dt, self.motion.v if self.motion.valid else ds / dt,
                            self.motion.wz if self.motion.valid else (self.odo.dth / dt if enc_ok else self.w_prev))
         return ds, dth, src, scale, ds_cmd, enc_ok
+
+    def _attitude(self, t):
+        """(roll, pitch) at time t from the control steps around it; None when the IMU says nothing."""
+        L = list(self._att_log)
+        if not L or not L[0][0] - 0.1 <= t <= L[-1][0] + 0.1:
+            return None
+        for i in range(len(L) - 1, 0, -1):
+            if L[i - 1][0] <= t:
+                a, b = L[i - 1], L[i]
+                f = min(max((t - a[0]) / max(b[0] - a[0], 1e-9), 0.0), 1.0)
+                return a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])
+        return L[0][1], L[0][2]
+
+    def _tilt_of(self, t0, t1):
+        """(largest tilt, change of tilt) in degrees between two times; (0, 0) without an IMU."""
+        a = [(r, p) for q, r, p in list(self._att_log)[-60:] if t0 - 0.05 <= q <= t1 + 0.05]
+        if not a:
+            return 0.0, 0.0
+        r, p = [q[0] for q in a], [q[1] for q in a]
+        return math.degrees(max(math.hypot(*q) for q in a)), math.degrees(max(max(r) - min(r), max(p) - min(p)))
+
+    def _front_vo(self, gray, t):
+        """In the vision worker, at most vo.max_hz: the newest picture that has a depth picture of the same moment, else (no depth at all) the picture itself."""
+        gap = 1.0 / max(float(self.cfg["vo"].get("max_hz", 10.0)), 1.0) - 0.01
+        self._vo_wait.append((t, gray))
+        D = list(self._vo_depth)
+        alive = bool(D) and t - D[-1].t < 0.5
+        for ti, gi in reversed(list(self._vo_wait)):
+            if ti - self._vo_ran < gap:
+                break
+            d = min(D, key=lambda q: abs(q.t - ti)) if alive else None
+            if d is not None and abs(d.t - ti) > 0.035:
+                continue
+            att = self._attitude(ti)
+            tilt, dt_ = self._tilt_of(self.vo.prev_t if self.vo.prev_t is not None else ti, ti)
+            self._vo_ran = ti
+            return self.vo.update(gi, ti, d, att, level=tilt < float(self.cfg["odometry"]["fuse"]["level_deg"]) and self._ground_level(1.4))
+        return None
+
+    def _ground_level(self, ahead):
+        """What the floor map says about the ground the camera looks at (ahead m in front, negative = behind). True when it knows nothing. At most 5 times a second."""
+        tr, t = self.terrain, self.t_prev or 0.0
+        if tr is None or getattr(tr, "trav", None) is None or not self.ekf.initialised:
+            return True
+        key = "_lvl" if ahead > 0 else "_lvl_r"
+        was = getattr(self, key, (-math.inf, True))
+        if 0.0 <= t - was[0] < 0.2:
+            return was[1]
+        ok = True
+        try:
+            e, sl = tr.emap, np.asarray(tr.trav.slope)
+            x, y, th = (float(v) for v in self.ekf.x[:3])
+            d, s = np.meshgrid(np.sign(ahead) * np.array([0.8, 1.2, 1.6, 2.0, 2.4]), np.array([-0.4, 0.0, 0.4]))
+            ix = ((x + math.cos(th) * d - math.sin(th) * s - e.ox) / e.res).astype(int).ravel()
+            iy = ((y + math.sin(th) * d + math.cos(th) * s - e.oy) / e.res).astype(int).ravel()
+            q = (ix >= 0) & (iy >= 0) & (ix < e.nx) & (iy < e.ny)
+            v = sl[iy[q], ix[q]][e.seen[iy[q], ix[q]]] if sl.shape == (e.ny, e.nx) else np.zeros(0)
+            ok = not len(v) or float(np.degrees(np.quantile(np.nan_to_num(v), 0.8))) < float(self.cfg["odometry"]["fuse"]["level_deg"])
+        except Exception:                                           # noqa: BLE001  a hint only
+            pass
+        setattr(self, key, (t, ok))
+        return ok
+
+    def _fuse_step(self, frame, t, dt, ds, dth, src, vo):
+        """Both cameras and the LiDAR against the wheel / IMU / commanded distance (odomfuse.py). Returns the corrected step, or None when it only measures
+        (odometry.fuse.steer or vo.use_for_odometry off). Never raises: an error switches it off, the wheels go on alone."""
+        fz = self.fuse
+        if fz is None:
+            return None
+        try:
+            c = self.cfg["odometry"]["fuse"]
+            meas = []
+            if vo is not None and vo.get("t") is not None:
+                meas.append(("front", vo_measurement(vo, c, *self._tilt_of(vo.get("t_prev") or vo["t"], vo["t"]))))
+            rv = frame.aux.get("rear_vo")
+            if rv and float(rv.get("t") or 0.0) > fz.src["rear"].t:
+                a_ = self._tilt_of(rv.get("t_prev") or rv["t"], rv["t"])
+                if rv.get("ok") and (a_[0] > float(c["level_deg"]) or a_[1] > float(c["level_change_deg"]) or not self._ground_level(-1.4)):
+                    rv = dict(rv, ok=False, reason="resting: the ground is not level (this camera has no depth)")
+                meas.append(("rear", vo_measurement(rv, c, *a_)))
+            if self.lodo is not None and frame.lidar is not None and frame.lidar_new:
+                b = self._lodo_base or (fz.S, fz.TH)
+                self._lodo_base = (fz.S, fz.TH)
+                meas.append(("lidar", self.lodo.update(frame.lidar.xy, float(frame.lidar.t), ((fz.S - b[0]) * fz.x[0], 0.0, fz.TH - b[1]))))
+            out = fz.step(t, dt, ds, dth, src, meas, self.yaw_src in ("imu", "imu-rate"), base_ok=self.health.state == "OK" and not self.guard.enc_dead)
+            if meas:
+                line = "; ".join(fz.problems())
+                if line:
+                    self.live_warn["odom_fuse"] = line
+                else:
+                    self.live_warn.pop("odom_fuse", None)
+            return out if c.get("steer") and self.cfg["vo"]["use_for_odometry"] else None
+        except Exception as e:                                      # noqa: BLE001
+            self.fuse, self.fuse_error = None, repr(e)
+            self._event(f"odometry fusion switched off ({e!r}); the wheels go on alone", "ERROR", "ekf")
+            return None
 
     # ------------------------------------------------------------------ vision / localisation
     def _orient(self, img):
@@ -1095,7 +1231,9 @@ class AutonomyCore:
             self._vo_thin = False
         self._vo_n += 1
         if self.vo and not (self._vo_thin and self._vo_n % 2):
-            out["vo"] = self.vo.update(gray, t)
+            v_ = self._front_vo(gray, t)
+            if v_ is not None:
+                out["vo"] = v_
             t3 = pc()
             parts["vo"] = (t3 - t2) * 1000.0
             t2 = t3
@@ -1759,6 +1897,9 @@ class AutonomyCore:
 
     def _terrain_depth(self, frame, t):
         tr = self.terrain
+        if 0.0 <= t - self._tr_step_t < 0.9 / float(self.cfg["terrain"].get("max_hz", 8.0)):       # more pictures do not make the map better, they starve the control loop
+            return
+        self._tr_step_t = t
         pts = tr.step(frame.depth, frame, self, t)
         self.safety.set_extra("terrain", t, pts if tr.use("safety") else np.zeros((0, 2)))
         g = self.grid
@@ -1833,8 +1974,11 @@ class AutonomyCore:
         tr = self.terrain
         try:
             rb = self.cfg["robot"]
-            self.safety.rear_seen = bool(tr.use("safety") and tr.trusted(self) and tr.free_behind(
-                tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["width_m"]), 0.35))
+            if t - getattr(self, "_rear_t0", -1.0) >= 0.1 or t < getattr(self, "_rear_t0", -1.0):      # 1.4 ms: ten times a second, the answer holds in between
+                self._rear_t0 = t
+                self._rear_free = bool(tr.use("safety") and tr.trusted(self) and tr.free_behind(
+                    tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["width_m"]), 0.35))
+            self.safety.rear_seen = self._rear_free
             if tr.use("speed") and tr.trusted(self):
                 if t - self._tr_use_t >= 0.1:
                     self._tr_use_t = t
@@ -2305,8 +2449,9 @@ class AutonomyCore:
         if self.mission.zone.active and self.cfg["ekf"].get("learn_scale", True):
             ds *= self.pose_error.factor(osrc_key)                       # distance scale measured between tag fixes
         if self._jam_holds(t):
-            ds = 0.0                                          # jammed: the wheels turn, the rover does not (jam.py); counted as 0 from here on
-        self.hist.step(t, ds, dth)
+            ds = self._dl = 0.0                               # jammed: the wheels turn, the rover does not (jam.py); counted as 0 from here on
+        dl = self._dl
+        self.hist.step(t, ds, dth, dl)
         if self.rockmap is not None and self.cfg["depth"]["use_for_safety"] and self.ekf.initialised:
             try:
                 self.safety.set_extra("depth_rock", t, self.rockmap.points(tuple(float(v) for v in self.ekf.x[:3])))
@@ -2314,6 +2459,9 @@ class AutonomyCore:
                 self._rock_fail("points", e)
         if self.near_mem is not None and self.cfg["depth"]["use_for_safety"]:
             pose_now = self.hist.pose_at(t)
+            tr = self.terrain
+            if tr is not None and tr.use("safety") and tr.trusted(self) and (self.cfg["terrain"].get("route") or {}).get("enabled", False):
+                self.near_mem.forget_floor(tuple(float(v) for v in self.ekf.x[:3]), pose_now, tr.plain_floor)
             split = not bool((self.cfg["lidar"].get("escape") or {}).get("mark_blind", False))
             self.safety.set_extra("depth_mem", t, self.near_mem.points(pose_now, t, with_blind=not split))
             if split:                                       # its own source: a stop for a BLIND camera is not an obstacle (navigator._mark_block)
@@ -2333,10 +2481,10 @@ class AutonomyCore:
         self._toc("odometry")
         if self.ekf.initialised:
             th = float(self.ekf.x[2]) + dth / 2.0
-            self.pose_error.moved(ds * math.cos(th), ds * math.sin(th), osrc_key)
+            self.pose_error.moved(ds * math.cos(th) - dl * math.sin(th), ds * math.sin(th) + dl * math.cos(th), osrc_key)
             if f["imu"] and self.imu.fresh(t) and self.motion.valid:
                 self.pose_error.slid(dth, math.hypot(self.motion.roll, self.motion.pitch))
-            self.ekf.predict(ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dt)
+            self.ekf.predict(ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dt, dl)
             if f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
                 # one yaw measurement per control step: the same information per second at any control rate (20 Hz = reference)
                 self.ekf.update_yaw(self.imu.world_yaw, sigma=self.imu.drift_sigma(t) * math.sqrt(max(REF_DT / dt, 1.0)))
@@ -2633,6 +2781,10 @@ class AutonomyCore:
             ai=self.ai.status() if self.ai is not None else None,
             monodepth=self.md.status() if self.md is not None else None,
             tag_passes=self.detector.pass_report() if self.detector else None,
+            odom_fuse=(dict(self.fuse.status(self.t_prev or 0.0), steers=bool(self.cfg["odometry"]["fuse"].get("steer") and self.cfg["vo"]["use_for_odometry"]))
+                       if self.fuse is not None else (dict(error=self.fuse_error) if self.fuse_error else None)),
+            rear=(dict(trust=self.rear_trust.ok, text=self.rear_trust.text, tags=[int(o.id) for o in self.rear_obs] if (self.t_prev or 0.0) - self._rear_t < 1.0 else [])
+                  if self.rear_trust is not None else None),
             vo=(dict(ok=self.vo.last["ok"], inl=self.vo.last["inliers"], speed=round(self.vo.last["speed"], 3), reason=self.vo.last["reason"],
                      total=round(self.vo.total, 2)) if self.vo else None),
             safety=dict(limit=self.safety.info["limit"], source=self.safety.info["source"], clearance=self.safety.info["clearance"], blocked=self.safety.info["blocked"],

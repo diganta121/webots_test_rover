@@ -55,10 +55,19 @@ controller_server:
     goal_checker_plugins: ["goal_checker"]
     controller_plugins: ["FollowPath"]
 
+#@if dwb
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.15
       movement_time_allowance: 15.0
+#@endif
+#@if pursuit
+    progress_checker:                 # a turn on the spot is progress too, so standing is noticed after 6 s instead of 15; our own ladder decides then
+      plugin: "nav2_controller::PoseProgressChecker"
+      required_movement_radius: 0.15
+      required_movement_angle: 0.35
+      movement_time_allowance: 6.0
+#@endif
 
     goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"

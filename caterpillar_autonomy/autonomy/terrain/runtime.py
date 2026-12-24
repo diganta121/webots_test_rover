@@ -10,6 +10,7 @@ import shutil
 import threading
 import time
 
+import cv2
 import numpy as np
 
 from . import terrain_cfg
@@ -32,6 +33,8 @@ EXTRA_DEFAULTS = {
     "max_std_m": 0.0,
     "anchor": {"max_jump_m": 1.0, "sigma_k": 1.0},
     "planner": {"gain": 4.0, "remembered": 1.0},
+    # local (safety) map: a step or hole within what the rocking of the rover / a picture that did not fit the map could fake is not judged as a thing
+    "local": {"tilt_doubt_k": 1.0, "tilt_doubt_max_m": 0.03, "tilt_doubt_seam_s": 0.05},
     "speed_factor": {"easy": 1.0, "medium": 0.6, "hard": 0.3, "unknown": 0.7, "min_mps": 0.05},      # the owner's table (robot.yaml wins): share of the top speed
 }
 
@@ -215,6 +218,10 @@ class TerrainRuntime:
         C = self._class_consts()
         return self.seen_now & np.isin(self.classes, (C.SMOOTH, C.ROUGH, C.HARSH))
 
+    def drivable_cells(self):
+        """Cells of the floor map measured from near in this run and found drivable (bool, elevation grid), or None before the first classes."""
+        return self._drivable()
+
     def drivable_mask(self, grid):
         """Grid cells whose floor was SEEN in this run and found drivable. There the floor map decides: a 2-D range hit is a slope seen edge-on, and a
         `crater` of the older per-picture detector is the far side of a hill."""
@@ -225,6 +232,22 @@ class TerrainRuntime:
         m = self._drivable()
         ix, iy = self.emap.world_to_cell(x, y)
         return bool(m is not None and 0 <= ix < self.emap.nx and 0 <= iy < self.emap.ny and m[iy, ix])
+
+    def plain_floor(self, pts):
+        """World points (N, 2) -> bool: the cell and its 8 neighbours were measured from near in this run, are drivable, and no picture has shown a step there."""
+        m = self._drivable()
+        P = np.asarray(pts, float).reshape(-1, 2)
+        if m is None or not len(P):
+            return np.zeros(len(P), bool)
+        key = (self.cls_rev, self.emap.rev)
+        if getattr(self, "_plain", (None,))[0] != key:
+            good = m & (self.emap.edge_n < 2)
+            self._plain = (key, cv2.erode(good.astype(np.uint8), np.ones((3, 3), np.uint8), borderValue=0).astype(bool))
+        ix = np.floor((P[:, 0] - self.emap.ox) / self.emap.res).astype(int)
+        iy = np.floor((P[:, 1] - self.emap.oy) / self.emap.res).astype(int)
+        ok = (ix >= 0) & (iy >= 0) & (ix < self.emap.nx) & (iy < self.emap.ny)
+        ok[ok] = self._plain[1][iy[ok], ix[ok]]
+        return ok
 
     def free_behind(self, pose, length_m, width_m, dist_m):
         """True when the strip behind the tail (the body's width, dist_m long) was measured in this run and is drivable: at most 3 % of it unknown and
@@ -384,6 +407,43 @@ class TerrainRuntime:
             self.log(f"terrain map file ignored ({ex!r})", "WARN", "terrain")
             return False
 
+    def _tilt_doubt(self, c, trav, hole):
+        """Cells of the robot-frame local map `c` whose step / rise is within what the pictures behind them could have faked, bool (or None = no
+        doubt anywhere, also on every surprise: then the judge is the plain one). Two pictures taken while the rover rocked (attitude and picture are
+        not from the same instant, 1-2 deg = 2-4 cm per metre) or one that did not fit the map leave a seam of a few cm between neighbouring cells;
+        in the camera's blind zone (< 0.9 m) nothing measures those cells again, so the seam stopped the rover on hill crests for 10 s (keep_s).
+        The budget of a cell is terrain.local.tilt_doubt_k x (its own error bound + the largest of its neighbours', each at most tilt_doubt_max_m,
+        see ElevationMap.terr): a cell is in doubt when its evidence (the largest of step / above / below) is not more than the limit (max_step_m,
+        max_drop_m for a hole) + that budget. A steady rover has a budget of 0: nothing changes. A stone / hole well above the limit never is."""
+        try:
+            loc = self.tc.get("local") or {}
+            k = float(loc.get("tilt_doubt_k", 1.0))
+            terr = getattr(c, "terr", None)
+            if k <= 0.0 or terr is None:
+                return None
+            terr = np.minimum(np.nan_to_num(np.asarray(terr, np.float32), nan=0.0, posinf=0.0, neginf=0.0), float(loc.get("tilt_doubt_max_m", 0.03)))
+            if not (terr > 0.0).any():
+                return None
+            pad = np.pad(terr, 1, mode="edge")
+            near = np.max([pad[1 + dy:1 + dy + terr.shape[0], 1 + dx:1 + dx + terr.shape[1]] for dy in (-1, 0, 1) for dx in (-1, 0, 1)], axis=0)
+            budget = k * (terr + near)
+            ev = np.maximum.reduce([np.nan_to_num(np.asarray(a, np.float32), nan=np.inf) for a in (trav.step, trav.above, trav.below)])
+            lim = np.where(hole, float(self.limits["max_drop_m"]), float(self.limits["max_step_m"]))
+            # a SEAM: the neighbourhood was measured by different pictures. A stone seen for the first time (all its cells from one picture) is none.
+            lt = np.where(c.seen, np.asarray(c.last_t, np.float64), np.nan)
+            padt = np.pad(lt, 1, mode="constant", constant_values=np.nan)
+            sl = [padt[1 + dy:1 + dy + lt.shape[0], 1 + dx:1 + dx + lt.shape[1]] for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+            hi = np.max([np.where(np.isnan(a), -np.inf, a) for a in sl], axis=0)
+            lo = np.min([np.where(np.isnan(a), np.inf, a) for a in sl], axis=0)
+            with np.errstate(invalid="ignore"):
+                seam = (hi - lo) > float(loc.get("tilt_doubt_seam_s", 0.05))          # (inf - inf = nan: False)
+            return seam & (budget > 0.0) & (ev <= lim + budget)
+        except Exception as ex:                                 # noqa: BLE001   fail safe: no doubt = the plain (stricter) judge
+            if not getattr(self, "_doubt_err", ""):
+                self.log(f"terrain: tilt doubt failed, plain judge ({ex!r})", "WARN", "terrain")
+            self._doubt_err = repr(ex)
+            return None
+
     def _local_lethal(self, core, t):
         """Lethal cells of the robot-frame local map near the robot, as robot-frame points for the safety corridor."""
         half = float(self.tc.get("safety_half_m", 1.5))
@@ -399,12 +459,19 @@ class TerrainRuntime:
                 # rover on every hill crest the route led over (Webots floor3).
                 from . import classes as K
                 cls = self._classify(c, self.trav_local, self.tc)
-                m = c.seen & ((cls == K.OBSTACLE) | (cls == K.CRATER) | (slope > math.radians(float(self.tc["route"]["stop_slope_deg"]))))
+                thing = (cls == K.OBSTACLE) | (cls == K.CRATER)
+                doubt = self._tilt_doubt(c, self.trav_local, cls == K.CRATER)
+                if doubt is not None:
+                    thing &= ~doubt
+                m = c.seen & (thing | (slope > math.radians(float(self.tc["route"]["stop_slope_deg"]))))
             else:
                 m = self.trav_local.lethal & c.seen
                 r = getattr(self.trav_local, "reason", None)
                 if r is not None:
                     m = m & (r != 6)                          # 6 = unknown: a PLANNING cost; safety stops only for seen bad ground
+                    doubt = self._tilt_doubt(c, self.trav_local, r == 5)
+                    if doubt is not None:
+                        m &= ~(doubt & np.isin(r, (3, 5, 7)))        # STEP, DROP, OBSTACLE: the reasons a seam between two pictures can fake
         else:
             h = np.where(c.seen, c.h, 0.0)
             m = c.seen & ((h > float(self.limits["max_step_m"])) | (h < -float(self.limits["max_drop_m"])))

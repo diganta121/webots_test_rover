@@ -256,8 +256,11 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <div class="row"><button onclick="post('/api/filters',{action:'apply_calibration'})">Apply suggested noise scales</button><button onclick="post('/api/filters',{action:'reset_calibration'})">Reset statistics</button><button onclick="stPost('run','filter_cal');openST()">Tag scatter self-test</button></div>
     <div class="small">Every tag fix is compared with each filter's pose BEFORE the fix: error against the tag and NIS (3 = consistent; above 4.5 the filter is too confident, below 1.5 too cautious). The suggested scale multiplies that filter's process noise. Chain: the head drives until its tag gate rejects <b>ekf.chain_lost_rejects</b> close-range fixes in a row; the next healthy filter takes over and the lost one is re-seeded from it.</div></div>
   <div class="card"><h2>Camera + tags + YOLO boxes</h2><img id="vid2" alt="camera"></div>
-  <div class="card"><h2>Depth camera</h2><img id="depthImg" alt="depth"><div class="kv">Rear webcam</div><img id="rearImg" alt="rear webcam"><div class="kv" id="depthKv" style="margin-top:6px"></div>
+  <div class="card"><h2>Depth camera</h2><img id="depthImg" alt="depth"><div class="kv" id="depthKv" style="margin-top:6px"></div>
     <div class="row"><button onclick="stPost('run','depth_floor');openST()">Floor calibration</button></div></div>
+  <div class="card" id="rearCard"><h2>Rear camera (colour only, no depth)</h2><img id="rearImg" alt="rear camera"><div class="kv" id="rearKv" style="margin-top:6px"></div></div>
+  <div class="card"><h2>Odometry: who measures the distance</h2><div class="kv" id="fuseKv"></div>
+    <div class="small">Both cameras see the floor move, the LiDAR sees the walls move; each is compared with the wheels over the same moment. A source that disagrees with the others is left out.</div></div>
   <div class="card"><h2>Where am I (arena zone)</h2><div class="kv" id="zoneKv"></div>
     <div class="small">Zone from the pose estimate and the layout; the percentage is the share of the pose uncertainty that lies inside the zone. "Pose doubtful" = the tags / LiDAR walls disagree with the pose.</div></div>
   <div class="card"><h2>Tag detector passes</h2><div class="kv" id="passKv"></div>

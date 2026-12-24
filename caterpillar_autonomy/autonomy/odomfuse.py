@@ -1,0 +1,385 @@
+"""Odometry fusion: wheels (or IMU / commanded speed) corrected by the floor motion both cameras see and by the LiDAR. docs/PLAN_ODOM.md.
+
+A small EKF beside the pose filter. State x = [k, u, vy, g]:
+    k   true distance / distance of the base source (wheel slip: < 1; an uncalibrated wheel: anything)
+    u   forward speed the base does not see at all (dead encoder, sliding downhill), m/s
+    vy  sideways speed (skid steer turning on a side slope), m/s
+    g   turn rate the base misses, rad/s (only used when the heading does not come from the IMU)
+A measurement is a displacement of the robot over [t_prev, t] in its own frame at t_prev. Two things happen with it:
+* the state learns from the base's motion over the SAME interval (ring buffer): that is what carries on between pictures;
+* the driven way kept for the last seconds is corrected inside that interval (and shifted after it). The next source compares with the CORRECTED way, so a late
+  picture still counts and nothing is counted twice, whatever the number of sources and their rates."""
+import collections
+import math
+
+import numpy as np
+
+SOURCES = ("front", "rear", "lidar")
+NAMES = {"front": "front camera", "rear": "rear camera", "lidar": "LiDAR"}
+
+
+class Source:
+    def __init__(self, name, trusted, n):
+        self.name, self.trusted = name, bool(trusted)
+        self.t = -math.inf                      # end of the last interval used or looked at
+        self.t_ok = self.t_used = -math.inf
+        self.ratios = collections.deque(maxlen=n)
+        self.dropped, self.good, self.rejected = False, 0, 0
+        self.speed, self.reason, self.ok = 0.0, "nothing yet", False
+        self.total, self.mode, self.ground = 0.0, "", "level"
+        self.t_said = -math.inf
+        self.recent, self.sides = collections.deque(maxlen=10), collections.deque(maxlen=20)      # the last (forward, by the wheels), (sideways, seconds)
+        self.proof, self.proven = {}, set()     # depth: kinds of ground on which it agreed with the wheels
+        self.bias = [0.0, 0.0]                  # running mean of the last differences (forward, sideways) in sigmas
+
+    @property
+    def ratio(self):
+        return float(np.median(self.ratios)) if len(self.ratios) else None
+
+
+class OdomFuse:
+    def __init__(self, cfg, log=None):
+        self.c = cfg["odometry"]["fuse"]
+        self.log = log or (lambda *a, **k: None)
+        ver = bool((cfg.get("camera_rear") or {}).get("verified", False))
+        n = int(self.c["ratio_window"])
+        self.src = {s: Source(s, ver if s == "rear" else True, n) for s in SOURCES}
+        self.buf = collections.deque(maxlen=400)       # [t, base distance, base turn, best distance, best sideways, best turn], cumulative
+        self.S = self.TH = 0.0
+        self.base = None
+        self.x, self.P = np.array([1.0, 0.0, 0.0, 0.0]), None
+        self._reset(None)
+        self.fresh_t = -math.inf
+        self.dl_total = 0.0
+
+    def _reset(self, base):
+        p = float((self.c["prior"] or {}).get(base, 0.15))
+        self.x = np.array([1.0, 0.0, 0.0, 0.0])
+        self.P = np.diag([p * p, 0.05 ** 2, 0.02 ** 2, 0.05 ** 2])
+        self.base = base
+        self._w = [1.0, 0.0, 0.0, 0.0]
+
+    def _at(self, t):
+        b = self.buf
+        if len(b) < 2 or t < b[0][0] - 0.05 or t > b[-1][0] + 0.10:
+            return None
+        if t >= b[-1][0]:
+            return b[-1]
+        for i in range(len(b) - 1, 0, -1):
+            if b[i - 1][0] <= t:
+                a, e = b[i - 1], b[i]
+                f = (t - a[0]) / max(e[0] - a[0], 1e-9)
+                return [p + f * (q - p) for p, q in zip(a, e)]
+        return b[0]
+
+    def _shift(self, t0, t1, d):
+        """The way driven between t0 and t1 was longer by d = (forward, sideways, turn) than believed: a ramp inside, the whole of it after."""
+        for i in range(len(self.buf) - 1, -1, -1):
+            e = self.buf[i]
+            if e[0] <= t0:
+                break
+            f = min((e[0] - t0) / max(t1 - t0, 1e-9), 1.0)
+            for k in range(3):
+                e[3 + k] += f * d[k]
+
+    # ---------------------------------------------------------------- one control step
+    def step(self, t, dt, ds, dth, base, meas=(), imu_yaw=True, base_ok=True):
+        """(ds, dth) = this step from the base source. meas: list of (source, dict(t_prev, t, dx, dy, dth, ok, sx, sy, sth, cx, cy, reason)).
+        Returns dict(ds, dl, dth, visual, noise): the step to drive the pose with."""
+        c = self.c
+        self.base_ok = bool(base_ok)
+        if base != self.base:
+            self._reset(base)
+        if not self.buf:
+            self.buf.append([t - dt, 0.0, 0.0, 0.0, 0.0, 0.0])
+        self.S += ds
+        self.TH += dth
+        if not meas and self._still(ds, dth):                   # standing: nothing to learn, nothing to forget (cheap)
+            self.buf.append([t, self.S, self.TH, *self.buf[-1][3:6]])
+            return dict(ds=0.0, dl=0.0, dth=dth, visual=t - self.fresh_t <= float(c["hold_s"]), noise=self._noise())
+        fresh = t - self.fresh_t <= float(c["hold_s"])
+        a = math.exp(-dt / (float(c["tau_s"]) * (10.0 if fresh else 1.0)))       # motion the wheels do not see: kept while it is still being looked at
+        x = self.x
+        x[1], x[2], x[3] = a * x[1], a * x[2], a * x[3]
+        if not fresh:                                           # nothing has looked for a while: the slip factor of then is not the slip of now
+            x[0] += (1.0 - x[0]) * min(1.0, abs(ds) / float(c["forget_m"]) + dt / float(c["forget_s"]))
+        # process noise, summed up until the next measurement needs the matrix (_grow): P = F P F + Q with diagonal F, Q
+        qv, qt, w = float(c["q_speed"]) ** 2 * dt, float(c["q_turn"]) ** 2 * dt, self._w
+        w[0] *= a
+        w[1] += float(c["q_slip"]) ** 2 * abs(ds)
+        w[2], w[3] = a * a * w[2] + qv, a * a * w[3] + qt
+        b = self.buf[-1]
+        was = b[3:6]
+        self.buf.append([t, self.S, self.TH, b[3] + self.x[0] * ds + self.x[1] * dt, b[4] + self.x[2] * dt, b[5] + dth + (0.0 if imu_yaw else self.x[3] * dt)])
+        for name, m in sorted((q for q in meas if q[1] is not None), key=lambda q: float(q[1].get("t") or 0.0)):
+            self._measure(name, m, t, imu_yaw)
+        now = self.buf[-1]
+        out = dict(ds=now[3] - was[0], dl=now[4] - was[1], dth=now[5] - was[2])
+        out["visual"] = t - self.fresh_t <= float(c["hold_s"])
+        out["noise"] = self._noise()
+        self.dl_total += out["dl"]
+        return out
+
+    @staticmethod
+    def _still(ds, dth):
+        return abs(ds) < 1e-6 and abs(dth) < 1e-4
+
+    def _noise(self):
+        return 1.5 if any(s.dropped for s in self.src.values()) else 1.0
+
+    def _grow(self):
+        """The process noise of all steps since the last measurement into P."""
+        a, qk, qv, qt = self._w
+        F = np.array([1.0, a, a, a])
+        self.P = self.P * F[:, None] * F[None, :] + np.diag([qk, qv, qv, qt])
+        self.P[0, 0] = min(self.P[0, 0], 1.0)
+        self._w = [1.0, 0.0, 0.0, 0.0]
+
+    def _measure(self, name, m, t_now, imu_yaw):
+        s, c = self.src[name], self.c
+        n_need, tol0 = int(c["ratio_min_n"]), float(c["ratio_tol"])
+        base_ok = self.base == "enc" and self.base_ok
+        t0, t1 = float(m.get("t_prev") or 0.0), float(m.get("t") or 0.0)
+        if t1 <= s.t:
+            return
+        s.t, s.ok, s.reason = t1, bool(m.get("ok")), str(m.get("reason") or "")
+        if not s.ok or not all(math.isfinite(float(m[k])) for k in ("dx", "dy", "dth")):
+            s.ok = False
+            return None
+        dT = t1 - t0
+        p0, p1 = self._at(t0), self._at(t1)
+        if not 1e-3 < dT <= float(c["max_interval_s"]) or p0 is None or p1 is None:
+            s.reason = "its time interval does not fit"
+            return None
+        dS, dTH = p1[1] - p0[1], p1[2] - p0[2]
+        dx, dy, th = float(m["dx"]), float(m["dy"]), float(m["dth"])
+        if imu_yaw and m.get("cx") is not None:                 # keep the IMU's turn: solve the shift again for it (the features turn about their centre)
+            cx, cy = float(m["cx"]), float(m["cy"])
+            dx += (math.cos(th) - math.cos(dTH)) * cx - (math.sin(th) - math.sin(dTH)) * cy
+            dy += (math.sin(th) - math.sin(dTH)) * cx + (math.cos(th) - math.cos(dTH)) * cy
+        h = 0.5 * (dTH if imu_yaw else th)                      # chord -> way along / across the arc
+        k = math.sin(h) / h if abs(h) > 1e-6 else 1.0
+        D, Lat = (math.cos(h) * dx + math.sin(h) * dy) / k, (-math.sin(h) * dx + math.cos(h) * dy) / k
+        s.speed, s.t_ok = D / dT, t1
+        s.total += abs(D)
+        if abs(dS) > float(c["ratio_min_m"]) and abs(dTH) / dT < 0.3:
+            s.ratios.append(D / dS)
+        s.mode, s.ground = str(m.get("mode") or ""), "slope" if m.get("slope") else "level"
+        if s.mode == "depth" and base_ok and abs(dS) > float(c["ratio_min_m"]):      # believed on this kind of ground once it has agreed with sound wheels there
+            q = s.proof.setdefault(s.ground, collections.deque(maxlen=n_need))
+            q.append(D / dS)
+            if s.ground not in s.proven and len(q) == n_need and abs(float(np.median(q)) - 1.0) < tol0:
+                s.proven.add(s.ground)
+                self.log(f"odometry: the {NAMES[s.name]} (depth) agrees with the wheels on {'a slope' if s.ground == 'slope' else 'level ground'}: used there", "INFO", "ekf")
+        self._judge(s, base_ok)
+        if s.dropped or not s.trusted:
+            return None
+        if s.mode == "depth" and base_ok and s.ground not in s.proven and abs(dS) > float(c["ratio_min_m"]):
+            s.reason = "being checked against the wheels on this ground"
+            return None
+        self._grow()
+        if base_ok:
+            # Sound wheels win ties: a source that agrees with them only confirms them (its own few per cent of bias must not move a good odometry).
+            # It corrects once the difference has lasted: the wheels slip, or the rover slides.
+            s.recent.append((D, dS))
+            s.sides.append((Lat, dT))
+            sD, sS, sL, sT = (sum(q) for z in (s.recent, s.sides) for q in zip(*z))
+            way = float(c["agree_way_m"])
+            turning = abs(dTH) / dT > 0.3                        # a turning picture is the worst witness
+            if abs(sS) >= way:
+                differs = abs(sD / sS - 1.0) >= float(c["agree_tol"]) * (2.0 if turning else 1.0)
+            else:                                               # the wheels (nearly) stand: a rover that moves all the same is sliding
+                differs = abs(sD - sS) >= 0.5 * way
+            if not differs:
+                D = dS
+            if abs(sL) < 0.4 * way or abs(sL) / sT < float(c["agree_side_mps"]):
+                Lat = 0.0
+        H = np.array([[dS, dT, 0.0, 0.0], [0.0, 0.0, dT, 0.0], [0.0, 0.0, 0.0, dT]])
+        z = np.array([D, Lat, th - dTH])
+        R = np.diag([float(m["sx"]) ** 2, float(m["sy"]) ** 2, float(m["sth"]) ** 2])
+        rows = [0, 1] if imu_yaw else [0, 1, 2]
+        H, z, R = H[rows], z[rows], R[np.ix_(rows, rows)]
+        y = z - H @ self.x
+        Sg = H @ self.P @ H.T + R
+        d2 = float(y @ np.linalg.solve(Sg, y))
+        if d2 > float(c["gate_chi2"]):
+            s.rejected += 1
+            if s.rejected < int(c["reject_n"]):
+                return None
+            self.P += np.diag([0.25, 0.04, 0.04, 0.04])         # the same answer again and again, and it is not the odd one out (_judge): the world changed
+            Sg = H @ self.P @ H.T + R
+        s.rejected = 0
+        V = H @ self.P @ H.T
+        share = [float(V[i, i] / (V[i, i] + R[i, i])) for i in (0, 1)]
+        e = (D - (p1[3] - p0[3]), Lat - (p1[4] - p0[4]))
+        s.bias = [0.7 * b + 0.3 * min(max(q / math.sqrt(R[i, i] + 1e-12), -3.0), 3.0) for i, (b, q) in enumerate(zip(s.bias, e))]
+        K = self.P @ H.T @ np.linalg.inv(Sg)
+        old = self.x.copy()
+        self.x = self.x + K @ y
+        self.x[0] = min(max(self.x[0], 0.0), float(c["max_slip_factor"]) if base_ok else 4.0)      # wheels never count much less than the rover drives
+        self.x[1:3] = np.clip(self.x[1:3], -0.6, 0.6)
+        A = np.eye(4) - K @ H
+        self.P = A @ self.P @ A.T + K @ R @ K.T
+        self.fresh_t = t_now
+        d = self.x - old
+        after = (self.S - p1[1], t_now - t1)                    # what was driven since the picture: the better state for that part
+        self._shift(t1, t_now, (d[0] * after[0] + d[1] * after[1], d[2] * after[1], 0.0 if imu_yaw else d[3] * after[1])) if after[1] > 1e-3 else None
+        # the way inside the interval: this source nearly alone, or half and half where another one has already corrected it
+        done = max([min(q.t_used, t1) - t0 for q in self.src.values() if q is not s] or [0.0])
+        o = min(max(done / dT, 0.0), 1.0)
+        # How much of the difference is taken over: the filter's share while the differences scatter around zero (one picture is no better than the wheels),
+        # nearly all of it once they keep the same sign (the wheels slip, or the rover slides)
+        g = [k + (0.95 - k) * min(max((abs(b) - 0.6) / 0.6, 0.0), 1.0) for k, b in zip(share, s.bias)]
+        g = [q * (1.0 - 0.45 * o) for q in g]
+        lim = float(c["max_step_m"])
+        self._shift(t0, t1, (min(max(g[0] * (D - (p1[3] - p0[3])), -lim), lim), min(max(g[1] * (Lat - (p1[4] - p0[4])), -lim), lim),
+                             0.0 if imu_yaw else 0.5 * g[1] * (th - (p1[5] - p0[5]))))
+        s.t_used = t1
+
+    # ---------------------------------------------------------------- who is the odd one out
+    def _judge(self, s, base_ok=False):
+        c, need, tol = self.c, int(self.c["ratio_min_n"]), float(self.c["ratio_tol"])
+        r = s.ratio
+        if not s.trusted:
+            if len(s.ratios) >= 2 * need and r is not None and abs(r - 1.0) < tol:
+                s.trusted = True
+                self.log(f"odometry: the {NAMES[s.name]} agrees with the {self.base} distance (x{r:.2f}): used", "INFO", "ekf")
+            elif len(s.ratios) >= 2 * need:
+                s.reason = f"measures x{r:.2f} of the {self.base} distance: check its height, tilt and field of view"
+        live = [q for q in self.src.values() if len(q.ratios) >= need and s.t - q.t_ok < 2.0]
+        if s not in live:
+            return
+        if s.mode == "depth":                                   # 3D points are not outvoted by a flat-floor picture
+            live = [q for q in live if q.mode == "depth" or q.name == "lidar"]
+        others = [q.ratio for q in live if q is not s and not q.dropped]
+        if base_ok and s.mode != "depth" and abs(r - 1.0) > tol:
+            twin = [q for q in live if q is not s and abs(r - q.ratio) < tol * max(abs(q.ratio), 0.3) and abs(q.ratio - 1.0) > tol]
+            if twin:                                            # two independent sources measure the same slip: that is a slip
+                for q in (s, *twin):
+                    q.dropped = False
+            elif not s.dropped:
+                # one floor picture against sound wheels: the wheels win. The floor model is wrong more often than the wheels slip
+                s.dropped, s.good = True, 0
+                if s.t - s.t_said > 10.0:
+                    s.t_said = s.t
+                    self.log(f"odometry: the {NAMES[s.name]} is NOT used: it measures x{r:.2f} of the wheel distance and nothing else confirms that", "WARN", "ekf")
+            return
+        if not others:
+            if s.dropped and abs(r - 1.0) < tol:
+                s.good += 1
+                s.dropped = s.good < need
+            return
+        med = float(np.median(others + [r, 1.0]))
+        far = abs(r - med) > tol * max(abs(med), 0.3) and all(abs(r - o) > tol * max(abs(o), 0.3) for o in others)
+        worst = far and all(abs(r - med) >= abs(o - med) for o in others)
+        if worst and not s.dropped:
+            s.dropped, s.good = True, 0
+            self.log(f"odometry: the {NAMES[s.name]} is NOT used: it measures x{r:.2f} of the {self.base} distance, the others x{float(np.median(others)):.2f}", "WARN", "ekf")
+        elif s.dropped:
+            s.good = 0 if far else s.good + 1
+            if s.good >= need:
+                s.dropped = False
+                self.log(f"odometry: the {NAMES[s.name]} agrees with the others again: used", "INFO", "ekf")
+
+    # ---------------------------------------------------------------- display
+    def problems(self):
+        return [f"odometry: the {NAMES[s.name]} is not used: x{s.ratio:.2f} of the {self.base} distance" for s in self.src.values() if s.dropped and s.ratio is not None]
+
+    def status(self, t):
+        out = {}
+        for n, s in self.src.items():
+            if s.t < 0 and s.t_ok < 0:
+                continue
+            live = t - s.t_ok < 1.0
+            out[n] = dict(ok=bool(live), speed=round(s.speed, 3) if live else None, used=bool(live and s.trusted and not s.dropped),
+                          ratio=None if s.ratio is None else round(s.ratio, 2),
+                          state=("not used: disagrees with the others" if s.dropped else s.reason if not live else "being checked against the wheels" if not s.trusted else ("used (depth)" if s.mode == "depth" else "used (floor)")))
+        return dict(base=self.base, slip=round(float(self.x[0]), 2), extra_mps=round(float(self.x[1]), 3), side_mps=round(float(self.x[2]), 3), side_total_m=round(self.dl_total, 2),
+                    visual=bool(t - self.fresh_t <= float(self.c["hold_s"])), sources=out)
+
+
+def vo_measurement(v, c, tilt_deg=0.0, d_tilt_deg=0.0):
+    """GroundVO.last -> measurement: the error falls with the number of features that agree and grows with the distance (mount angles, uneven ground)."""
+    if v is None or v.get("t") is None:
+        return None
+    n = max(int(v.get("inliers") or 0), 1)
+    f = 1.0 / max(float(v.get("ratio") or 0.0), 0.3)
+    s0 = float(c["sigma_floor_m"]) * f * math.sqrt(40.0 / min(max(n, 10), 160))
+    rel = float(c["sigma_rel"])
+    if v.get("mode") != "depth":                                # the floor model: every degree of tilt and every change of it makes it worse
+        rel += float(c["sigma_rel_per_deg"]) * tilt_deg
+        s0 += 0.6 * math.radians(d_tilt_deg)
+    else:                                                       # measured on rendered hills: 4-6 mm along, 4-13 mm sideways per picture
+        s0 = max(s0, float(c["sigma_depth_m"]))
+    return dict(v, slope=tilt_deg > float(c["level_deg"]), sx=math.hypot(s0, rel * float(v["dx"])), sy=2.0 * math.hypot(s0, rel * float(v["dx"]) * 0.5),
+                sth=0.004 * f + 0.05 * abs(float(v["dth"])))
+
+
+class LidarOdom:
+    """Motion between LiDAR scans: point-to-line ICP against a keyframe scan (a new keyframe every key_m / key_deg, so the error does not add up scan by scan)."""
+
+    def __init__(self, c):
+        self.c, self.key, self.nrm, self.pose, self.t = c, None, None, np.zeros(3), None
+
+    @staticmethod
+    def _normals(P):
+        """Unit normal per point from its two neighbours in the sweep; nan at gaps."""
+        a, b = np.roll(P, 1, 0), np.roll(P, -1, 0)
+        d = b - a
+        L = np.hypot(d[:, 0], d[:, 1])
+        ok = (np.hypot(*(P - a).T) < 0.25) & (np.hypot(*(b - P).T) < 0.25) & (L > 1e-3)
+        n = np.full(P.shape, np.nan)
+        n[ok] = np.column_stack([-d[ok, 1], d[ok, 0]]) / L[ok, None]
+        return n
+
+    def _prep(self, xy):
+        r = np.hypot(xy[:, 0], xy[:, 1])
+        P = xy[(r > 0.35) & (r < 9.0)]
+        P = P[np.argsort(np.arctan2(P[:, 1], P[:, 0]))]
+        return P[::max(1, len(P) // 240)]
+
+    def update(self, xy, t, guess):
+        """xy: scan in the robot frame, guess: (dx, dy, dth) the base moved since the last scan. Returns a measurement or None (first scan)."""
+        out = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, sx=1.0, sy=1.0, sth=1.0, t_prev=self.t, t=t, reason="")
+        P = self._prep(np.asarray(xy, float))
+        first = self.key is None or self.t is None or t - self.t > 0.6 or len(P) < 40
+        if first:
+            self.key, self.nrm, self.pose, self.t = (P, self._normals(P), np.zeros(3), t) if len(P) >= 40 else (None, None, np.zeros(3), None)
+            return None
+        c0, s0 = math.cos(self.pose[2]), math.sin(self.pose[2])
+        p = np.array([self.pose[0] + c0 * guess[0] - s0 * guess[1], self.pose[1] + s0 * guess[0] + c0 * guess[1], self.pose[2] + guess[2]])
+        N = np.eye(3)
+        for i in range(12):
+            c, s = math.cos(p[2]), math.sin(p[2])
+            Q = np.column_stack([p[0] + c * P[:, 0] - s * P[:, 1], p[1] + s * P[:, 0] + c * P[:, 1]])
+            D = ((Q[:, None, :] - self.key[None, :, :]) ** 2).sum(2)
+            j = D.argmin(1)
+            n = self.nrm[j]
+            ok = (D[np.arange(len(Q)), j] < (0.30 if i < 4 else 0.12) ** 2) & np.isfinite(n[:, 0])
+            if ok.sum() < 30:
+                break
+            q, n, e = Q[ok], n[ok], ((self.key[j[ok]] - Q[ok]) * n[ok]).sum(1)
+            w = np.minimum(1.0, 0.03 / np.maximum(np.abs(e), 1e-6))
+            J = np.column_stack([n[:, 0], n[:, 1], n[:, 1] * (q[:, 0] - p[0]) - n[:, 0] * (q[:, 1] - p[1])])
+            N = (J * w[:, None]).T @ J
+            d = np.linalg.solve(N + 1e-6 * np.eye(3), J.T @ (w * e))
+            p = p + d
+            if np.abs(d).max() < 1e-4:
+                break
+        share, rms = float(ok.mean()), float(np.sqrt((w * e ** 2).sum() / w.sum())) if ok.sum() >= 30 else 1.0
+        a, self.t = self.pose, t
+        if ok.sum() < 30 or share < 0.5 or rms > 0.04:
+            out["reason"] = f"the scans do not fit ({100 * share:.0f} % of the points, {100 * rms:.0f} cm)"
+            self.key, self.nrm, self.pose = P, self._normals(P), np.zeros(3)
+            return out
+        ca, sa = math.cos(a[2]), math.sin(a[2])
+        gx, gy = p[0] - a[0], p[1] - a[1]
+        cov = np.linalg.inv(N + 1e-6 * np.eye(3)) * max(rms, 0.01) ** 2 * 10.0      # / 10: neighbouring points are not independent
+        Rb = np.array([[ca, sa], [-sa, ca]])
+        cxy = Rb @ cov[:2, :2] @ Rb.T
+        out.update(ok=True, dx=float(ca * gx + sa * gy), dy=float(-sa * gx + ca * gy), dth=float(p[2] - a[2]), reason="ok",
+                   sx=math.sqrt(cxy[0, 0]) + 0.004, sy=math.sqrt(cxy[1, 1]) + 0.004, sth=math.sqrt(cov[2, 2]) + 0.002)
+        self.pose = p
+        if math.hypot(p[0], p[1]) > float(self.c["key_m"]) or abs(p[2]) > math.radians(float(self.c["key_deg"])):
+            self.key, self.nrm, self.pose = P, self._normals(P), np.zeros(3)
+        return out

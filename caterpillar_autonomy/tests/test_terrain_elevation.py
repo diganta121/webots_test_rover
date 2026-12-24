@@ -265,6 +265,36 @@ class RockingTests(unittest.TestCase):
         self.assertLess(float(np.abs(m.h - before)[m.seen & np.isfinite(before)].max()), 0.05)
 
 
+class SeamTests(unittest.TestCase):
+    """Webots medium, 2026-12-25: the far half of the map stood 8 cm higher than the near half; the seam between them became a wall."""
+
+    def classes(self, m):
+        from autonomy.terrain import classes as C
+        from autonomy.terrain.traversability import Traversability
+        t = Traversability({"terrain": m.tc})
+        c = m.despeckled()
+        t.update(c)
+        return C.classify(c, t, m.tc), C
+
+    def test_a_seam_between_two_visits_is_hard_ground_not_a_wall(self):
+        m = emap()
+        for i in range(3):
+            m.integrate(StandingStillTests.cloud(0.0, x0=0.5, x1=1.5, n=9000, seed=i), (0.0, 0.0, 0.0), 0.0, 0.3 * i, z0=0.0)
+        for i in range(3):
+            m.integrate(StandingStillTests.cloud(0.0, x0=0.5, x1=1.5, n=9000, seed=9 + i), (1.0, 0.0, 0.0), 0.0, 5.0 + 0.3 * i, z0=0.08)
+        cls, C = self.classes(m)
+        self.assertFalse((cls == C.OBSTACLE).any())
+
+    def test_a_step_seen_in_one_picture_is_a_wall(self):
+        m = emap()
+        for i in range(3):
+            c = StandingStillTests.cloud(0.0, x0=0.5, x1=2.5, n=16000, seed=i)
+            c.pts[c.pts[:, 0] > 1.5, 2] += 0.12
+            m.integrate(c, (0.0, 0.0, 0.0), 0.0, 0.3 * i, z0=0.0)
+        cls, C = self.classes(m)
+        self.assertGreater(int((cls == C.OBSTACLE).sum()), 20)
+
+
 class LocalMapTests(unittest.TestCase):
     def test_obstacle_seen_at_1_5_m_is_still_there_at_0_2_m(self):
         """MAP-04: the box leaves the view (blind zone / below the FOV) while the rover closes in; the local map keeps it."""

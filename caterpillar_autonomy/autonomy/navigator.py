@@ -28,6 +28,7 @@ GOTO_SPOT, MOVE_TURN, START = "GOTO_SPOT", "MOVE_TURN", "START"
 AI_AIM = "AI_AIM"               # ai branch: a vision-language model says a marker board is in view at a bearing: turn there, drive a leg
 ESCAPE = "ESCAPE"               # v11 phase 3: blocked by the safety corridor with no A* path from here: pivot toward free space / creep forward,
                                 # replan after each rung, NO_PATH when the rungs are used up. Never reverses (owner directive 2026-12-16)
+UNBLOCK = "UNBLOCK"             # explorer mode: the way Nav2 followed is blocked, the ladder of ladder.py works on it (reroute, back out, look, creep)
 SEARCH_NODES = (RETRACE, SCAN, AIM, DWELL, SWEEP, TURN, MOVE_TURN, RMOVE, GOTO_SPOT, AI_AIM)
 END_MODES = (ARRIVED, NOT_FOUND, NO_PATH, TURN_FAULT)
 RECOVERY_OPTIONS = ("vantage", "open_space", "explore", "step_move")      # search.recovery_order: tried in this order
@@ -184,6 +185,8 @@ class TargetTracker:
 
 
 class Navigator:
+    ladder_env = None             # callable(ctx) -> ladder.Env, set by the mission (recovery.py knows the ground behind and the tilt)
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.a, self.s = cfg["approach"], cfg["search"]
@@ -750,9 +753,15 @@ class Navigator:
 
     def _external(self, c, d):
         tr = self.tr
-        self._go(MAP, lambda: self._pre() + "explorer: Nav2 drives to the goal our navigator chose (RTAB-Map grid from depth)")
         yaw = None if (self.kind == "point" and self.point[2] is None) else wrap(tr.nh + math.pi)
-        (v, w), why = c.ext.drive(c.t, (self.target, self.leg), tr.S, yaw, c.pose, blocked=c.blocked, dt=c.dt)
+        env = self.ladder_env(c) if (self.ladder_env is not None and c.ext.lad is not None) else None
+        if c.ext.lad is not None:
+            c.ext.lad.log = self.log
+        (v, w), why = c.ext.drive(c.t, (self.target, self.leg), tr.S, yaw, c.pose, blocked=c.blocked, dt=c.dt, env=env, held=bool(c.held))
+        if c.ext.lad is not None and c.ext.lad.active:
+            self._go(UNBLOCK, lambda: f"{c.ext.lad.last}")
+        else:
+            self._go(MAP, lambda: self._pre() + "explorer: Nav2 drives to the goal our navigator chose")
         if why and c.ext.c.get("native_fallback", False) and self._native_leg != self.leg:
             self._native_leg = self.leg
             self.log(f"explorer gave up on this leg ({why}): our own planner drives it now (explorer.native_fallback)", "WARN", "nav")

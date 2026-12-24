@@ -33,6 +33,7 @@ def make_cfg():
     cfg = load_config(profile="webots", stage=1)
     for k in ("ekf", "odometry", "ekf_tune"):
         cfg[k] = copy.deepcopy(cfg[k])                 # a test may change these; the shared config object stays as loaded
+    cfg["ekf"]["kind"] = "ekf"
     return cfg
 
 

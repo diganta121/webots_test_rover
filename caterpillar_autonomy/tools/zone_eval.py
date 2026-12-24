@@ -415,6 +415,11 @@ def brain_env(text, tmp, plan=None):
 
 
 # ------------------------------------------------------------------------------------------------ one run
+# What `rover.sh up webots` switches on by default (floor_map_overrides steer in scripts/rover.sh; tests compare the two)
+STEER = {"explorer": {"controller": "pursuit", "odom_source": "fused"},
+         "terrain": {"enabled": True, "use": {"planner": True, "safety": True, "speed": True}, "route": {"enabled": True}}}
+
+
 def run_one(case, seed, args, extra):
     slot = getattr(args, "slot", None)                                      # other tools (moved_rocks.py) build their own args
     cfg0 = base_cfg()
@@ -427,6 +432,8 @@ def run_one(case, seed, args, extra):
     rec = dict(case=case["name"], seed=seed, nav=args.nav, label=args.label, dir=tmp)
     run = make_run(case, seed, tmp)
     ov = deep_merge(run["rover"], {"mission": {"cycles_total": args.cycles}, "explorer": {"odom_source": "fused", "native_fallback": False}})
+    if args.nav == "explorer":
+        ov = deep_merge(ov, STEER)
     ov = deep_merge(deep_merge(ov, extra), slot_overrides(plan))
     brain_ov = json.loads(json.dumps(ov))                                   # the brain (WSL on Windows) reads the layout file through its own path
     if os.name == "nt":

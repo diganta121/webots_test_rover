@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2|explorer] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale] [--floor-map record|steer]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav explorer|native|nav2] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale] [--floor-map record|steer]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -425,7 +425,7 @@ PY
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false floor_map=
+  local nav=explorer rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false floor_map=
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -444,6 +444,11 @@ cmd_up() {
     esac
   done
   case "$nav" in native|nav2|explorer) ;; *) die "--nav must be native, nav2 or explorer" ;; esac
+  # The default (2026-12-25): Nav2 with Smac 2D + Regulated Pure Pursuit on our 3D floor map. In the simulators the floor map steers; on the real
+  # rover it only records until --floor-map steer is typed. Back to our own planner: --nav native. Back to NavFn + DWB: explorer.controller: dwb.
+  if [ "$nav" = explorer ] && [ -z "$floor_map" ] && [ -z "${CATERPILLAR_OVERRIDES:-}" ] && { [ "$mode" = sim ] || [ "$mode" = webots ]; }; then
+    export CATERPILLAR_OVERRIDES="$(floor_map_overrides steer | sed 's/^{/{"depth":{"enabled":true},/')"
+  fi
   if [ -n "$floor_map" ]; then
     floor_map_overrides "$floor_map" >/dev/null || die "--floor-map must be record or steer, got '$floor_map'"
     [ "$nav" = explorer ] && [ "$mode" != monitor ] || die "--floor-map needs --nav explorer (and not the monitor mode)"

@@ -67,8 +67,19 @@ class BankTests(IsolatedTest):
         self.assertEqual(zr.summary[-1]["cycle"], 1)
         self.assertEqual(len(zr.summary), 1)                        # a via step is part of its leg: no new cycle
 
+    def test_blocked_near_the_point_tries_its_sides_before_anything_else(self):
+        core, m, zr = make(limits=dict(retry_sides_deg=[0.0, 90.0, -90.0]))
+        put(core, 6.2, 1.5)
+        seen = [wp_xy(m, "z_dig_0")]
+        for i in range(3):
+            self.assertTrue(zr.on_skip(10.0 + i, "ladder used up"))
+            self.assertFalse(m.plan[m.idx].get("via"))
+            seen.append(wp_xy(m, "z_dig_0"))
+        self.assertTrue(all(math.dist(a, b) > 0.1 for k, a in enumerate(seen) for b in seen[:k]), seen)
+        self.assertTrue(all(math.dist(seen[0], b) < 0.26 for b in seen))
+
     def test_blocked_near_the_point_shifts_it_once(self):
-        core, m, zr = make()
+        core, m, zr = make(limits=dict(retry_sides_deg=[0.0]))
         put(core, 6.2, 1.5)                                          # 1 m from the dig point (7, 2): near
         before = wp_xy(m, "z_dig_0")
         self.assertTrue(zr.on_skip(10.0, "no_path failed 2 times (no path)"))

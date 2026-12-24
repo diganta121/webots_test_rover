@@ -30,23 +30,23 @@ class PoseEKF:
         self.last_tag_t = t
 
     # ------------------------------------------------------------ prediction
-    def predict(self, ds, dth, noise_scale=1.0, dt=None):
-        """dt (s) scales the per-step noise FLOOR (q_*_floor are per 0.05 s step) so the filter behaves the same at any control rate."""
+    def predict(self, ds, dth, noise_scale=1.0, dt=None, dl=0.0):
+        """dl (m, + = left): measured sideways motion (odomfuse.py). dt (s) scales the per-step noise FLOOR (q_*_floor are per 0.05 s step) so the filter behaves the same at any control rate."""
         c = self.c
         k = math.sqrt(dt / 0.05) if dt else 1.0
         th = self.x[2] + dth / 2.0
-        self.x[0] += ds * math.cos(th)
-        self.x[1] += ds * math.sin(th)
+        self.x[0] += ds * math.cos(th) - dl * math.sin(th)
+        self.x[1] += ds * math.sin(th) + dl * math.cos(th)
         self.x[2] = wrap(self.x[2] + dth)
         F = np.eye(3)
-        F[0, 2] = -ds * math.sin(th)
-        F[1, 2] = ds * math.cos(th)
+        F[0, 2] = -ds * math.sin(th) - dl * math.cos(th)
+        F[1, 2] = ds * math.cos(th) - dl * math.sin(th)
         sd = (c["q_ds_rel"] * abs(ds) + c["q_ds_floor"] * k) * noise_scale
         st = (c["q_th_rel"] * abs(dth) + c["q_th_floor"] * k) * noise_scale
         # noise in the (forward, lateral) body axes mapped to world
         cs, sn = math.cos(self.x[2]), math.sin(self.x[2])
         G = np.array([[cs, -sn, 0], [sn, cs, 0], [0, 0, 1]])
-        Qb = np.diag([sd * sd, (0.5 * sd) ** 2, st * st])
+        Qb = np.diag([sd * sd, (0.5 * sd) ** 2 + (0.3 * dl) ** 2, st * st])
         self.P = F @ self.P @ F.T + G @ Qb @ G.T
 
     # ------------------------------------------------------------ updates
