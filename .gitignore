@@ -23,9 +23,9 @@ caterpillar_autonomy/logs/
 .DS_Store
 Thumbs.db
 
-# Personal live state of one rover (NOT APPLIED YET: both are still tracked, so these lines change nothing until `git rm --cached` is run, which
-# waits for the owner and the friend to agree). Start from caterpillar_autonomy/config/user_overrides.example.yaml.
+# Personal live state of one rover (untracked; start from caterpillar_autonomy/config/user_overrides.example.yaml).
 caterpillar_autonomy/config/user_overrides.yaml
+caterpillar_autonomy/config/user_overrides.backup*.yaml
 caterpillar_autonomy/data/*
 !caterpillar_autonomy/data/.keep
 
@@ -39,3 +39,6 @@ ros2_ws/install/
 ros2_ws/log/
 .pytest_cache/
 caterpillar_autonomy/.venv-yolo/
+
+# Scratch / generated output of tools (rs_probe.py, rs_record.py, plan_debug_png.py)
+caterpillar_autonomy/data_v7/
