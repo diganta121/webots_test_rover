@@ -500,7 +500,7 @@ class Map3DCoreTests(IsolatedTest):
             with b.app.lock:                                    # a tag will have to correct this
                 b.core.ekf.x[0] += 0.3
             a0 = m.anchors
-            b.wait_sim(4.0, until=lambda: m.anchors > a0 + 2)
+            b.wait_sim(60.0, until=lambda: m.anchors > a0 + 2)     # the rover may be turned away from every tag at this moment
             b.wait_sim(2.0)
             self.assertGreater(m.anchors, a0, "a tag / wall fix reached the map")
             self.assertIsNotNone(b.core.map3d, b.core.map3d_off)

@@ -56,7 +56,9 @@ ROCKS = [(1.6, 0.5, 0.1, 0.12), (2.3, -0.6, 0.1, 0.12), (3.0, 0.2, 0.12, 0.14), 
 
 
 def make_jam(cfg=None):
-    cfg = copy.deepcopy(cfg or load_config())
+    own, cfg = cfg is not None, copy.deepcopy(cfg or load_config())
+    if not own:
+        cfg["jam"]["enabled"] = True          # off in robot.yaml (its replay test failed): these tests are about the detector itself
     cfg["depth"].update(CAM)
     return cfg, JamWatch(cfg)
 
