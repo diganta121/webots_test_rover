@@ -28,6 +28,12 @@ def _shift(a, da, dk, fill):
     return out
 
 
+def sort_in_groups(group, h, n_groups):
+    """np.lexsort((h, group)) for group numbers 0..n_groups - 1, faster: by height, then a stable (radix) sort of the small numbers."""
+    by_h = np.argsort(h)
+    return by_h[np.argsort(group[by_h].astype(np.int16 if n_groups <= 32767 else np.int64), kind="stable")]
+
+
 class GroundModel:
     def __init__(self, c):
         g = c.get("ground") or {}
@@ -39,25 +45,37 @@ class GroundModel:
         self.gap, self.area = float(g.get("gap_m", 0.25)), float(g.get("min_area_m2", 0.4))
         self.min_h, self.drop = float(c.get("obstacle_min_h", 0.06)), float(c.get("edge_min_drop_m", 0.15))
 
-    def _grow(self, seed, flat, low, steps, wide=()):
-        """Grow `seed` over the flat cells: a neighbour joins when the step onto it is no steeper than the slope limit."""
+    @staticmethod
+    def _links(low, flat, steps):
+        """Which neighbours are close enough in height: [(cells, the neighbour each one looks at, step allowed)] per step (da, dk, height limit)."""
+        na, nk = low.shape
+        out = []
+        for da, dk, lim in steps:
+            if abs(da) >= na or abs(dk) >= nk:
+                continue
+            dst = (slice(max(da, 0), na + min(da, 0)), slice(max(dk, 0), nk + min(dk, 0)))
+            src = (slice(max(-da, 0), na - max(da, 0)), slice(max(-dk, 0), nk - max(dk, 0)))
+            with np.errstate(invalid="ignore"):
+                ok = (np.abs(low[dst] - low[src]) <= (lim[:, dst[1]] if np.ndim(lim) == 2 else lim)) & flat[dst]
+            if ok.any():
+                out.append((dst, src, ok))
+        return out
+
+    @staticmethod
+    def _grow(seed, links, free=None):
+        """Grow `seed` over the links (within `free`): a neighbour joins when the step onto it is no steeper than the slope limit. The result is
+        everything that can be reached, whatever the order of the steps."""
         G = seed.copy()
-        z = np.where(G, low, np.nan)
+        if free is not None:
+            links = [(dst, src, ok & free[dst]) for dst, src, ok in links]
+        n = np.count_nonzero(G)
         for _ in range(200):
-            new = np.zeros_like(G)
-            for da, dk, lim in steps:
-                with np.errstate(invalid="ignore"):
-                    new |= np.abs(low - _shift(z, da, dk, np.nan)) <= lim
-            new &= flat & ~G
-            if wide and not new.any():                            # the long steps only where the short ones got no further
-                with np.errstate(invalid="ignore"):
-                    for dk, lim, ok in wide:
-                        new |= ok & (np.abs(low - _shift(z, 0, dk, np.nan)) <= lim)
-                new &= flat & ~G
-            if not new.any():
+            for dst, src, ok in links:
+                G[dst] |= G[src] & ok
+            m = np.count_nonzero(G)
+            if m == n:
                 break
-            G |= new
-            z = np.where(G, low, np.nan)
+            n = m
         return G
 
     def level(self, x, y, h, row_rad=0.0, cam_z=1.0):
@@ -72,7 +90,7 @@ class GroundModel:
         a = a - a0
         na, nk = int(a.max()) + 1, int(k.max()) + 1
         key = a * nk + k
-        order = np.lexsort((h, key))                                # low / high level of every cell (10 % / 90 % of its points)
+        order = sort_in_groups(key, h, na * nk)                     # low / high level of every cell (10 % / 90 % of its points)
         ks, hs = key[order], h[order]
         first = np.flatnonzero(np.concatenate([[True], ks[1:] != ks[:-1]]))
         n = np.diff(np.concatenate([first, [len(ks)]]))
@@ -95,11 +113,12 @@ class GroundModel:
             far = np.minimum(1.3 * rc ** 2 * row_rad / max(cam_z, 0.1), 0.8)       # spacing of the rows on level ground
             j0 = max(1, int(self.gap / self.cell))
             for j in range(j0 + 1, int(far.max() / self.cell) + 1):
-                ok = (far >= j * self.cell)[None, :]
-                wide += [(j, self.coarse * j * self.cell + self.noise, ok), (-j, self.coarse * j * self.cell + self.noise, ok)]
+                lim = np.where(far >= j * self.cell, self.coarse * j * self.cell + self.noise, -1.0)[None, :]          # -1: no such step here
+                wide += [(0, j, lim), (0, -j, lim)]
         # single cells at the plane's height are not sure ground (the foot of a wall far off, one row of a hidden dip)
         A = np.broadcast_to(side * self.cell, low.shape)
-        G = self._grow(sure, flat, low, steps, wide)
+        links = self._links(low, flat, steps + wide)
+        G = self._grow(sure, links)
         have = float(A[G & (rc < 2.5)].sum())
         rest = can & ~G
         for _ in range(3):                                          # wide flat areas that are not connected
@@ -108,7 +127,7 @@ class GroundModel:
             i, j = np.unravel_index(np.argmax(np.where(rest, 1000.0 - rc, -1.0)), rest.shape)      # the nearest one first
             s = np.zeros_like(G)
             s[i, j] = True
-            s = self._grow(s, flat & ~G, low, steps, wide)
+            s = self._grow(s, links, ~G)
             size = float(A[s & (rc < 2.5)].sum())
             if size >= self.area and size > have:
                 G |= s

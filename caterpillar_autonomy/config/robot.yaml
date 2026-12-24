@@ -596,6 +596,9 @@ terrain:
                                # instead of plain A*. Falls back to A* (and keeps A* for the rest of that leg) when the terrain planner finds no
                                # path, raises, or routes through an occupied cell. Needs enabled: true. UNVERIFIED in Webots / on the rover.
   trav_hz: 2.0                 # traversability update rate (Hz)
+  judge:                       # traversability + ground classes of the WHOLE map (planner, route, speed cap; the safety stop points are never judged there)
+    own_process: true          # in a separate process (another CPU core): it costs the control loop 10-25 ms twice a second. Simulator / tests: never
+    late_s: 1.0                # an answer later than this = a warning, and the control loop does it itself again
   safety_half_m: 1.5           # half size of the square around the rover whose lethal cells become safety points (m)
   clear_slope_walls: false     # 2D range hits (depth pseudo-scan) in cells the 3D map saw and judged walkable (hills / gentle slopes) are erased: they are slopes seen edge-on, not walls
   slope_clear_logodds: -0.4    # log-odds those cells get (weakly free). Rocks / steps stay lethal in the 3D map and are never cleared

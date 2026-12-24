@@ -32,6 +32,24 @@ class Cloud:
     att: Tuple[float, float] = (0.0, 0.0)      # (roll, pitch) used by align_gravity (rad)
     n_valid: int = 0                # valid pixels before the voxel filter
     valid_frac: float = 0.0         # valid fraction of the (strided) image
+    _err: Optional[tuple] = field(default=None, repr=False, compare=False)      # height_error(): (key, answer)
+
+    _cols: Optional[np.ndarray] = field(default=None, repr=False, compare=False)
+
+    def columns(self):
+        """x, y, z as three contiguous arrays (long clouds: twice as fast to work with as the columns of `pts`)."""
+        if self._cols is None:
+            self._cols = np.ascontiguousarray(self.pts.T)
+        return self._cols
+
+    def height_error(self, a: float, b: float, att: float):
+        """(horizontal distance of each point from the camera, height noise = height_sigma(a, b) + att * that distance). The local and the global map
+        ask for the same cloud: computed once."""
+        if self._err is None or self._err[0] != (a, b, att):
+            x, y, _ = self.columns()
+            hd = np.hypot(x - self.origin[0], y - self.origin[1])
+            self._err = ((a, b, att), hd, (height_sigma(self, a, b) + att * hd).astype(np.float64))
+        return self._err[1], self._err[2]
 
 
 # ----------------------------------------------------------------------------- rotations
@@ -160,11 +178,11 @@ def depth_to_cloud(fr, mount, voxel_m: float = 0.0, rng_lim: tuple = (0.3, 6.0),
     rx, ry, rz = _rays(H, W, s, fr.fx, fr.fy, fr.cx, fr.cy, R)
     with np.errstate(invalid="ignore"):
         ok = (d > rng_lim[0]) & (d < rng_lim[1])          # nan compares False
-    z = d[ok]
+    at = np.flatnonzero(ok)                                # one index list instead of the same mask searched four times
+    z = d.ravel()[at]
     pts = np.empty((len(z), 3), np.float32)
-    pts[:, 0] = rx[ok] * z + t[0]
-    pts[:, 1] = ry[ok] * z + t[1]
-    pts[:, 2] = rz[ok] * z + t[2]
+    for k, ray in enumerate((rx, ry, rz)):
+        pts[:, k] = ray.ravel()[at] * z + t[k]
     n_valid = len(z)
     if voxel_m and voxel_m > 0:
         pts, z = voxel_downsample(pts, z, float(voxel_m))
@@ -220,8 +238,9 @@ def height_sigma(c: Cloud, a: float, b: float, pts=None, rng=None) -> np.ndarray
     if len(P) == 0:
         return np.zeros(0, np.float32)
     o = c.origin.astype(np.float32)
-    dv = P - o[None, :]
-    uz = np.abs(dv[:, 2]) / np.maximum(np.sqrt((dv * dv).sum(1)), 1e-6)
+    X = c.columns() if pts is None else P.T
+    dx, dy, dz = X[0] - o[0], X[1] - o[1], X[2] - o[2]
+    uz = np.abs(dz) / np.maximum(np.sqrt(dx * dx + dy * dy + dz * dz), 1e-6)
     sz = np.float32(a) + np.float32(b) * r * r
     return np.maximum(sz * uz, np.float32(a)).astype(np.float32)
 
@@ -283,13 +302,13 @@ def fit_floor_plane(c: Cloud, x_rng=(0.4, 2.0), max_tilt_deg=20.0, thr=0.02, ite
     return roll, pitch, rms, len(Q)
 
 
-def attitude_for(frame, core=None, cloud: Optional[Cloud] = None, cfg=None, mount=None) -> Attitude:
+def attitude_for(frame, core=None, cloud: Optional[Cloud] = None, cfg=None, mount=None, tc=None) -> Attitude:
     """Robot roll / pitch for this frame. Order: RealSense IMU (frame.aux['cam_gravity'] through the mount) -> BNO055
     (core.imu.roll / .pitch, mount-corrected by ImuMount) -> RANSAC floor plane on the near rows of `cloud` -> static (0, 0).
     `disagree_deg` / `other`: the largest difference between the chosen source and the other IMU source (and the plane when it was
-    computed); the caller logs it when > terrain.attitude.disagree_deg."""
+    computed); the caller logs it when > terrain.attitude.disagree_deg. tc = terrain_cfg(cfg) when the caller has it already."""
     from . import terrain_cfg
-    tc = terrain_cfg(cfg)["attitude"]
+    tc = (tc if tc is not None else terrain_cfg(cfg))["attitude"]
     if mount is None:
         mount = (cfg or {}).get("depth", {}) if cfg is not None else {}
     t = float(getattr(frame, "t", 0.0) or 0.0)
@@ -340,5 +359,5 @@ def cloud_for_frame(fr, cfg, frame=None, core=None):
     tc = terrain_cfg(cfg)
     mount = cfg["depth"]
     c = depth_to_cloud(fr, mount, float(tc["voxel_m"]), (float(tc["min_range_m"]), float(tc["max_range_m"])), int(tc["stride"]))
-    att = attitude_for(frame if frame is not None else fr, core, c, cfg, mount)
+    att = attitude_for(frame if frame is not None else fr, core, c, cfg, mount, tc)
     return align_gravity(c, att.roll, att.pitch, att.src), att

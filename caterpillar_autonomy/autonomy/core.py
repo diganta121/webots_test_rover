@@ -129,7 +129,7 @@ class AutonomyCore:
         self.terrain = None                          # V7 3D terrain (terrain.enabled + depth): local map -> safety, global map -> planner
         if self.f.get("depth") and (cfg.get("terrain") or {}).get("enabled"):
             from .terrain.runtime import TerrainRuntime
-            self.terrain = TerrainRuntime(cfg, self._event)
+            self.terrain = TerrainRuntime(cfg, self._event, worker=not (cfg.get("runtime") or {}).get("deterministic", False))
         self.terrain_stats = {}
         self.terrain_off = ""                        # why the terrain stack was switched off (an exception in it): the rover goes on without it
         self._soft_m3, self._soft_tr = None, None    # planner soft cost layers (layer, gain) of the 3D map and of the terrain classes; the grid gets their cell-wise maximum
@@ -726,6 +726,8 @@ class AutonomyCore:
             self.vworker.close()
         if self.route is not None:
             self.route.close()
+        if self.terrain is not None:
+            self.terrain.close()
         if self.detector is not None:
             self.detector.close()
         if self.yolo is not None:
@@ -1882,7 +1884,9 @@ class AutonomyCore:
     # ------------------------------------------------------------------ floor map (terrain/: elevation map -> classes -> planner / safety / speed)
     def _terrain_fail(self, what, e):
         """Any exception in the terrain stack: logged once, the stack is switched off, the rover goes on (it must never fault the core)."""
-        self.terrain, self.terrain_off = None, f"{what}: {e!r}"
+        old, self.terrain, self.terrain_off = self.terrain, None, f"{what}: {e!r}"
+        if old is not None:
+            old.close()
         self.terrain_stats = dict(enabled=False, off=self.terrain_off)
         try:
             if self.grid is not None:
@@ -1973,6 +1977,7 @@ class AutonomyCore:
         """Every tick: the speed cap from the ground class under and ahead of the rover (terrain.use.speed)."""
         tr = self.terrain
         try:
+            tr.poll(t)                                                      # ground classes finished in the worker process
             rb = self.cfg["robot"]
             if t - getattr(self, "_rear_t0", -1.0) >= 0.1 or t < getattr(self, "_rear_t0", -1.0):      # 1.4 ms: ten times a second, the answer holds in between
                 self._rear_t0 = t

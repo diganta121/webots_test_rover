@@ -14,6 +14,8 @@ Input: the fused floor heights (elevation.ElevationMap) and their analysis (trav
 
 4, 5 and 6 are impassable. Thresholds: `terrain.classes` and `terrain.limits` in config/robot.yaml.
 """
+import functools
+
 import cv2
 import numpy as np
 
@@ -46,43 +48,55 @@ def hole_depth(emap, use, reach_m):
     """How deep each cell lies in a HOLE: the lowest of the highest points met in eight directions within reach_m, minus its own height (m).
     The foot of a hill, a valley and the strip along a wall have at least one open side, so they give about 0; a crater rises all round.
     Only cells in `use` count as ground (no walls, no rocks); fewer than six directions with seen ground = unknown = 0."""
-    h = np.where(use, np.asarray(emap.h, np.float32), -np.inf)
-    ny, nx = h.shape
+    none = np.float32(-1e9)
+    h0 = np.asarray(emap.h, np.float32)
+    h = np.where(use, h0, none)
     n = max(1, int(round(reach_m / float(emap.res))))
     low, dirs = np.full(h.shape, np.inf, np.float32), np.zeros(h.shape, np.int8)
-    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-        top = np.full(h.shape, -np.inf, np.float32)
-        for k in range(1, (n if dy == 0 or dx == 0 else max(1, int(round(n / 1.414)))) + 1):
-            j, i = dy * k, dx * k
-            if abs(j) >= ny or abs(i) >= nx:
-                break
-            dst = (slice(max(0, -j), ny - max(0, j)), slice(max(0, -i), nx - max(0, i)))
-            src = (slice(max(0, j), ny - max(0, -j)), slice(max(0, i), nx - max(0, -i)))
-            top[dst] = np.maximum(top[dst], h[src])
-        ok = np.isfinite(top)
-        dirs += ok
-        low = np.where(ok, np.minimum(low, top), low)
-    d = low - np.asarray(emap.h, np.float32)
+    for ker, at in _rays8(n):
+        top = cv2.dilate(h, ker, anchor=at, borderType=cv2.BORDER_CONSTANT, borderValue=float(none))      # the highest ground met in this direction
+        ok = top > none
+        dirs += ok.view(np.int8)
+        low = np.minimum(low, np.where(ok, top, np.float32(np.inf)))
+    d = low - h0
     return np.where((dirs >= 6) & np.isfinite(d), np.maximum(d, 0.0), 0.0).astype(np.float32)
+
+
+@functools.lru_cache(maxsize=8)
+def _rays8(n):
+    """hole_depth: (kernel, anchor) per direction; the kernel holds the cells 1..n steps away on one side (diagonals: the same length in metres)."""
+    out = []
+    for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        m = n if dy == 0 or dx == 0 else max(1, int(round(n / 1.414)))
+        ker = np.zeros((m + 1 if dy else 1, m + 1 if dx else 1), np.uint8)
+        ay, ax = (0 if dy >= 0 else m), (0 if dx >= 0 else m)
+        for k in range(1, m + 1):
+            ker[ay + dy * k, ax + dx * k] = 1
+        out.append((ker, (ax, ay)))
+    return out
 
 
 def _grow(core, allowed, steps):
     """`core` spread through connected `allowed` cells, at most `steps` cells far (a hole is all of its sloping sides, not only its deep middle)."""
-    out, ker = core, np.ones((3, 3), np.uint8)
+    if not core.any():
+        return core
+    out, may, ker = core.astype(np.uint8), (core | allowed).astype(np.uint8), np.ones((3, 3), np.uint8)
+    n = cv2.countNonZero(out)
     for _ in range(steps):
-        new = out | (cv2.dilate(out.astype(np.uint8), ker).astype(bool) & allowed)
-        if (new == out).all():
+        out = cv2.bitwise_and(cv2.dilate(out, ker), may)
+        m = cv2.countNonZero(out)
+        if m == n:
             break
-        out = new
-    return out
+        n = m
+    return out.astype(bool)
 
 
 def _drop_specks(mask, n):
     """Remove blobs smaller than n cells (single noisy cells)."""
     if n <= 1 or not mask.any():
         return mask
-    cnt, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
-    return mask & (st[:, cv2.CC_STAT_AREA] >= n)[lab]
+    _, lab = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+    return mask & (np.bincount(lab.reshape(-1)) >= n)[lab]
 
 
 def classify(emap, trav, cfg_terrain=None):
@@ -90,17 +104,17 @@ def classify(emap, trav, cfg_terrain=None):
     p = params(cfg_terrain)
     seen = np.asarray(emap.seen, bool)
     out = np.full(seen.shape, UNKNOWN, np.uint8)
-    if trav is None or trav.reason.shape != seen.shape:
+    if trav is None or np.shape(trav.known) != seen.shape:
         return out
     known = np.asarray(trav.known, bool) & seen
-    deg = np.degrees(np.nan_to_num(trav.slope, nan=0.0))
-    rms = np.nan_to_num(trav.roughness, nan=0.0)
+    deg = np.degrees(T.no_nan(trav.slope))
+    rms = T.no_nan(trav.roughness)
     out[known] = SMOOTH
     out[known & ((deg >= p["rough_slope_deg"]) | (rms >= p["rough_rms_m"]))] = ROUGH
     tall = relief(emap, p["footprint_m"]) >= p["harsh_height_m"]
     out[known & ((deg >= p["harsh_slope_deg"]) | (rms >= p["harsh_rms_m"]) | (tall & (deg >= p["rough_slope_deg"])))] = HARSH
     L = trav.limits
-    steep = known & (deg > float(L["max_slope_deg"])) & (trav.reason == T.SLOPE)
+    steep = trav.reason_is(T.SLOPE, known & (deg > float(L["max_slope_deg"])))
     out[_drop_specks(steep, p["min_cells"])] = STEEP
     up, down = np.asarray(trav.above), np.asarray(trav.below)
     # walls and things standing on the ground are no rim; the sharp edge of a hole itself is
@@ -122,7 +136,7 @@ def classify(emap, trav, cfg_terrain=None):
     # a sharp edge belongs to the thing it bounds: the rim of a hole is crater, everything else that is sharp is an obstacle
     near_hole = cv2.dilate(crater.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     crater |= step & near_hole & (down > up)                # a sheer inner wall belongs to its hole
-    obst = known & ~crater & (step | (up > float(L["max_step_m"])) & (trav.reason == T.OBSTACLE))
+    obst = known & ~crater & (step | trav.reason_is(T.OBSTACLE, known & (up > float(L["max_step_m"]))))
     if seam is not None:
         obst &= ~seam
     out[_drop_specks(obst, p["min_cells"])] = OBSTACLE

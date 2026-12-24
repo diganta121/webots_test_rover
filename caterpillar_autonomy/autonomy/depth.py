@@ -16,7 +16,7 @@ from collections import deque
 
 import numpy as np
 
-from .ground import GroundModel
+from .ground import GroundModel, sort_in_groups
 
 
 class DepthResult:
@@ -193,34 +193,30 @@ class DepthProcessor:
             return np.zeros(0)
         ix = np.floor(x / chunk_m).astype(np.int64)
         iy = np.floor(y / chunk_m).astype(np.int64)
-        # One integer key per chunk (a 1-D unique is far faster than unique(axis=0)).
-        iy_min = int(iy.min())
-        span = int(iy.max()) - iy_min + 3                                  # +3: room for the +-1 neighbour offsets
-        keys = ix * span + (iy - iy_min + 1)
-        unique, inverse = np.unique(keys, return_inverse=True)
-        inverse = np.asarray(inverse).reshape(-1)
+        ix, iy = ix - ix.min() + 1, iy - iy.min() + 1                      # a table of chunks with an empty border: every chunk has 8 neighbours
+        nx, span = int(ix.max()) + 2, int(iy.max()) + 2
+        chunk = ix * span + iy
         # Only near-floor returns can define the floor. Without this band, a
         # marker board or rock spanning neighboring chunks can lift the local
         # baseline and make the surrounding flat floor look like a crater.
         near = np.abs(hgt) <= fit_band_m
-        medians = {}
+        medians = np.full(nx * span, np.nan)
         if near.any():
-            grp, h_near = inverse[near], hgt[near]
-            order = np.lexsort((h_near, grp))                              # by chunk, then by height
+            grp, h_near = chunk[near], hgt[near]
+            order = sort_in_groups(grp, h_near, nx * span)                 # by chunk, then by height
             grp, h_near = grp[order], h_near[order]
             first = np.flatnonzero(np.concatenate([[True], grp[1:] != grp[:-1]]))
             count = np.diff(np.concatenate([first, [len(grp)]]))
             lo, hi = first + (count - 1) // 2, first + count // 2           # median = mean of the two middle values
-            mid = 0.5 * (h_near[lo] + h_near[hi])
-            medians = {int(unique[g]): float(m) for g, m in zip(grp[first], mid)}
+            medians[grp[first]] = 0.5 * (h_near[lo] + h_near[hi])
         # Per chunk (a few hundred, never per point): median of the 8 neighbouring chunk medians, if there are >= 3.
-        offsets = [dx * span + dy for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
-        chunk_baselines = np.zeros(len(unique), dtype=float)
-        for i, k in enumerate(unique):
-            neighbors = [medians[k + o] for o in offsets if (k + o) in medians]
-            if len(neighbors) >= 3:
-                chunk_baselines[i] = float(np.median(neighbors))
-        return chunk_baselines[inverse]
+        at = np.flatnonzero(np.bincount(chunk, minlength=nx * span))
+        around = np.sort(medians[at[None, :] + np.array([dx * span + dy for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy])[:, None]], axis=0)
+        n = np.isfinite(around).sum(0)                                     # nan sorts last
+        col = np.arange(len(at))
+        base = np.zeros(nx * span)
+        base[at] = np.where(n >= 3, 0.5 * (around[np.maximum(n - 1, 0) // 2, col] + around[np.minimum(n // 2, 7), col]), 0.0)
+        return base[chunk]
 
     def _edges(self, x, y, hgt, off=None):
         c = self.c

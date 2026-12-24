@@ -30,10 +30,10 @@ import math
 import os
 import time
 
+import cv2
 import numpy as np
 
 from . import terrain_cfg
-from .cloud import height_sigma
 
 
 def _cfg_get(cfg, *keys, default=None):
@@ -44,6 +44,13 @@ def _cfg_get(cfg, *keys, default=None):
         return v
     except (KeyError, TypeError, IndexError):
         return default
+
+
+def _median(q):
+    """np.median of a short 1-D array without nan (n >= 1), without its overhead."""
+    i, j = (len(q) - 1) // 2, len(q) // 2
+    p = np.partition(q, (i, j))
+    return float(0.5 * (p[i] + p[j]))
 
 
 class ElevationMap:
@@ -164,18 +171,35 @@ class ElevationMap:
         g[~self.seen] = 0.0
         return g
 
+    def _slope_at(self, cy, cx):
+        """slope()[cy, cx] without the slope of the rest of the map."""
+        h_, seen_, nx, res = self.h.reshape(-1), self.seen.reshape(-1), self.nx, self.res
+
+        def grad(i, j, twice):                                    # central difference; one-sided at the border of the map (as np.gradient)
+            d = np.where(seen_[j], h_[j], np.float32(0.0)) - np.where(seen_[i], h_[i], np.float32(0.0))
+            return np.where(twice, d / (2.0 * res), d / res)
+        x0, x1, y0, y1 = np.maximum(cx - 1, 0), np.minimum(cx + 1, nx - 1), np.maximum(cy - 1, 0), np.minimum(cy + 1, self.ny - 1)
+        gx = grad(cy * nx + x0, cy * nx + x1, x1 - x0 == 2)
+        gy = grad(y0 * nx + cx, y1 * nx + cx, y1 - y0 == 2)
+        return np.where(seen_[cy * nx + cx], np.hypot(gx, gy), np.float32(0.0))
+
     # ------------------------------------------------------------------ real steps and seams
     def _see_edges(self, cy, cx, m, edge, near):
         """Remember where ONE picture shows a step. A stone, a ledge or a wall shows its step in a single picture. A seam (two visits whose heights
         differ by a few cm) never does, it exists only between pictures; read as steps, seams closed every way over the hills of `medium`
         (Webots 2026-12-25). classes.classify calls a step a thing only where a picture has shown it."""
-        P = np.full((self.ny + 2, self.nx + 2), np.nan, np.float32)
-        P[cy + 1, cx + 1] = m
+        if not len(m):
+            return
+        y0, x0 = int(cy.min()) - 1, int(cx.min()) - 1            # only the window the picture covers
+        nx = int(cx.max()) - x0 + 2
+        P = np.full((int(cy.max()) - y0 + 2) * nx, np.nan, np.float32)
+        li = (cy - y0) * nx + (cx - x0)
+        P[li] = m
         lim = float(self.tc["fuse"]["edge_min_m"])
         with np.errstate(invalid="ignore"):
             d = np.zeros(len(m), bool)
             for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-                d |= np.abs(P[cy + 1 + dy, cx + 1 + dx] - m) > lim * (1.0 if dy == 0 or dx == 0 else 1.4)
+                d |= np.abs(P[li + dy * nx + dx] - m) > lim * (1.0 if dy == 0 or dx == 0 else 1.4)
         d |= edge
         n = self.edge_n[cy, cx]
         self.edge_n[cy, cx] = np.where(d, np.minimum(n + 1, 5), np.where(near, np.maximum(n - 1, 0), n)).astype(np.int8)
@@ -190,13 +214,14 @@ class ElevationMap:
             self._att_last = (t, cloud.att[0], cloud.att[1])
         return math.hypot(math.radians(float(fu["tilt_sigma_deg"])), self._att_rate * float(fu["tilt_lag_s"]))
 
-    def _ground_height(self, cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s):
+    def _ground_height(self, cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s, rx, ry, rd, slope):
         """-> (height of the ground under the rover, height correction of every cell for a small tilt error of this picture).
         Height: predicted from the distance driven times the pitch (gravity), corrected by matching the frame with
         the map. The uncertainty grows ONLY with the distance driven, so a rover that stands cannot change its height (Webots 2026-12-24: matched ten
         times a second in front of a wall it had crept up 0.3 m), and a match that disagrees more than the uncertainty allows is not used.
         Tilt: a picture taken while the rover rocks over a stone is 1-2 deg off (attitude and picture are not from the same instant) = 5-10 cm at 3 m,
-        rows of false steps. The same match solves for it; gravity is the prior (_tilt_sigma), so the map cannot bend away from level."""
+        rows of false steps. The same match solves for it; gravity is the prior (_tilt_sigma), so the map cannot bend away from level.
+        rx, ry, rd: the cells relative to the rover and their distance; slope(): the map's slope at the cells."""
         fu = self.tc["fuse"]
         if self.z0 is None and not self.loaded:                  # the first frame of a new map defines height 0 here
             self._z_pose, self._z_dist, self._z_var, self._z_since = (x, y), dist, 0.0, 0.0
@@ -214,10 +239,10 @@ class ElevationMap:
             self._z_since += abs(d)
         self._z_pose, self._z_dist = (x, y), dist
         moved = self._z_since >= float(fu["z_match_every_m"])
-        rx, ry = (cx + 0.5) * self.res + self.ox - x, (cy + 0.5) * self.res + self.oy - y
         # floor cells only: beside a wall the map height changes by a metre from one cell to the next
-        ov = (seen & (np.hypot(rx, ry) <= float(fu["z_match_range_m"])) & (~edge) & (self.var[cy, cx] < 0.03 ** 2)
-              & (self.slope()[cy, cx] < float(fu["z_match_max_slope"])))
+        ov = seen & (rd <= float(fu["z_match_range_m"])) & (~edge) & (self.var[cy, cx] < 0.03 ** 2)
+        if ov.any():
+            ov &= slope() < float(fu["z_match_max_slope"])
         n = int(ov.sum())
         self.stats["z_match"] = n
         if n < int(fu["z_match_min_cells"]):
@@ -225,7 +250,7 @@ class ElevationMap:
         q = self.h[cy[ov], cx[ov]] - m[ov] - z
         s0, vz = float(fu["z_match_sigma_m"]), max(self._z_var, 1e-10) if moved else 1e-10
         if vz > 0.1 ** 2:                                        # height unknown (map from a file): start the robust fit at the median
-            z, q = z + float(np.median(q)), q - float(np.median(q))
+            z, q = z + _median(q), q - _median(q)
             vz = 0.03 ** 2
         A = np.column_stack([np.ones(n), rx[ov], ry[ov]])
         vt = max(tilt_s ** 2, 1e-10)
@@ -236,7 +261,7 @@ class ElevationMap:
             N = (A * w[:, None]).T @ A + prior
             p = np.linalg.solve(N, A.T @ (w * q))
         lim = 3.0 * math.sqrt(vt)
-        med = float(np.median(q))
+        med = _median(q)
         off = abs(med) > max(0.04, 3.0 * math.sqrt(vz + s0 ** 2))
         if off or max(abs(p[1]), abs(p[2])) > lim:
             # The picture does not fit the map. The map was measured from many places, this height from one: the map wins. Kept, a wrong height painted the
@@ -266,12 +291,20 @@ class ElevationMap:
         if self._clean is not None and self._clean[0] == self.rev:
             return self._clean[1]
         lim = float(self.tc["fuse"]["speck_m"])
-        pad = np.pad(np.where(self.seen, self.h, np.nan).astype(np.float32), 1, constant_values=np.nan)
-        nb = np.stack([pad[1 + dy:1 + dy + self.ny, 1 + dx:1 + dx + self.nx] for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy], 0)
-        cand = self.seen & (np.isfinite(nb).sum(0) >= 3)
-        iy, ix = np.nonzero(cand)
-        c = nb[:, iy, ix]
-        med = np.nanmedian(c, axis=0) if len(iy) else np.zeros(0, np.float32)
+        # a cell more than `lim` off the median of its neighbours is more than `lim` off one of them: only those cells need the median (few)
+        ker = np.ones((3, 3), np.uint8)
+        hi = cv2.dilate(np.where(self.seen, self.h, np.float32(-1e9)), ker)
+        lo = cv2.erode(np.where(self.seen, self.h, np.float32(1e9)), ker)
+        iy, ix = np.nonzero(self.seen & ((hi - self.h > lim) | (self.h - lo > lim)))
+        pad = np.full((self.ny + 2, self.nx + 2), np.nan, np.float32)
+        pad[1:-1, 1:-1][self.seen] = self.h[self.seen]
+        li = (iy + 1) * (self.nx + 2) + ix + 1
+        c = pad.ravel()[li[None, :] + np.array([dy * (self.nx + 2) + dx for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy])[:, None]]
+        k = np.isfinite(c).sum(0)
+        ok = k >= 3
+        iy, ix, c, k = iy[ok], ix[ok], c[:, ok], k[ok]
+        srt, col = np.sort(c, axis=0), np.arange(len(k))             # nan sorts last: the median is the mean of the two middle ones
+        med = 0.5 * (srt[(k - 1) // 2, col] + srt[k // 2, col]) if len(k) else np.zeros(0, np.float32)
         d = self.h[iy, ix] - med
         with np.errstate(invalid="ignore"):
             friend = ((c - med) * np.sign(d) > np.maximum(0.5 * lim, 0.5 * np.abs(d))).any(0)
@@ -299,34 +332,33 @@ class ElevationMap:
         if z0 is None and len(pose) > 3:
             z0 = float(pose[3])
         c, s = math.cos(yaw), math.sin(yaw)
-        px, py, pz = P[:, 0], P[:, 1], P[:, 2]
+        px, py, pz = cloud.columns()
         wx = x + c * px - s * py
         wy = y + s * px + c * py
         ix = np.floor((wx - self.ox) / self.res).astype(np.int32)
         iy = np.floor((wy - self.oy) / self.res).astype(np.int32)
         inb = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+        nz = tc["noise"]
+        hd, sig = cloud.height_error(float(nz["a"]), float(nz["b"]), math.radians(float(tc["att_sigma_deg"])))
         if not inb.all():
-            ix, iy, pz, px, py = ix[inb], iy[inb], pz[inb], px[inb], py[inb]
-            rng = cloud.rng[inb]
-        else:
-            rng = cloud.rng
+            keep = np.flatnonzero(inb)
+            ix, iy, pz, hd, sig = ix[keep], iy[keep], pz[keep], hd[keep], sig[keep]
         if len(ix) == 0:
             return
-        o = cloud.origin
-        nz = tc["noise"]
-        sig = (height_sigma(cloud, float(nz["a"]), float(nz["b"]), np.stack([px, py, pz], 1), rng)
-               + math.radians(float(tc["att_sigma_deg"])) * np.hypot(px - o[0], py - o[1])).astype(np.float64)
         # a picture taken while the rover rocks: the attitude belongs to another instant. What it says far away is worth nothing: not used.
         tilt_s = self._tilt_sigma(cloud, t)
-        hd = np.hypot(px - o[0], py - o[1])
-        sig = sig + tilt_s * hd
         if tilt_s * 4.0 > float(fu["tilt_max_err_m"]):
             ok = tilt_s * hd <= float(fu["tilt_max_err_m"])
             if not ok.any():
                 return
-            ix, iy, pz, px, py, rng, sig = ix[ok], iy[ok], pz[ok], px[ok], py[ok], rng[ok], sig[ok]
-        lin = iy.astype(np.int64) * self.nx + ix
-        N = self.nx * self.ny
+            if not ok.all():
+                ix, iy, pz, hd, sig = ix[ok], iy[ok], pz[ok], hd[ok], sig[ok]
+        sig = sig + tilt_s * hd
+        # everything per cell is summed over the window the picture covers, not over the whole grid (same cells, same order)
+        y0, x0 = int(iy.min()), int(ix.min())
+        wnx = int(ix.max()) - x0 + 1
+        N = wnx * (int(iy.max()) - y0 + 1)
+        lin = (iy - y0).astype(np.int64) * wnx + (ix - x0)
         cnt = np.bincount(lin, minlength=N)
         cells = np.nonzero(cnt)[0]
         k = cnt[cells].astype(np.float64)
@@ -340,13 +372,15 @@ class ElevationMap:
         zmax, zmin = zmax[cells].astype(np.float64), zmin[cells].astype(np.float64)
         sig_c = np.bincount(lin, weights=sig, minlength=N)[cells] / k
         # what rocking can add to the height of a cell (m): attitude rate x how far the attitude may be from the picture in time x distance from the camera
-        te_c = np.bincount(lin, weights=self._att_rate * float(self.tc["local"].get("tilt_doubt_lag_s", 0.12)) * np.hypot(px - o[0], py - o[1]),
-                           minlength=N)[cells] / k
+        te_c = k if not self.track_tilt else np.bincount(
+            lin, weights=self._att_rate * float(self.tc["local"].get("tilt_doubt_lag_s", 0.12)) * hd, minlength=N)[cells] / k
         edge = (zmax - zmin) > float(fu["split_m"]) + 3.0 * sig_c
         m = np.where(edge, zmax, mean)
         r = np.where(edge, sig_c ** 2, sig_c ** 2 / np.minimum(k, float(fu["n_cap"])))
-        cy, cx = np.divmod(cells, self.nx)
-        seen = self.seen[cy, cx]
+        cy, cx = np.divmod(cells, wnx)
+        cy, cx = cy + y0, cx + x0
+        cells = cy * self.nx + cx                                 # from here on: index into the whole grid
+        seen = self.seen.ravel()[cells]
         mn = int(fu.get("min_pts_new", 1))
         if mn > 1:                                                # a never-seen cell needs a few points (one stray pixel is not ground)
             keep = seen | (k >= mn)
@@ -355,9 +389,17 @@ class ElevationMap:
                     cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen, te_c))
         # robot ground height: anchor, explicit, or matched against what the map already holds
         self._fit_off = 0.0
+        rx, ry = (cx + 0.5) * self.res + self.ox - x, (cy + 0.5) * self.res + self.oy - y
+        rd = np.hypot(rx, ry)
+        sl_ = []
+
+        def slope():                                              # needed up to twice, of the same map
+            if not sl_:
+                sl_.append(self._slope_at(cy, cx))
+            return sl_[0]
         if z0 is None:
             if fu["z_match"]:
-                z0, tilt = self._ground_height(cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s)
+                z0, tilt = self._ground_height(cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s, rx, ry, rd, slope)
                 if z0 is None:                                  # does not fit the map: nothing of it is written
                     self.frames += 1
                     return
@@ -367,13 +409,15 @@ class ElevationMap:
         self.z0 = float(z0)
         m = m + self.z0
         if pose_std > 0:
-            r = r + (float(pose_std) * self.slope()[cy, cx]) ** 2
+            r = r + (float(pose_std) * slope()) ** 2
         r = np.maximum(r, float(fu["var_min"]))
-        # fuse
-        h0 = self.h[cy, cx].astype(np.float64)
-        v0 = self.var[cy, cx].astype(np.float64)
+        # fuse (flat views of the layers: one index per cell)
+        h_, var_, n_, hmin_, hmax_, last_t_, seen_, low_n_, terr_, close_ = (
+            a.reshape(-1) for a in (self.h, self.var, self.n, self.hmin, self.hmax, self.last_t, self.seen, self.low_n, self.terr, self.close))
+        h0 = h_[cells].astype(np.float64)
+        v0 = var_[cells].astype(np.float64)
         if float(fu["q_per_s"]) > 0:
-            dt = np.where(seen, np.clip(t - self.last_t[cy, cx], 0.0, 60.0), 0.0)
+            dt = np.where(seen, np.clip(t - last_t_[cells], 0.0, 60.0), 0.0)
             v0 = v0 + float(fu["q_per_s"]) * dt
         with np.errstate(invalid="ignore"):
             d2 = np.where(seen, (m - h0) ** 2 / (v0 + r), 0.0)
@@ -383,11 +427,11 @@ class ElevationMap:
         look = self._look_t is None or not 0.0 <= t - self._look_t < float(fu["low_every_s"])      # pictures right after each other share their error
         if look:
             self._look_t = t
-        near = np.hypot((cx + 0.5) * self.res + self.ox - x, (cy + 0.5) * self.res + self.oy - y) <= float(fu["confirm_range_m"])
-        self.close[cy, cx] |= near
+        near = rd <= float(fu["confirm_range_m"])
+        close_[cells] |= near
         self._see_edges(cy, cx, m, edge, near)
         # something higher is believed at once when it is near; from far away (a single noisy reading at 3-4 m is 10 cm off) on the second look
-        low = self.low_n[cy, cx].astype(np.int16) + (1 if look else 0)
+        low = low_n_[cells].astype(np.int16) + (1 if look else 0)
         up_wait = up & ~near & (low < int(fu["low_frames"]))
         up &= ~up_wait
         down_now = down & (low >= int(fu["low_frames"]))
@@ -399,23 +443,23 @@ class ElevationMap:
         hn = np.where(replace, m, np.where(kal, h0 + K * (m - h0), h0))
         vn = np.where(replace, r, np.where(kal, (1.0 - K) * v0, v0))
         vn = np.maximum(vn, float(fu["var_min"]))
-        self.h[cy, cx] = hn
-        self.var[cy, cx] = vn
-        hmin0, hmax0 = self.hmin[cy, cx], self.hmax[cy, cx]
-        self.hmin[cy, cx] = np.where(replace, m, np.where(kal, np.minimum(hmin0, m), hmin0))
-        self.hmax[cy, cx] = np.where(replace, m, np.where(kal, np.maximum(hmax0, m), hmax0))
-        self.low_n[cy, cx] = np.where(down_wait | up_wait, np.minimum(low, 100), 0).astype(np.int8)
+        h_[cells] = hn
+        var_[cells] = vn
+        hmin0, hmax0 = hmin_[cells], hmax_[cells]
+        hmin_[cells] = np.where(replace, m, np.where(kal, np.minimum(hmin0, m), hmin0))
+        hmax_[cells] = np.where(replace, m, np.where(kal, np.maximum(hmax0, m), hmax0))
+        low_n_[cells] = np.where(down_wait | up_wait, np.minimum(low, 100), 0).astype(np.int8)
         upd = ~down_wait & ~up_wait
-        self.last_t[cy[upd], cx[upd]] = t
+        last_t_[cells[upd]] = t
         if self.track_tilt:
             te_c = te_c + self._fit_off
-            t_old = self.terr[cy, cx]
-            self.terr[cy, cx] = np.where(replace, te_c, np.where(kal, (1.0 - K) * t_old + K * te_c, t_old))
-        self.n[cy, cx] += k.astype(np.float32)
-        self.seen[cy, cx] = True
+            t_old = terr_[cells]
+            terr_[cells] = np.where(replace, te_c, np.where(kal, (1.0 - K) * t_old + K * te_c, t_old))
+        n_[cells] += k.astype(np.float32)
+        seen_[cells] = True
         if dist is not None:
             rp = replace
-            self.ds[cy[rp], cx[rp]] = np.float32(dist)
+            self.ds.reshape(-1)[cells[rp]] = np.float32(dist)
         self.stats["replaced"] = int((up | down_now).sum())
         self.frames += 1
         every = int(tc["clear"]["every"])
@@ -431,12 +475,17 @@ class ElevationMap:
         cl = self.tc["clear"]
         if tilt_s * 3.0 > float(self.tc["fuse"]["tilt_max_err_m"]):      # rocking: the rays point somewhere else than we think (they cut the far floor 10 cm down)
             return 0
-        P = cloud.pts[inb] if not inb.all() else cloud.pts
         nr = int(cl["rays"])
-        if len(P) == 0:
+        P = cloud.pts
+        pick = None if inb.all() else np.flatnonzero(inb)
+        n = len(P) if pick is None else len(pick)
+        if n == 0:
             return 0
-        if len(P) > nr:
-            P = P[np.linspace(0, len(P) - 1, nr).astype(int)]
+        if n > nr:
+            sel = np.linspace(0, n - 1, nr).astype(int)
+            P = P[sel if pick is None else pick[sel]]
+        elif pick is not None:
+            P = P[pick]
         x, y, yaw = pose
         c, s = math.cos(yaw), math.sin(yaw)
         o = cloud.origin
@@ -444,16 +493,28 @@ class ElevationMap:
         E = np.stack([x + c * P[:, 0] - s * P[:, 1], y + s * P[:, 0] + c * P[:, 1], P[:, 2] + self.z0], 1)
         L = np.hypot(E[:, 0] - O[0], E[:, 1] - O[1])
         step = self.res
-        ns = int(np.ceil(L.max() / step)) + 1
-        f = (np.arange(ns) * step)[None, :] / np.maximum(L, 1e-6)[:, None]          # fraction along each ray
-        stop = 1.0 - 1.5 * self.res / np.maximum(L, 1e-6)                           # skip the end cell (+ half a cell)
-        ok = (f > 0) & (f < stop[:, None])
-        X = O[0] + (E[:, 0] - O[0])[:, None] * f
-        Y = O[1] + (E[:, 1] - O[1])[:, None] * f
-        Z = O[2] + (E[:, 2] - O[2])[:, None] * f
-        ix = np.floor((X[ok] - self.ox) / self.res).astype(np.int64)
-        iy = np.floor((Y[ok] - self.oy) / self.res).astype(np.int64)
-        z = Z[ok] + 3.0 * tilt_s * (f * L[:, None])[ok]           # the lowest the ray can surely be said to have passed below
+        Ls = np.maximum(L, 1e-6)
+        stop = 1.0 - 1.5 * self.res / Ls                            # skip the end cell (+ half a cell)
+        # A ray can only lower a cell while it is below the highest cell of the map: just those steps of each ray are looked at. The bounds are one
+        # step generous, the exact tests below decide.
+        first, last = np.ones(len(L)), np.floor(stop * Ls / step) + 1.0
+        rise, room = (E[:, 2] - O[2]) / Ls + 3.0 * tilt_s, float(self.h.max()) - float(cl["margin_m"]) + 1e-4 - O[2]
+        if room <= 0.0:                                             # the camera is above everything: only rays that go down, from where they are low enough
+            with np.errstate(divide="ignore"):
+                reach = np.where(rise < 0.0, room / np.where(rise < 0.0, rise, -1.0), np.inf)
+            first = np.maximum(first, np.floor(reach / step) - 1.0)
+        num = np.where(last >= first, last - first + 1.0, 0.0).astype(np.int64)
+        tot = int(num.sum())
+        if tot == 0:
+            return 0
+        ray = np.repeat(np.arange(len(L)), num)
+        at = np.arange(tot) - np.repeat(np.cumsum(num) - num, num) + np.where(num > 0, first, 0.0).astype(np.int64)[ray]
+        f = (at * step) / Ls[ray]                                   # fraction along each ray
+        ok = f < stop[ray]
+        ray, f = ray[ok], f[ok]
+        z = O[2] + (E[ray, 2] - O[2]) * f + 3.0 * tilt_s * (f * L[ray])          # the lowest the ray can surely be said to have passed below
+        ix = np.floor((O[0] + (E[ray, 0] - O[0]) * f - self.ox) / self.res).astype(np.int64)
+        iy = np.floor((O[1] + (E[ray, 1] - O[1]) * f - self.oy) / self.res).astype(np.int64)
         inb2 = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
         ix, iy, z = ix[inb2], iy[inb2], z[inb2]
         if len(z) == 0:
@@ -462,12 +523,11 @@ class ElevationMap:
         under = self.seen[iy, ix] & (self.h[iy, ix] > z + float(cl["margin_m"]) + 3.0 * sd)
         if not under.any():
             return 0
-        lin = iy[under] * self.nx + ix[under]
-        zr = np.full(self.nx * self.ny, np.inf)
-        np.minimum.at(zr, lin, z[under])
-        cells = np.unique(lin)
+        lin, z = iy[under] * self.nx + ix[under], z[under]
+        cells, inv = np.unique(lin, return_inverse=True)
         cy, cx = np.divmod(cells, self.nx)
-        newh = zr[cells]
+        newh = np.full(len(cells), np.inf)
+        np.minimum.at(newh, inv.reshape(-1), z)
         self.h[cy, cx] = newh
         self.hmax[cy, cx] = np.minimum(self.hmax[cy, cx], newh)
         self.hmin[cy, cx] = np.minimum(self.hmin[cy, cx], newh)
@@ -583,21 +643,30 @@ class ElevationMap:
         return out
 
     # ------------------------------------------------------------------ robot-centric crop
-    def local(self, pose, half_m: float):
+    _crop_axes = None                           # local(): (key, X, Y) of the last crop size
+
+    def local(self, pose, half_m: float, layers=None):
         """Robot-centric crop with ROBOT-frame axes (x forward = columns, y left = rows), origin (-half, -half), same res, nearest
-        cell. Heights stay in this map's z (`crop.z_ref` = the robot ground height z0)."""
+        cell. Heights stay in this map's z (`crop.z_ref` = the robot ground height z0). layers: only these are filled (None = all of LAYERS)."""
         n = int(round(2.0 * half_m / self.res))
         out = ElevationMap.blank(self.res, (-half_m, -half_m), (n, n), self.tc)
-        r = -half_m + (np.arange(n) + 0.5) * self.res
-        RX, RY = np.meshgrid(r, r)
+        if self._crop_axes is None or self._crop_axes[0] != (n, half_m):
+            r = -half_m + (np.arange(n) + 0.5) * self.res
+            self._crop_axes = ((n, half_m),) + tuple(np.meshgrid(r, r))
+        RX, RY = self._crop_axes[1:]
         x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
         c, s = math.cos(yaw), math.sin(yaw)
         ix = np.floor((x + c * RX - s * RY - self.ox) / self.res).astype(np.int64)
         iy = np.floor((y + s * RX + c * RY - self.oy) / self.res).astype(np.int64)
         ok = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
-        ixo, iyo = ix[ok], iy[ok]
-        for k in self.LAYERS:
-            getattr(out, k)[ok] = getattr(self, k)[iyo, ixo]
+        inside = bool(ok.all())
+        li = iy * self.nx + ix if inside else (iy[ok] * self.nx + ix[ok])
+        for k in self.LAYERS if layers is None else layers:
+            v = getattr(self, k).ravel()[li]
+            if inside:
+                setattr(out, k, v)
+            else:
+                getattr(out, k)[ok] = v
         out.z0 = self.z0
         out.z_ref = 0.0 if self.z0 is None else float(self.z0)
         out.rev = self.rev
@@ -733,11 +802,11 @@ class LocalMap:
         self.expire(t)
         self.map.integrate(cloud, odo, 0.0, t, z0)
 
-    def crop(self, odo=None, half_m=None):
+    def crop(self, odo=None, half_m=None, layers=None):
         """Robot-frame ElevationMap around the robot (x forward = columns, y left = rows). Heights relative to the robot's ground
-        (h - z0): flat ground under the robot reads 0."""
+        (h - z0): flat ground under the robot reads 0. layers: see ElevationMap.local."""
         odo = self.odo if odo is None else odo
-        c = self.map.local(odo, self.half if half_m is None else float(half_m))
+        c = self.map.local(odo, self.half if half_m is None else float(half_m), layers)
         if c.z0 is not None:
             c.h = c.h - np.float32(c.z0)
             c.hmin = c.hmin - np.float32(c.z0)

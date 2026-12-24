@@ -4,8 +4,6 @@ odometry only, for safety) + pseudo-LiDAR scan (depth SLAM).
 Modules (mapper): cloud.py, elevation.py, scan.py, synth.py (synthetic heightfield renderer for tests / tools).
 Config: `terrain:` in robot.yaml, merged OVER `DEFAULTS` below by `terrain_cfg(cfg)`, so the code works before the yaml block exists.
 """
-import copy
-
 DEFAULTS = {
     "res_m": 0.05,                 # elevation cell size (same as lidar.grid_res_m by default -> cells line up with the 2D grid)
     "voxel_m": 0.0,                # cloud voxel downsample (0 = off: the elevation map and the scan bin per cell anyway; 0.03 costs ~4 ms)
@@ -74,7 +72,7 @@ DEFAULTS = {
 
 
 def _merge(base, over):
-    out = copy.deepcopy(base)
+    out = {k: _merge(v, None) if isinstance(v, dict) else (list(v) if isinstance(v, list) else v) for k, v in base.items()}      # an own copy
     for k, v in (over or {}).items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)

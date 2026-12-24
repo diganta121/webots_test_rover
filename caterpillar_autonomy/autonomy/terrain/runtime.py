@@ -33,6 +33,7 @@ EXTRA_DEFAULTS = {
     "max_std_m": 0.0,
     "anchor": {"max_jump_m": 1.0, "sigma_k": 1.0},
     "planner": {"gain": 4.0, "remembered": 1.0},
+    "judge": {"own_process": True, "late_s": 1.0},         # traversability + classes of the whole map in a worker process (judge.py)
     # local (safety) map: a step or hole within what the rocking of the rover / a picture that did not fit the map could fake is not judged as a thing
     "local": {"tilt_doubt_k": 1.0, "tilt_doubt_max_m": 0.03, "tilt_doubt_seam_s": 0.05},
     "speed_factor": {"easy": 1.0, "medium": 0.6, "hard": 0.3, "unknown": 0.7, "min_mps": 0.05},      # the owner's table (robot.yaml wins): share of the top speed
@@ -51,6 +52,13 @@ def _with_extra_defaults(tc):
     return tc
 
 
+def _plain(x):
+    """Config section as plain dicts / lists (the Cfg class does not travel to another process)."""
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items()}
+    return [_plain(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
 def _compose_inv(pose, delta):
     """World pose at capture time from the world pose NOW and the robot motion capture->now (expressed at capture)."""
     x, y, th = pose
@@ -61,7 +69,8 @@ def _compose_inv(pose, delta):
 
 
 class TerrainRuntime:
-    def __init__(self, cfg, log=None):
+    def __init__(self, cfg, log=None, worker=False):
+        """worker: the whole map may be judged in a process of its own (terrain.judge.own_process). Off in simulators and tests, whose runs repeat."""
         self.cfg = cfg
         self.tc = _with_extra_defaults(terrain_cfg(cfg))
         self.log = log or (lambda *a, **k: None)
@@ -81,6 +90,11 @@ class TerrainRuntime:
         self.safety_pts = np.zeros((0, 2))
         self.lethal_world = None
         self._trav_t = -1e9
+        self._want_worker = bool(worker) and bool(self.tc["judge"]["own_process"])
+        self._worker = None                    # judge.JudgeWorker, started with the first map
+        self._epoch, self._job = 0, None       # the map was cleared / moved this often; the job in the worker: (epoch, time of the map, cells seen in this run)
+        self._judge_lag = 0.0                  # s from handing over the map to having the classes (last job)
+        self.cls_t = None                      # time of the map the classes were made from
         self.n = 0
         self.last_cloud = None
         self.classes = None                    # uint8 (ny, nx) on the elevation grid (classes.classify), None until the first traversability
@@ -89,6 +103,7 @@ class TerrainRuntime:
         self._classify = None                  # classes.classify, resolved lazily (tests may set a stand-in)
         self._cls_key = None
         self._layers = (None, None, None)      # (key, hard bool, soft float32) on the elevation grid
+        self._drv = self._imp = (None, None)   # (key, answer): drivable / impassable cells of the present classes
         self._dist_total, self._last_odo = 0.0, None
         self.anchor_stats = dict(fixes=0, moved=0, dropped=0)
         self.last_error = ""
@@ -114,7 +129,18 @@ class TerrainRuntime:
         self.classes, self._cls_key, self._layers = None, None, (None, None, None)
         self.cls_rev += 1
         self._dist_total, self._last_odo = 0.0, None
+        self._map_moved()
+
+    def _map_moved(self):
+        """The map changed under a job in the worker (cleared, moved, dropped cells): its answer is not used, the next picture asks again."""
+        self._epoch += 1
         self._trav_t = -1e9
+
+    def close(self):
+        """Stop the worker process."""
+        w, self._worker, self._job, self._want_worker = self._worker, None, None, False
+        if w is not None:
+            w.close()
 
     # ------------------------------------------------------------------ per depth frame
     def step(self, fr, frame, core, t):
@@ -132,16 +158,78 @@ class TerrainRuntime:
             self.emap.integrate(cloud, pose_cap, float(core.ekf.pos_std), fr.t, dist=self._dist(odo))
         self.n += 1
         self.safety_pts = self._local_lethal(core, t) if self.use("safety") else np.zeros((0, 2))
-        hz = float(self.tc.get("trav_hz", 2.0))
-        if self.trav is not None and t - self._trav_t >= 1.0 / max(hz, 0.1):
-            self._trav_t = t
-            self.trav.update(self.emap.despeckled(), None, self.risk)
-            self.lethal_world = self.trav.lethal
-            self._update_classes()
+        period = 1.0 / max(float(self.tc.get("trav_hz", 2.0)), 0.1)
+        self.poll(t)
+        if self.trav is not None and t - self._trav_t >= period - min(self._judge_lag, 0.5 * period):      # asked for earlier by what the worker takes: not older than without it
+            self._judge_global(t)
         self.last = dict(ms=round((time.perf_counter() - t0) * 1e3, 2), att=att.src, cells=int(self.emap.seen.sum()),
                          lethal=int(self.lethal_world.sum()) if self.lethal_world is not None else 0, pts=int(len(cloud.pts)),
                          safety_pts=int(len(self.safety_pts)), rev=self.emap.rev, remembered=int(self.emap.remembered().sum()))
         return self.safety_pts
+
+    # ------------------------------------------------------------------ judging the whole map
+    def _judge_global(self, t):
+        """Traversability + classes of the whole map: handed to the worker when there is one that is ready, else here and now (always for the first map)."""
+        from .classes import classify
+        if self._want_worker and self._worker is None:
+            self._start_worker()
+        w = self._worker
+        if w is not None and w.ready and self._classify is classify and self.classes is not None:
+            busy = w.busy_s
+            if busy is None:
+                e = self.emap
+                self._trav_t = t
+                self._job = (self._epoch, t, self._seen_now(), e.rev)
+                w.submit(_plain(self.trav.cfg_terrain), self.tc, self.risk, e.res, (e.ox, e.oy), {k: getattr(e, k).copy() for k in ("h", "var", "seen", "edge_n")})
+                return
+            late = float(self.tc["judge"]["late_s"])
+            if busy < late:
+                return                                          # asked again with the next picture
+            if self._job[0] == self._epoch or busy > 10.0 * late:       # once per late answer
+                self.log(f"terrain: the worker process has needed {busy:.1f} s for the ground classes, judging in the control loop (slower)", "WARN", "terrain")
+            self._epoch += 1                                    # its answer comes too late to be used; then it is asked again
+            if busy > 10.0 * late:
+                self.close()
+        self._trav_t, self.cls_t = t, t
+        self.trav.update(self.emap.despeckled(), None, self.risk)
+        self.lethal_world = self.trav.lethal
+        self._update_classes()
+
+    def _start_worker(self):
+        try:
+            from .judge import JudgeWorker
+            self._worker = JudgeWorker()
+        except Exception as e:                                  # noqa: BLE001
+            self._want_worker = False
+            self.log(f"terrain: no worker process ({e!r}), judging the ground in the control loop (slower)", "WARN", "terrain")
+
+    def poll(self, t):
+        """Take over a finished answer of the worker (cheap: called every control tick)."""
+        if self._job is None or self._worker is None:
+            return
+        lag = self._worker.busy_s
+        try:
+            r = self._worker.result()
+        except Exception as e:                                  # noqa: BLE001
+            self.log(f"terrain: the worker process failed ({e!r}), judging the ground in the control loop (slower)", "WARN", "terrain")
+            self.close()
+            self._trav_t = -1e9
+            return
+        if r is None:
+            return
+        (epoch, t_map, seen_now, rev), self._job = self._job, None
+        self._judge_lag = float(lag)
+        if epoch != self._epoch:
+            return
+        self.trav.install(r[0])
+        self.lethal_world = self.trav.lethal
+        self.classes, self.seen_now, self.cls_t = r[1], seen_now, t_map
+        self._cls_key = (rev, self.trav.rev)
+        self.cls_rev += 1
+
+    def _seen_now(self):
+        """What this run has measured itself, from near enough to be sure; the rest (a file, a glimpse from far away) costs, but never closes a way."""
+        return self.emap.seen & np.isfinite(self.emap.last_t) & self.emap.close
 
     def trusted(self, core):
         """May this frame be written into the (persistent) global map: the pose filter is initialised, a zone mission has FOUND its position
@@ -172,6 +260,8 @@ class TerrainRuntime:
         st["fixes"] += 1
         st["moved"] += r["moved"]
         st["dropped"] += r["dropped"]
+        if self._job is not None and (r["moved"] or r["dropped"]):
+            self._map_moved()
         if r["dropped"]:
             core._event(f"terrain: pose jumped {r['jump']:.2f} m at a fix, {r['dropped']} just-measured cells dropped", "WARN", "terrain")
         return r
@@ -185,6 +275,8 @@ class TerrainRuntime:
             self.emap._vacate(op)
             self.emap._dirty()
             self.anchor_stats["dropped"] += n
+            if self._job is not None:
+                self._map_moved()
         self.emap.anchor_dist = None
         self._last_odo = None
 
@@ -204,8 +296,7 @@ class TerrainRuntime:
             return
         self._cls_key = key
         self.classes = np.asarray(self._classify(self.emap.despeckled(), self.trav, self.tc), np.uint8)
-        # what this run has measured itself, from near enough to be sure; the rest (a file, a glimpse from far away) costs, but never closes a way
-        self.seen_now = self.emap.seen & np.isfinite(self.emap.last_t) & self.emap.close
+        self.seen_now = self._seen_now()
         self.cls_rev += 1
 
     def _class_consts(self):
@@ -215,8 +306,11 @@ class TerrainRuntime:
     def _drivable(self):
         if self.classes is None or self.seen_now is None:
             return None
-        C = self._class_consts()
-        return self.seen_now & np.isin(self.classes, (C.SMOOTH, C.ROUGH, C.HARSH))
+        key = (self.cls_rev, id(self.classes), id(self.seen_now))
+        if self._drv[0] != key:                                 # asked for every tick, new twice a second
+            C = self._class_consts()
+            self._drv = (key, self.seen_now & np.isin(self.classes, (C.SMOOTH, C.ROUGH, C.HARSH)))
+        return self._drv[1]
 
     def drivable_cells(self):
         """Cells of the floor map measured from near in this run and found drivable (bool, elevation grid), or None before the first classes."""
@@ -255,7 +349,6 @@ class TerrainRuntime:
         if self.classes is None or self.seen_now is None or pose is None:
             return False
         C, res = self._class_consts(), float(self.emap.res)
-        m = self.seen_now & np.isin(self.classes, (C.SMOOTH, C.ROUGH))
         width_m = width_m + 2.0 * float(self.tc.get("rear_margin_m", 0.1))
         d = -0.5 * length_m - np.arange(0.0, dist_m + 1e-6, 0.5 * res)
         w = np.linspace(-0.5 * width_m, 0.5 * width_m, max(3, int(width_m / res) + 1))
@@ -265,9 +358,10 @@ class TerrainRuntime:
         iy = np.floor((pose[1] + s * D + c * S - self.emap.oy) / res).astype(int)
         if (ix < 0).any() or (iy < 0).any() or (ix >= self.emap.nx).any() or (iy >= self.emap.ny).any():
             return False
-        if np.isin(self.classes[iy, ix], C.IMPASSABLE).any():
+        cls = self.classes[iy, ix]
+        if np.isin(cls, C.IMPASSABLE).any():
             return False
-        return float(m[iy, ix].mean()) >= 0.97
+        return float((self.seen_now[iy, ix] & np.isin(cls, (C.SMOOTH, C.ROUGH))).mean()) >= 0.97
 
     def suspect(self):
         """Unseen ground that may hide a hole (bool, elevation grid): the route planner counts it as HARSH until it has been looked at."""
@@ -297,7 +391,10 @@ class TerrainRuntime:
         soft = np.zeros((e.ny, e.nx), np.float32)
         if self.classes is not None and self.classes.shape == imp.shape:
             C = self._class_consts()
-            imp |= np.isin(self.classes, C.IMPASSABLE)
+            k = (self.cls_rev, id(self.classes))
+            if self._imp[0] != k:
+                self._imp = (k, np.isin(self.classes, C.IMPASSABLE))
+            imp = self._imp[1]
         elif self.lethal_world is not None and self.lethal_world.shape == imp.shape:
             imp |= np.asarray(self.lethal_world, bool)
         old = imp & e.remembered()
@@ -401,7 +498,8 @@ class TerrainRuntime:
                 if ok:
                     self.from_file = int(self.emap.seen.sum())
                     self._saved_rev = -1
-                    self._cls_key, self._layers, self._trav_t = None, (None, None, None), -1e9
+                    self._cls_key, self._layers = None, (None, None, None)
+                    self._map_moved()
                     self.cls_rev += 1
                 return ok
         except Exception as ex:                                # noqa: BLE001
@@ -425,18 +523,15 @@ class TerrainRuntime:
             terr = np.minimum(np.nan_to_num(np.asarray(terr, np.float32), nan=0.0, posinf=0.0, neginf=0.0), float(loc.get("tilt_doubt_max_m", 0.03)))
             if not (terr > 0.0).any():
                 return None
-            pad = np.pad(terr, 1, mode="edge")
-            near = np.max([pad[1 + dy:1 + dy + terr.shape[0], 1 + dx:1 + dx + terr.shape[1]] for dy in (-1, 0, 1) for dx in (-1, 0, 1)], axis=0)
+            ker = np.ones((3, 3), np.uint8)
+            near = cv2.dilate(terr, ker)
             budget = k * (terr + near)
             ev = np.maximum.reduce([np.nan_to_num(np.asarray(a, np.float32), nan=np.inf) for a in (trav.step, trav.above, trav.below)])
             lim = np.where(hole, float(self.limits["max_drop_m"]), float(self.limits["max_step_m"]))
             # a SEAM: the neighbourhood was measured by different pictures. A stone seen for the first time (all its cells from one picture) is none.
-            lt = np.where(c.seen, np.asarray(c.last_t, np.float64), np.nan)
-            padt = np.pad(lt, 1, mode="constant", constant_values=np.nan)
-            sl = [padt[1 + dy:1 + dy + lt.shape[0], 1 + dx:1 + dx + lt.shape[1]] for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
-            hi = np.max([np.where(np.isnan(a), -np.inf, a) for a in sl], axis=0)
-            lo = np.min([np.where(np.isnan(a), np.inf, a) for a in sl], axis=0)
-            with np.errstate(invalid="ignore"):
+            hi = cv2.dilate(np.where(c.seen, np.asarray(c.last_t, np.float64), -np.inf), ker)
+            lo = cv2.erode(np.where(c.seen, np.asarray(c.last_t, np.float64), np.inf), ker)
+            with np.errstate(invalid="ignore", over="ignore"):
                 seam = (hi - lo) > float(loc.get("tilt_doubt_seam_s", 0.05))          # (inf - inf = nan: False)
             return seam & (budget > 0.0) & (ev <= lim + budget)
         except Exception as ex:                                 # noqa: BLE001   fail safe: no doubt = the plain (stricter) judge
@@ -449,19 +544,21 @@ class TerrainRuntime:
         """Lethal cells of the robot-frame local map near the robot, as robot-frame points for the safety corridor."""
         half = float(self.tc.get("safety_half_m", 1.5))
         odo = core.hist.pose_at(t) if core.hist is not None else None
-        c = self.local.crop(odo, half)
+        c = self.local.crop(odo, half, ("h", "var", "seen", "last_t", "terr"))
         if self.trav_local is not None:
             c = c.despeckled()
-            self.trav_local.update(c, dict(self.limits, unknown="allowed_near_known"), self.risk)
-            slope = np.nan_to_num(self.trav_local.slope, nan=0.0)
-            if (self.tc.get("route") or {}).get("enabled", False) and self._classify:
+            by_class = bool((self.tc.get("route") or {}).get("enabled", False) and self._classify)
+            self.trav_local.update(c, dict(self.limits, unknown="allowed_near_known"), self.risk, seen_only=by_class)
+            if by_class:
                 # the same judge as the route planner, on this map of the last seconds alone (no position needed): solid things and holes stop the
                 # rover, hard ground only slows it (owner 2026-12-24), a slope stops it from stop_slope_deg. Two judges with two rules stopped the
                 # rover on every hill crest the route led over (Webots floor3).
                 from . import classes as K
+                from .traversability import no_nan
+                slope = no_nan(self.trav_local.slope)
                 cls = self._classify(c, self.trav_local, self.tc)
                 thing = (cls == K.OBSTACLE) | (cls == K.CRATER)
-                doubt = self._tilt_doubt(c, self.trav_local, cls == K.CRATER)
+                doubt = self._tilt_doubt(c, self.trav_local, cls == K.CRATER) if (thing & c.seen).any() else None
                 if doubt is not None:
                     thing &= ~doubt
                 m = c.seen & (thing | (slope > math.radians(float(self.tc["route"]["stop_slope_deg"]))))
@@ -470,7 +567,7 @@ class TerrainRuntime:
                 r = getattr(self.trav_local, "reason", None)
                 if r is not None:
                     m = m & (r != 6)                          # 6 = unknown: a PLANNING cost; safety stops only for seen bad ground
-                    doubt = self._tilt_doubt(c, self.trav_local, r == 5)
+                    doubt = self._tilt_doubt(c, self.trav_local, r == 5) if m.any() else None
                     if doubt is not None:
                         m &= ~(doubt & np.isin(r, (3, 5, 7)))        # STEP, DROP, OBSTACLE: the reasons a seam between two pictures can fake
         else:
@@ -524,6 +621,6 @@ class TerrainRuntime:
         return out
 
     def status(self):
-        return dict(self.last, limits=self.limits, risk=self.risk, anchors=dict(self.anchor_stats), from_file=self.from_file,
+        return dict(self.last, classes_t=self.cls_t, worker=self._worker is not None and self._worker.ready, worker_ms=round(self._judge_lag * 1e3, 1), limits=self.limits, risk=self.risk, anchors=dict(self.anchor_stats), from_file=self.from_file,
                     saved_wall=self.saved_wall, save_error=self.last_error, classes=self.classes is not None,
                     use={k: self.use(k) for k in USE_DEFAULTS})

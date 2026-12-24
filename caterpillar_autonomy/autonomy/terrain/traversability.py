@@ -110,6 +110,11 @@ def _odd(n):
     return n if n % 2 else n + 1
 
 
+def no_nan(a):
+    """a with 0 for nan (np.nan_to_num(a, nan=0.0) for arrays without inf, several times faster)."""
+    return np.where(np.isnan(a), a.dtype.type(0), a)
+
+
 def _disc(k):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
 
@@ -164,23 +169,97 @@ class Traversability:
         self.res = self.ox = self.oy = None
         self.limits, self.risk = merged(self.cfg_terrain)[1:]
         z = np.zeros((0, 0), np.float32)
-        self.cost = self.slope = self.gx = self.gy = self.roughness = self.step = self.above = self.below = z
+        self._cost, self._cost_in = z, None      # cost: computed when it is asked for (only the terrain planner reads it)
+        self.slope = self.gx = self.gy = self.roughness = self.step = self.above = self.below = z
         self.lethal = self.known = self.shadow = np.zeros((0, 0), bool)
-        self.reason = np.zeros((0, 0), np.uint8)
+        self._reason, self._soft_in = np.zeros((0, 0), np.uint8), None      # reason: see _compute(seen_only)
+
+    @property
+    def cost(self):
+        if self._cost_in is not None:
+            (T, unknown, lethal, unknown_cost, risk), self._cost_in = self._cost_in, None
+            g = 1.0 + 2.0 * risk
+            Tg = np.stack(T) ** g
+            tmax = Tg.max(axis=0)
+            soft = np.minimum(tmax + 0.2 * (Tg.sum(axis=0) - tmax), 0.95)
+            soft = np.where(unknown, unknown_cost ** g, soft)
+            soft *= (1.0 - 0.7 * risk)
+            self._cost = np.where(lethal, 1.0, soft).astype(np.float32)
+        return self._cost
+
+    @cost.setter
+    def cost(self, v):
+        self._cost, self._cost_in = v, None
+
+    @property
+    def reason(self):
+        if self._soft_in is not None:
+            soft = self._soft_reason(slice(None))[1].reshape(self._reason.shape)
+            self._reason, self._soft_in = np.where(self.lethal, self._reason, soft).astype(np.uint8), None
+        return self._reason
+
+    @reason.setter
+    def reason(self, v):
+        self._reason, self._soft_in = v, None
+
+    def reason_is(self, code, mask):
+        """mask & (reason == code), looking only at the cells of `mask` when the reasons of the whole map have not been asked for."""
+        if self._soft_in is None:
+            return mask & (self.reason == code)
+        out = mask & self.lethal & (self._reason == code)
+        i = np.flatnonzero(mask & ~self.lethal)
+        if len(i):
+            out.reshape(-1)[i] = self._soft_reason(i)[1] == code
+        return out
+
+    def _soft_reason(self, i):
+        """(soft terms 0..1 in the order SLOPE, STEP, ROUGH, DROP, OBSTACLE; code of the dominant one) of the cells i (flat index or slice)."""
+        known, unknown, side_c, var, sl, step, rough, below, above, s_lim, max_step, max_rough, max_drop = (
+            a.reshape(-1)[i] if isinstance(a, np.ndarray) else a for a in self._soft_in)
+        # minus a 3-sigma noise floor from the map variance: sensor noise is not a cost; hard limits use raw values
+        nf = 3.0 * np.sqrt(no_nan(var)) if var is not None else 0.0
+        terms = ((SLOPE, sl / s_lim), (STEP, (step - 1.41 * nf) / max_step), (ROUGH, (no_nan(rough) - nf / 3.0) / max_rough),
+                 (DROP, (below - nf) / max_drop), (OBSTACLE, (above - nf) / max_step))
+        T = [np.clip(np.where(known, v, 0.0), 0.0, 1.0).astype(np.float32) for _, v in terms]
+        top, dom = T[0], np.full(T[0].shape, SLOPE, np.uint8)         # the largest term and its code (the first one of equals)
+        for (code, _), term in zip(terms[1:], T[1:]):
+            np.putmask(dom, term > top, code)
+            top = np.maximum(top, term)
+        soft = np.where(top >= 0.5, dom, np.uint8(OK))
+        soft[side_c] = SIDE_SLOPE
+        soft[unknown] = UNKNOWN
+        return T, soft
+
+    # the result as a plain dict: the worker process (runtime.judge_map) hands it over like this
+    RESULT = ("shape", "res", "ox", "oy", "limits", "risk", "ms", "cost", "known", "shadow", "lethal", "reason", "slope", "gx", "gy", "roughness", "step", "above",
+              "below", "ground")
+
+    def export(self):
+        return {k: getattr(self, k) for k in self.RESULT}
+
+    def install(self, d):
+        """Take over a result computed elsewhere (export() of the worker's object); counts as an update."""
+        for k in self.RESULT:
+            setattr(self, k, d[k])
+        self._key = None
+        self.rev += 1
 
     # ------------------------------------------------------------------ main
-    def update(self, emap, limits=None, risk=None, driven=None):
+    def update(self, emap, limits=None, risk=None, driven=None, seen_only=False):
         """driven: optional bool (ny, nx) of cells the rover's wheels have been on (SafeMemory.proven > 0): never unknown /
-        shadow (a cell the rover drove over is not a hidden hole: this keeps its start spot, never seen by the camera, usable)."""
+        shadow (a cell the rover drove over is not a hidden hole: this keeps its start spot, never seen by the camera, usable).
+        seen_only: only the SEEN cells are judged (the safety stop asks for nothing else): no hidden drops, no policy for unseen ground, no cost."""
         import time
         p, L, risk = merged(self.cfg_terrain, limits, risk)
-        key = (id(emap), getattr(emap, "rev", None), tuple(sorted((k, str(v)) for k, v in L.items())), risk,
-               tuple(sorted((k, str(v)) for k, v in p.items())),
-               None if driven is None else hash(np.asarray(driven, bool).tobytes()))
-        if key == self._key and getattr(emap, "rev", None) is not None:
-            return False
+        key = None                                    # seen_only: the crop round the rover is a new map every time
+        if not seen_only:
+            key = (id(emap), getattr(emap, "rev", None), tuple(sorted((k, str(v)) for k, v in L.items())), risk,
+                   tuple(sorted((k, str(v)) for k, v in p.items())),
+                   None if driven is None else hash(np.asarray(driven, bool).tobytes()))
+            if key == self._key and getattr(emap, "rev", None) is not None:
+                return False
         t0 = time.perf_counter()
-        self._compute(emap, p, L, risk, driven)
+        self._compute(emap, p, L, risk, driven, seen_only)
         self._key = key
         self.limits, self.risk = L, risk
         self.rev += 1
@@ -192,19 +271,19 @@ class Traversability:
         """Unknown cells inside a row gap (<= gap_cells) whose two known ends do not line up: the height at one end, extrapolated
         across the gap with the mean of the two fitted gradients, misses the other end by more than max_drop + tol * gap length."""
         r, n = known.shape
-        ar = np.arange(n)
+        ar = np.arange(n, dtype=np.int32)
         prev = np.maximum.accumulate(np.where(known, ar, -1), axis=1)
         nxt = np.minimum.accumulate(np.where(known, ar, n)[:, ::-1], axis=1)[:, ::-1]
         valid = ~known & (prev >= 0) & (nxt < n) & ((nxt - prev - 1) <= gap_cells)
         if not valid.any():
             return valid
-        rows = np.arange(r)[:, None]
-        pc, qc = np.clip(prev, 0, n - 1), np.clip(nxt, 0, n - 1)
-        gg = np.clip(np.nan_to_num(g, nan=0.0), -tan_cap, tan_cap)
-        hp, hq, gp, gq = h[rows, pc], h[rows, qc], gg[rows, pc], gg[rows, qc]
+        rows, cols = np.nonzero(valid)                        # only the cells inside such a gap
+        pc, qc = prev[rows, cols], nxt[rows, cols]
+        gp, gq = (np.clip(no_nan(g[rows, i]), -tan_cap, tan_cap) for i in (pc, qc))
         d = (qc - pc) * res
-        mis = np.abs(hq - hp - 0.5 * (gp + gq) * d)          # trapezoid: a kink inside the gap (flat -> ramp) lines up exactly
-        return valid & (mis > max_drop + tol * d)
+        mis = np.abs(h[rows, qc] - h[rows, pc] - 0.5 * (gp + gq) * d)          # trapezoid: a kink inside the gap (flat -> ramp) lines up exactly
+        valid[rows, cols] = mis > max_drop + tol * d
+        return valid
 
     def _shadow(self, known, fill, gx, gy, lipcells, p, res, max_drop, tan_cap, obst=None):
         """Unknown cells that are likely DROPS hidden from the camera (see the module doc).
@@ -239,7 +318,7 @@ class Traversability:
             sh |= pick[lab]
         return sh
 
-    def _compute(self, emap, p, L, risk, driven=None):
+    def _compute(self, emap, p, L, risk, driven=None, seen_only=False):
         res = float(emap.res)
         self.res, self.ox, self.oy = res, float(emap.ox), float(emap.oy)
         h = np.asarray(emap.h, np.float32)
@@ -265,7 +344,9 @@ class Traversability:
         den = cv2.boxFilter(w0, -1, (kf, kf), normalize=False, borderType=cv2.BORDER_CONSTANT)
         fill = np.where(known, h, np.where(den > 0, num / np.maximum(den, 1e-6), 0.0)).astype(np.float32)
         if (den == 0).any() and known.any():
-            fill[(den == 0) & ~known] = float(np.median(h[known]))
+            v = h[known]
+            mid = np.partition(v, ((len(v) - 1) // 2, len(v) // 2))
+            fill[(den == 0) & ~known] = float(0.5 * (mid[(len(v) - 1) // 2] + mid[len(v) // 2]))        # the median
 
         # ---- step: 4-neighbour jumps between known cells
         step = np.zeros((ny, nx), np.float32)
@@ -317,16 +398,17 @@ class Traversability:
         kw = _odd(p["window_m"] / res)
         clean = known & ~obst_c & ~drop_c          # step cells stay in: they are AT ground level on one side or the other
         w = clean.astype(np.float64)
-        X = np.broadcast_to(np.arange(nx, dtype=np.float64)[None, :], (ny, nx))
-        Y = np.broadcast_to(np.arange(ny, dtype=np.float64)[:, None], (ny, nx))
+        X = np.arange(nx, dtype=np.float64)[None, :]
+        Y = np.arange(ny, dtype=np.float64)[:, None]
+        wX, wY = w * X, w * Y
         Z = np.where(clean, h, 0.0).astype(np.float64)
 
         def bs(a):
             return cv2.boxFilter(np.ascontiguousarray(a), cv2.CV_64F, (kw, kw), normalize=False, borderType=cv2.BORDER_CONSTANT)
 
         n = bs(w)
-        sx, sy, sz = bs(w * X), bs(w * Y), bs(Z)
-        sxx, syy, sxy = bs(w * X * X), bs(w * Y * Y), bs(w * X * Y)
+        sx, sy, sz = bs(wX), bs(wY), bs(Z)
+        sxx, syy, sxy = bs(wX * X), bs(wY * Y), bs(wX * Y)
         sxz, syz, szz = bs(X * Z), bs(Y * Z), bs(Z * Z)
         nn = np.maximum(n, 1e-9)
         Sxx, Syy, Sxy = sxx - sx * sx / nn, syy - sy * sy / nn, sxy - sx * sy / nn
@@ -345,17 +427,19 @@ class Traversability:
         unknown = ~known
         hazard = step_c | drop_c | obst_c
         drv = np.zeros((ny, nx), bool) if driven is None else (np.asarray(driven, bool) & unknown)
-        shadow = unknown & ~drv & self._shadow(known | drv, fill, gx, gy, step_c | drop_c, p, res, max_drop, tan_cap, obst_c & known)
+        shadow = np.zeros((ny, nx), bool) if seen_only else unknown & ~drv & self._shadow(known | drv, fill, gx, gy, step_c | drop_c, p, res, max_drop, tan_cap, obst_c & known)
         unknown = unknown & ~drv                    # ground the wheels have been on is not unknown (its height: the local fill)
 
         # ---- hard limits
-        sl = np.nan_to_num(slope, nan=0.0)
+        sl = no_nan(slope)
         best_lim = max(s_lim, side_lim)
         slope_c = known & fit_ok & (sl > best_lim)
         side_c = known & fit_ok & (sl > min(s_lim, side_lim)) & ~slope_c
-        rough_c = known & fit_ok & (np.nan_to_num(rough, nan=0.0) > max_rough)
+        rough_c = known & fit_ok & (no_nan(rough) > max_rough)
         pol = L["unknown"]
-        if pol == "lethal":
+        if seen_only:
+            unk_leth = np.zeros((ny, nx), bool)
+        elif pol == "lethal":
             unk_leth = unknown.copy()
         elif pol == "allowed_near_known":
             ok_known = (known & ~hazard).astype(np.uint8)
@@ -375,32 +459,16 @@ class Traversability:
         near_edge = cv2.dilate((step_c | obst_c | drop_c).astype(np.uint8), np.ones((kw, kw), np.uint8)).astype(bool)
         reason[(slope_c | rough_c) & near_edge & ~(step_c | obst_c | drop_c | shadow)] = STEP
 
-        # ---- soft costs (minus a 3-sigma noise floor from the map variance: sensor noise is not a cost; hard limits use raw values)
-        g = 1.0 + 2.0 * risk
-        nf = 3.0 * np.sqrt(np.nan_to_num(np.asarray(var, np.float32), nan=0.0)) if var is not None else 0.0
-        terms = {
-            SLOPE: np.where(known, sl / s_lim, 0.0),
-            STEP: np.where(known, (step - 1.41 * nf) / max_step, 0.0),
-            ROUGH: np.where(known, (np.nan_to_num(rough, nan=0.0) - nf / 3.0) / max_rough, 0.0),
-            DROP: np.where(known, (below - nf) / max_drop, 0.0),
-            OBSTACLE: np.where(known, (above - nf) / max_step, 0.0),
-        }
-        T = np.stack([np.clip(t, 0.0, 1.0) for t in terms.values()]).astype(np.float32)
-        codes = np.array(list(terms.keys()), np.uint8)
-        Tg = T ** g
-        tmax = Tg.max(axis=0)
-        soft = np.minimum(tmax + 0.2 * (Tg.sum(axis=0) - tmax), 0.95)
-        soft = np.where(unknown, float(p["unknown_cost"]) ** g, soft)
-        soft *= (1.0 - 0.7 * risk)
-        dom = codes[T.argmax(axis=0)]
-        soft_reason = np.where(T.max(axis=0) >= 0.5, dom, OK).astype(np.uint8)
-        soft_reason[side_c] = SIDE_SLOPE
-        soft_reason[unknown] = UNKNOWN
-        cost = np.where(lethal, 1.0, soft).astype(np.float32)
-        reason = np.where(lethal, reason, soft_reason).astype(np.uint8)
-
+        # ---- soft costs: which one dominates (reason of the cells that are not lethal), how much (cost, on demand)
         self.known, self.shadow = known, shadow
-        self.cost, self.lethal, self.reason = cost, lethal, reason
+        self.lethal, self._reason = lethal, reason
+        self._soft_in = (known, unknown, side_c, None if var is None else np.asarray(var, np.float32), sl, step, rough, below, above, s_lim, max_step,
+                         max_rough, max_drop)
+        self._cost, self._cost_in = np.zeros((0, 0), np.float32), None
+        if not seen_only:                       # var is the live map's: the terms are taken now
+            T, soft = self._soft_reason(slice(None))
+            self.reason = np.where(lethal, reason, soft.reshape(ny, nx)).astype(np.uint8)
+            self._cost_in = ([v.reshape(ny, nx) for v in T], unknown, lethal, float(p["unknown_cost"]), risk)
         self.slope, self.gx, self.gy = slope, gx, gy
         self.roughness = rough.astype(np.float32)
         self.step, self.above, self.below = step, above, below
