@@ -1832,10 +1832,12 @@ class AutonomyCore:
         """Every tick: the speed cap from the ground class under and ahead of the rover (terrain.use.speed)."""
         tr = self.terrain
         try:
+            rb = self.cfg["robot"]
+            self.safety.rear_seen = bool(tr.use("safety") and tr.trusted(self) and tr.free_behind(
+                tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["width_m"]), 0.35))
             if tr.use("speed") and tr.trusted(self):
                 if t - self._tr_use_t >= 0.1:
                     self._tr_use_t = t
-                    rb = self.cfg["robot"]
                     self._tr_cap = tr.ground_speed(tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["v_max_mps"]))
                 fwd, back = getattr(self, "_tr_cap", (None, None))
                 self.safety.set_ground_speed(t, fwd, back)

@@ -39,6 +39,8 @@ class SafetySupervisor:
         self.no_forward = ""          # non-empty = the depth camera sees nothing in front (sensor_guard.py): no driving forward
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
         self.ground = None            # terrain classes: (t, v_forward or None, v_backward or None) speed caps for rough / harsh ground
+        self.rear_seen = False        # the core says so every tick: the floor map measured the ground behind in this run and it is drivable
+        self._rear_ok = False         # ... as used in this cycle (one answer counts for one cycle, so it can never be old)
         self.slow = None              # map3d: (t, points (N,2) robot frame, v_mps) remembered obstacles: a speed cap only, never a stop
         self.scan = None
         self.back_m = 0.0             # length of the current straight reverse run (m); reset by real forward driving
@@ -64,7 +66,10 @@ class SafetySupervisor:
         return v * (scan_age + self.sc["processing_delay_s"] + self.sc["cmd_delay_s"]) + self.stop_distance(v) + self.sc["margin_m"]
 
     def reverse_limit(self, work):
-        return float(self.sc["reverse_max_work_m"] if work else self.sc["reverse_max_m"])
+        lim = float(self.sc["reverse_max_work_m"] if work else self.sc["reverse_max_m"])
+        if self._rear_ok:
+            lim = max(lim, float(self.sc["reverse_max_seen_m"]))        # not blind: this run measured the ground behind (floor map)
+        return lim
 
     def _limit_reverse(self, v, work):
         """Cap one continuous reverse run (the rover has no rear camera, the LiDAR sees little behind it). Returns the allowed v. The speed is
@@ -258,6 +263,7 @@ class SafetySupervisor:
         return DriveCommand(v=0.0, w=0.0, reason=why)
 
     def filter(self, t, dt, cmd, frame):
+        self._rear_ok, self.rear_seen = self.rear_seen, False
         info = self.info
         info.update(limit="", clearance=None, blocked=False, held=False, pre_v=0.0, pre_w=0.0, source="")
         if frame.estop:

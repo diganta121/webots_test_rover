@@ -1013,6 +1013,7 @@ safety:
   stop_distance_table: null    # optional {speed_mps: stop_distance_m} measured on sand; overrides decel_mps2
   reverse_max_m: 0.5           # a straight reverse run never exceeds this (no rear camera, little rear LiDAR). Pivots do not reset it
   reverse_max_work_m: 2.0      # the same limit while the mission is excavating / dumping (retreat from the dig, dump)
+  reverse_max_seen_m: 1.5      # ... and this while the floor map measured the ground behind in this run and it is drivable (only when it may steer: terrain.use.safety)
   reverse_reset_fwd_m: 0.2     # forward driving this far ends a reverse run (the budget is full again)
   accel_mps2: 0.6              # steep trapezoidal ramp up
   decel_ramp_mps2: 1.2         # steep ramp down (faster than up)

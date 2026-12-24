@@ -81,6 +81,17 @@ class SafetyJudgeTests(unittest.TestCase):
             p = self.points(synth.Scene().disc(1.9, 0.0, 0.25, h), np.arange(0.0, 0.75, 0.1))      # the nose is 0.2 m before the edge
             self.assertGreater(int((np.hypot(p[:, 0] - 1.2, p[:, 1]) < 0.5).sum()), 0, name)
 
+    def test_ground_behind_counts_as_free_only_when_measured_and_drivable(self):
+        rt = TerrainRuntime(CFG)
+        for k, x in enumerate(np.arange(0.0, 2.05, 0.1)):
+            rt.emap.integrate(frame_cloud(synth.Scene(), x, 0.0, 0.0, t=0.1 * k), (x, 0.0, 0.0), 0.0, 0.1 * k)
+        rt.trav.update(rt.emap.despeckled(), None, rt.risk)
+        rt._update_classes()
+        self.assertTrue(rt.free_behind((2.2, 0.0, 0.0), 0.5, 0.5, 0.35))
+        self.assertFalse(rt.free_behind((0.3, 0.0, 0.0), 0.5, 0.5, 0.35), "never seen")
+        rt.classes[(np.abs(rt.emap.cell_to_world(*np.meshgrid(np.arange(rt.emap.nx), np.arange(rt.emap.ny)))[0] - 1.8) < 0.06)] = C.OBSTACLE
+        self.assertFalse(rt.free_behind((2.2, 0.0, 0.0), 0.5, 0.5, 0.35), "a stone behind")
+
     def test_a_hill_crest_does_not(self):
         p = self.points(synth.Scene().ramp(0.8, 1.8, -2.0, 2.0, 12.0), np.arange(0.0, 1.5, 0.1))
         self.assertEqual(int(((p[:, 0] > 0.3) & (np.abs(p[:, 1]) < 0.5)).sum()), 0)

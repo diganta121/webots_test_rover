@@ -1,5 +1,15 @@
 # TODO
 
+## New navigation on the floor map (2026-12-24; branch `nav/realsense-explorer`, `caterpillar_autonomy/docs/PLAN_NAV.md`)
+- [x] Floor map drives Nav2 (Smac 2D + Regulated Pure Pursuit); height drift, false obstacles and the two-judges problem fixed — e158215
+- [ ] 🟡 Webots table: easy3 / easy2 / easy, 3 layouts each, and medium; decide the default `explorer.controller`
+- [ ] 🟡 10-30 s lost on hill crests per run: the local safety map still sees "steep terrain" where the floor map does not
+- [ ] 🟢 Webots fault batch (`tools/webots_faults.py`, 8 runs), sensor fault table with 3 seeds, 40 fuzz cases again with the fixed harness
+- [ ] 🟡 Fuzz case 30: camera + YOLO only (no range sensor) drives into a rock at 0.3 m/s (`docs/FUZZ_RESULTS.md`)
+- [ ] 🟢 Map survives restart and a real tag correction, shown in Webots; `/mesh` pictures in `docs/img/`
+- [ ] 🟢 Hardware start with a simulated source: `rover.sh up sim --nav explorer --floor-map steer`; rover: everything UNVERIFIED
+- [ ] 🔴 Before `--floor-map steer` on the rover: stop test at a real hole and a low rock (safety and planner share the rules)
+
 ## Field-test readiness goal (2026-12-24; branch `nav/realsense-explorer`; Tracks A/B/C, see `caterpillar_autonomy/EXPLORER.md`)
 - [ ] 🟡 Fix the pattern tests (`tools/run_part.py pattern`, `PatternRunner`): the unit tests `tests.test_tools.PatternTests` + `AutoTuneTests` (8) and `test_pattern_preflight` (5) PASS in the kinematic simulator on 2026-12-24, so what fails is on the rover / in Webots: reproduce there (log the pattern result vs truth) and fix. (owner, 2026-12-24)
 - [ ] 🟡 Fix the self tuning (`autotune.py`, `AutoTuner` experiments): unit tests pass in the simulator; reproduce the failure on the rover / Webots, then fix. (owner, 2026-12-24)

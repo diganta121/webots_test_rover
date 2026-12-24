@@ -226,6 +226,25 @@ class TerrainRuntime:
         ix, iy = self.emap.world_to_cell(x, y)
         return bool(m is not None and 0 <= ix < self.emap.nx and 0 <= iy < self.emap.ny and m[iy, ix])
 
+    def free_behind(self, pose, length_m, width_m, dist_m):
+        """True when the strip behind the tail (the body's width, dist_m long) was measured in this run and is drivable: at most 3 % of it unknown and
+        nothing impassable in it. The evidence that lets the rover back out of a corner without a rear sensor."""
+        m = self._drivable()
+        if m is None or pose is None:
+            return False
+        C, res = self._class_consts(), float(self.emap.res)
+        d = -0.5 * length_m - np.arange(0.0, dist_m + 1e-6, 0.5 * res)
+        w = np.linspace(-0.5 * width_m, 0.5 * width_m, max(3, int(width_m / res) + 1))
+        D, S = (a.ravel() for a in np.meshgrid(d, w))
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        ix = np.floor((pose[0] + c * D - s * S - self.emap.ox) / res).astype(int)
+        iy = np.floor((pose[1] + s * D + c * S - self.emap.oy) / res).astype(int)
+        if (ix < 0).any() or (iy < 0).any() or (ix >= self.emap.nx).any() or (iy >= self.emap.ny).any():
+            return False
+        if np.isin(self.classes[iy, ix], C.IMPASSABLE).any():
+            return False
+        return float(m[iy, ix].mean()) >= 0.97
+
     def suspect(self):
         """Unseen ground that may hide a hole (bool, elevation grid): the route planner counts it as HARSH until it has been looked at."""
         return self._hidden((self.emap.ny, self.emap.nx))

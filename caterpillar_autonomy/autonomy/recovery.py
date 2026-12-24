@@ -291,7 +291,15 @@ class Recovery:
         rb = self.cfg["robot"]
         ok, _ = rear_known_free(getattr(c, "grid", None), getattr(c, "pose", None), rb["length_m"], rb["width_m"],
                                 dist + float(self.cfg["lidar"].get("avoid_backoff_margin_m", 0.15)))
-        return ok or self._rear_on_trail(dist)
+        return ok or self._rear_on_trail(dist) or self._rear_on_floor_map(dist)
+
+    def _rear_on_floor_map(self, dist):
+        """The floor map (when it may steer) measured the ground behind in this run and it is drivable."""
+        tr, p = getattr(self.core, "terrain", None), getattr(self.c, "pose", None)
+        if tr is None or p is None or not tr.use("safety"):
+            return False
+        rb = self.cfg["robot"]
+        return bool(tr.free_behind((p.x, p.y, p.yaw), float(rb["length_m"]), float(rb["width_m"]), dist))
 
     def _rear_on_trail(self, dist):
         return rear_on_trail(getattr(self.core, "trail", None), getattr(self.c, "pose", None), self.cfg["robot"]["length_m"], dist,

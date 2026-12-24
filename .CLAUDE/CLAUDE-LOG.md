@@ -328,3 +328,11 @@
 - Webots (visible, one at a time, none killed): easy DONE 549 s, easy2 DONE 757 s, easy3 DONE 1172 s, brain world ok; none a full pass. No commit made.
 - Track C item 3 (Webots acceptance): easy / easy2 / easy3 visible zone runs recorded in `caterpillar_autonomy/EXPLORER.md` (DONE 549 / 757 / 1172 s, acceptance checks failed, brain world ok). Known suite failures named in TODO.md.
 - Known failures debugged by Sonnet agents (A/B/C, `caterpillar_autonomy/docs/KNOWN_TEST_FAILURES.md`): real code fixes in `lidar_proc.astar`, `terrain/traversability._shadow`, `stvl` (`stvl.confirm_frames`); stale tests updated; open: learned_map x2, arena_edge spectators (owner decision), ArenaAcceptance. easy3 re-run after the fixes: DONE 1721 s, 4/8 digs, checks still failed. Nothing committed.
+
+## 2026-12-24 (evening) — new navigation on the floor map (goal: default driver, ready for a supervised field test)
+- Floor map in Webots failed five times on easy3 layout 2; causes and fixes in `caterpillar_autonomy/EXPLORER.md` ("Floor map + Smac + Pure Pursuit in Webots"). Final code: layout 2 and layout 1 pass (8/8 digs, no touches). Each fix was proven on the recorded depth pictures before the next Webots run.
+- Decision: one judge (`terrain/classes.py`) for the route planner AND the safety stop; the safety map stays local and position-free. Risk noted in `FIELD_TEST.md`: test the stop at a real hole and a low rock before the floor map may steer.
+- Decision: ground seen only from farther than 2 m never closes a way (`fuse.confirm_range_m`).
+- Side agents: Nav2 clean-up + time bank without lanes + three sensor modes (`docs/PLAN_NAV.md`), hardware switch `--floor-map record|steer` and FIELD_TEST.md, Webots fault batch (`tools/webots_faults.py`, not run yet), fuzz findings (`docs/FUZZ_RESULTS.md`).
+- Lesson: no other heavy process during a Webots run (99 false link losses); lock file `SIM_RUNNING`.
+- Commit e158215 (local).

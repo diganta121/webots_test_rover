@@ -36,6 +36,20 @@ class ReverseLimitTests(IsolatedTest):
             moved += out.v * DT
         return moved
 
+    def test_reverse_over_ground_the_floor_map_measured_goes_further_but_not_for_ever(self):
+        """Webots 2026-12-24, easy layout 2: nose at the wall, no room to turn, the 0.5 m used up: parked for 1000 s on ground it had measured."""
+        moved = 0.0
+        for i in range(int(30 / DT)):
+            self.sup.rear_seen = True                            # the core says it anew every cycle
+            moved += self.sup.filter(i * DT, DT, DriveCommand(v=-0.3, w=0.0), Frame()).v * DT
+        self.assertAlmostEqual(moved, -self.sc["reverse_max_seen_m"], delta=0.06)
+
+    def test_one_answer_counts_for_one_cycle(self):
+        self.drive(-0.3, secs=20)
+        self.sup.rear_seen = True
+        self.sup.filter(20.0, DT, DriveCommand(v=-0.3, w=0.0), Frame())
+        self.assertGreater(self.drive(-0.3, secs=5), -0.03)
+
     def test_plain_reverse_stops_at_half_a_metre(self):
         moved = self.drive(-0.3, secs=20)
         self.assertGreater(moved, -self.sc["reverse_max_m"] - 0.02)
