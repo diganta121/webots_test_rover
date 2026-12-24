@@ -5,6 +5,10 @@ It is built around your `motor_esp32.ino` protocol, your Delta2C-PRO LiDAR sketc
 the `catterpillar-rover.wbt` device names and the rulebook arena (9 x 5 m: start zone, obstacle zone, excavation zone,
 construction zone with the berm).
 
+## Branch and status (2026-12-25)
+
+Current branch: `nav/realsense-explorer` (on GitHub, 117 commits ahead of `main`; `main` is the 2026-12-11 state). It holds everything: v1 to v6, `ai-vlm`, `rules-2026`, `calib-lab`, V7 RealSense / terrain / VIO, the v8 / v9 work, the ROS 2 node stack, and since 2026-12-13 the Nav2 explorer on the persistent 3D floor map (the default start since 2026-12-25, `--nav explorer`; `--nav native` is our own navigator). Verified in the kinematic simulator and Webots; **not yet on the real rover with this version.** Timeline and branch table: the root `../README.md`; merge record of the early branches: `../docs/BRANCHES.md`; open work: `../TODO.md`. Finished run analyses and result reports are in `reports/`; old READMEs in `../docs/archive/readmes/`.
+
 ## The rover now (2026-12-23)
 
 * **On the real rover:** START_HERE.md (quick test), FIELD_TEST.md (one hour, one page), OPEN_ITEMS.md (what is open).
@@ -22,7 +26,10 @@ The ROS 2 stack (Jazzy, in WSL `cac-jazzy`) runs the nodes; the hardware host (`
 .\scripts\rover.ps1 check                       # what is missing (run again after setup)
 .\scripts\rover.ps1 setup                       # a newer OpenCV for the stack (no sudo)
 .\scripts\rover.ps1 up sim                      # simulator; also: up webots | up hw | up monitor; Ctrl+C stops all
+.\scripts\rover.ps1 up webots -Nav native       # the default is -Nav explorer (Nav2 on the 3D floor map, since 2026-12-25); native = our own navigator
 ```
+
+Default start since 2026-12-25: `--nav explorer` (Nav2 with Smac 2D + Regulated Pure Pursuit on the 3D floor map). Our own navigator: `--nav native` / `-Nav native`. The floor map steers in the simulators; on the real rover it only records unless `--floor-map steer` is typed (UNVERIFIED on the rover). Webots course runs: `python3 tools/zone_eval.py --case easy3:9x5 --seeds 1 2 3 ...`; the case option `clutterN` (for example `easy3:9x5:clutter8`) adds N random rocks and N / 4 craters, a new layout per seed. Results: `EXPLORER.md`.
 
 Full guide (modes, options, what each node does, topics, safety, the real rover checklist, troubleshooting): **`ROS_HOWTO.md`**. Design: `../docs/ROS2_DESIGN.md`.
 
@@ -144,7 +151,7 @@ Ports and the camera can be picked in the dashboard **Connections** tab and are 
 | v4 | Multi-rate threads with time-stamped data, UKF pose filter, faster tag detection and scan matching, LiDAR deskew, every 100 Hz IMU sample, camera gyro, sand-safe search (720 deg cap per spot, vantage point / open space / explore), marker memory. |
 | v5 | Dashboard: what-it-is-doing text, command chain, ESP serial traffic, timing graphs. Behaviour tab (editable mission plan, thresholds, search order). Waypoints and routes. 30 fps vision, 20-200 Hz control loop. Camera focal-length calibration without a chessboard, turn check and turn guards, budgeted calibration motions, worker watchdog. |
 | v6 | **Record and replay** real runs (REC button / `--record`, `tools/replay.py`, `main_replay.py`). **Path drawing** of what the rover did and tried to do (`tools/plot_run.py`, dashboard Runs tab). **Jetson Orin Nano** ready (Python 3.10, platform settings, TensorRT, V4L2 / GStreamer camera; JETSON.md). YOLO on the laptop GPU. Pose-filter presets; particle filter dropped. Flat tags in Webots. See USAGE.md section 17 and docs/archive/PLAN_v6.md. |
-| v7 (in progress, branch `v7-realsense-3d`) | **RealSense D435i as the range sensor** (LiDAR optional): depth SLAM with the LiDAR off (`slam.range_source`), a gravity-aligned **2.5D elevation map**, **traversability** with hard limits + a risk slider (slope, side slope, step, roughness, drop, hidden holes), **safe-ground memory**, terrain-aware planning, D435i IMU + RGB-D **VIO** odometry, terrain worlds in kinsim / Webots. Everything behind switches (`terrain.enabled`). See docs/archive/PLAN_v7.md, V7_PROGRESS.md, V7_RESULTS.md. |
+| v7 (in progress, branch `v7-realsense-3d`) | **RealSense D435i as the range sensor** (LiDAR optional): depth SLAM with the LiDAR off (`slam.range_source`), a gravity-aligned **2.5D elevation map**, **traversability** with hard limits + a risk slider (slope, side slope, step, roughness, drop, hidden holes), **safe-ground memory**, terrain-aware planning, D435i IMU + RGB-D **VIO** odometry, terrain worlds in kinsim / Webots. Everything behind switches (`terrain.enabled`). See docs/archive/PLAN_v7.md, reports/V7_PROGRESS.md, reports/V7_RESULTS.md. |
 | Webots | `tools/make_world.py` builds `worlds/lunar_arena.wbt` from the layout (rocks, craters, zones, tags, supervisor truth). The adapter now reads the accelerometer, gyro and the `camera depth` RangeFinder of your world. |
 
 ## The arena and coordinates (short version)

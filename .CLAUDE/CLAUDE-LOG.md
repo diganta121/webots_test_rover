@@ -336,3 +336,18 @@
 - Side agents: Nav2 clean-up + time bank without lanes + three sensor modes (`docs/PLAN_NAV.md`), hardware switch `--floor-map record|steer` and FIELD_TEST.md, Webots fault batch (`tools/webots_faults.py`, not run yet), fuzz findings (`docs/FUZZ_RESULTS.md`).
 - Lesson: no other heavy process during a Webots run (99 false link losses); lock file `SIM_RUNNING`.
 - Commit e158215 (local).
+
+## 2026-12-24/25 (night) — Nav2 on the 3D floor map becomes the default; Webots queue q1..q10 and `final`
+- Gate: no motor command to a real serial port; Webots and simulators only. Everything on the real rover stays UNVERIFIED.
+- Commits: 70a7a93 (back out over measured ground), aec770e (Nav2 stack default, routes, ladder, camera odometry, `brain_fast`), c7bcdd8 (crater ring, quality of camera answers). Branch `nav/realsense-explorer`; `perf/terrain-step` has the same tip.
+- Webots (queue of 10 earlier code states, then the frozen `final` code): `final` easy, easy2, easy3 x 3 seeds = 9 PASS (337-414 s). Earlier: 12 PASS, 4 FAIL with a result, 6 stopped by hand, 2 with no result line. `medium` was not run on `final` (last: 1 FAIL, 1 PASS).
+- Failures of the night and causes (details `caterpillar_autonomy/EXPLORER.md`, "Nav2 on the 3D floor map is the default"): seam read as a wall; old obstacle grid closing the route; route planner starving the brain (own process now); IMU queue that never drained (88 s hold, `brain_fast`); near memory without a limit; flat-floor visual odometry on hills; crater rim.
+- Docs this session (documentation only, no code): EXPLORER.md section, ROS_HOWTO.md and README.md (default `--nav explorer`, `--floor-map`, `clutterN`), TODO.md, docs/README.md, docs/BRANCHES.md, `.CLAUDE/CLAUDE.md` (stale lines fixed), `caterpillar_autonomy/CLAUDE.md` (module map, invariants 20-23), four links to the moved reports fixed.
+- Found: reports were moved to `caterpillar_autonomy/reports/` by another agent; links in documents fixed; `TASKS_v7.json`, `PROMPT_v7_AUTONOMOUS.md` and code comments naming `PLAN_v*.md` left (listed in TODO.md).
+- Not done: `medium` on the final code, `clutterN` runs in Webots, pull request into `main`.
+
+## 2026-12-25 - READMEs reviewed, old ones archived (subagent)
+- Root README: status rewritten, timeline and branch table added; old version kept in `docs/archive/readmes/README_root_2026-12-06.md`.
+- `caterpillar_autonomy/ros/README.md` (superseded) archived to `docs/archive/readmes/`, a short pointer left in place.
+- `caterpillar_autonomy/README.md`, `docs/README.md`, `docs/BRANCHES.md`: current branch and status added. `gazebo/README.md`, `models/README.md`, `START_HERE.md` checked, left as they are.
+- Eight finished reports moved to `caterpillar_autonomy/reports/`; links fixed.

@@ -1,6 +1,6 @@
 # easy3:9x5 seed 1, Explorer, after the 12-24 code fixes: log analysis (read-only, one seed)
 
-Data: `logs/eval/z_easy3_after_1224/{runs.jsonl, zeval_0gm788ja/{rows.jsonl, ros.log, rover_overrides.json}}`, before = `logs/eval/z_easy3_1224/`, `docs/EASY3_RUN_ANALYSIS_2026-12-24.md`.
+Data: `logs/eval/z_easy3_after_1224/{runs.jsonl, zeval_0gm788ja/{rows.jsonl, ros.log, rover_overrides.json}}`, before = `logs/eval/z_easy3_1224/`, `EASY3_RUN_ANALYSIS_2026-12-24.md` (same folder).
 Times = SIM seconds (rows.jsonl). Wall-time ros.log lines were mapped to sim time through the 1 Hz ALIGN truth poses. Footprint 0.47 x 0.51 (as the scorer), truth layers regenerated with `zone_eval.make_run`.
 `ros.log` has no brain safety events: "who drove" comes from rows (`state`, `nav`, `lim`, `cmd`) and Nav2 lines. Inferred points are marked (inf).
 

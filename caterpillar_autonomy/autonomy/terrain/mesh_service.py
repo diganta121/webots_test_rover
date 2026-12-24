@@ -11,8 +11,18 @@ import numpy as np
 from . import mesh as M
 
 
+def _fin(x):
+    """A finite float rounded for JSON, else None."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(x, 2) if np.isfinite(x) else None
+
+
 class MeshService:
     ROUTE_RGB = {"fastest": (255, 255, 255), "optimal": (60, 200, 255)}
+    Z_SCALE = 2.0                               # heights are drawn this much taller than they are (the viewer divides it out for the readout)
     KINDS = ("terrain", "map3d", "elevation", "voxels", "map")
 
     def __init__(self, core_getter, lock=None, height_m=0.5):
@@ -46,7 +56,14 @@ class MeshService:
                 rb = (cfg.get("robot") or {}) if hasattr(cfg, "get") else {}
                 rover = (float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]), float(rb.get("length_m", 0.47)), float(rb.get("width_m", 0.51)))
             rev = (snap.rev, None if r is None else round(r["t"], 2), None if rover is None else tuple(round(q, 1) for q in rover[:2]) + (round(rover[2], 1),))
-            return rev, lambda: M.terrain_mesh(snap, cls, routes, z_scale=1.5, rover=rover)
+            meta = dict(z_scale=self.Z_SCALE)
+            if rover is not None:
+                meta["rover"] = dict(x=rover[0], y=rover[1], yaw=rover[2])
+            if r is not None:                   # what the legend shows: the time and length of each way
+                lens = {m: float(np.hypot(*np.diff(np.asarray(p, float), axis=0).T).sum()) for m, p in (r.get("shown") or {}).items() if p is not None and len(p) > 1}
+                meta["routes"] = {m: dict(time_s=_fin((r.get("times") or {}).get(m)), length_m=_fin(lens.get(m))) for m in (r.get("shown") or {})}
+                meta["route_driven"] = r.get("mode")
+            return rev, lambda: M.terrain_mesh(snap, cls, routes, z_scale=self.Z_SCALE, rover=rover, meta=meta)
         if kind == "map3d":
             m = getattr(c, "map3d", None)
             if m is None:

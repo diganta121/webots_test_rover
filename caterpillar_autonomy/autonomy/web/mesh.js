@@ -15,7 +15,7 @@
   var loc = { p: gl.getAttribLocation(pr, "p"), n: gl.getAttribLocation(pr, "n"), c: gl.getAttribLocation(pr, "c"),
               M: gl.getUniformLocation(pr, "M"), V: gl.getUniformLocation(pr, "V"), L: gl.getUniformLocation(pr, "L") };
   var bufV = gl.createBuffer(), bufI = gl.createBuffer(), bufW = gl.createBuffer(), nIdx = 0, nWire = 0, ext = gl.getExtension("OES_element_index_uint");
-  var cam = { yaw: 0.8, pitch: 0.7, dist: 10, tx: 0, ty: 0, tz: 0 }, home = null;
+  var FOV = 0.9, basis = null, cam = { yaw: -Math.PI / 2, pitch: 0.95, dist: 10, tx: 0, ty: 0, tz: 0 }, home = null, mesh = null, info = {}, follow = false;
 
   function parsePly(buf) {
     var u8 = new Uint8Array(buf), s = "", i = 0;
@@ -41,8 +41,10 @@
     var mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
     for (var i = 0; i < m.nv; i++) for (var d = 0; d < 3; d++) { var v = m.vert[i * 9 + d]; if (v < mn[d]) mn[d] = v; if (v > mx[d]) mx[d] = v; }
     cam.tx = (mn[0] + mx[0]) / 2; cam.ty = (mn[1] + mx[1]) / 2; cam.tz = (mn[2] + mx[2]) / 2;
-    cam.dist = 1.2 * Math.max(mx[0] - mn[0], mx[1] - mn[1], 1);
-    home = Object.assign({}, cam, { yaw: 0.8, pitch: 0.7 });
+    var ex = Math.max(mx[0] - mn[0], 1), ey = Math.max(mx[1] - mn[1], 1), asp = cv.clientWidth / Math.max(cv.clientHeight, 1);
+    cam.dist = 1.2 * Math.max(ey / 0.9, ex / (0.9 * asp)) + 1.5;       // the whole floor fits width and height at the tilted view
+    home = Object.assign({}, cam, { yaw: -Math.PI / 2, pitch: 0.95 });   // looking from the south edge (y = 0 side) towards the north
+    mesh = m;
   }
   function mul(a, b) { var o = new Float32Array(16); for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) { var s = 0;
     for (var k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = s; } return o; }
@@ -53,6 +55,7 @@
     var f = [t[0] - e[0], t[1] - e[1], t[2] - e[2]], l = Math.hypot(f[0], f[1], f[2]); f = f.map(function (x) { return x / l; });
     var s = [f[1] * 1 - f[2] * 0, f[2] * 0 - f[0] * 1, 0]; l = Math.hypot(s[0], s[1]) || 1; s = [s[0] / l, s[1] / l, 0];
     var u = [s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]];
+    basis = { e: e, f: f, s: s, u: u };
     return new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0,
       -(s[0]*e[0]+s[1]*e[1]+s[2]*e[2]), -(u[0]*e[0]+u[1]*e[1]+u[2]*e[2]), (f[0]*e[0]+f[1]*e[1]+f[2]*e[2]), 1]);
   }
@@ -61,8 +64,8 @@
     if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     gl.viewport(0, 0, w, h); gl.clearColor(0.08, 0.09, 0.11, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
     if (!nIdx) return;
-    gl.uniformMatrix4fv(loc.M, false, proj(0.9, w / h, cam.dist / 100, cam.dist * 20)); gl.uniformMatrix4fv(loc.V, false, view());
-    gl.uniform3f(loc.L, 0.4, -0.3, 1.0);
+    gl.uniformMatrix4fv(loc.M, false, proj(FOV, w / h, cam.dist / 100, cam.dist * 20)); gl.uniformMatrix4fv(loc.V, false, view());
+    gl.uniform3f(loc.L, -0.5, -0.6, 0.65);
     gl.bindBuffer(gl.ARRAY_BUFFER, bufV);
     gl.enableVertexAttribArray(loc.p); gl.vertexAttribPointer(loc.p, 3, gl.FLOAT, false, 36, 0);
     gl.enableVertexAttribArray(loc.n); gl.vertexAttribPointer(loc.n, 3, gl.FLOAT, false, 36, 12);
@@ -72,32 +75,96 @@
     gl.drawElements(wire ? gl.LINES : gl.TRIANGLES, wire ? nWire : nIdx, gl.UNSIGNED_INT, 0);
   }
   var shown = "", busy = false;
+  var PAL = [["easy", 84, 160, 92], ["medium", 236, 200, 64], ["hard", 236, 124, 36], ["obstacle", 200, 40, 52], ["crater", 122, 74, 176],
+             ["too steep", 150, 20, 110], ["not seen (filled)", 92, 98, 106], ["rover", 255, 0, 200], ["fastest way", 255, 255, 255], ["optimal way", 60, 200, 255]];
+  var ROUTE_NAME = { fastest: "fastest way", optimal: "optimal way" };
+  function fmtRoute(r) { return r && (r.time_s || r.length_m) ? (r.time_s != null ? r.time_s.toFixed(0) + " s" : "no time") + (r.length_m != null ? ", " + r.length_m.toFixed(1) + " m" : "") : "not planned"; }
+  function setLegend() {
+    var el = document.getElementById("legend"), a = info.area_m2 || {}, r = info.routes || {}, h = "";
+    PAL.forEach(function (c) {
+      var extra = "";
+      if (c[0] === "fastest way") extra = " <b>" + fmtRoute(r.fastest) + "</b>"; else if (c[0] === "optimal way") extra = " <b>" + fmtRoute(r.optimal) + "</b>";
+      else if (a[c[0].split(" (")[0]] != null) extra = " <small>" + a[c[0].split(" (")[0]] + " m\u00b2</small>";
+      h += '<span class="it"><i style="background:rgb(' + c[1] + "," + c[2] + "," + c[3] + ')' + (c[0].indexOf("way") > 0 ? ";height:5px" : "") + '"></i>' + c[0] + extra + "</span>";
+    });
+    el.innerHTML = h + (info.route_driven ? ' <span class="it"><small>driven: ' + info.route_driven + "</small></span>" : "") +
+      ' <span class="it"><small>black = never seen; the low red rim is the arena wall (drawn flat)</small></span>';
+  }
+  function followNow() {
+    if (follow && info.rover) { cam.tx = info.rover.x; cam.ty = info.rover.y; cam.tz = 0; }
+  }
   function load() {
     if (busy) return;
     var kind = document.getElementById("kind").value, same = kind === shown; busy = true; if (!same) msg.textContent = "loading " + kind + " ...";
-    document.getElementById("legend").style.display = kind === "terrain" ? "block" : "none";
+    var lg = document.getElementById("legend"); lg.style.display = kind === "terrain" ? "block" : "none";
+    var st = kind === "terrain" ? fetch("/api/mesh/status?kind=terrain&wait=0").then(function (r) { return r.json(); }).then(function (j) { info = j.info || {}; }).catch(function () {}) : Promise.resolve();
     fetch("/api/mesh.ply?kind=" + kind).then(function (r) {
       if (!r.ok) return r.json().then(function (j) { throw new Error(kind + ": " + (j.state || r.status)); });
       return r.arrayBuffer();
-    }).then(function (b) { var m = parsePly(b), view0 = Object.assign({}, cam); upload(m); if (same) cam = view0; shown = kind; msg.textContent = m.nf + " triangles, " + m.nv + " vertices"; draw(); })
-      .catch(function (e) { msg.textContent = /unavailable|building/.test(String(e.message)) ? String(e.message) + " (the floor map is empty or terrain.enabled is off; waiting)" : String(e.message || e); }).then(function () { busy = false; });
-    if (kind === "terrain") fetch("/api/mesh/status?kind=terrain").then(function (r) { return r.json(); }).then(function (j) {
-      var a = (j.info || {}).area_m2 || {}; document.getElementById("area").textContent = Object.keys(a).length ? "  |  m²: " + Object.keys(a).map(function (k) { return k + " " + a[k]; }).join(", ") : "";
-    }).catch(function () {});
+    }).then(function (b) { return st.then(function () { return b; }); }).then(function (b) {
+      var m = parsePly(b), view0 = Object.assign({}, cam); upload(m); if (same) cam = view0; shown = kind;
+      msg.textContent = m.nf + " triangles"; setLegend(); followNow(); draw();
+    }).catch(function (e) { msg.textContent = /unavailable|building/.test(String(e.message)) ? String(e.message) + " (the floor map is empty or terrain.enabled is off; waiting)" : String(e.message || e); }).then(function () { busy = false; });
   }
   setInterval(function () { if (document.getElementById("live").checked && !document.hidden) load(); }, 3000);
+
+  // hover readout: ray against the triangles on the CPU (a floor map has at most about 40 000 of them)
+  var ro = document.getElementById("readout"), pend = null;
+  function pick(px, py) {
+    if (!mesh || !basis) return null;
+    var w = cv.clientWidth, h = cv.clientHeight, th = Math.tan(FOV / 2), nx = (2 * px / w - 1) * th * (w / h), ny = (1 - 2 * py / h) * th;
+    var e = basis.e, f = basis.f, s = basis.s, u = basis.u, d = [f[0] + s[0] * nx + u[0] * ny, f[1] + s[1] * nx + u[1] * ny, f[2] + s[2] * nx + u[2] * ny];
+    var V = mesh.vert, I = mesh.idx, best = 1e18, bt = -1, bu = 0, bv = 0;
+    for (var t = 0; t < I.length; t += 3) {
+      var a = I[t] * 9, b = I[t + 1] * 9, c = I[t + 2] * 9;
+      var e1x = V[b] - V[a], e1y = V[b + 1] - V[a + 1], e1z = V[b + 2] - V[a + 2], e2x = V[c] - V[a], e2y = V[c + 1] - V[a + 1], e2z = V[c + 2] - V[a + 2];
+      var px_ = d[1] * e2z - d[2] * e2y, py_ = d[2] * e2x - d[0] * e2z, pz_ = d[0] * e2y - d[1] * e2x, det = e1x * px_ + e1y * py_ + e1z * pz_;
+      if (Math.abs(det) < 1e-12) continue;
+      var tx = e[0] - V[a], ty = e[1] - V[a + 1], tz = e[2] - V[a + 2], uu = (tx * px_ + ty * py_ + tz * pz_) / det;
+      if (uu < 0 || uu > 1) continue;
+      var qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, vv = (d[0] * qx + d[1] * qy + d[2] * qz) / det;
+      if (vv < 0 || uu + vv > 1) continue;
+      var tt = (e2x * qx + e2y * qy + e2z * qz) / det;
+      if (tt > 0 && tt < best) { best = tt; bt = t; bu = uu; bv = vv; }
+    }
+    if (bt < 0) return null;
+    var ia = I[bt], ib = I[bt + 1], ic = I[bt + 2], k = (1 - bu - bv >= bu && 1 - bu - bv >= bv) ? ia : (bu >= bv ? ib : ic), zs = info.z_scale || 1;
+    var A = ia * 9, B = ib * 9, C = ic * 9, ux = V[B] - V[A], uy = V[B + 1] - V[A + 1], uz = (V[B + 2] - V[A + 2]) / zs, wx = V[C] - V[A], wy = V[C + 1] - V[A + 1], wz = (V[C + 2] - V[A + 2]) / zs;
+    var nX = uy * wz - uz * wy, nY = uz * wx - ux * wz, nZ = ux * wy - uy * wx, nl = Math.hypot(nX, nY, nZ) || 1;
+    var col = [V[k * 9 + 6] * 255, V[k * 9 + 7] * 255, V[k * 9 + 8] * 255], name = "?", bd = 1e9;
+    PAL.forEach(function (c) { var dd = Math.abs(c[1] - col[0]) + Math.abs(c[2] - col[1]) + Math.abs(c[3] - col[2]); if (dd < bd) { bd = dd; name = c[0]; } });
+    return { x: e[0] + d[0] * best, y: e[1] + d[1] * best, z: (e[2] + d[2] * best) / zs, slope: Math.acos(Math.min(1, Math.abs(nZ) / nl)) * 180 / Math.PI, name: name };
+  }
+  function showPick(x, y) {
+    var h = pick(x, y);
+    ro.textContent = h ? h.name + "   height " + (h.z * 100).toFixed(1) + " cm   slope " + h.slope.toFixed(1) + "\u00b0   at x " + h.x.toFixed(2) + " y " + h.y.toFixed(2) + " m" : "";
+  }
+  function hover(ev) {
+    if (drag || shown !== "terrain" || pend) return;
+    var r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+    pend = requestAnimationFrame(function () { pend = null; showPick(x, y); });
+  }
+  var hp = /[?&]hover=(\d+),(\d+)/.exec(location.search);          // ?hover=px,py shows the readout for that pixel (permalink / test)
+  if (/[?&]follow=1/.test(location.search)) setTimeout(function () { document.getElementById("follow").onclick(); }, 5000);   // ?follow=1 starts in follow mode
+  if (hp) setTimeout(function () { showPick(+hp[1], +hp[2]); }, 6000);
   var drag = null;
   cv.addEventListener("pointerdown", function (e) { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; cv.setPointerCapture(e.pointerId); });
   cv.addEventListener("pointerup", function () { drag = null; });
-  cv.addEventListener("pointermove", function (e) { if (!drag) return; var dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
-    if (drag.pan) { var k = cam.dist * 0.002; cam.tx += (-Math.sin(cam.yaw) * dx + Math.cos(cam.yaw) * dy * Math.sin(cam.pitch)) * k;
+  cv.addEventListener("pointermove", function (e) { if (!drag) { hover(e); return; } var dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.pan) { var k = cam.dist * 0.002; follow = false; document.getElementById("follow").classList.remove("on");
+      cam.tx += (-Math.sin(cam.yaw) * dx + Math.cos(cam.yaw) * dy * Math.sin(cam.pitch)) * k;
       cam.ty += (Math.cos(cam.yaw) * dx + Math.sin(cam.yaw) * dy * Math.sin(cam.pitch)) * k; }
     else { cam.yaw -= dx * 0.01; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * 0.01)); } draw(); });
   cv.addEventListener("wheel", function (e) { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.001); draw(); }, { passive: false });
   cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   window.addEventListener("resize", draw);
-  document.getElementById("top").onclick = function () { cam.pitch = 1.5; cam.yaw = 0; draw(); };
-  document.getElementById("fit").onclick = function () { if (home) { cam = Object.assign({}, home); draw(); } };
+  document.getElementById("top").onclick = function () { cam.pitch = 1.5; cam.yaw = -Math.PI / 2; draw(); };
+  document.getElementById("fit").onclick = function () { if (home) { follow = false; document.getElementById("follow").classList.remove("on"); cam = Object.assign({}, home); draw(); } };
+  document.getElementById("follow").onclick = function () {
+    follow = !follow; this.classList.toggle("on", follow);
+    if (follow) { cam.dist = Math.min(cam.dist, 5); cam.pitch = 0.7; followNow(); } else if (home) cam = Object.assign({}, home);
+    draw();
+  };
   document.getElementById("reload").onclick = load; document.getElementById("kind").onchange = load; document.getElementById("wire").onchange = draw;
   load();
 })();

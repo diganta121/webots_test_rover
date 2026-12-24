@@ -7,15 +7,20 @@ html,body{margin:0;height:100%;background:#15181c;color:#d8dde3;font:14px system
 select,button{background:#2b323a;color:#d8dde3;border:1px solid #444c55;border-radius:4px;padding:4px 8px}
 #c{position:fixed;top:0;left:0;width:100%;height:100%;touch-action:none}
 #msg{margin-left:auto;opacity:.8}
-#legend{position:fixed;left:0;right:0;bottom:0;padding:8px 12px;background:#1e2329;z-index:2;display:none;line-height:1.8}
-#legend i{display:inline-block;width:14px;height:14px;border-radius:2px;margin:0 5px 0 12px;vertical-align:middle}
+#legend{position:fixed;left:0;right:0;bottom:0;padding:6px 12px;background:#1e2329;z-index:2;display:none;line-height:1.7}
+#legend .it{display:inline-block;margin-right:16px;white-space:nowrap}
+#legend i{display:inline-block;width:14px;height:14px;border-radius:2px;margin-right:5px;vertical-align:middle;border:1px solid #0006}
+#legend small{opacity:.75}
+#readout{position:fixed;left:12px;top:50px;z-index:2;background:#000a;padding:3px 8px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;pointer-events:none;min-height:1em}
+#readout:empty{display:none}
+button.on{background:#2f6fb0}
 </style></head><body>
 <div id="bar"><b>Mesh</b>
 <select id="kind"><option value="terrain">floor map (difficulty)</option><option value="map3d">obstacle blocks</option><option value="map">learned map</option><option value="voxels">voxel layer</option><option value="elevation">elevation</option></select>
-<button id="reload">Reload</button><button id="top">Top view</button><button id="fit">Reset view</button><label><input type="checkbox" id="wire"> wireframe</label><label><input type="checkbox" id="live" checked> live</label>
+<button id="reload">Reload</button><button id="top">Top view</button><button id="follow">Follow rover</button><button id="fit">Reset view</button><label><input type="checkbox" id="wire"> wireframe</label><label><input type="checkbox" id="live" checked> live</label>
 <span id="msg">drag = rotate, wheel / pinch = zoom, right drag = pan</span></div>
 <canvas id="c"></canvas>
-<div id="legend"><i style="background:#54a05c"></i>easy <i style="background:#ecc840"></i>medium <i style="background:#ec7c24"></i>hard <i style="background:#c82834"></i>obstacle <i style="background:#961a6e"></i>too steep <i style="background:#7a4ab0"></i>crater <i style="background:#5c626a"></i>not seen <i style="background:#ff00c8"></i>rover <i style="background:#fff;height:4px"></i>fastest way <i style="background:#3cc8ff;height:4px"></i>optimal way <span id="area"></span></div>
+<div id="legend"></div><div id="readout"></div>
 <script src="/auth.js"></script>
 <script src="/mesh.js"></script>
 </body></html>

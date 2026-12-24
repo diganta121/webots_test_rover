@@ -136,11 +136,11 @@ class WorldChannelTests(RoverTelemetryCase):
     def test_world_channel_carries_the_layout_once_and_the_extras_every_time(self):
         self.app.command("start")
         s = self.connect(["world"])
-        w = self.read_world(s, 3)
-        self.assertEqual(len(w), 3)
+        w = self.read_world(s, 4)
+        self.assertEqual(len(w), 4)
         self.assertIsNotNone(w[0]["layout"])
         self.assertIn("markers", w[0]["layout"])
-        self.assertIsNone(w[1]["layout"])                                        # unchanged: not sent again
+        self.assertIsNone(w[-1]["layout"])                                       # unchanged: not sent again (it may go out twice while a client joins)
         for k in ("route", "learned", "target", "crumbs", "markers_learned", "spots", "seen"):
             self.assertIn(k, w[1]["extras"])
         self.assertEqual(len(w[0]["flips"]), 2)
@@ -200,6 +200,9 @@ class GroundStationWorldTests(GroundStationCase):
                 a = {tuple(c) for c in mine[k]}
                 b = {tuple(c) for c in theirs[k]}
                 self.assertLessEqual(len(a ^ b), max(3, len(a) // 50), k)
+            elif k == "scan":                                                # the pose travels with 4 digits: a point may round to the next millimetre
+                self.assertEqual(len(mine[k]), len(theirs[k]), k)
+                self.assertLess(max((abs(u - v) for p, q in zip(mine[k], theirs[k]) for u, v in zip(p, q)), default=0.0), 0.0021, k)
             else:
                 self.assertEqual(mine[k], theirs[k], k)
         self.assertGreater(before, 0)

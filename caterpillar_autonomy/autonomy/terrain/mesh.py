@@ -120,13 +120,16 @@ def route_strip(path, height_at, rgb, width=0.10, lift=0.05):
     return v, f, np.tile(np.array([0, 0, 1], np.float32), (2 * m, 1)), np.tile(np.array(rgb, np.uint8), (2 * m, 1))
 
 
-DISPLAY_H_MIN_M, DISPLAY_H_MAX_M = -0.35, 0.45            # the picture only: arena walls and noise spikes are cut here so hills, rocks and craters stay readable
+DISPLAY_H_MIN_M, DISPLAY_H_MAX_M = -0.35, 0.25            # the picture only: arena walls and noise spikes are cut here so hills, rocks and craters stay readable
 STEEP_RGB = (150, 20, 110)                                  # too steep: dark magenta, not the obstacle red (the map class colour is the same red)
 ROVER_RGB = (255, 0, 200)
+WALL_BAND_M, WALL_DISPLAY_H_M = 0.65, 0.18             # obstacle cells in this strip along the map edge (the map has a 0.5 m margin round the arena) are the arena walls: drawn as one flat low rim (display only)
+ROVER_NOSE_RGB = (255, 200, 245)                            # the arrow on the roof
 
 
 def rover_box(pose, length, width, height_at, lift=0.02, h=0.22):
-    """A box for the rover at pose (x, y, yaw) with a nose wedge at the front: (vertices, faces, normals, colours). Flat-shaded, 5 faces + wedge."""
+    """A box for the rover at pose (x, y, yaw) with a light nose wedge at the front: (vertices, faces, normals, colours). Flat-shaded (own vertices and
+    a true normal per face), so the sides are darker than the top and the heading reads."""
     x, y, yaw = pose
     c, s = math.cos(yaw), math.sin(yaw)
     z0 = height_at(x, y) + lift
@@ -135,30 +138,41 @@ def rover_box(pose, length, width, height_at, lift=0.02, h=0.22):
     def pt(a, b, z):
         return [x + a * c - b * s, y + a * s + b * c, z]
     corners = [(-L, -W), (L, -W), (L, W), (-L, W)]
-    v, f = [], []
-    for k in range(4):                                       # side walls
+    v, f, nrm, col = [], [], [], []
+    top, nose = np.array(ROVER_RGB, np.float64), np.array(ROVER_NOSE_RGB, np.float64)
+    side_dirs = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]       # outward direction of each side in the robot frame
+    for k in range(4):
         a, b = corners[k], corners[(k + 1) % 4]
         i = len(v)
         v += [pt(*a, z0), pt(*b, z0), pt(*b, z0 + h), pt(*a, z0 + h)]
         f += [[i, i + 1, i + 2], [i, i + 2, i + 3]]
+        dx, dy = side_dirs[k]
+        nrm += [[dx * c - dy * s, dx * s + dy * c, 0.0]] * 4
+        col += [top * 0.8] * 4
     i = len(v)
     v += [pt(a, b, z0 + h) for a, b in corners]
     f += [[i, i + 1, i + 2], [i, i + 2, i + 3]]
-    i = len(v)                                               # nose: a wedge sticking out of the front, so the heading reads
-    v += [pt(L, -W * 0.6, z0 + h), pt(L, W * 0.6, z0 + h), pt(L + length * 0.45, 0.0, z0 + h)]
+    nrm += [[0.0, 0.0, 1.0]] * 4
+    col += [top] * 4
+    i = len(v)                                               # nose: a wedge lying on the roof, pointing forward, so the heading reads
+    v += [pt(L * 0.2, -W * 0.7, z0 + h + 0.005), pt(L * 0.2, W * 0.7, z0 + h + 0.005), pt(L * 1.15, 0.0, z0 + h + 0.005)]
     f += [[i, i + 1, i + 2]]
-    v = np.array(v, np.float32)
-    n = np.tile(np.array([0, 0, 1], np.float32), (len(v), 1))
-    return v, np.array(f, np.int32), n, np.tile(np.array(ROVER_RGB, np.uint8), (len(v), 1))
+    nrm += [[0.0, 0.0, 1.0]] * 3
+    col += [nose] * 3
+    return (np.array(v, np.float32), np.array(f, np.int32), np.array(nrm, np.float32), np.clip(np.array(col), 0, 255).astype(np.uint8))
 
 
-def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None):
+def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None, meta=None):
     """The floor as ONE surface, coloured by difficulty (classes.COLORS); routes: [(path, rgb)] drawn as ribbons on it;
     rover: (x, y, yaw, length_m, width_m) drawn as a box with a nose."""
     from types import SimpleNamespace
     from . import classes as K
     h, have, filled = fill_gaps(emap)
     h = np.clip(h, DISPLAY_H_MIN_M, DISPLAY_H_MAX_M)
+    band = np.zeros(h.shape, bool)
+    nb = max(1, int(round(WALL_BAND_M / float(emap.res))))
+    band[:nb, :] = band[-nb:, :] = band[:, :nb] = band[:, -nb:] = True
+    h = np.where(band & have & (np.asarray(cls) == K.OBSTACLE), np.float32(WALL_DISPLAY_H_M), h).astype(np.float32)
     m = heightfield_mesh(SimpleNamespace(h=h, seen=have, var=np.zeros_like(h), res=emap.res, ox=emap.ox, oy=emap.oy), color="flat", max_cells=10 ** 9,
                          z_scale=z_scale)
     if m.empty:
@@ -187,6 +201,7 @@ def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None):
         n0 = len(m.v)
         m.v, m.n, m.c = np.concatenate([m.v, r[0]]), np.concatenate([m.n, r[2]]), np.concatenate([m.c, r[3]])
         m.f = np.concatenate([m.f, r[1] + n0])
+    m.info.update(meta or {})
     m.info.update(kind="terrain", area_m2=K.summary(c, float(emap.res)), filled_m2=round(float(filled.sum()) * float(emap.res) ** 2, 2), z_scale=z_scale)
     return m
 

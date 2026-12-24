@@ -42,11 +42,13 @@ Verified on 2026-12-11: `colcon build` clean, `colcon test` 28/28.
 | `up hw` | `io_server.py --source hw` (the **real** rover) and the ROS nodes with `source:=hw` | **yes, the real rover** |
 | `up monitor` | RViz and the operator window only. No robot | no |
 
-Options (any mode): `-Nav native|nav2` (default `native`), `-NoRviz`, `-NoGui`, `-Stage N`, `-MaxPwm N` (caps every PWM on the host), `-Headless` (webots: no 3D view), `-Ai <spec>` (for example `ollama:qwen2.5vl:3b` or `mock`).
+Options (any mode): `-Nav explorer|native|nav2` (default **`explorer`** since 2026-12-25), `-FloorMap record|steer`, `-NoRviz`, `-NoGui`, `-Stage N`, `-MaxPwm N` (caps every PWM on the host), `-Headless` (webots: no 3D view), `-Ai <spec>` (for example `ollama:qwen2.5vl:3b` or `mock`).
 
 ```powershell
 .\scripts\rover.ps1 up sim
-.\scripts\rover.ps1 up sim -Nav nav2
+.\scripts\rover.ps1 up sim                       # = -Nav explorer: Nav2 (Smac 2D + Regulated Pure Pursuit) on the 3D floor map
+.\scripts\rover.ps1 up sim -Nav native            # our own navigator, as before 2026-12-25
+.\scripts\rover.ps1 up sim -Nav nav2              # Nav2 for the tag goals only (mission_node)
 .\scripts\rover.ps1 up webots -Headless
 .\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51     # 51 = 20 % PWM
 .\scripts\rover.ps1 status                        # PIDs the script recorded, and the WSL run processes
@@ -61,9 +63,17 @@ through a stop file, waits, then kills the process tree, then stops the WSL side
 **From WSL:** `bash scripts/rover.sh up webots` also works: it starts Webots on Windows and stops it again on Ctrl+C or `down`.
 (`up hw` and `up sim` from WSL run the hardware host inside WSL, which has no access to the COM ports: use `rover.ps1` for the real rover.)
 
-**Linux / Jetson:** `bash scripts/rover.sh up sim|hw|webots|monitor [--nav nav2] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]`.
+**Linux / Jetson:** `bash scripts/rover.sh up sim|hw|webots|monitor [--nav explorer|native|nav2] [--floor-map record|steer] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL]`.
 `up sim|hw` starts `io_server.py` itself unless `--no-server` (it then runs elsewhere). Ctrl+C or `bash scripts/rover.sh down` stops all.
 Not verified on a native Linux machine or a Jetson (section 11).
+
+## 3a. Default navigation and the floor map (2026-12-25)
+* `up` without `--nav` starts **`explorer`**. Old behaviour: `--nav native` (our navigator) or `--nav nav2`. NavFn + DWB inside explorer: `explorer.controller: dwb`.
+* `--floor-map record|steer` (needs `--nav explorer`, one run only, nothing is saved):
+  * In `sim` and `webots` the default is **steer**: the floor map plans, limits the speed and takes part in the safety stop.
+  * On `hw` the default is **record**: the map is built and shown, it cannot steer, slow or stop the rover. `--floor-map steer` on the rover is **UNVERIFIED**; do the stop test at a real hole and a low rock first (`FIELD_TEST.md`).
+* The start prints `EXPLORER SETUP` (planner, floor map, sensors). `EXPLORER CONFIG ERROR` = nothing was started.
+* Random courses for Webots runs: `python3 tools/zone_eval.py --out /tmp/z --case easy3:9x5:clutter8 --seeds 1 2 3`. The case option `clutterN` adds N random rocks (default 10) and N / 4 craters, a new layout per seed, always with a way through; the rover is told nothing about them. Other cases and options: the top of `tools/zone_eval.py`. Results of the Webots queue of 2026-12-24/25: `EXPLORER.md`.
 
 ## 3b. The calibration / setup website
 
@@ -127,8 +137,9 @@ the PWM cap. The host connects to the ROS nodes on `127.0.0.1` ports 8780 (base)
 | Nav2 servers / local costmap | nav2 mode: Nav2 plans and drives (through the brain). native mode: a local costmap with STVL for RViz only. |
 | RViz, `ros.gui` | The viewer and the operator window. |
 
-The brain has two modes. `native`: the core's own navigator drives. `nav2`: Nav2's `/cmd_vel` goes into the brain as the drive override,
-so the core's safety supervisor still applies. The message types are in `caterpillar_interfaces`: `DriveCommand`, `GateStatus`, `RoverState`, `ImuRaw`.
+The brain has three modes. `explorer` (the default since 2026-12-25): our code picks the goals, Nav2 drives (Smac 2D + Regulated Pure Pursuit) on our 3D floor map;
+our route goes to Nav2 as `FollowPath` when it is fresh (`EXPLORER.md`, "Nav2 on the 3D floor map is the default"). `native`: the core's own navigator drives (`--nav native` / `-Nav native`).
+`nav2`: Nav2's `/cmd_vel` goes into the brain as the drive override. In every mode Nav2's `/cmd_vel` goes through the brain, so the core's safety supervisor still applies. The message types are in `caterpillar_interfaces`: `DriveCommand`, `GateStatus`, `RoverState`, `ImuRaw`.
 
 **Process rules (launch file):** if the base node, the brain, or (nav2 mode) the mission node exits, the whole launch shuts down.
 If the imu, lidar or camera node dies, the rover **stops and stays stopped**: those nodes are not restarted. Restart the stack.

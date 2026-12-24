@@ -1,0 +1,39 @@
+"""tools/sim_queue.py: 1 to 3 simulators at a time, more than one only when the computer has room."""
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import tests  # noqa: F401,E402
+import sim_queue as Q  # noqa: E402
+
+
+class MayStartTests(unittest.TestCase):
+    def ask(self, running, free=9000.0, cpu=20.0, since=999.0, limit=3):
+        return Q.may_start(running, limit, free, cpu, 3000.0, 75.0, since, 150.0)[0]
+
+    def test_the_first_always_starts(self):
+        self.assertTrue(self.ask(0, free=100.0, cpu=100.0, since=0.0))
+
+    def test_second_and_third_need_room(self):
+        self.assertTrue(self.ask(1) and self.ask(2))
+        self.assertFalse(self.ask(1, free=2000.0))
+        self.assertFalse(self.ask(1, cpu=90.0))
+        self.assertFalse(self.ask(1, since=20.0))
+
+    def test_never_more_than_the_limit(self):
+        self.assertFalse(self.ask(3))
+        self.assertFalse(self.ask(1, limit=1))
+
+    def test_unknown_load_does_not_block(self):
+        self.assertTrue(self.ask(1, free=None, cpu=None))
+
+    def test_the_probes_answer(self):
+        self.assertGreater(Q.free_mb(), 10.0)
+        self.assertTrue(0.0 <= Q.cpu_pct(0.2) <= 100.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

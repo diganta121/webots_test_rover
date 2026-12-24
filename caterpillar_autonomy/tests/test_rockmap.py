@@ -224,7 +224,7 @@ class CoreHookTests(unittest.TestCase):
                 raise RuntimeError("boom")
             core.rockmap.update = boom
 
-        r = run_mission(stage=5, secs=6.0, overrides={"depth": {"enabled": True}}, setup=setup)
+        r = run_mission(stage=5, secs=6.0, overrides={"depth": {"enabled": True}, "rockmap": {"enabled": True}}, setup=setup)
         core = r["core"]
         self.assertIsNone(core.rockmap)
         self.assertIn("update", core.rock_off)
@@ -233,7 +233,7 @@ class CoreHookTests(unittest.TestCase):
         self.assertGreater(r["t"], 5.0)
 
     def test_the_rock_map_is_a_safety_source_and_status_reports_it(self):
-        r = run_mission(stage=5, secs=3.0, overrides={"depth": {"enabled": True}})
+        r = run_mission(stage=5, secs=3.0, overrides={"depth": {"enabled": True}, "rockmap": {"enabled": True}})
         core = r["core"]
         self.assertIsNotNone(core.rockmap)
         self.assertIn("depth_rock", core.safety.extra)

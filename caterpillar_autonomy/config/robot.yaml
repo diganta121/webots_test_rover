@@ -649,7 +649,8 @@ explorer:
     hard: 60
     suspect: 60                # unseen ground that may hide a hole
     remembered: 60             # impassable ground loaded from an earlier run and not seen again in this one (a high cost, not a wall)
-    impassable: 100            # rock / crater / too steep, SEEN IN THIS RUN = lethal
+    impassable: 100            # rock / crater, SEEN IN THIS RUN = lethal
+    steep: 90                  # too steep ground: very dear, but no solid: the body may pass beside it (our planner keeps the centre off; safety stops from stop_slope_deg)
   sensors:                     # explorer: RealSense only, LiDAR only or both, chosen by depth.enabled and features.lidar (docs/PLAN_NAV.md). UNVERIFIED
     lidar_only_v_mps: 0.15     # speed cap while the LiDAR is the only range sensor: it cannot see craters, slopes or rocks below its beam
     loss_wait_s: 5.0           # depth lost, LiDAR alive: stand this long (a RealSense restart takes 2-3 s), then go on at that speed
@@ -1255,7 +1256,11 @@ zone_eval:
   jam_cmd_w: 0.1
   slot_port_step: 20           # parallel runs (--slot N): dashboard and link ports + N * this
   slot_webots_step: 10
-  slot_min_free_mb: 4000       # refuse to start another run below this
+  parallel_max: 3              # tools/sim_queue.py: 1 to 3 simulators at a time (owner 2026-12-25) ...
+  parallel_free_mb: 3000       # ... the 2nd / 3rd starts only with this much memory free ...
+  parallel_cpu_pct: 75         # ... and the CPU below this load; an overloaded computer makes false failures
+  parallel_settle_s: 150       # ... and this long after the last start
+  slot_min_free_mb: 1200       # refuse to start another run below this
   accept_dig_m: 0.5            # a dig counts as on the spot when the rover's stop point is within this of the excavation point (also the zone tolerance the rover is told)
   accept_dump_m: 0.3           # the same for the dump point
   distro: cac-jazzy            # Windows only: the WSL distro with the built ros2_ws (ignored on Linux)

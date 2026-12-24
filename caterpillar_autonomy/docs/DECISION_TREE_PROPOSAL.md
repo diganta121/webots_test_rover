@@ -10,4 +10,4 @@ Proposal: ask the same five questions in the same order every control cycle, and
 4. **Is the way clear?** clear: approach. Blocked ahead: replan around it; blocked and nothing known behind: pivot (never reverse blind). No path: widen the search spot, not give up.
 5. **Is time left?** under the limit the mission runs the step plan; near the limit it skips only optional steps.
 
-Cost / risk: a rewrite of `Navigator.step` ordering is large; every recovery loop already fixed would have to be re-proved (`tests/test_fsm`, `test_livelock`, `test_recovery`, fuzz). Suggest doing it only after the RX comparison (`EXPLORER_COMPARISON.md`) is complete, behind a config switch, default off.
+Cost / risk: a rewrite of `Navigator.step` ordering is large; every recovery loop already fixed would have to be re-proved (`tests/test_fsm`, `test_livelock`, `test_recovery`, fuzz). Suggest doing it only after the RX comparison (`reports/EXPLORER_COMPARISON.md`) is complete, behind a config switch, default off.
