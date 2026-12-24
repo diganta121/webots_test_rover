@@ -154,7 +154,7 @@ class BrainNode(Node):
         stride = max(1, int(cfg["depth"]["stride"]) // max(1, int(lc["depth_stride"])))     # the camera node sent it reduced
         web = bool(self.get_parameter("dashboard").value)
         ov.setdefault("depth", {})["stride"] = cfg["depth"]["stride"] = stride              # in `ov` too: a dashboard rebuild keeps them
-        ov["dashboard"] = {"enabled": web}
+        ov.setdefault("dashboard", {})["enabled"] = web
         cfg["dashboard"]["enabled"] = web
         self.cfg = cfg
         self.ros_cfg = cfg["ros"]                  # GUI bridge settings (ros: block)

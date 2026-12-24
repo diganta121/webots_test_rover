@@ -129,6 +129,8 @@ class OccupancyGrid:
         self._marks_key = ()
         self.prior_version = 0
         self.rw = bool(cfg["slam"]["range_weighted_hits"])
+        self.soft = None                                         # map3d: remembered-obstacle cost layer (float32 (ny, nx), 0..1); planner cost only
+        self.soft_gain = 0.0
 
     def _dirty(self):
         self.rev += 1
@@ -144,6 +146,27 @@ class OccupancyGrid:
             from .potential import PotentialField
             self._field = PotentialField(self, self.cfg)
         return self._field
+
+    def set_soft(self, layer, gain):
+        """Soft cost layer of remembered obstacles (persistent 3D map): float (ny, nx), 0..1 per cell, in this grid's cells (row 0 = lowest y);
+        None or gain <= 0 removes it. It only makes A* steps dearer (potential.cost_map x (1 + gain * soft)); it is NOT part of occupied() or
+        inflated(), so it never blocks a cell. Ignored in map_mode "binary". The grid revision is bumped only when the layer or gain changed."""
+        if layer is None or gain is None or float(gain) <= 0.0:
+            new, gain = None, 0.0
+        else:
+            new = np.asarray(layer, np.float32)
+            if new.shape != (self.ny, self.nx):
+                raise ValueError(f"soft layer shape {new.shape} != grid {(self.ny, self.nx)}")
+            new = np.clip(np.nan_to_num(new, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+            if not new.any():
+                new, gain = None, 0.0
+        gain = float(gain)
+        old = self.soft
+        same = (old is None and new is None) or (old is not None and new is not None and gain == self.soft_gain and np.array_equal(old, new))
+        if same:
+            return
+        self.soft, self.soft_gain = new, gain
+        self._dirty()
 
     def set_extra(self, extra):
         if abs(extra - self.extra) > 1e-6:
@@ -361,6 +384,18 @@ class OccupancyGrid:
     def occupied(self):
         return (self.L > self.thresh) | self.prior | self.blind | self.terrain | self.stvl | self.marks
 
+    def body_radius_m(self):
+        """The radius obstacles are inflated by (metres, before whole-cell rounding): footprint radius + safety margin + the avoidance extra.
+        lidar.footprint_mode "real" (default, owner 2026-12-24): half the rover WIDTH, the swept half-width of a straight drive, so a gap wider than
+        width + 2 x margin is passable; pivots are left to the safety supervisor's pivot-clearance veto. "circumscribed": the old half diagonal
+        (passable only for gaps > diagonal + 2 x margin: ~1.1 m for the CAD rover)."""
+        mode = str(self.cfg["lidar"].get("footprint_mode", "real")).lower()
+        if mode == "circumscribed":
+            body = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"])
+        else:
+            body = 0.5 * float(self.rb["width_m"])
+        return body + self.margin + self.extra
+
     def inflated(self):
         """The cells the rover body may not enter. potential mode: the lethal set of the potential field (same radius); binary mode: the old dilation."""
         if self._inflated is not None and self._inflated_mode != self.map_mode:
@@ -370,7 +405,7 @@ class OccupancyGrid:
             self._inflated_mode = "potential"
         elif self._inflated is None:
             self._inflated_mode = "binary"
-            rad = 0.5 * math.hypot(self.rb["length_m"], self.rb["width_m"]) + self.margin + self.extra
+            rad = self.body_radius_m()
             k = int(math.ceil(rad / self.res))
             kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))
             self._inflated = cv2.dilate(self.occupied().astype(np.uint8), kernel) > 0
@@ -396,10 +431,10 @@ def _free_start_window(grid, occ, sx, sy, keepout):
     field = grid.field()
     rho = field.rho_map()                            # distance to the nearest occupied cell (m)
     if not (0 <= sy < grid.ny and 0 <= sx < grid.nx):
-        return
+        return False
     rad = field.rad
     if rho[sy, sx] > rad:
-        return
+        return False
     need = min(keepout, float(rho[sy, sx])) - 0.5 * grid.res          # half a cell: the distance map is quantised
     k = int(math.ceil(rad / grid.res))
     y0, y1, x0, x1 = max(sy - k, 0), min(sy + k + 1, grid.ny), max(sx - k, 0), min(sx + k + 1, grid.nx)
@@ -407,6 +442,7 @@ def _free_start_window(grid, occ, sx, sy, keepout):
     near = (yy - sy) ** 2 + (xx - sx) ** 2 <= k * k
     r = rho[y0:y1, x0:x1]
     occ[y0:y1, x0:x1][near & (r >= need) & (r > 0.0)] = False
+    return True
 
 
 GOAL_TOL_M = 0.2                                 # astar: the disc around the goal that is treated as free
@@ -443,8 +479,15 @@ def astar(grid, start, goal, goal_tol=GOAL_TOL_M, cost_extra=None, step_ok=None,
         return None
     keepout = float(grid.cfg["lidar"]["start_keepout_m"])
     r0 = int(keepout / grid.res)                    # just the body: we may start inside the inflation, but must leave it quickly
-    _free_start_window(grid, occ, sx, sy, keepout)
+    inside_margin = _free_start_window(grid, occ, sx, sy, keepout)
     occ[max(sy - r0, 0):sy + r0 + 1, max(sx - r0, 0):sx + r0 + 1] = False
+    if inside_margin:
+        # Standing inside the margin may free the INFLATION, never the occupied cells themselves: the clearing square (keep-out, up to the potential
+        # field's lethal radius) can cover a thin wall and the cells behind it, and a route through the wall would then be planned (found
+        # with the CAD rover, lethal radius 0.5 m: tests/test_start_margin.py). The start cell itself stays free.
+        raw = grid.occupied()
+        raw[sy, sx] = False
+        occ |= raw
     rg = int(goal_tol / grid.res)
     occ[max(gy - rg, 0):gy + rg + 1, max(gx - rg, 0):gx + rg + 1] = False
     # Column-major layout with a blocked 1-cell border: index = (ix + 1) * H + (iy + 1). Index order == (ix, iy) tuple order, so the

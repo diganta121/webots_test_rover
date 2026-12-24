@@ -16,7 +16,7 @@ from autonomy.config import load_config, user_config_dir  # noqa: E402
 
 def py_files():
     for root, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git", "recordings", "logs", "data", "models", "worlds", ".venv")]
+        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git", "recordings", "logs", "data", "models", "worlds", "build", "install") and not d.startswith(".venv")]   # colcon build / install: generated, symlinks to the sources
         for f in files:
             if f.endswith(".py"):
                 yield os.path.join(root, f)

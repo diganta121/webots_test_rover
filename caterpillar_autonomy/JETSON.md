@@ -17,7 +17,10 @@ in this file has been run on a real Jetson yet (there is none here); what WAS ch
 Check what was detected: the first log line says `computer: name jetson, ...` and `status.host` in the dashboard.
 To try the Jetson settings on the laptop: `platform.force: jetson` in `config/user_overrides.yaml` (hardware block).
 
-## Setup (JetPack 6.x, Ubuntu 22.04, Python 3.10)
+## Setup (Ubuntu 24.04 + ROS 2 Jazzy as on the dev stack; JetPack 6.x notes below are for Ubuntu 22.04 images; Python 3.10 floor)
+
+Shortcut (2026-12-24): `bash scripts/install_ubuntu.sh --dry-run`, then `--yes` (apt, ROS Jazzy, dialout + plugdev, udev for ESP32 and RealSense, venv with `--system-site-packages` on a Jetson, pip). Real install UNVERIFIED. Then `python tools/field_doctor.py`. Checklist: `FIELD_TEST.md`.
+
 
 ```bash
 sudo apt update && sudo apt install -y python3-pip python3-venv git cmake build-essential libopenblas-dev
@@ -64,3 +67,16 @@ python3 tools/bench_vision.py --yolo       # with the YOLO models (first run exp
 * No Python 3.11+ standard-library features are used (searched).
 * `platforms.jetson` applied with `platform.force: jetson` (test `tests/test_hostinfo.py`).
 * The V4L2 / GStreamer camera code paths are NOT tested (no Linux camera here); TensorRT export NOT tested (no tensorrt package).
+
+## Memory budget, power mode, fallbacks (2026-12-24, all UNVERIFIED on a Jetson)
+| Part | Rough RAM (8 GB shared CPU + GPU) | Note |
+|---|---|---|
+| OS + desktop | 1.0-1.5 GB | run headless / no desktop if short |
+| ROS 2 nodes + Nav2 + rtabmap | 1.5-2.5 GB | `up hw --nav explorer`; RViz only on the laptop |
+| Brain (core, SLAM, depth) | 0.5-1.0 GB | |
+| YOLO (1-2 models, TensorRT fp16) | 0.8-1.5 GB | keep `yolo.imgsz` 416 |
+| Webots | do not run on the Jetson | simulate on the laptop |
+Use `field_doctor.py` (RAM line) and watch `free -m`; below ~1 GB free: stop RViz / the second YOLO model first.
+* Power: `sudo nvpmodel -m 0 && sudo jetson_clocks` (needs the fan); on battery check the brown-out margin before the first drive. Check `sudo nvpmodel -q`.
+* No CUDA / TensorRT: YOLO falls back to CPU (`imgsz_cpu`), slower; tags fall back to OpenCV ArUco without `pupil-apriltags`. Both must show in the health panel, not silently.
+* RealSense on a USB 3 port (the doctor warns below 5000 Mbps); the camera backend is `v4l2` for a webcam, `realsense` for the D435i.

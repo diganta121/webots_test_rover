@@ -68,7 +68,8 @@ class GroundProjector:
         c = self.cfg["camera"]
         return c["x_m"], c["y_m"], c["z_m"], math.radians(c["pitch_deg"])
 
-    def ground_point(self, u, v):
+    def ground_point(self, u, v, drop=0.0):
+        """drop (m): the floor is that much BELOW the one the camera height is measured from (a spectator on the hall floor below a raised arena)."""
         cam = self.cam
         cx_, cy_, cz_, th = self.geom
         xc, yc = cam.normalize(u, v)
@@ -76,7 +77,7 @@ class GroundProjector:
         down = math.sin(th) + yc * math.cos(th)
         if down < 1e-3:
             return None
-        t = cz_ / down
+        t = (cz_ + drop) / down
         f, l = fwd * t, -xc * t                                       # floor point in the CAMERA's heading ...
         yo = math.radians(self.cfg["camera"].get("yaw_deg", 0.0))     # ... turned by the camera yaw on the robot (as vision.to_obs does for the tags)
         return math.cos(yo) * f - math.sin(yo) * l + cx_, math.sin(yo) * f + math.cos(yo) * l + cy_
@@ -103,7 +104,7 @@ class GroundProjector:
         rng = max(rng, self.cfg["camera"]["x_m"] + r0)
         return rng * math.cos(bearing), rng * math.sin(bearing), float(r0)
 
-    def project_disc(self, det, nominal):
+    def project_disc(self, det, nominal, drop=0.0):
         """Detection box -> (x, y, r) in the robot frame (None if above the horizon).
         Things that stand on the floor (rock, obstacle / unknown object, person) are placed where the box bottom touches it."""
         x1, y1, x2, y2 = det.box
@@ -112,13 +113,13 @@ class GroundProjector:
         if det.cut:
             return self._project_cut(det, r0)
         if det.kind in ("rock", "obstacle", "unknown"):
-            g = self.ground_point((x1 + x2) / 2, y2)              # where the object meets the floor (near edge)
+            g = self.ground_point((x1 + x2) / 2, y2, drop)         # where the object meets the floor (near edge)
             if g is None:
                 return None
             d = math.hypot(*g) or 1e-3
             x, y = g[0] + g[0] / d * r0, g[1] + g[1] / d * r0     # centre is one radius farther
         else:
-            g = self.ground_point((x1 + x2) / 2, y1 + 0.65 * (y2 - y1))
+            g = self.ground_point((x1 + x2) / 2, y1 + 0.65 * (y2 - y1), drop)
             if g is None:
                 return None
             x, y = g
@@ -625,6 +626,21 @@ class YoloManager:
         hw = self.cfg["robot"]["width_m"] / 2.0 + float(self.c.get("path_margin_m", 0.25)) + r
         return 0.0 < x < float(self.c.get("path_max_m", 2.5)) and abs(y) < hw
 
+    def _hall_point(self, pd, d, arena_p):
+        """(x, y) robot frame where a PERSON would stand if its feet were on the HALL floor, `arena_edge.platform_h_m` (null: `sim.platform_h_m`)
+        below the arena floor; None for anything else or when the switch / height is off. A spectator behind a raised platform has its feet
+        below the rim: projected onto the arena floor it lands about half as far away, INSIDE the walls. The core drops it when this point is
+        outside the walls (core._yolo_poll)."""
+        ae = self.cfg.get("arena_edge") or {}
+        if not ae.get("hall_floor_people", True) or str(d.name or "").lower() not in {str(x).lower() for x in ae.get("people_labels", ["person"])}:
+            return None
+        h = ae.get("platform_h_m")
+        h = float((self.cfg.get("sim") or {}).get("platform_h_m", 0.0) or 0.0) if h is None else float(h)
+        if h <= 0.0 or getattr(pd, "cut", False):
+            return None
+        q = self.proj.project_disc(pd, self.c["nominal_r"], drop=h)
+        return None if q is None else (q[0], q[1])
+
     def _finish(self, runner, t, pose, dets, ms):
         spec = runner.spec
         disc, talk = [], []
@@ -639,6 +655,7 @@ class YoloManager:
             dep = math.degrees(math.atan2(self.cfg["camera"]["z_m"], max(rg - self.cfg["camera"]["x_m"], 0.05)))
             if dep < self.c.get("min_depression_deg", 4.0):
                 continue                                          # 1 px of box error = metres of range error out there
+            hall = self._hall_point(pd, d, p)
             talk.append(dict(label=d.name or d.kind, kind=d.kind, x=p[0], y=p[1], conf=d.conf, cut=bool(getattr(pd, "cut", False))))     # everything seen: for the narrative
             kind = d.kind
             if kind == "label":
@@ -648,7 +665,7 @@ class YoloManager:
                     continue
                 kind = "obstacle"
             disc.append(dict(kind=kind, x=p[0], y=p[1], r=p[2], conf=d.conf, box=d.box, label=d.name or kind, model=runner.name, cut=bool(getattr(pd, "cut", False)),
-                             src=spec.src, conf_min=float(spec.get("conf", self.c["conf"])), dyn=bool(spec.dynamic and kind == "obstacle")))
+                             hall=hall, src=spec.src, conf_min=float(spec.get("conf", self.c["conf"])), dyn=bool(spec.dynamic and kind == "obstacle")))
         self._n += 1
         if time.time() - self._t0 > 3:
             self.fps, self._n, self._t0 = self._n / (time.time() - self._t0), 0, time.time()

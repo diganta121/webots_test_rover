@@ -17,12 +17,18 @@ The ladders (full table in RECOVERY.md):
   link      motor link lost                           (safety holds) resume 2 s after the link is stable, at most max_link_resumes times
   tilt      tilt stop                                 resume after level for 3 s, backing out first
   manual    RC manual switch                          mission resumes 1 s after CH5 is back to auto (an operator handing control back)
+  jam       depth pictures say "stood still" while wheels turn (jam.py)   interrupts any running recovery. 1: stop, back jam.retreat_m along the driven
+                                                      track (only over ground the body covered and with no known rock there), 2: turn jam.turn_deg away
+                                                      from the rock, then the other way, 3: short back + turn. Never forward instead, never skip the target:
+                                                      the rungs repeat (logged), then escalate
   dither    commanded v flips forward/back on one spot  1: stop, turn +turn_deg, drive a short clear distance   2: the same turn -turn_deg
                                                       3: look around   4: skip the target (only while the mission is in GOTO)
 NEVER auto-cleared: E-STOP.  A budget (autonomy.max_recoveries per run) ends it all: over it the mission faults as in debug mode.
 The safety supervisor stays the last step: recovery only changes what the mission asks for.
 """
 import math
+
+import numpy as np
 
 from . import navigator as nv
 from .lidar_proc import rear_known_free, rear_on_trail
@@ -31,7 +37,8 @@ from .safety import SOURCES
 from .turnguard import TurnGuard
 
 DEGRADABLE = ("lidar", "imu", "sensor")
-KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck", "dither", "lost")
+KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck", "dither", "lost", "jam")
+JAM_NO_INTERRUPT = ("watchdog", "tilt", "look")     # the rover is held or looking around on purpose: a jam alarm does not cut these short
 STOP = (0.0, 0.0, None, False, "recovery: stopped")
 DITHER_NO_TASK = ("excavate", "dump", "pause")      # mission steps where moving back and forth is part of the job (not a fault)
 
@@ -109,12 +116,18 @@ class Recovery:
         if not self.enabled or kind not in KINDS or not self.mission.running:
             return False
         ms = self.mission
-        if self.active and (kind == self.kind or kind not in ("watchdog", "tilt")):
+        if self.active and kind == "jam" and self.kind not in JAM_NO_INTERRUPT + ("jam",):
+            self._note(f"jam interrupts the running {self.kind} recovery: {why[:100]}")        # 6 of 21 jams were in a recovery or ran into one
+            self.gen = None
+        elif self.active and (kind == self.kind or kind not in ("watchdog", "tilt")):
             return True                                         # already recovering: the maneuver is bounded, do not stack
         if self.total >= int(self._a("max_recoveries")):
             if not self._renew_budget(why):
                 self._note(f"budget of {self._a('max_recoveries')} recoveries used up ({self.renewals} renewals): {why}", "ERROR")
                 return False
+        if kind == "jam" and ms.state not in (ms.GOTO, ms.RECOVER):
+            self._note(f"jam in {ms.state}: not handled here (the step moves on purpose); {why[:100]}", "INFO")
+            return True
         if ms.state not in (ms.GOTO,) and kind not in ("watchdog", "tilt") and ms.state != ms.RECOVER:
             return False                                        # excavate / dump steps keep the old fault (a half-done mechanism action)
         n = self.counts[kind] = self.counts.get(kind, 0) + 1
@@ -172,6 +185,8 @@ class Recovery:
             return None if n >= int(a("lost_skip_after")) else self._m_rescan()
         if kind == "watchdog":
             return self._m_watchdog()
+        if kind == "jam":
+            return self._m_jam(n)
         if kind == "tilt":
             if n >= int(a("tilt_skip_after")):
                 return None
@@ -701,6 +716,121 @@ class Recovery:
         yield from self._drive_clear()
         yield from self._hold(0.3)
         return "resume"
+
+    # ------------------------------------------------------------------ jam: wheels turn, the depth pictures say the rover stands still (jam.py)
+    def _jam_cfg(self, key, default):
+        return (self.cfg.get("jam") or {}).get(key, default)
+
+    def _known_points(self):
+        """Everything the rover knows to stand around it, robot frame (N, 2): remembered rocks plus what the safety supervisor looks at now."""
+        core, parts = self.core, []
+        pose = core.ekf.x[:3]
+        rm = getattr(core, "rockmap", None)
+        if rm is not None:
+            try:
+                parts.append(np.asarray(rm.points(pose), float).reshape(-1, 2))
+            except Exception as e:                                # a faulty rock map must not stop the retreat check, only make it blind: refuse
+                self._note(f"jam: rock map unreadable ({e}): not retreating")
+                return None
+        try:
+            parts.append(np.asarray(core.safety._points(self.t), float).reshape(-1, 2))
+        except Exception:
+            pass
+        return np.vstack(parts) if parts else np.zeros((0, 2))
+
+    def _jam_retreat_radius(self, dist):
+        """Turn radius for a reverse of `dist` m back along the driven track, or None (not covered / a rock there / no memory of the track)."""
+        driven = getattr(self.core, "driven", None)
+        if driven is None:
+            return None
+        rocks = self._known_points()
+        if rocks is None:
+            return None
+        return driven.retreat(self.core.ekf.x[:3], dist, rocks)
+
+    def _jam_retreat(self, dist):
+        """Reverse `dist` m along the driven track at jam.retreat_mps. Returns the distance really commanded and not vetoed (m)."""
+        radius = self._jam_retreat_radius(dist)
+        if radius is None:
+            self._note(f"jam: not backing {dist:.2f} m: the ground behind is not (all) ground the body has driven over, or a known rock is there")
+            return 0.0
+        v = float(self._jam_cfg("retreat_mps", 0.1))
+        w = 0.0 if math.isinf(radius) else -v / radius
+        done, t0 = 0.0, self.t
+        while done < dist and self.t - t0 < dist / v * 3.0 + 2.0:
+            yield (-v, w, None, False, "recovery: jam retreat")
+            if self.core.safety.info.get("limit") in ("obstacle behind", "reverse limit", "no rear coverage"):
+                break
+            done += -self.c.ds
+        return done
+
+    def _rock_side(self):
+        """+1 when the nearest known thing in front is on the left (so turn right = -1), -1 on the right, 0 unknown."""
+        pts = self._known_points()
+        if pts is None or not len(pts):
+            return 0
+        ahead = pts[(pts[:, 0] > 0.0) & (np.hypot(pts[:, 0], pts[:, 1]) < 1.0)]
+        if not len(ahead):
+            return 0
+        near = ahead[int(np.argmin(np.hypot(ahead[:, 0], ahead[:, 1])))]
+        return 1 if near[1] > 0.02 else -1 if near[1] < -0.02 else 0
+
+    def _jam_turn(self):
+        """Turn jam.turn_deg away from the rock; refused -> the other way. True when one of them was done (guarded, the supervisor decides)."""
+        goal = math.radians(float(self._jam_cfg("turn_deg", 40.0)))
+        side = self._rock_side()
+        away = -side if side else (-1.0 if self._goal_bearing() >= 0 else 1.0)
+        for sign in (away, -away):
+            res = yield from self._turn_by(sign * goal)
+            yield from self._hold(0.3)
+            if res == "ok":
+                return True
+            self._note(f"jam: turn to the {'left' if sign > 0 else 'right'} ended with {res}")
+        return False
+
+    def _jam_rung(self, rung):
+        """One rung of the ladder; True when the rover is off the rock (checked with the depth pictures, not with the wheels)."""
+        core = self.core
+        retreat_m = float(self._jam_cfg("retreat_m", 0.35))
+        if rung in (1, 3):
+            dist = retreat_m if rung == 1 else 0.5 * retreat_m
+            jam = getattr(core, "jam", None)
+            if jam is not None:
+                jam.mark()
+            done = yield from self._jam_retreat(dist)
+            yield from self._hold(float(self.cfg["jam"].get("settle_s", 0.6)))
+            if rung == 1:
+                moved = jam.displacement() if jam is not None else None
+                need = float(self._jam_cfg("moved_m", 0.12))
+                if moved is None:
+                    self._note(f"jam: rung 1: the depth pictures cannot tell if it moved; commanded back {done:.2f} m")
+                    return done >= 0.7 * dist
+                self._note(f"jam: rung 1: backed {done:.2f} m, depth pictures say {moved:+.2f} m")
+                return moved <= -need
+        ok = yield from self._jam_turn()
+        self._note(f"jam: rung {rung}: turn away " + ("done" if ok else "refused both ways"))
+        return ok
+
+    def _m_jam(self, n):
+        """The ladder (module text). Starts at rung min(n, 3) (a second jam at the same step does not repeat what did not work), then repeats
+        from rung 1 at most jam.max_laps times: it never drives forward instead and never skips the target. After it, 'escalate' (a new
+        engage: the run-wide budget decides in the end)."""
+        yield from self._hold(0.5)
+        core = self.core
+        if getattr(core, "jam", None) is not None:
+            core.jam.reset()
+        laps = int(self._jam_cfg("max_laps", 2))
+        for lap in range(laps):
+            for rung in range(min(n, 3) if lap == 0 else 1, 4):
+                self._note(f"jam: rung {rung}" + (f" (lap {lap + 1}/{laps})" if lap else ""), "INFO")
+                freed = yield from self._jam_rung(rung)
+                if freed:
+                    self._note(f"jam: free after rung {rung}", "INFO")
+                    if getattr(core, "jam", None) is not None:
+                        core.jam.reset()
+                    return "resume"
+            self._note("jam: no rung freed it: starting the ladder again", "WARN")
+        return "escalate"
 
     def _m_stall(self, n):
         yield from self._hold(0.5)

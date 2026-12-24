@@ -30,6 +30,7 @@ rtabmap:
     Grid/RayTracing: "true"           # clear the free space between the camera and each obstacle
     Grid/NormalsSegmentation: "true"  # ground / obstacle split by surface normal
     Grid/CellSize: "__RTAB_CELL__"
+    Grid/DepthDecimation: "1"        # RTAB-Map default 4 would shrink the (already reduced) picture again: a rock 20 cm wide is 3 pixels at 4 m
     Grid/RangeMax: "__RTAB_RANGE__"
     Grid/MaxGroundAngle: "__RTAB_GROUND_ANGLE__"
     Grid/MaxGroundHeight: "__RTAB_GROUND_H__"

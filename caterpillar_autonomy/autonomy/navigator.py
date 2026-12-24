@@ -33,7 +33,7 @@ END_MODES = (ARRIVED, NOT_FOUND, NO_PATH, TURN_FAULT)
 RECOVERY_OPTIONS = ("vantage", "open_space", "explore", "step_move")      # search.recovery_order: tried in this order
 # lidar.escape (config/robot.yaml documents every key; the yaml wins key by key)
 ESCAPE_DEFAULTS = dict(enabled=True, pivot_deg=45.0, pivot_rate_rad_s=0.5, forward_m=0.3, forward_speed_mps=0.08, rungs=4, blocked_s=0.6,
-                       rung_timeout_s=8.0, look_m=1.0, tie_frac=0.05, cooldown_s=20.0, mark_r_m=0.15, mark_max_m=0.6)
+                       rung_timeout_s=8.0, look_m=1.0, tie_frac=0.05, cooldown_s=20.0, mark_r_m=0.15, mark_max_m=0.6, mark_blind=False)
 
 
 class SpinGuard:
@@ -47,27 +47,31 @@ class SpinGuard:
         self.cap = math.radians(min(float(cap_deg), self.HARD_CAP_DEG))
         self.reset_m = reset_m
         self.turned = 0.0
+        self.gain_unmeasured = 1.0    # rotation counted this many times too high when the heading is only the commanded model
         self.moved = 0.0              # straight-line distance from where this spot started (odometry), not the path length:
         self.warned = False           # wiggling or IMU velocity noise must not count as having left the spot
         self._p = [0.0, 0.0, 0.0]
         self._o = (0.0, 0.0)
 
-    def update(self, ds, dth, driving=True):
-        """driving=False (the last command was a pivot): odometry 'distance' then is velocity noise, not travel."""
+    def update(self, ds, dth, driving=True, measured=True):
+        """driving=False (the last command was a pivot): odometry 'distance' then is velocity noise, not travel.
+        measured=False (no IMU / camera heading, stage 1): the rotation is the commanded model, which reads LOW on sand
+        (fuzz case gen 3 / 2: 4 % low, so the real turning passed the cap); it counts search.spin_unmeasured_gain times."""
         if not driving:
             ds = 0.0
         p = self._p
         p[0] += ds * math.cos(p[2] + dth / 2)
         p[1] += ds * math.sin(p[2] + dth / 2)
         p[2] += dth
-        self.turned += abs(dth)
+        self.turned += abs(dth) * (1.0 if measured else self.gain_unmeasured)
         self.moved = math.hypot(p[0] - self._o[0], p[1] - self._o[1])
         if self.moved >= self.reset_m:
             self.turned, self.moved, self.warned = 0.0, 0.0, False
             self._o = (p[0], p[1])
 
-    def set_limits(self, cap_deg, reset_m):
+    def set_limits(self, cap_deg, reset_m, gain_unmeasured=1.0):
         """Live changes (dashboard slider / behaviour tab). The cap can never exceed HARD_CAP_DEG."""
+        self.gain_unmeasured = max(float(gain_unmeasured), 1.0)
         self.cap = math.radians(max(min(float(cap_deg), self.HARD_CAP_DEG), 1.0))
         self.reset_m = float(reset_m)
 
@@ -85,6 +89,7 @@ def make_ctx(**kw):
              retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None,
              ext=None, trail=None,                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
              clearance=None,                        # safety corridor clearance (m from the bumper) of the last command, None = not measured
+             stop_source="",                        # which safety source held the rover last ("lidar", "depth", "depth_blind" = camera blind ...), "" = none
              trav=None)                             # terrain.traversability.Traversability when terrain.steer is on (phase 4), else None
     d.update(kw)
     return SimpleNamespace(**d)
@@ -330,8 +335,8 @@ class Navigator:
         self.pwm_override = None
         self.scan_override = False        # set by _scan only: the safety supervisor then skips the pivot-clearance veto
         tr = self.tr
-        self.guard.set_limits(self.s.get("spin_cap_deg", 720.0), self.s.get("spot_reset_m", 0.8))
-        self.guard.update(c.ds, c.dth, abs(getattr(self, "_v_out", 0.0)) > 0.02)
+        self.guard.set_limits(self.s.get("spin_cap_deg", 720.0), self.s.get("spot_reset_m", 0.8), self.s.get("spin_unmeasured_gain", 1.0))
+        self.guard.update(c.ds, c.dth, abs(getattr(self, "_v_out", 0.0)) > 0.02, measured=bool(c.measured))
         if self.mode in (ARRIVED,):
             return 0.0, 0.0
         if self.mode in (NOT_FOUND, NO_PATH, TURN_FAULT):
@@ -849,6 +854,8 @@ class Navigator:
         cool, r = float(e["cooldown_s"]), float(e["mark_r_m"])
         if c.pose is None or c.clearance is None or cool <= 0.0 or float(c.clearance) > float(e["mark_max_m"]):
             return
+        if c.stop_source == "depth_blind" and not e["mark_blind"]:
+            return                                     # a blind camera range is not an obstacle: marking it closed a 1.1 m garage passage (docs/KNOWN_TEST_FAILURES.md, Group F)
         d = 0.5 * float(self.cfg["robot"]["length_m"]) + max(float(c.clearance), 0.0) + r
         x, y = c.pose.x + d * math.cos(c.pose.yaw), c.pose.y + d * math.sin(c.pose.yaw)
         self.marks = [m for m in self.marks if math.hypot(m[0] - x, m[1] - y) > r] + [(x, y, r, c.t + cool)]

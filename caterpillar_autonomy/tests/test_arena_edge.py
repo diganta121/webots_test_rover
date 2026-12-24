@@ -162,6 +162,38 @@ class SpectatorTests(unittest.TestCase):
     def test_control_without_the_filter_they_are(self):
         self.assertGreater(self._people(False), 0)
 
+    def test_a_person_really_inside_the_arena_is_mapped_as_dynamic_and_expires(self):
+        """The hall-floor projection must not hide someone standing on the arena floor: still a dynamic obstacle, forgotten after dynamic_ttl_s."""
+        from autonomy.core import AutonomyCore
+        from autonomy.sim.kinsim import SimIO
+        ov = test_overrides(None, False)
+        ov["mission"] = {"tour": [0], "mode": "tour"}
+        ov["sim"] = dict(ov["sim"], walls="acrylic", spectators=0, platform_h_m=0.6)
+        ov["yolo"] = {"enabled": True, "dynamic": True}   # the simulated detector is the primary model: people are dynamic like the "objects" model
+        ov["arena_edge"] = {"walls": "acrylic"}
+        cfg = load_config(profile="webots", stage=6, overrides=ov)
+        io = SimIO(cfg, seed=4)
+        core = AutonomyCore(cfg)
+        core.start(0.0)
+        sim = io.sim if hasattr(io, "sim") else io
+        ahead = 1.6                                             # in view, hall-floor projection about twice as far: still inside the walls
+        sim.spectators = [dict(x=sim.x + ahead * math.cos(sim.yaw), y=sim.y + ahead * math.sin(sim.yaw), r=0.22, h=1.7, vx=0.0, vy=0.0)]
+        people = lambda: [o for o in core.obstacles.items if o.get("label") == "person"]   # noqa: E731
+        seen = 0
+        for _ in range(int(4.0 / 0.05)):
+            io.advance(0.05)
+            io.apply(core.step(io.read_frame()))
+            seen = max(seen, len(people()))
+        self.assertGreater(seen, 0, "a person standing inside the arena was dropped as a spectator")
+        self.assertTrue(all(o.get("dyn") for o in people()))
+        sim.spectators = []
+        for _ in range(int((cfg["yolo"]["dynamic_ttl_s"] + 3.0) / 0.05)):
+            io.advance(0.05)
+            io.apply(core.step(io.read_frame()))
+        n = len(people())
+        core.close()
+        self.assertEqual(n, 0, "a dynamic person must expire after dynamic_ttl_s")
+
 
 if __name__ == "__main__":
     unittest.main()

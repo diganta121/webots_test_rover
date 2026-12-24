@@ -15,9 +15,15 @@ from .types import DriveCommand
 
 # what a stop point came from, in the operator's words (info["source"]; found 2026-12-22 on the rover: 'pivot blocked' for minutes, nobody could
 # see that it was the wall of an example arena file)
-SOURCES = {"lidar": "LiDAR", "depth": "the depth camera sees it now", "depth_mem": "seen by the depth camera a moment ago", "map": "the map",
+SOURCES = {"lidar": "LiDAR", "depth": "the depth camera sees it now", "depth_mem": "seen by the depth camera a moment ago",
+           "depth_blind": "the depth camera is blind there (closer than its minimum range)", "map": "the map",
            "stvl": "the 3D map", "crater": "a crater", "edge": "a drop-off", "terrain": "steep terrain", "monodepth": "the AI depth estimate",
-           "fence": "the wall in the arena file, placed from the position estimate"}
+           "fence": "the wall in the arena file, placed from the position estimate",
+           "map3d": "the remembered 3D map of an earlier run", "depth_rock": "a rock remembered from the depth camera"}
+
+SWEEP_SCALES = (0.75, 0.5, 0.25)   # safety.sweep: the command is scaled (v and w together: the curve stays the same) until the swept body clears
+SWEEP_CLOSER_M = 0.003             # a point counts as "closer than now" from this much (3 mm: the spacing of the points along a wall)
+SWEEP_STRAIGHT_RAD = 0.1           # a drive that turns less than this over the horizon is straight: the corridor judges it, the sweep adds nothing
 
 
 class SafetySupervisor:
@@ -32,6 +38,7 @@ class SafetySupervisor:
         self.hold = ""                # non-empty = stop and say why (e.g. tilt)
         self.no_forward = ""          # non-empty = the depth camera sees nothing in front (sensor_guard.py): no driving forward
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
+        self.slow = None              # map3d: (t, points (N,2) robot frame, v_mps) remembered obstacles: a speed cap only, never a stop
         self.scan = None
         self.back_m = 0.0             # length of the current straight reverse run (m); reset by real forward driving
         self.fwd_m = 0.0              # forward distance driven since the run began
@@ -109,6 +116,26 @@ class SafetySupervisor:
     def set_extra(self, name, t, pts):
         self.extra[name] = (t, pts)
 
+    def set_slow(self, t, pts, v_mps):
+        """Remembered obstacles (earlier runs, persistent 3D map): while a fresh point (age <= safety.extra_max_age_s) lies in the corridor of the
+        driving direction, |v| is capped at v_mps. It only lowers a speed, never raises one and never produces zero (v_mps <= 0 or no points = off).
+        It is not an extra source: it cannot block, stop or hold anything."""
+        if pts is None or len(pts) == 0 or v_mps is None or not float(v_mps) > 0.0:
+            self.slow = None
+        else:
+            self.slow = (t, np.asarray(pts, float).reshape(-1, 2), float(v_mps))
+
+    def _slow_cap(self, t, v):
+        """The speed cap of set_slow for a drive command v (m/s), or None."""
+        if self.slow is None or abs(v) <= 1e-3 or t - self.slow[0] > self.sc.get("extra_max_age_s", 1.0):
+            return None
+        direction = 1 if v > 0 else -1
+        hw = self.rb["width_m"] / 2.0 + self.sc["margin_m"]
+        half_len = self.rb["length_m"] / 2.0
+        if corridor_clearance(self.slow[1], direction, hw, 6.0, 1, start=half_len) >= 6.0 - half_len:
+            return None
+        return self.slow[2]
+
     def _points(self, t, skip=None):
         """LiDAR scan + fresh extra sources (depth, yolo, craters) in the robot frame."""
         parts = []
@@ -141,6 +168,44 @@ class SafetySupervisor:
         x, y = c * p[:, 0] + s * p[:, 1], -s * p[:, 0] + c * p[:, 1]
         dx, dy = np.abs(x) - hl, np.abs(y) - hw
         return np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0)
+
+    def _sweep_scale(self, pts, v, w):
+        """safety.sweep (docs/PLAN_ROCKS.md Task 3): move the real body outline along the COMMANDED arc (v, w) for horizon_s (at least the stopping time)
+        and look at every point. A pose fails when a point is closer than sweep.margin_m AND closer than it is now (3 mm tolerance), so driving away
+        from something touching stays possible. Returns the largest of 1 / 0.75 / 0.5 / 0.25 of the command that clears, 0.0 = none.
+        The corridor of filter() looks straight ahead only; most rock contacts began in a curve (22 of 40). This only ever lowers a command.
+        In a drive that is straight (turn over the horizon < SWEEP_STRAIGHT_RAD) the points inside the corridor are left to the corridor itself."""
+        sw = self.sc.get("sweep") or {}
+        if not sw.get("enabled", False) or pts is None or not len(pts) or abs(v) <= 1e-3:
+            return 1.0
+        margin, step = float(sw["margin_m"]), max(float(sw["step_s"]), 0.01)
+        hl, hw = self.rb["length_m"] / 2.0, self.rb["width_m"] / 2.0
+        stop_s = abs(v) * self.speed_ratio / self.sc["decel_ramp_mps2"] + self.sc["processing_delay_s"] + self.sc["cmd_delay_s"]
+        horizon = max(float(sw["horizon_s"]), stop_s)
+        reach = math.hypot(hl, hw) + margin + abs(v) * max(self.speed_ratio, 1.0) * horizon       # nothing farther can be touched
+        p = pts[np.hypot(pts[:, 0], pts[:, 1]) < reach]
+        if abs(w) * horizon < SWEEP_STRAIGHT_RAD:
+            x = p[:, 0] * (1 if v > 0 else -1)
+            p = p[~((x > hl) & (np.abs(p[:, 1]) < hw + self.sc["margin_m"]))]
+        if not len(p):
+            return 1.0
+        g0 = self._gaps(p, 0.0)
+        times = np.append(np.arange(step, horizon, step), horizon)
+        for scale in (1.0,) + SWEEP_SCALES:
+            sv, sw_ = v * scale, w * scale
+            th = sw_ * times
+            if abs(sw_) < 1e-6:
+                px, py = sv * times, np.zeros_like(times)
+            else:
+                px, py = sv / sw_ * np.sin(th), sv / sw_ * (1.0 - np.cos(th))
+            c, s = np.cos(th)[:, None], np.sin(th)[:, None]
+            dx, dy = p[None, :, 0] - px[:, None], p[None, :, 1] - py[:, None]
+            bx, by = c * dx + s * dy, -s * dx + c * dy                        # the points in the body frame of every pose (K, N)
+            ex, ey = np.abs(bx) - hl, np.abs(by) - hw
+            g = np.hypot(np.maximum(ex, 0.0), np.maximum(ey, 0.0)) + np.minimum(np.maximum(ex, ey), 0.0)
+            if not np.any((g < margin) & (g < g0[None, :] - SWEEP_CLOSER_M)):
+                return scale
+        return 0.0
 
     def _turn_clear(self, pts, w):
         """Something is inside the turning circle: may the rover still turn this way? Yes while the body (its real outline, not the circle)
@@ -239,9 +304,22 @@ class SafetySupervisor:
                         info["source"] = self._source(t, lambda p: float(np.min(np.hypot(p[:, 0], p[:, 1]))))
             if info["limit"] in ("obstacle ahead", "obstacle behind", "speed reduced for clearance"):
                 info["source"] = self._source(t, lambda p: corridor_clearance(p, direction, hw, 6.0, 1, start=half_len))
+            if abs(v) > 1e-3:
+                spts = self._points(t, skip="fence") if self.in_fence else pts
+                k = self._sweep_scale(spts, v, w)
+                if k < 1.0:
+                    v, w = (v * k, w * k) if k > 0.0 else (0.0, w)       # stopped: what is left of the turn meets the checks below
+                    info["limit"] = "speed reduced in the curve" if k > 0.0 else "obstacle in the curve"
+                    info["blocked"] = info["blocked"] or k == 0.0 or abs(v) < 0.5 * abs(cmd.v)
+                    info["source"] = self._source(t, lambda p: float(np.min(np.hypot(p[:, 0], p[:, 1]))))
             if v == 0.0 and info["blocked"] and abs(cmd.v) > 1e-3 and abs(w) > 1e-3 and (self._swings_into(pts, w) or not self._turn_clear(pts, w)):
                 w = 0.0                                    # driving is stopped; what is left of the command is a turn on the spot: the same check as for any
                 # other one. Before 2026-12-23 only a corner already within 4 cm of something counted (Webots, stuck case with Nav2: a rear corner touched a block)
+        cap = self._slow_cap(t, v)
+        if cap is not None and abs(v) > cap:
+            v = math.copysign(cap, v)
+            if not info["limit"]:
+                info["limit"], info["source"] = "slow: remembered obstacle", "map3d"
         v = self._limit_reverse(v, cmd.reverse_long)
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)

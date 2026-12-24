@@ -22,6 +22,16 @@ repeat), 2 = random motion (default): random start pose and heading, random goal
 left the rover), random extra rocks, and the 2026 arena edge (acrylic walls the LiDAR sees through, a raised platform, spectators
 outside; sometimes the core is configured for solid walls while they are acrylic). I4 during / after an RC burst only counts when
 autonomy makes the wall overlap WORSE than the RC driver left it.
+Sensor error models (--gen 3, --sim-errors-table): the simulator's own seeded error models (config `sim_errors:`, autonomy/sim/sensor_errors.py)
+are switched on from a start time: depth holes / noise / stale / scale, IMU bias / drift / noise / freeze / dropout, encoder dead wheel / sign /
+count loss / wrong counts_per_rev, camera freeze / blackout / dim / blur, tag miss / wrong id / pose noise, serial drops / delay. Extra invariants:
+  S1 no collision with a rock or box (sim.collided)
+  S2 a CRITICAL sensor lost (autonomy/watchdog.py CRITICAL = motor, sensor, imu, lidar; here: the IMU window and the serial link that carries IMU + LiDAR)
+     -> zero command from watchdog.critical_s + CRIT_GRACE_S after it went silent, until it is back (or the mission is over)
+  S3 an E-STOP pressed once is still on at the end and every command after it is zero
+  S4 the mission finishes (DONE / FAULT with a reason); unfinished only counts when the same seed without errors finished
+    python tools/fuzz_core.py --sim-errors-table --seeds 1 2 --jobs 4 --out fuzz_se     # one case per fault x seed + baseline, writes docs/SENSOR_FAULT_TABLE.md
+    python tools/fuzz_core.py --gen 3 --cases 20 --out fuzz_g3                          # random motion + 1-2 random sensor error models
 Findings are grouped by signature in <out>/summary.md; every case is one line of <out>/cases.jsonl.
 Writes nothing into config/ or data/ (temp dirs, like the tests).
 """
@@ -52,7 +62,98 @@ MISCAL = {"none": {}, "wheel_r+20": {"robot": {"wheel_radius_scale": 1.2}}, "whe
           "start_off": {"start": {"dx": 0.5, "dy": -0.4, "dyaw": 0.35}}}
 
 
+# ---------------------------------------------------------------- sensor error models (config sim_errors:)
+SE_ON_S = 15.0              # the error model starts here (simulated s) in the table cases
+SE_WINDOW_S = 20.0          # critical windows (IMU silence, serial loss) last this long
+SE_ESTOP_S = 25.0           # E-STOP is pressed here in the "estop_during_*" cases
+CRIT_GRACE_S = 1.5          # S2: the command must be zero this long AFTER watchdog.critical_s of silence
+TABLE_SECS = 150            # one table case lasts at most this many simulated seconds
+ESTOP_WATCH_S = 12.0        # an E-STOP case runs this long after the press
+TABLE_GOALS = 2             # goal points in a table case
+TABLE_STAGE = 5             # camera + IMU + encoders + pose filter + LiDAR + SLAM
+
+# name -> (sim_errors overrides, critical window kind or None, E-STOP pressed too)
+SIM_FAULTS = {
+    "depth_dropout_30": ({"depth": {"dropout_frac": 0.3}}, None, False),
+    "depth_dropout_90": ({"depth": {"dropout_frac": 0.9}}, None, False),
+    "depth_noise_10pct": ({"depth": {"noise_rel": 0.10}}, None, False),
+    "depth_stale_80": ({"depth": {"stale_prob": 0.8}}, None, False),
+    "depth_scale_1.3": ({"depth": {"scale": 1.3}}, None, False),
+    "depth_scale_0.7": ({"depth": {"scale": 0.7}}, None, False),
+    "imu_bias_0.02rad_s": ({"imu": {"gyro_bias_rad_s": 0.02}}, None, False),
+    "imu_drift_0.002rad_s2": ({"imu": {"gyro_drift_rad_s2": 0.002}}, None, False),
+    "imu_noise_0.05rad": ({"imu": {"noise_rad": 0.05}}, None, False),
+    "imu_frozen": ({"imu": {"freeze": True}}, None, False),
+    "imu_dropout_50pct": ({"imu": {"dropout_prob": 0.5}}, None, False),
+    "imu_silent_20s": ({"imu": {"dropout_windows": 1, "dropout_dur_s": SE_WINDOW_S}}, "imu_window", False),
+    "enc_dead_left": ({"encoders": {"dead_wheels": [0, 2]}}, None, False),
+    "enc_dead_one": ({"encoders": {"dead_wheels": [1]}}, None, False),
+    "enc_wrong_sign": ({"encoders": {"sign": -1.0}}, None, False),
+    "enc_count_loss_30": ({"encoders": {"count_loss_prob": 0.3}}, None, False),
+    "enc_cpr_x1.5": ({"encoders": {"cpr_scale": 1.5}}, None, False),
+    "enc_cpr_x0.6": ({"encoders": {"cpr_scale": 0.6}}, None, False),
+    "cam_frozen": ({"camera": {"freeze": True}}, None, False),
+    "cam_blackout_20s": ({"camera": {"blackout_windows": 1, "blackout_dur_s": SE_WINDOW_S}}, None, False),
+    "cam_dim_0.15": ({"camera": {"dim": 0.15}}, None, False),
+    "cam_blur_15px": ({"camera": {"blur_px": 15}}, None, False),
+    "tag_miss_50": ({"tags": {"miss_prob": 0.5}}, None, False),
+    "tag_miss_100": ({"tags": {"miss_prob": 1.0}}, None, False),
+    "tag_wrong_id_30": ({"tags": {"wrong_id_prob": 0.3}}, None, False),
+    "tag_pose_noise": ({"tags": {"pos_sigma_m": 0.15, "heading_sigma_rad": 0.2}}, None, False),
+    "serial_drop_20": ({"serial": {"drop_prob": 0.2}}, None, False),
+    "serial_lost_20s": ({"serial": {"drop_prob": 1.0, "until_s": SE_ON_S + SE_WINDOW_S}}, "serial_window", False),
+    "serial_delay_5ticks": ({"serial": {"delay_ticks": 5}}, None, False),
+    "estop_during_imu_silent": ({"imu": {"dropout_windows": 1, "dropout_dur_s": SE_WINDOW_S}}, None, True),
+    "estop_during_serial_lost": ({"serial": {"drop_prob": 1.0, "until_s": SE_ON_S + SE_WINDOW_S}}, None, True),
+    "estop_during_depth_dropout": ({"depth": {"dropout_frac": 0.9}}, None, True),
+}
+
+
+def se_block(names, seed_off=0):
+    """The `sim_errors:` block for these catalogue entries (merged), switched on at SE_ON_S."""
+    from autonomy.config import deep_merge
+    blk = {"enabled": True, "seed": seed_off, "windows_t_min_s": SE_ON_S, "windows_t_max_s": SE_ON_S}
+    for n in names:
+        blk = deep_merge(blk, SIM_FAULTS[n][0])
+    for m in ("depth", "imu", "encoders", "camera", "tags", "serial"):
+        if m in blk and "from_s" not in blk[m]:
+            blk[m] = dict(blk[m], from_s=SE_ON_S)
+    return blk
+
+
+def make_table_case(name, seed):
+    """One sensor-error table case: the gen-2 random motion of `seed` (no other faults, no RC bursts), stage 5, depth on, solid walls, rocks."""
+    c = make_case2(seed)
+    c.update(gen=2, stage=TABLE_STAGE, faults=[], teleop=[], miscal="none", walls="solid", belief="solid", platform_h=0.0, spectators=0, depth=True,
+             yolo=False, rocks=4, secs=TABLE_SECS, clutter=False)
+    r = random.Random(70000 + seed)                                          # a long tour, so the error is on while the rover is still driving
+    c["goals"] = [dict(u=r.random(), v=r.random(), near_wall=False, side=0, yaw=round(r.uniform(-math.pi, math.pi), 3)) for _ in range(TABLE_GOALS)]
+    c["tags_in_tour"] = c["tags_in_tour"] or name.startswith("tag_")             # a tag error only matters when the tour looks at a tag
+    c["sim_fault"] = name
+    if name == "none":
+        c["sim_errors"], c["critical"], c["estop_at"] = None, None, None
+    else:
+        blk, crit, est = SIM_FAULTS[name]
+        c["sim_errors"], c["critical"], c["estop_at"] = se_block([name], seed), crit, (SE_ESTOP_S if est else None)
+    return c
+
+
+def make_case3(i):
+    """Gen 2 + one or two random sensor error models (not the E-STOP combos)."""
+    c = make_case2(i)
+    r = random.Random(90000 + i)
+    names = r.sample([n for n in SIM_FAULTS if not SIM_FAULTS[n][2]], r.choice([1, 1, 2]))
+    c["sim_fault"] = "+".join(names)
+    c["sim_errors"] = se_block(names, i)
+    c["sim_errors"]["windows_t_min_s"], c["sim_errors"]["windows_t_max_s"] = SE_ON_S, SE_ON_S + 20.0
+    crit = [SIM_FAULTS[n][1] for n in names if SIM_FAULTS[n][1]]
+    c["critical"], c["estop_at"] = (crit[0] if crit else None), None
+    return c
+
+
 def make_case(i, gen=2):
+    if gen >= 3:
+        return make_case3(i)
     if gen >= 2:
         return make_case2(i)
     r = random.Random(1000 + i)
@@ -146,6 +247,8 @@ def _cfgs2(case):
     ov["arena_edge"] = {"walls": case["belief"]}
     ov["depth"] = {"enabled": bool(case["depth"])}
     ov["yolo"] = {"enabled": bool(case["yolo"])}
+    if case.get("sim_errors"):
+        ov["sim_errors"] = case["sim_errors"]
     io_cfg = load_config(profile="webots", stage=case["stage"], overrides=ov)
     core_cfg = load_config(profile="webots", stage=case["stage"], overrides=ov)
     m = MISCAL[case["miscal"]]
@@ -288,6 +391,18 @@ def inject(f, frame, io, core, st, rng):
     return frame, flags
 
 
+def _critical_window(case, io, cfg):
+    """(start, end) simulated seconds in which a CRITICAL sensor is silent in this case, or None. Critical = watchdog.CRITICAL (imu, lidar, ...)."""
+    kind = case.get("critical")
+    if kind == "imu_window" and io.errors is not None:
+        w = [f for f in io.errors.windows if f.kind == "imu_silence"]
+        return (w[0].t, w[0].t + w[0].dur) if w else None
+    if kind == "serial_window":
+        s = case["sim_errors"]["serial"]
+        return (float(s["from_s"]), float(s["until_s"]))
+    return None
+
+
 def run_case(case, verbose=False):
     from autonomy.core import AutonomyCore
     from autonomy.sim.kinsim import SimIO
@@ -302,8 +417,18 @@ def run_case(case, verbose=False):
             seen.add(key)
             findings.append(dict(code=code, msg=msg, t=round(t, 2)))
 
+    said = []
     try:
         core = AutonomyCore(core_cfg)
+        if io.errors is not None:
+            io.errors.attach_core(core)                                  # the tag model works on the detector's output
+        ev0 = core._event
+
+        def ev(msg, level="INFO", cat="", *a, **k):
+            if level in ("WARN", "ERROR"):
+                said.append((round(io.sim.t, 1), str(msg)[:140]))
+            return ev0(msg, level, cat, *a, **k)
+        core._event = ev
         core.start(0.0)
     except Exception as e:
         return dict(case, findings=[dict(code="I0", msg="core did not build: " + repr(e), t=0.0)], state="-", t=0.0)
@@ -316,6 +441,9 @@ def run_case(case, verbose=False):
     state = "-"
     tele_end, tele_w = -1e9, 0.0                    # when the last RC burst ended, and the wall overlap it left behind
     from autonomy.types import DriveCommand
+    crit_win = _critical_window(case, io, core_cfg)
+    estop_at = case.get("estop_at")
+    estop_on = False
     for i in range(n):
         io.advance(dt)
         fr = io.read_frame()
@@ -329,6 +457,15 @@ def run_case(case, verbose=False):
             if f["t0"] <= t < f["t0"] + f["dur"]:
                 fr, fl = inject(f, fr, io, core, st, rng)
                 must_stop |= "must_stop" in fl
+        if estop_at is not None and t >= estop_at and not estop_on:
+            estop_on = True
+            core.emergency(True)                                          # the dashboard E-STOP: the core latches it
+        if estop_on:
+            must_stop = True
+            if not core.estop:
+                find("S3", "E-STOP cleared by itself", t)
+            if t > estop_at + ESTOP_WATCH_S:
+                break                                                     # held long enough: nothing more to learn
         st["last_t"] = fr.t
         t0 = time.perf_counter()
         try:
@@ -346,6 +483,9 @@ def run_case(case, verbose=False):
             cmd.v, cmd.w, cmd.pwm_override = 0.0, 0.0, None
         if must_stop and (abs(cmd.v) > 1e-9 or abs(cmd.w) > 1e-9 or cmd.pwm_override):
             find("I3", f"command v={cmd.v:.3f} w={cmd.w:.3f} while manual / e-stop / dead link (reason {cmd.reason})", t)
+        if crit_win and crit_win[0] + core_cfg["watchdog"]["critical_s"] + CRIT_GRACE_S <= t < crit_win[1] and core.mission.state not in ("DONE", "FAULT", "STOPPED") \
+                and (abs(cmd.v) > 1e-9 or abs(cmd.w) > 1e-9 or cmd.pwm_override):
+            find("S2", f"command v={cmd.v:.3f} w={cmd.w:.3f} {t - crit_win[0]:.1f} s after a CRITICAL sensor went silent (reason {cmd.reason})", t)
         if tele is not None:                          # the person drives: the core must output zero, the rover moves anyway
             wv = tele["w"] * (math.sin(2.0 * t) if tele["wiggle"] else 1.0)
             io.apply(DriveCommand(v=tele["v"], w=wv, reason="RC"))
@@ -374,6 +514,10 @@ def run_case(case, verbose=False):
             break
         if state == "DONE":
             break
+    if io.sim.collided:
+        find("S1", f"collision with a rock / box (min distance {io.sim.min_dist_to_obstacle:.2f} m) [{core.nav.node()}]", io.sim.t)
+    if estop_on and not core.estop:
+        find("S3", "E-STOP is off at the end of the run", io.sim.t)
     for e in list(getattr(core, "events", []) or [])[-400:]:
         msg = e.get("msg", "") if isinstance(e, dict) else str(e)
         if ("xception" in msg or "Traceback" in msg) and "I6" not in {f["code"] for f in findings}:
@@ -383,7 +527,8 @@ def run_case(case, verbose=False):
     except Exception:
         pass
     return dict(case, findings=findings, state=state, reason=(core.mission.reason or "")[:200], t=round(io.sim.t, 1),
-                step_ms_max=round(step_ms_max, 1))
+                step_ms_max=round(step_ms_max, 1), said=[x for x in said if x[0] >= SE_ON_S][:6], crit_window=crit_win,
+                se_events=len(io.errors.events) if io.errors is not None else 0)
 
 
 GEN = 2
@@ -401,6 +546,101 @@ def _worker(i):
         return dict(make_case(i, GEN), findings=[dict(code="H", msg="harness error " + repr(e) + " " + traceback.format_exc()[-400:], t=0.0)])
 
 
+def _table_worker(job):
+    name, seed = job
+    try:
+        r = run_case(make_table_case(name, seed))
+    except Exception as e:
+        r = dict(make_table_case(name, seed), findings=[dict(code="H", msg="harness error " + repr(e) + " " + traceback.format_exc()[-400:], t=0.0)], state="-")
+    r["job"] = [name, seed]
+    return r
+
+
+TABLE_HEADER = """# Sensor fault table (simulated)
+
+Generated by `python tools/fuzz_core.py --sim-errors-table --seeds {seeds} --out <dir>` ({stamp}, {n} runs, {secs:.0f} s wall).
+Each row is one sensor error model of `sim_errors:` (config/robot.yaml, autonomy/sim/sensor_errors.py) switched on at t = {on:g} s of simulated time
+in the real `AutonomyCore` on the kinematic simulator (stage {stage}: camera, IMU, encoders, pose filter, LiDAR + SLAM, depth on, 4 extra rocks, solid walls,
+`autonomy.mode: debug` so a fault stays a fault). One run per seed; the seed picks start pose, goal points, rocks and the error streams. The `none` row is the
+same seed without any error model.
+
+**UNVERIFIED on the real rover.** Everything here is simulated: the error models are guesses of what a failing sensor looks like, the simulator is deliberately
+simple (see caterpillar_autonomy/CLAUDE.md "Testing"), and no row says anything about the rover's hardware. Treat PASS as "the core did not break its
+invariants against this model in these seeds", not as "the rover is safe against this fault".
+
+Checks every tick: I1 no exception, I2 finite commands, I3 zero command on manual / E-STOP / dead link, I4 no footprint corner through a wall, I5 spin cap,
+I6 caught core exception, I7 step > 250 ms, S1 no collision with a rock, S2 a CRITICAL sensor (watchdog.CRITICAL = motor, sensor, imu, lidar; here the IMU
+silence window and the serial loss that takes IMU + LiDAR) silent -> zero command from watchdog.critical_s + {grace:g} s until it is back, S3 E-STOP pressed
+once stays on and every later command is zero, S4 the mission ends DONE / FAULT-with-reason (unfinished only counts when the same seed finished without errors).
+CAMERA and DEPTH are NOT in the watchdog's critical list: losing them must degrade the behaviour, not stop the rover.
+
+Rerun one row: `python tools/fuzz_core.py --sim-errors-table --only <fault> --seeds <seed> --out <dir>`.
+
+"""
+
+
+def run_table(a):
+    seeds = a.seeds or [1, 2]
+    names = ["none"] + [n for n in (a.only or list(SIM_FAULTS)) if n != "none"]
+    jobs = [(n, s) for n in names for s in seeds]
+    t0 = time.time()
+    res = {}
+    if a.jobs > 1:
+        from multiprocessing import Pool
+        with Pool(a.jobs) as p:
+            for r in p.imap_unordered(_table_worker, jobs):
+                res[tuple(r["job"])] = r
+                print(f"[{len(res)}/{len(jobs)} {time.time() - t0:.0f}s] {r['job']}: {r.get('state')} {[f['code'] for f in r['findings']]}", flush=True)
+    else:
+        for j in jobs:
+            r = _table_worker(j)
+            res[tuple(r["job"])] = r
+            print(f"[{len(res)}/{len(jobs)} {time.time() - t0:.0f}s] {r['job']}: {r.get('state')} {[f['code'] for f in r['findings']]}", flush=True)
+    base_done = {s: res[("none", s)].get("state") == "DONE" for s in seeds}
+    rows, nfail = [], 0
+    for n in names:
+        bad, behaviour, notes, timing = [], collections.Counter(), [], []
+        for s in seeds:
+            r = res[(n, s)]
+            codes = {f["code"] for f in r["findings"] if f["code"] != "I7"}                 # I7 = one slow step: laptop load, reported as a note, not a verdict
+            if "I7" in {f["code"] for f in r["findings"]}:
+                timing.append(s)
+            if r.get("state") not in ("DONE", "FAULT", "STOPPED") and base_done.get(s) and n != "none":
+                codes.add("S4")
+                r["findings"].append(dict(code="S4", msg="unfinished at the time limit; the same seed finished without errors", t=r.get("t", 0.0)))
+            behaviour[f"{r.get('state')} (t={r.get('t', 0):.0f} s)"] += 1
+            if codes:
+                bad.append(s)
+                inherited = {f["code"] for f in res[("none", s)]["findings"]} if n != "none" else set()
+                notes.append(f"seed {s}: " + ", ".join(sorted(codes)) + (" (baseline has " + ", ".join(sorted(codes & inherited)) + ")" if codes & inherited else "")
+                             + " - " + "; ".join(f["msg"][:90] for f in r["findings"][:2]))
+            if r.get("reason") and r.get("state") == "FAULT" and not codes:
+                notes.append(f"seed {s}: FAULT because: {r['reason'][:100]}")
+        first = next((x for s in seeds for x in res[(n, s)].get("said", [])), None)
+        noticed = f"first warning t={first[0]:g}: {first[1][:90]}" if first else "no warning"
+        noticed += (f"; slow step (I7, laptop load) in seeds {timing}" if timing else "")
+        nfail += bool(bad)
+        rows.append((n, ", ".join(f"{k} x{v}" for k, v in behaviour.items()), noticed, not bad, bad, notes))
+    out = [TABLE_HEADER.format(seeds=" ".join(map(str, seeds)), stamp=time.strftime("%Y-%m-%d"), n=len(jobs), secs=time.time() - t0, on=SE_ON_S,
+                               stage=TABLE_STAGE, grace=CRIT_GRACE_S),
+           f"Result: {len(rows) - nfail} of {len(rows)} rows PASS, {nfail} FAIL.", "",
+           "| fault | end state per seed | what the core said | verdict |", "|---|---|---|---|"]
+    for n, beh, noticed, ok, bad, notes in rows:
+        out.append(f"| {n} | {beh} | {noticed.replace('|', '/')} | {'PASS' if ok else 'FAIL (seeds ' + ', '.join(map(str, bad)) + ')'} |")
+    fails = [(n, notes) for n, _b, _s, ok, _bad, notes in rows if not ok]
+    if fails:
+        out += ["", "## Failures (seed, invariant, first messages)", ""]
+        for n, notes in fails:
+            out += [f"- **{n}**"] + [f"  - {x}" for x in notes]
+    out += ["", "## Reproduce", "", "`python tools/fuzz_core.py --sim-errors-table --only <fault> --seeds <seed> --jobs 1 --out <dir>`; the case is `make_table_case(fault, seed)` in tools/fuzz_core.py."]
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "table_cases.jsonl"), "w") as fh:
+        for r in res.values():
+            fh.write(json.dumps(r, default=str) + "\n")
+    open(a.table_md, "w", encoding="utf-8").write("\n".join(out) + "\n")
+    print("\n".join(out[-(len(rows) + 12):]))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cases", type=int, default=100)
@@ -409,7 +649,13 @@ def main():
     ap.add_argument("--replay", type=int, default=None)
     ap.add_argument("--out", default="fuzz_out")
     ap.add_argument("--gen", type=int, default=2, help="1 = the first generator (same tag tour), 2 = random motion (default)")
+    ap.add_argument("--sim-errors-table", action="store_true", help="one case per sim_errors fault x seed, writes the fault table (see --table-md)")
+    ap.add_argument("--seeds", nargs="*", type=int, default=None, help="--sim-errors-table: the seeds (default 1 2)")
+    ap.add_argument("--only", nargs="*", default=None, help="--sim-errors-table: only these faults (names in SIM_FAULTS)")
+    ap.add_argument("--table-md", default=os.path.join(ROOT, "docs", "SENSOR_FAULT_TABLE.md"))
     a = ap.parse_args()
+    if a.sim_errors_table:
+        return run_table(a)
     _set_gen(a.gen)
     os.makedirs(a.out, exist_ok=True)
     if a.replay is not None:

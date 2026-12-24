@@ -1,7 +1,8 @@
 """Dashboard mesh service (v8): builds meshes on its OWN worker thread from SNAPSHOTS of the maps, caches the PLY bytes per map revision.
 The control loop never waits for it: the snapshot is a copy of a few arrays taken under the app lock, the numpy work happens off the lock.
 
-kinds: elevation (terrain.enabled: heightfield), voxels (stvl.enabled: surface of the voxel layer), map (the occupancy grid extruded)."""
+kinds: map3d (the persistent 3D map, saved between runs: map3d.enabled), elevation (terrain.enabled: heightfield), voxels (stvl.enabled: surface of
+the voxel layer), map (the occupancy grid extruded)."""
 import threading
 import time
 
@@ -11,7 +12,7 @@ from . import mesh as M
 
 
 class MeshService:
-    KINDS = ("elevation", "voxels", "map")
+    KINDS = ("map3d", "elevation", "voxels", "map")
 
     def __init__(self, core_getter, lock=None, height_m=0.5):
         self._core = core_getter
@@ -30,6 +31,12 @@ class MeshService:
         c = self._core()
         if c is None:
             return None
+        if kind == "map3d":
+            m = getattr(c, "map3d", None)
+            if m is None:
+                return None
+            centres, res, rev = m.voxel_centres(), m.res, m.rev
+            return rev, lambda: M.voxel_mesh(centres, res, hmin=0.0, hmax=0.7)
         if kind == "elevation":
             t = getattr(c, "terrain", None)
             if t is None:

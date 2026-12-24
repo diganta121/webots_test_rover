@@ -110,8 +110,20 @@ class DepthFrameTests(unittest.TestCase):
         self.assertTrue(np.allclose(c[:, 1].mean(), 3.0, atol=0.1))
         self.assertTrue(abs(c[:, 0].mean() - 1.0) < 0.1)
 
+    def test_planner_layer_waits_for_confirm_frames_but_safety_points_do_not(self):
+        s = _stvl(min_pts=1, band_m=[0.06, 0.6], confirm_frames=3)
+
+        class G:
+            ox, oy, res, nx, ny = -1.0, -1.0, 0.05, 160, 120
+        s.mark(np.array([[2.0, 0.0, 0.3]]), 1.0)
+        s.mark(np.array([[2.0, 0.0, 0.3], [3.0, 0.0, 0.3]]), 2.0)
+        self.assertEqual(int(s.layer_mask(G).sum()), 0)                       # nothing seen 3 times yet
+        self.assertEqual(len(s.near_points((1.0, 0.0, math.pi / 2), radius=3.0)), 2)   # safety sees every voxel
+        s.mark(np.array([[2.0, 0.0, 0.3]]), 3.0)
+        self.assertEqual(int(s.layer_mask(G).sum()), 1)                       # only the repeated one
+
     def test_read_outs_height_band_mask_and_robot_frame_points(self):
-        s = _stvl(min_pts=1, band_m=[0.06, 0.6])
+        s = _stvl(min_pts=1, band_m=[0.06, 0.6], confirm_frames=1)
         s.mark(np.array([[2.0, 0.0, 0.3], [2.0, 0.5, 1.0], [4.0, 0.0, 0.2]]), 1.0)      # the 1.0 m one is above the band
         self.assertEqual(len(s.band_points()), 2)
 

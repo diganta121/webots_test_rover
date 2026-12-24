@@ -54,7 +54,17 @@ mission:
     dig_arrive_m: 0.20         # stop driving this close to the dig point (tol_m is what the rules accept; the rest is room for pose error)
     dump_arrive_m: 0.12
     need_heading: true         # real rover: Start is refused while the IMU gives no data (no tags at the far side to correct the heading)
+    lanes:                     # S2 (docs/PLAN_STRATEGY.md): a blocked way far from the target gives up the LANE, never the target
+      enabled: true
+      offsets_m: [0.0, -1.2, 1.2]   # sideways from the line dump -> dig, at its middle; clipped to the arena
+      wall_m: 0.8              # a lane point stays this far from a known wall
+      tol_m: 0.5
+      far_m: 2.0               # a failure farther from the target than this: the lane is bad, not the target
     limits:                    # autonomy/zone_run.py: every cycle ends at the dump point
+      run_s: 1800.0            # S1 time bank: whole mission; dump empty only when the rest is needed for the way back
+      bank: true               # false = the per-cycle rules below end a leg
+      leg_reserve_s: 90.0      # planned time per remaining dump leg
+      dump_reserve_s: 15.0     # planned time per remaining dump
       stuck_s: 90.0            # near the dig point this long in total without digging -> go to dump empty
       find_start: true         # the start position is random: before the first leg turn on the spot until two start tags are measured, take the position from
                                # them, only then drive. No tag = the mission stops and says so. false = believe start_pose (then look_first)
@@ -213,6 +223,8 @@ search:
   spin_cap_deg: 720.0          # HARD LIMIT: total pivoting at one spot (720 = two full turns). Over it: arcs only, then move
   spot_reset_m: 0.8            # the rover must move this far (odometry) before the spin budget starts again; > 0.5 m so that
                                # even with 30 % odometry error (no encoders) it really reached fresh sand
+  spin_unmeasured_gain: 1.15   # CALIBRATE: without an IMU / camera heading (stage 1) the turning is the commanded model, which reads about
+                               # 4 % low on the simulator's sand (tools/fuzz_core.py --gen 3 --replay 2); it counts this many times in the spot's budget
   arc_min_radius_m: 0.5        # over the limit, turns are arcs at least this wide (a tight circle digs in like a pivot)
   explore: true                # after a failed look-around: remembered tag -> its vantage point, else open space, then explore
   vantage_from_layout: true    # also use LAYOUT tag positions for vantage points (false on the rover: only REAL, remembered ones)
@@ -313,7 +325,7 @@ imu:
     outlier_floor_rad_s: 0.15  # disagreement beyond this + outlier_sigma * combined sigma is reported (event, rate limited)
     outlier_sigma: 6.0
 encoders:
-  counts_per_rev: null         # CALIBRATE: counts per WHEEL revolution as the host sees them (x4 quadrature: 4 * pulses per rev * gear ratio). null = no wheel angles
+  counts_per_rev: null         # CALIBRATE: counts per WHEEL revolution as the host sees them (x4 quadrature: 4 * pulses per rev * gear ratio). null = no wheel angles. The real rover's value (4096, owner 2026-12-24) is in profiles.hardware.encoders: the simulators must not quantise their wheel angles with it
   source: auto                 # where the wheel counts come from: motor (ENC lines of motor_esp32_v2) | sensor (ENC lines of the LiDAR/IMU board) | auto (motor if it sends ENC, else sensor)
   invert: [false, false, false, false]   # per wheel FL FR RL RR: flip the counting sign (forward must count up; the 'Encoders' self-test finds a wrong one)
   swap_sides: false            # motor board: the left and right encoder plugs are mixed up (FL <-> FR, RL <-> RR). invert is for the wheels AFTER this swap
@@ -372,8 +384,40 @@ cmd_model:                     # command-model dead reckoning (not odometry). CA
   w_gain: 0.80
   lag_s: 0.0                   # command -> motion delay (auto-tuner 'latency'); informational for now
 
+odometry:                      # odometry watch (autonomy/odomwatch.py, docs/ODOMETRY_AUDIT.md)
+  switch_debounce_s: 0.5       # a source change must last this long before it is logged / shown
+  honest_noise: true           # grow the filter's error like drift_rel * distance since the last tag fix (a bias grows linearly, the filter only as a random walk)
+  drift_rel:                   # CALIBRATE: error per metre driven since the last tag fix, per source. 0 = leave the filter's own noise alone
+    enc: 0.0
+    vo: 0.0
+    vio: 0.0
+    imu: 0.06                  # IMU speed (no wheel or camera distance)
+    cmd: 0.20                  # commanded speed only (REGR-C: 0.6-1.0 m drift while the filter claimed 0.18 m)
+  max_noise_mult: 40.0         # cap of the process-noise multiplier
+  slip_min_w: 0.2              # wheels are compared with the IMU only while turning faster than this (rad/s commanded)
+  slip_ratio: 0.5              # wheel turn differs from the IMU turn by more than this share for ~1 s = wheels slip
+  slip_scale: 3.0              # then the wheel distance is trusted this much less
+  jump_m: 0.5                  # the pose moved this far in one step (tag fix / SLAM match) = logged, shown in the health panel
+  jump_show_s: 20.0
+  cpr_min_m: 2.0               # straight drive length before encoders.counts_per_rev is PROPOSED (never applied silently)
+
+ekf_tune:                      # drift self-tuning (autonomy/ekf_tune.py, tools/ekf_tune.py): PROPOSES ekf.* / odometry.drift_rel values, never applies them
+  min_fixes: 6                 # fewer tag-to-tag intervals than this (per source / for the filter) = "not enough data", no proposal
+  min_distance_m: 5.0          # less driven distance than this over those intervals = "not enough data"
+  min_interval_m: 0.5          # a tag fix only closes an interval after the rover drove this far since the previous one (frames in a row share their error)
+  nis_low: 0.6                 # mean normalised innovation squared (1.0 = the filter claims what it really gets) below this = too cautious ...
+  nis_high: 1.6                # ... above this = too confident; in between: leave q_* / noise_scale alone
+  max_step: 2.0                # one proposal never changes a noise value by more than this factor (up or down); run again after applying
+  rel_tol: 0.25                # drift_rel is proposed only when the measured value differs from the current one by more than this share ...
+  drift_floor: 0.005           # ... of max(current, this) (m of error per metre driven)
+  q_bounds: [0.005, 1.0]       # proposed q_ds_rel / q_th_rel are clamped to this range
+  scale_bounds: [0.1, 10.0]    # proposed ekf.noise_scale.<kind> is clamped to this range
+  sources: [enc, imu, cmd, vo, vio]   # dead-reckoning tracks evaluated for drift_rel (a source that never ran is skipped)
+  sim: {stage: 3, seeds: 2, seconds: 240.0, speed: 0.3, turn: 0.6, leg_m: 2.0, dt: 0.05}   # tools/ekf_tune.py --sim: the driven pattern (the camera stays on so tags fix the pose)
+
 # ---------------------------------------------------------------- depth camera (RealSense on hardware, RangeFinder/sim otherwise)
 depth:
+  target_rows: 60              # the detector keeps about this many picture rows (small rocks far away)
   enabled: false               # toggle in the dashboard (rebuilds the controller)
   source: auto                 # hardware: realsense | none      (webots/sim use their own depth sensor)
   x_m: 0.0                     # depth camera position on the robot (forward / left / height) and pitch (+ = down)
@@ -486,6 +530,7 @@ explorer:
   silent_s: 6.0               # goal sent but no Nav2 velocity for this long = NO_PATH (Nav2 not driving)
   blocked_s: 4.0             # our safety stopped Nav2's velocity this long on one leg = a failure + a new goal (Nav2 replans)
   inflation_margin_m: 0.25     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.63 m, was a fixed 0.45). 0.15 -> 0.25 (2026-12-16): profiling showed our safety stopping Nav2 "obstacle ahead" ~110 s per run and 6 legs given up; wider keeps its paths outside our corridor. UNVERIFIED until the next easy run
+  footprint_padding_m: 0.0    # Nav2 (explorer only, local + global costmap): the robot box 0.47 x 0.51 is grown by this on every side. Reason: Nav2 lets the rover centre come as close as the inscribed radius (half width 0.255 -> 0.235 here) to a rock cell, less than the half width and far less than the corner radius 0.346, so easy3 runs overlapped rocks by 1-6 cm (docs/EASY3_REAL_FOOTPRINT_ANALYSIS.md). The inflation radius total does NOT grow (veto radius + inflation_margin_m, floored at half width + this); 0.0 = the old footprint. Too big closes the 1.1 m passages. UNVERIFIED until an easy3 run
   goal_hz: 10.0                # brain_node (ROS): how often the goal hand-over to Nav2 is checked
   align_log_hz: 1.0            # brain_node (ROS): rate of the "ALIGN" log line (RTAB-Map pose vs core pose vs simulator truth)
   rtabmap:                     # filled into ros2_ws/src/caterpillar_ros/config/rtabmap_explorer.yaml at launch
@@ -516,7 +561,86 @@ stvl:
                                # pixels, each set has its own budget), margin short of each hit, every N frames, pixel step of the no-return rays
   lidar: {enabled: true, z_m: 0.20}      # the LiDAR ring is marked / clears at this height above the floor (CALIBRATE: the LiDAR mount height)
   safety: {enabled: true, radius_m: 2.0, max_pts: 600}            # band cells within radius_m of the rover = safety stop points (extra "stvl")
+  confirm_frames: 10           # PLANNER layer only: a voxel must have been marked in this many frames to close a route (1 = all; 10 = about half a second of depth). Noise voxels beside a wall
+                               # (pose / range error) are seen a few times, the wall hundreds; with decay_s 0 they narrow a passage. Safety points use all voxels
   planner: true                # the layer is part of the occupancy grid's occupied set (A*, potential field)
+
+# ---------------------------------------------------------------- persistent 3D map (autonomy/map3d.py, docs/PLAN_MAP3D.md)
+# Obstacle voxels built from the DEPTH camera only (nothing is read from the layout or the simulator's truth), in the arena frame. They are kept in
+# short tiles until a tag / wall fix moves them by the pose correction, then stored, written to <memory.dir>/map3d.npz (own switches: memory.load_map
+# only governs the 2-D grid) and loaded again at the next start, BEFORE the rover moves. View: /mesh (kind "3D map (saved)"). A pose correction never
+# clears it; "Clear map" on the Arena card does (one backup is kept as map3d.prev.npz). An old map may make a route dearer and the rover slower; it
+# never forbids a route and never stops the rover by itself (safety.stop false). Written only while the position is known (core.pose_found in zone
+# missions, else an initialised filter, and pos_std <= use_max_std_m). Needs the depth feature. UNVERIFIED = a first guess, not measured on the rover.
+rockmap:                       # rocks remembered in the corrected pose frame until their spot is LOOKED at again (docs/PLAN_ROCKS.md); learned from depth only
+  enabled: true
+  cell_m: 0.05
+  max_range_m: 2.5
+  confirm_frames: 4
+  confirm_s: 0.25
+  look_range_m: 2.0
+  forget_s: 1.5                # spot in clear view this long without a hit = the rock is gone
+  radius_m: 4.0
+  recent_s: 20.0               # cells seen within this move with a pose correction
+  held_max_s: 20.0             # a cell nobody has seen for held_unseen_s that alone holds the rover this long is dropped
+  held_unseen_s: 60.0
+  max_cells: 4000
+jam:                           # wheels turning but two depth pictures say "stood still": stop, back over ground just driven, turn away
+  enabled: false               # OFF: replay of the 2026-12-24 logs found 2 of 6 jams (>= 5 s) and gave 3 false alarms; do not switch on before it is better
+  min_cmd_m: 0.30
+  window_s: 12.0
+  still_factor: 0.25
+  better_than: 0.8
+  confirm: 3
+  min_pixels: 150
+  retreat_m: 0.35
+  retreat_mps: 0.10
+  trail_m: 1.5
+  cover_min: 0.97              # share of the body outline that must stay on driven ground, else no retreat (never reverse blind)
+  turn_deg: 40.0
+  moved_m: 0.12
+route:                         # proven route (S3): drive a leg that arrived again, nose first both ways
+  enabled: false               # on after its acceptance test
+  step_m: 0.10
+  join_m: 0.15
+  max_std_m: 0.25
+  blocked_s: 3.0
+  handover_m: 0.6
+  start_max_m: 0.8
+  keep: 3
+map3d:
+  enabled: false            # field settings switch it on. false = nothing is built, loaded or saved (behaviour as before)
+  load: true                # read the saved map at start
+  save: true                # write it with memory.autosave (on a thread) and at shutdown / rebuild
+  res_m: 0.05               # voxel edge
+  hz: 5.0                   # depth frames used per second
+  max_range_m: 3.0          # points farther than this are not used (depth error grows with range)
+  min_h_m: 0.06             # an obstacle point is at least this high above the local ground ...
+  max_h_m: 0.60             # ... and at most this high
+  min_pts: 2                 # points per frame in one free_cell_m column (not per voxel: a small rock has only 3-5 points)
+  ground_tol_m: 0.03        # a point within this of the local ground is "ground" (ground layer, evidence for forgetting)
+  ground_res_m: 0.20        # cell of the ground height layer (saved; not drawn)
+  max_ground_cells: 100000
+  tile_m: 0.5               # a new tile every this much travel ...
+  tile_deg: 30.0            # ... or this much turning
+  max_wz_rad_s: 0.5         # no frames while turning faster than this (the picture is blurred against the pose)
+  commit_after_m: 40.0      # tiles still open after this much travel without any fix are stored as they are (bounds the open set)
+  anchor_max_jump_m: 1.0    # a fix that moved the pose farther than this = the old position was nonsense: the open tiles are dropped, not blended
+  blend_sigma_k: 0.3        # UNVERIFIED: sigma added to a blended tile = this x the share of the correction it received
+  max_voxels: 200000        # the least confident go first
+  confirm_frames: 5         # frames a voxel must be seen for full confidence
+  forget_frames: 5          # frames of bare ground in its column that delete a stored voxel
+  free_range_m: 2.5         # ... only within this range of the rover
+  free_cell_m: 0.10         # cell of the bare-ground evidence (the depth rows are far apart at range; 5 cm cells would be mostly empty)
+  half_life_h: 24.0         # UNVERIFIED: confidence halves every this many hours of wall-clock age (a clock that goes backwards counts as 0)
+  session_decay: 0.8        # UNVERIFIED: x this per run since the voxel was last seen
+  min_conf: 0.1             # below this a voxel is deleted
+  use_max_std_m: 0.5        # UNVERIFIED: no frames while the position std is above this (must be above the claimed std at the dig zone)
+  sig_tag_tol_m: 0.15       # a saved map is ignored when a tag of the arena moved by more than this (another frame)
+  planner: {enabled: true, gain: 4.0, hz: 1.0}      # soft cost layer for A* (task 2: OccupancyGrid.set_soft): cost x (1 + gain x layer). Ignored in lidar.map_mode binary
+  safety: {slow: true, slow_mps: 0.10, slow_radius_m: 1.2, stop: false, stop_radius_m: 1.2, challenge_s: 8.0}
+      # slow: cap the speed while a remembered voxel of an EARLIER run is in the corridor (never zero). stop: stop points from voxels seen in THIS run
+      # only (the live sensors, near_memory and STVL already cover those); if only this map holds the rover for challenge_s they become soft for the run
 
 # ---------------------------------------------------------------- SLAM (scan matching + pose graph + loop closure)
 slam:
@@ -631,6 +755,9 @@ lidar:
   start_keepout_m: 0.18        # A* from a start that stands INSIDE the inflation margin (a crater stamped too near, avoidance 'extra'): the planner may leave the
                                # margin, but never plans through an occupied cell nor closer than this to one (the body, not the margin). Also the square around
                                # the start that is always cleared. 0.18 = the old fixed body value
+  footprint_mode: real         # what the planner inflates obstacles by: real = half the rover WIDTH + safety.margin_m (a straight drive sweeps the width; a 0.9 m gap is passable for
+                               # the 0.51 m CAD rover) | circumscribed = half the DIAGONAL + margin (the old radius: gaps under ~1.1 m are closed, safe for pivots anywhere).
+                               # Pivots are NOT planned for in real mode: the safety supervisor's pivot-clearance veto still stops a pivot without room. UNVERIFIED on the rover (owner 2026-12-24)
   map_mode: potential          # potential = the planner / follower / dashboard use a POTENTIAL FIELD built from the occupancy evidence (autonomy/potential.py);
                                # binary = the old occupied / inflated mask. The occupancy evidence itself (SLAM, memory) is the same in both.
   field:                       # potential field: repulsive 0.5*eta*(1/c - 1/rho0)^2 for the clearance c beyond the lethal (inflation) radius, attractive 0.5*zeta*d^2
@@ -673,6 +800,8 @@ lidar:
     cooldown_s: 20.0           # the spot where the corridor stopped the rover stays a grid obstacle this long (planner + line checks avoid it); 0 = off
     mark_r_m: 0.15             # radius of that mark
     mark_max_m: 0.6            # no mark when the corridor clearance was larger than this (not a close block)
+    mark_blind: false          # false: no mark when the stop came from the depth camera's BLIND stop row (it is blind closer than depth.min_range_m: that is
+                               # not an obstacle, and a mark there closed a 1.1 m passage). true = the old behaviour (mark every corridor stop)
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
 autonomy:                      # recovery.py: what happens when something falls apart
@@ -747,6 +876,59 @@ faults: []                     # fault injection for the self-fix proof (adapter
                                #   - {kind: tilt, t: 25, dur: 4, deg: 35}      turn_overshoot: {t, factor: 3.0 (negative = wrong way), dur optional}
                                #   - {kind: estop, t: 25}                      must never clear by itself (clear_after: s = an operator pressing Clear)
                                #   - {kind: blocked_standoff, tag: 1, r_m: 0.25}   rock on that tag's stand-off (kinematic sim; Webots: tools/webots_selffix.py)
+sim_errors:                    # seeded SENSOR ERROR MODELS for the kinematic simulator only (autonomy/sim/sensor_errors.py, docs/SENSOR_FAULT_TABLE.md).
+                               # Everything is simulated: UNVERIFIED on the real rover. enabled false = SimIO is untouched (same frames, same random streams).
+                               # Each model has its own random stream (seed = sim seed + sim_errors.seed), so switching one on never changes another.
+                               # from_s / until_s (SIMULATED seconds, until_s null = to the end) limit WHEN a model acts. Neutral value = model off.
+  enabled: false
+  seed: 0                      # added to the sim seed for every error stream
+  windows_t_min_s: 5.0         # random dropout / blackout windows (below) start between these two times ...
+  windows_t_max_s: 60.0
+  depth:
+    from_s: 0.0
+    until_s: null
+    dropout_frac: 0.0          # fraction of depth pixels set to 0 (holes) every frame
+    noise_rel: 0.0             # gaussian noise, sigma = noise_rel * depth (0.02 = 2 % of the range)
+    stale_prob: 0.0            # chance per new depth frame that the previous frame is delivered again (same pixels, old stamp)
+    scale: 1.0                 # every depth value times this (1.0 = right; 1.2 = everything looks 20 % too far)
+  imu:
+    from_s: 0.0
+    until_s: null
+    gyro_bias_rad_s: 0.0       # constant yaw-rate bias added to the yaw / attitude / gyro z
+    gyro_drift_rad_s2: 0.0     # the bias grows by this much every second
+    noise_rad: 0.0             # extra gaussian noise on the yaw reading
+    freeze: false              # from from_s the reading stops changing (the stamp still advances: a hung sensor that keeps talking)
+    dropout_prob: 0.0          # chance per tick that no IMU sample / yaw arrives
+    dropout_windows: 0         # this many random silences (adapters/fault_wrap.py imu_silence) of dropout_dur_s each
+    dropout_dur_s: 3.0
+  encoders:
+    from_s: 0.0
+    until_s: null
+    dead_wheels: []            # wheel indices (0 FL, 1 FR, 2 RL, 3 RR) whose counter stops
+    sign: 1.0                  # -1 = the counts run the wrong way
+    count_loss_prob: 0.0       # chance per tick that this tick's counts of a wheel are lost
+    cpr_scale: 1.0             # the firmware counts_per_rev is wrong by this factor (counts = true * cpr_scale)
+  camera:
+    from_s: 0.0
+    until_s: null
+    freeze: false              # the same image again and again
+    blackout_windows: 0        # this many random blackouts (adapters/fault_wrap.py camera_blackout, no image and no depth)
+    blackout_dur_s: 3.0
+    dim: 1.0                   # image brightness factor (1 = unchanged, 0.2 = dark)
+    blur_px: 0                 # box blur kernel size in pixels (0 = sharp)
+  tags:
+    from_s: 0.0
+    until_s: null
+    miss_prob: 0.0             # chance per tag observation that it is not reported
+    wrong_id_prob: 0.0         # chance per observation that it carries another id
+    wrong_id_pool: [0, 1, 2]   # the ids a wrong id is drawn from
+    pos_sigma_m: 0.0           # gaussian noise on the tag position in the robot frame
+    heading_sigma_rad: 0.0     # gaussian noise on the tag's normal heading
+  serial:                      # the ESP32 link: whole samples lost or late (IMU, wheel counts, LiDAR)
+    from_s: 0.0
+    until_s: null
+    drop_prob: 0.0             # chance per tick that the IMU, wheel and LiDAR samples are lost
+    delay_ticks: 0             # IMU and wheel samples arrive this many ticks late (the stamps keep the measurement time)
 pattern:                       # dashboard Tools > pattern test (autonomy/pattern.py): closed loop on measured yaw / distance
   front_margin_m: 0.3          # preflight: the free floor ahead must exceed the longest leg by this (and nothing may be inside the turning circle)
   hold_abort_s: 10.0           # the safety supervisor held the motors this long in one stretch -> abort (the segment clock pauses meanwhile)
@@ -754,6 +936,11 @@ pattern:                       # dashboard Tools > pattern test (autonomy/patter
   settle_s: 0.6                # after a segment's target: stop and measure the coast too; the residual is made up by the next leg / turn
   timeout_factor: 3.0          # a segment fails after this many times its nominal duration (not counting held time)
 safety:
+  sweep:                       # the body outline is moved along the COMMANDED curve, in addition to every other check
+    enabled: true
+    horizon_s: 0.9
+    margin_m: 0.04
+    step_s: 0.1
   cmd_delay_s: 0.15            # laptop -> ESP32 -> motor driver latency
   processing_delay_s: 0.05
   margin_m: 0.12               # base value (simulator / tests). The ROVER uses 0.08: profiles.hardware.safety. NOTE: the A* planner inflates every obstacle by this margin too
@@ -891,6 +1078,86 @@ preflight:
   mechanism_sketches: [firmware/mechanism_esp32_v2/mechanism_esp32_v2.ino]    # source files checked for the LIMITS_CONFIRMED constant
   mechanism_flag: LIMITS_CONFIRMED
   first_run_mode: debug        # recommended autonomy.mode for the first runs of the day (competition = recovers by itself)
+
+# ---------------------------------------------------------------- field doctor (tools/field_doctor.py)
+# READ-ONLY host check for a field test on an Ubuntu laptop / Jetson Orin Nano: it lists ports and reads /sys, /proc, /etc and timedatectl;
+# it opens no serial port and sends nothing. One line per check (PASS / WARN / FAIL / SKIP), then GO (no FAIL, exit 0) or NO-GO (exit 1).
+doctor:
+  ros_distro: jazzy            # the ROS 2 release the node stack (ros2_ws) is built for
+  ros_dirs: ["/opt/ros/{distro}"]      # any of these folders present (or the ROS_DISTRO variable) = ROS 2 installed; {distro} = ros_distro
+  serial_group: dialout        # the Linux group that may open /dev/ttyUSB* / ttyACM*; the user must be a member (re-login after adding)
+  min_serial_ports: 2          # fewer ports than this listed = WARN (motor ESP32 + sensor ESP32; the RealSense is USB, not serial)
+  udev_dirs: [/etc/udev/rules.d, /lib/udev/rules.d, /usr/lib/udev/rules.d]    # where udev rules are looked for
+  udev_patterns: {esp32: ["10c4", "1a86", "303a", "esp32", "ttyUSB", "ttyACM"], realsense: ["8086", "realsense", "librealsense"]}   # a rules file mentioning one of these counts
+  realsense_vendor: "8086"     # USB vendor id of Intel RealSense
+  realsense_min_mbps: 5000     # a RealSense that negotiated less than this (USB 2.0 = 480) cannot stream depth + colour: WARN
+  usb_sysfs: /sys/bus/usb/devices      # where USB device speed and vendor are read
+  min_free_disk_mb: 2000       # below this free space = FAIL (recordings, logs and the saved map need room)
+  warn_free_disk_mb: 5000      # below this = WARN
+  disk_paths: [".", "data", "logs"]    # relative to the stack folder (the nearest existing parent is measured)
+  min_ram_gb: 3.0              # below this total RAM = FAIL (Orin Nano has 8 GB)
+  warn_ram_gb: 6.0             # below this = WARN (YOLO / depth / SLAM together are heavy)
+  require_clock_sync: false    # true = an unsynchronised clock is a FAIL, false = WARN (log stamps and two-computer runs need a common clock)
+  timedatectl_timeout_s: 5.0   # how long `timedatectl show` may take before the clock check gives up (SKIP)
+
+# ---------------------------------------------------------------- zone evaluation tools (tools/zone_eval.py, tools/odom_drift.py, tools/tag_backend_compare.py)
+# Dev-machine tools only (never run on the rover). Scoring tolerances and waits; the scenario geometry stays in the tool (it defines the test case).
+zone_eval:
+  jam_min_s: 2.0               # result line: commanded to move this long while the true pose stood still = one jam
+  jam_cmd_v: 0.05
+  jam_cmd_w: 0.1
+  slot_port_step: 20           # parallel runs (--slot N): dashboard and link ports + N * this
+  slot_webots_step: 10
+  slot_min_free_mb: 4000       # refuse to start another run below this
+  accept_dig_m: 0.5            # a dig counts as on the spot when the rover's stop point is within this of the excavation point (also the zone tolerance the rover is told)
+  accept_dump_m: 0.3           # the same for the dump point
+  distro: cac-jazzy            # Windows only: the WSL distro with the built ros2_ws (ignored on Linux)
+  sim_limit_s: 1800.0          # simulated seconds one run may take before it is stopped
+  wall_s: 3600.0               # wall-clock seconds one run may take before it is stopped
+  poll_s: 0.3                  # seconds between two reads of the brain's state
+  retry_s: 0.3                 # pause after a failed state read
+  stop_after: 2                # a case is stopped after this many failed runs (still-to-come seeds are skipped)
+  cycles: 3                    # dig / dump cycles per run (command-line default)
+  marker_tol_m: 0.01           # field_doctor layout check: a marker the brain loaded may be this far from the arena file ...
+  marker_tol_deg: 0.5          # ... and this many degrees off
+  detect_slack_m: 0.30         # a learned obstacle counts as a true one within r + r' + this
+  still_speed_frac: 0.02       # a GOTO step counts as standing still when the rover moved less than this x dt (m)
+  still_yaw_frac: 0.05         # ... and turned less than this x dt (rad)
+  pass_ellipse_in_min: 0.9     # a run fails when the pose ellipse holds the truth in less than this share of the samples
+  pass_dist_err_pct_max: 5.0   # ... when the odometry distance is off the truth by more than this %
+  pass_yaw_err_max_deg: 10.0   # ... when the heading is off the truth by more than this
+  pass_path_ratio_max: 1.5     # ... when a flat / easy run is longer than this x the shortest clear route
+  api_check_s: 5.0             # brain HTTP read: the health check and the state reads that gate a step
+  api_poll_s: 10.0             # brain HTTP read during the run (state)
+  world_read_s: 20.0           # brain HTTP read of the whole world (/api/world)
+  brain_wait_s: 120.0          # the brain answers /api/state within this
+  brain_step_s: 0.5            # ... checked this often
+  rtab_wait_s: 90.0            # RTAB-Map gives its first pose (explorer) within this ...
+  rtab_step_s: 1.0             # ... checked this often
+  nodes_wait_s: 60.0           # ROS 2 managed nodes report active within this (nav2 / native skip it when not needed) ...
+  nodes_step_s: 1.0            # ... checked this often
+  down_s: 60.0                 # `rover.sh down` may take this long
+  stop_tree_s: 10.0            # the ROS process tree gets this long to exit before it is killed
+
+odom_drift:                    # tools/odom_drift.py: the drive pattern and the run lengths (simulated; the 90-degree turn between legs is the pattern itself)
+  seeds: 3
+  metres: 10.0                 # drive this far in total
+  leg_m: 2.5                   # straight leg length between the turns
+  speed_mps: 0.3
+  turn_rate_rad_s: 0.6
+  dt_s: 0.05                   # simulator step
+  t_end_s: 600.0               # simulated seconds at most
+
+tag_compare:                   # tools/tag_backend_compare.py: synthetic tag images (UNVERIFIED on real images)
+  size_m: 0.2                  # the synthetic tag's side
+  images_per_row: 10
+  width: 1280
+  height: 720
+  focal_px: 907.5              # the synthetic camera (RealSense colour factory value at 1280 x 720)
+  render_px: 200               # size of the generated tag texture before warping
+  noise_seed: 1
+  distances_m: [2.0, 4.0, 6.0, 8.0]
+  variants: [[0, 0, 0], [50, 0, 0], [70, 0, 0], [0, 2.0, 0], [0, 0, 12]]   # [tag turned deg, blur px, noise sigma]
 
 # ---------------------------------------------------------------- dashboard
 dashboard:
@@ -1162,6 +1429,10 @@ arena_edge:
   people_labels: [person]      # detections of these classes within people_band_m INSIDE the walls are outside too: nobody stands in the
   people_band_m: 1.0           # arena during a run, and the platform rim hides a spectator's feet, which puts them AT the wall line.
                                # (the raw LiDAR / depth camera still stop the rover for anyone really inside). 0 = off
+  hall_floor_people: true      # a detected person is ALSO projected onto the HALL floor (platform_h_m below the arena floor, their feet are
+                               # there when they stand beyond the platform) and dropped when that point is outside the walls. A person inside the
+                               # arena is still mapped (dynamic, expires) at its arena-floor position. false = only the band above
+  platform_h_m: null           # that drop in metres; null = sim.platform_h_m (0 = flat arena: no hall projection). MEASURE on the real arena
 
 sim:
   # arena / obstacles / craters come from the arena layout; tests override them
@@ -1279,6 +1550,11 @@ ai:
   enabled: false
   backend: "ollama:qwen2.5vl:3b"   # ollama:<model> (local Ollama server) | florence:base | remote (VLM hint server on the LAN, ai.server) | ground_station (the model runs inside ground_station.py, which sends hints back over the telemetry socket: ai.ground_station) | mock
   url: "http://127.0.0.1:11434"
+  discovery:                   # ai_advisor_node: find an Ollama server when `url` does not answer (autonomy/ai/discovery.py; only a GET /api/tags)
+    auto: true                 # also try the WSL2 host (nameserver in /etc/resolv.conf) and the default gateway
+    hosts: []                  # extra hosts / URLs to try, e.g. ["192.168.4.20"]
+    port: 11434
+    timeout_s: 0.8
   timeout_s: 20.0
   max_side: 640                # the image is shrunk to this before it is sent
   prompt: hybrid               # marker question: hybrid (detect + bbox_2d; best on the probe: 1.5 deg median) | percent | box ("locate")
@@ -1382,7 +1658,7 @@ platforms:
 profiles:
   webots:
     yolo: {backend: sim}
-    depth: {min_range_m: 0.3, x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0, stride: 4}
+    depth: {min_range_m: 0.3, x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0, stride: 2}
     camera: {x_m: 0.2, y_m: 0.16, z_m: 0.6, pitch_deg: 12.0}      # on the CAD model's camera post (front left)
     camera_rear: {enabled: true, verified: true, x_m: 0.18, y_m: 0.16, z_m: 0.6, pitch_deg: 5.0, width: 640, height: 480, hfov_rad: 1.04}
     ros_bridge: {lidar_z_m: 0.13}
@@ -1399,6 +1675,16 @@ profiles:
       control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
+    # New on 2026-12-24 and NOT yet proven on the real rover: OFF here (the simulators run them). Switch on one at a time, after a good run without.
+    rockmap: {enabled: false}  # rock memory: one more source that STOPS the rover, never driven closed-loop
+    jam: {enabled: false}
+    map3d:                     # the 3D map only RECORDS and SHOWS (http://127.0.0.1:8765/mesh, "3D map (saved)"): it cannot steer, slow or stop the rover
+      enabled: true
+      planner: {enabled: false}
+      safety: {slow: false, stop: false}
+    mission: {zones: {lanes: {enabled: false}, limits: {bank: false}}}
+    encoders:
+      counts_per_rev: 4096     # owner-supplied 2026-12-24, UNVERIFIED on the rover: check with a 2 m tape drive (the odometry watch also proposes a value from straight drives)
     robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
       wheel_radius_m: 0.0845       # CAD model of 2026-12-19 (BOT_URDF): 169 mm over the wheel. Was 0.08. The 2 m drive decides
       track_width_m: 0.60      # CALIBRATE: effective skid-steer track on sand
@@ -1448,9 +1734,9 @@ profiles:
     # No magnetometer anywhere (rulebook). Set source: bno055 to go back to the sensor board alone.
     imu: {source: fused}
     # LiDAR: RPLIDAR A2M12 on a USB adapter (HARDWARE_V2.md section 2). The Delta2C path stays: set kind: delta2c and lidar_baud 921600 (4.09 m cap).
-    lidar: {kind: rplidar, min_range_m: 0.15, max_range_m: 12.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,   # CALIBRATE yaw_deg (mount)
+    lidar: {footprint_mode: circumscribed, kind: rplidar, min_range_m: 0.15, max_range_m: 12.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,   # CALIBRATE yaw_deg (mount)
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
     # grid_max_ray_m stays 4 m: beyond it a beam does not clear free space (the map is only as good as the clearing). mirror=true: A2 angles run clockwise.
     rplidar: {baud: 256000, mode: standard, motor: dtr+cmd, motor_pwm: 600, spinup_s: 1.0}   # A2M12 (measured on the rover): 256000 baud, DTR low AND SET_MOTOR_PWM. Express unverified.
-    safety: {cmd_delay_s: 0.25, margin_m: 0.08}   # margin_m 0.08 (owner 2026-12-09: loosened from 0.12): forward corridor 0.04 m narrower per side, pivot veto radius 0.02 m smaller, AND planned routes pass ~4 cm closer to every obstacle. Every clearance is computed from robot.length_m / width_m (0.8 x 0.7: UNMEASURED placeholders): measure the rover, and raise this toward 0.12 if it scrapes
+    safety: {cmd_delay_s: 0.25, margin_m: 0.08, sweep: {enabled: false}}   # margin_m 0.08 (owner 2026-12-09: loosened from 0.12): forward corridor 0.04 m narrower per side, pivot veto radius 0.02 m smaller, AND planned routes pass ~4 cm closer to every obstacle. Every clearance is computed from robot.length_m / width_m (0.8 x 0.7: UNMEASURED placeholders): measure the rover, and raise this toward 0.12 if it scrapes
     depth: {z_m: 0.67, crater_max_range_m: 1.5}   # z_m 0.67 = floor height MEASURED from a RealSense frame 2026-12-09 (plane fit 0.672 m, rms 8 mm); CALIBRATE with the self-test 'Depth floor calibration'. crater cap: D435i: beyond ~1.5 m glass / glossy floor / range noise put points 8-30 cm BELOW a flat floor (measured 2026-12-09); the rover (0.15 m/s) needs far less look-ahead

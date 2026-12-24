@@ -29,6 +29,32 @@ def footprint_points(cfg):
     return [[hl, hw], [hl, -hw], [-hl, -hw], [-hl, hw]]
 
 
+def padded_footprint_points(cfg):
+    """The explorer's Nav2 footprint: the robot box grown by explorer.footprint_padding_m on EVERY side (0 = footprint_points exactly).
+    Nav2's costmap lets the rover CENTRE come as close as the inscribed radius (half width) to a rock cell, which is less than the
+    corner radius, so a plain box overlapped rocks by 1-6 cm (easy3, docs/EASY3_REAL_FOOTPRINT_ANALYSIS.md). A polygon (not Nav2's
+    footprint_padding parameter) so the same numbers reach the local and the global costmap and show in published_footprint."""
+    pad = float((cfg.get("explorer") or {})["footprint_padding_m"])
+    if pad < 0.0:
+        raise ValueError(f"explorer.footprint_padding_m must be >= 0, got {pad}")
+    hl, hw = half_sizes(cfg)
+    hl, hw = hl + pad, hw + pad
+    return [[hl, hw], [hl, -hw], [-hl, -hw], [-hl, hw]]
+
+
+def explorer_inflation_m(cfg):
+    """Nav2 inflation radius of the explorer (metres): OUR pivot-veto radius (half diagonal of the UNPADDED body + safety.margin_m / 2)
+    + explorer.inflation_margin_m, so Nav2 keeps routes where our own vetoes do not fire. The footprint padding does NOT grow this
+    total: the veto radius belongs to the real body (the supervisor is unchanged), and a bigger total would fill the 1.1 m passages
+    with cost. The padding only moves the lethal / inscribed boundary outwards (to half width + padding). Floor: never below the
+    padded inscribed radius (half width + padding), else Nav2 would have no cost gradient outside the lethal zone. Padding 0 gives the
+    old value exactly."""
+    hl, hw = half_sizes(cfg)
+    pad = float((cfg.get("explorer") or {})["footprint_padding_m"])
+    veto = math.hypot(hl, hw) + 0.5 * float(cfg["safety"]["margin_m"]) + float(cfg["explorer"]["inflation_margin_m"])
+    return max(veto, hw + pad)
+
+
 def box(x0, x1, y0, y1):
     """Rectangle as the pairs Nav2 Jazzy expects: [[x, y], ...] (written into the template as a quoted string)."""
     return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
@@ -88,6 +114,7 @@ def values(cfg, use_sim_time):
     out = {
         "__USE_SIM_TIME__": "true" if use_sim_time else "false",
         "__FOOTPRINT__": json.dumps(footprint_points(cfg), separators=(",", ":")),
+        "__FOOTPRINT_EXPLORER__": json.dumps(padded_footprint_points(cfg), separators=(",", ":")),
         "__V_MAX__": f"{v_max:.3f}",
         "__W_MAX__": f"{w_max:.3f}",
         "__W_NEG__": f"{-w_max:.3f}",
@@ -100,9 +127,8 @@ def values(cfg, use_sim_time):
         "__ARENA_H__": str(int(math.ceil(float(world.H)))),
         # explorer's rolling global costmap (centred on the rover): 2 x the arena diagonal reaches every arena goal from anywhere inside
         "__ROLL_M__": str(int(math.ceil(2.0 * math.hypot(float(world.W), float(world.H))))),
-        # explorer: inflate by OUR pivot-veto radius (SafetySupervisor: half diagonal + margin_m / 2) + explorer.inflation_margin_m, so Nav2
-        # keeps routes where our own vetoes ("pivot blocked") do not fire
-        "__INFLATION__": f"{math.hypot(hl, hw) + 0.5 * float(safety['margin_m']) + float((cfg.get('explorer') or {})['inflation_margin_m']):.2f}",
+        # explorer: see explorer_inflation_m (veto radius + margin, floored at the padded inscribed radius)
+        "__INFLATION__": f"{explorer_inflation_m(cfg):.2f}",
         "__STOP_POINTS__": json.dumps(stop, separators=(",", ":")),
         "__SLOW_POINTS__": json.dumps(slow, separators=(",", ":")),
     }

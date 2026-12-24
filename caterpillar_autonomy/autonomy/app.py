@@ -350,7 +350,7 @@ class App:
         self.overrides = overrides or {}          # command-line / test overrides, re-applied on every rebuild
         self.profile = profile or cfg["profile"]
         self.lock = threading.RLock()
-        self.log_dir = log_dir or os.path.join(ROOT, "logs")
+        self.log_dir = log_dir or os.environ.get("CATERPILLAR_LOG_DIR") or os.path.join(ROOT, "logs")
         self.logger = self._new_logger()
         self.core = AutonomyCore(cfg, logger=self.logger)
         self.dashboard = None
@@ -565,10 +565,11 @@ class App:
         except Exception:
             pass
 
-    def _save_memory(self, quiet=False):
+    def _save_memory(self, quiet=False, wait=False):
+        """wait=True (shutdown, rebuild): the 3D map file is complete before this returns; in the control tick it is written on a thread."""
         try:
             if self.core.ekf.initialised:
-                r = self.core.memory.save(self.core)
+                r = self.core.memory.save(self.core, wait=wait)
                 if not quiet:
                     self.core._event("memory saved: " + ", ".join(r), "INFO", "memory")
         except Exception as e:
@@ -594,7 +595,7 @@ class App:
         if self.recorder is not None:
             self.record(False)
         if self.cfg["memory"]["autosave"]:
-            self._save_memory()
+            self._save_memory(wait=True)
         try:
             self.core.close()
         except Exception:
@@ -814,7 +815,7 @@ class App:
         """Re-create the core (new stage / features / tour / flips) while keeping the IO connections and the map."""
         with self.lock:
             if self.cfg["memory"]["autosave"]:
-                self._save_memory(quiet=True)
+                self._save_memory(quiet=True, wait=True)
             if stage is not None:
                 self.cfg["stage"] = int(stage)
                 self._persist("stage", int(stage))
@@ -991,7 +992,10 @@ class App:
             c._event(msg, "WARN", "memory")
             return dict(ok=False, level=level, msg=msg)
         cleared = c.clear_arena_memory(level)
-        files = c.memory.clear("map") + c.memory.clear("obstacles")
+        if getattr(c, "map3d", None) is not None:                 # the persistent 3D map is cleared here, by the operator, and nowhere else
+            cleared["voxels3d"] = c.map3d.status()["voxels"]
+            c.map3d.clear()
+        files = c.memory.clear("map") + c.memory.clear("obstacles")       # (the saved 3D map is renamed to map3d.prev.npz: one backup)
         if level == "all":
             files += c.memory.clear("markers") + c.memory.clear("pose")
             self._reset_pose()
@@ -1014,6 +1018,8 @@ class App:
             return self.apply_learned_markers()
         elif act.startswith("clear_"):
             what = act[6:]
+            if what in ("map", "map3d", "all") and getattr(self.core, "map3d", None) is not None:
+                self.core.map3d.clear()                             # first: waits for a write in progress, so it cannot bring the file back
             gone = m.clear(what)
             if what in ("markers", "all"):
                 self.core.markers_mem.clear()

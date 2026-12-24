@@ -9,7 +9,7 @@ import tests  # noqa: F401,E402
 from tests import IsolatedTest
 from autonomy import navigator as nv
 from autonomy.config import load_config
-from tests.harness import front_of_cfg, run_mission, test_overrides
+from tests.harness import cad_clutter, front_of_cfg, run_mission, standoff_world, test_overrides
 
 
 def _loop(secs, start, mode="competition", beats=None, link=None, stage=5, overrides=None, hook=None, dt=0.05):
@@ -45,7 +45,15 @@ TOUR = {"mission": {"mode": "tour", "tour": [1]}}
 
 class ArenaAcceptance(IsolatedTest):
     def test_cluttered_full_cycle_finishes_in_competition_and_faults_in_debug(self):
-        ov = {"mission": {"cycles_total": 1}}
+        """A cluttered arena with ONE rock on the tag 2 stand-off point: the plain (debug) run has no path to the stand-off and FAULTs, the
+        competition run tries another stand-off (recovery ladder) and finishes the cycle.
+        The old premise, "the rulebook layout makes the plain run fault", is gone: with the CAD rover (planner lethal radius 0.5 m) the
+        whole layout is closed and neither mode can finish it (competition ran 1000 s without a dump), see docs/KNOWN_TEST_FAILURES.md
+        Group D. So the arena is `cad_clutter()` (passable) plus the one blocking rock, which is what the ladder is for."""
+        stand, _ = standoff_world(load_config(profile="webots"), 2)
+        sim = cad_clutter()
+        sim["obstacles"].append({"x": stand[0], "y": stand[1], "r": 0.15})          # the same radius as the layout's rocks
+        ov = {"mission": {"cycles_total": 1}, "sim": sim}
         r = run_mission(6, seed=4, secs=400, clutter=True, overrides=dict(ov, autonomy={"mode": "competition"}))
         self.assertEqual(r["state"], "DONE", r["reason"])
         self.assertFalse(r["collided"])

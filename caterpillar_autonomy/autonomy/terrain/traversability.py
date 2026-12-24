@@ -206,14 +206,22 @@ class Traversability:
         mis = np.abs(hq - hp - 0.5 * (gp + gq) * d)          # trapezoid: a kink inside the gap (flat -> ramp) lines up exactly
         return valid & (mis > max_drop + tol * d)
 
-    def _shadow(self, known, fill, gx, gy, lipcells, p, res, max_drop, tan_cap):
-        """Unknown cells that are likely DROPS hidden from the camera (see the module doc)."""
+    def _shadow(self, known, fill, gx, gy, lipcells, p, res, max_drop, tan_cap, obst=None):
+        """Unknown cells that are likely DROPS hidden from the camera (see the module doc).
+        ``obst`` = bumps standing on the ground (rocks, from the opening): the unseen ground behind a bump is an occlusion shadow,
+        not a hidden drop, so a bump and the ground touching it are neither a lip nor an end of a gap (its far side is ground level)."""
         unknown = ~known
+        if obst is not None and obst.any():
+            near_bump = cv2.dilate(obst.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+            lipcells = lipcells & ~near_bump
+            known_g = known & ~obst
+        else:
+            known_g = known
         lip = cv2.dilate(lipcells.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
         gc = int(p["shadow_gap_m"] / res)
         tol = float(p["shadow_gap_tol"])
-        gap = self._gap(known, fill, gx, res, gc, max_drop, tol, tan_cap)
-        gap |= self._gap(known.T, fill.T, gy.T, res, gc, max_drop, tol, tan_cap).T
+        gap = self._gap(known_g, fill, gx, res, gc, max_drop, tol, tan_cap)
+        gap |= self._gap(known_g.T, fill.T, gy.T, res, gc, max_drop, tol, tan_cap).T
         sh = unknown & (lip | gap)
         nlab, lab, stats, _ = cv2.connectedComponentsWithStats(unknown.astype(np.uint8), connectivity=4)
         if nlab > 1:
@@ -337,7 +345,7 @@ class Traversability:
         unknown = ~known
         hazard = step_c | drop_c | obst_c
         drv = np.zeros((ny, nx), bool) if driven is None else (np.asarray(driven, bool) & unknown)
-        shadow = unknown & ~drv & self._shadow(known | drv, fill, gx, gy, step_c | drop_c, p, res, max_drop, tan_cap)
+        shadow = unknown & ~drv & self._shadow(known | drv, fill, gx, gy, step_c | drop_c, p, res, max_drop, tan_cap, obst_c & known)
         unknown = unknown & ~drv                    # ground the wheels have been on is not unknown (its height: the local fill)
 
         # ---- hard limits

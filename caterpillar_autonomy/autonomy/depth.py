@@ -29,6 +29,7 @@ class DepthResult:
         self.valid_frac = 0.0
         self.floor_residual = None        # median height of 'floor-like' points (should be ~0 when calibrated)
         self.floor_fit = None             # live floor plane in use: dict(z_m, pitch_deg, dz_m, dpitch_deg) vs the config, None = config
+        self.points = None                # (N, 4) float32 x, y, height above the local ground, local ground level (robot frame): only when want_points (persistent 3D map)
         self.t = 0.0
 
 
@@ -40,6 +41,7 @@ class DepthProcessor:
         self._frames = 0
         self._fits = deque(maxlen=max(1, int(floor_fit.get("window", 5))))          # accepted live fits: (z_m, pitch_deg)
         self._live = None                                                           # (z_m, pitch_deg) in use, None = the configured one
+        self.want_points = False                                                    # the core switches it on when map3d needs the per-point heights
 
     def _geom(self):
         c = self.c
@@ -65,8 +67,14 @@ class DepthProcessor:
         self._live = (float(np.median([f[0] for f in self._fits])), float(np.median([f[1] for f in self._fits])))
 
     def _stride(self, fr):
-        """depth.stride, but every pixel of a small picture (the Webots depth camera has 53 x 30)."""
-        return 1 if fr.depth.shape[0] < 120 else int(self.c["stride"])
+        """The pixel step: about depth.target_rows picture rows are kept (160 x 120 -> 80 x 60, 320 x 240 -> 80 x 60, the Webots 106 x 60 -> every pixel).
+        2026-12-24: the real D435i under ROS arrives as 160 x 120 and depth.stride 4 cut it to 40 x 30, where a rock is found at 2.5 m far less often.
+        Without depth.target_rows (0 / missing): depth.stride, but every pixel of a small picture (under 120 rows)."""
+        rows = fr.depth.shape[0]
+        target = int(self.c.get("target_rows", 0) or 0)
+        if target > 0:
+            return max(1, rows // target)
+        return 1 if rows < 120 else int(self.c["stride"])
 
     def points_robot(self, fr, stride=None):
         """Valid pixels -> (fwd, left, height, range, valid fraction) in the robot frame. The projection is
@@ -120,9 +128,14 @@ class DepthProcessor:
             above = hgt - level
             m = (above > c["obstacle_min_h"]) & (above < c["obstacle_max_h"])
         else:
+            level, above = local_floor, local_height
             m = (local_height > c["obstacle_min_h"]) & (local_height < c["obstacle_max_h"])
             if m.any() and float(c.get("slope_ok_deg", 0.0)) > 0.0:
-                m &= ~self._gentle(x, y, hgt, m, float(c["slope_ok_deg"]))
+                gentle = self._gentle(x, y, hgt, m, float(c["slope_ok_deg"]))
+                m &= ~gentle
+                above = np.where(gentle, 0.0, above)                  # sloping ground is ground, not an obstacle, for the 3D map too
+        if self.want_points:                                          # the result of the lines above, kept for the 3D map (no second above_ground(): it updates the floor fit)
+            res.points = np.stack([x, y, above, level], 1).astype(np.float32)
         if m.any():
             xm, ym = x[m], y[m]
             dist = np.hypot(xm, ym)

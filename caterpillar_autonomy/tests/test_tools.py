@@ -203,7 +203,10 @@ class SelfTestCalibrationTests(IsolatedTest):
             sa.stop()
 
     def test_depth_floor_and_cam_lidar(self):
-        st = front_of_cfg(1, 2.0)
+        # STALE (2026-12-24): the webots profile camera is now 0.6 m up (owner's CAD rover; was 0.2 m). Its lower image rows then see the floor only
+        # up to ~1.4 m while the fit range is 0.4-3 m, so a wall 2 m ahead filled most of them and the step (rightly) refused the wall plane
+        # ("probably a wall"). Stand 3.6 m from the wall so the wall is beyond the fit range and the floor is what the step measures.
+        st = front_of_cfg(1, 3.6)
         sa = SimApp(stage=5, speed=25, start=st, overrides={"depth": {"enabled": True, "pitch_deg": 6.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0}}).start()
         try:
             sa.wait_sim(1.5)

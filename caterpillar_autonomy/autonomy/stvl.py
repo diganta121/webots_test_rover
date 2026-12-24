@@ -50,6 +50,9 @@ DEFAULTS = {
                                    # valid points and, separately, the no-return pixels), every N frames; free_stride = pixel step of the no-return rays
     "lidar": {"enabled": True, "z_m": 0.20},     # the LiDAR ring is marked / clears at this height above the floor
     "safety": {"enabled": True, "radius_m": 2.0, "max_pts": 600},
+    "confirm_frames": 10,          # PLANNER layer only: a voxel must have been marked in this many frames to close a route (1 = every voxel). Noise
+                                   # voxels beside a real surface (pose / range error) are seen a few times, the surface itself hundreds; with decay_s 0 they
+                                   # pile up and narrow a passage. The safety stop points (near_points) always use every voxel.
     "planner": True,               # the layer is added to the occupancy grid's occupied set (A*, potential field)
 }
 
@@ -70,6 +73,7 @@ class Stvl:
         self.res = float(self.c["res_m"])
         self.keys = np.zeros(0, np.int64)
         self.t = np.zeros(0, np.float64)
+        self.n = np.zeros(0, np.int32)  # in how many frames each voxel was marked (parallel to keys / t)
         self.n_frames = 0
         self._calls = 0                 # clear_rays calls: moves the ray subset and the sample grid of each ray (see there)
         self.rev = 0
@@ -91,18 +95,20 @@ class Stvl:
         if len(new_keys) == 0:
             return 0
         if len(self.keys) == 0:
-            self.keys, self.t = new_keys.copy(), np.full(len(new_keys), float(t))
+            self.keys, self.t, self.n = new_keys.copy(), np.full(len(new_keys), float(t)), np.ones(len(new_keys), np.int32)
             return len(new_keys)
         pos = np.searchsorted(self.keys, new_keys)
         pc = np.minimum(pos, len(self.keys) - 1)
         have = self.keys[pc] == new_keys
         self.t[pc[have]] = float(t)
+        self.n[pc[have]] += 1
         fresh = new_keys[~have]
         if len(fresh):
             keys = np.concatenate([self.keys, fresh])
             tt = np.concatenate([self.t, np.full(len(fresh), float(t))])
+            nn = np.concatenate([self.n, np.ones(len(fresh), np.int32)])
             o = np.argsort(keys, kind="stable")
-            self.keys, self.t = keys[o], tt[o]
+            self.keys, self.t, self.n = keys[o], tt[o], nn[o]
         return int(len(fresh))
 
     def _remove(self, gone_keys, before_t=None):
@@ -119,11 +125,11 @@ class Stvl:
             return 0
         keep = np.ones(len(self.keys), bool)
         keep[idx] = False
-        self.keys, self.t = self.keys[keep], self.t[keep]
+        self.keys, self.t, self.n = self.keys[keep], self.t[keep], self.n[keep]
         return int(len(idx))
 
     def clear_all(self):
-        self.keys, self.t = np.zeros(0, np.int64), np.zeros(0, np.float64)
+        self.keys, self.t, self.n = np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int32)
         self.rev += 1
 
     # ------------------------------------------------------------------ marking
@@ -180,12 +186,12 @@ class Stvl:
         if d > 0 and n0:
             keep = self.t >= float(t) - d
             if not keep.all():
-                self.keys, self.t = self.keys[keep], self.t[keep]
+                self.keys, self.t, self.n = self.keys[keep], self.t[keep], self.n[keep]
         cap = int(self.c["max_voxels"])
         if len(self.keys) > cap:
             order = np.argsort(self.t)[len(self.keys) - cap:]
             order.sort()
-            self.keys, self.t = self.keys[order], self.t[order]
+            self.keys, self.t, self.n = self.keys[order], self.t[order], self.n[order]
         return n0 - len(self.keys)
 
     # ------------------------------------------------------------------ sensors
@@ -266,14 +272,17 @@ class Stvl:
         self.stats["voxels"] = len(self.keys)
 
     # ------------------------------------------------------------------ read-outs
-    def band_cells(self):
-        """(ix, iy) voxel-column indices of the cells that hold >= min_voxels voxels inside the height band, and their voxel counts."""
+    def band_cells(self, min_frames=1):
+        """(ix, iy) voxel-column indices of the cells that hold >= min_voxels voxels inside the height band, and their voxel counts.
+        min_frames: only voxels marked in at least that many frames count (the planner layer passes ``confirm_frames``)."""
         if len(self.keys) == 0:
             return np.zeros(0, np.int64), np.zeros(0, np.int64)
         ix, iy, iz = unpack(self.keys)
         lo, hi = self.c["band_m"]
         zc = (iz + 0.5) * self.res
         m = (zc >= float(lo)) & (zc <= float(hi))
+        if min_frames > 1:
+            m &= self.n >= int(min_frames)
         if not m.any():
             return np.zeros(0, np.int64), np.zeros(0, np.int64)
         col = (ix[m] << 24) ^ (iy[m] & 0xFFFFFF)                   # unique per (ix, iy) for |idx| < 2^23
@@ -283,15 +292,15 @@ class Stvl:
         good = cnt >= int(self.c["min_voxels"])
         return ix[m][first[good]], iy[m][first[good]]
 
-    def band_points(self):
+    def band_points(self, min_frames=1):
         """World (x, y) of the centres of the band cells, (N, 2)."""
-        ix, iy = self.band_cells()
+        ix, iy = self.band_cells(min_frames)
         return np.stack([(ix + 0.5) * self.res, (iy + 0.5) * self.res], 1) if len(ix) else np.zeros((0, 2))
 
     def layer_mask(self, grid):
         """The band cells on the occupancy grid's cells: bool (ny, nx)."""
         m = np.zeros((grid.ny, grid.nx), bool)
-        p = self.band_points()
+        p = self.band_points(int(self.c.get("confirm_frames", 1)))
         if len(p):
             gx = np.floor((p[:, 0] - grid.ox) / grid.res).astype(int)
             gy = np.floor((p[:, 1] - grid.oy) / grid.res).astype(int)

@@ -63,7 +63,7 @@ def planner_cfg(cfg):
 
 def inflation_radius(grid):
     """The radius the grid inflates obstacles by, in whole cells (k) - the same for both map modes (potential.PotentialField.ensure)."""
-    rad = 0.5 * math.hypot(grid.rb["length_m"], grid.rb["width_m"]) + grid.margin + grid.extra
+    rad = grid.body_radius_m()
     return int(math.ceil(rad / grid.res))
 
 

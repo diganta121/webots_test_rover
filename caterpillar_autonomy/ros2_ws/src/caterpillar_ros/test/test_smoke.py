@@ -35,7 +35,7 @@ def tiny_cfg():
     return dict(
         robot=dict(length_m=0.24, width_m=0.20, v_max_mps=0.35, w_max_rad_s=1.2),
         safety=dict(accel_mps2=0.6, decel_mps2=0.4, alpha_rad_s2=2.5, alpha_decel_rad_s2=4.0, margin_m=0.12),
-        explorer=dict(inflation_margin_m=0.25,
+        explorer=dict(inflation_margin_m=0.25, footprint_padding_m=0.10,
                       rtabmap=dict(cell_m=0.05, range_max_m=4.0, max_ground_angle_deg=35.0, max_ground_height_m=0.15,
                                    max_obstacle_height_m=1.0, detection_rate_hz=2.0)),
         _world=types.SimpleNamespace(W=9.0, H=5.0),
@@ -232,6 +232,35 @@ class TestParams:
         glob = nav2["global_costmap"]["global_costmap"]["ros__parameters"]
         assert glob["width"] == 9 and glob["height"] == 5
         assert isinstance(glob["width"], int) and isinstance(glob["height"], int)   # Nav2 Jazzy: integer metres
+
+    def test_explorer_footprint_padding_zero_is_the_old_footprint_and_radius(self):
+        cfg = tiny_cfg()
+        cfg["explorer"]["footprint_padding_m"] = 0.0
+        assert params.padded_footprint_points(cfg) == params.footprint_points(cfg)
+        old = math.hypot(0.12, 0.10) + 0.5 * 0.12 + 0.25                   # the formula before the padding existed
+        assert params.explorer_inflation_m(cfg) == pytest.approx(old)
+        assert params.values(cfg, use_sim_time=True)["__INFLATION__"] == f"{old:.2f}"
+
+    def test_explorer_footprint_padding_grows_every_side_and_keeps_the_radius_consistent(self):
+        cfg = tiny_cfg()                                                    # padding 0.10
+        assert params.padded_footprint_points(cfg) == [[0.22, 0.20], [0.22, -0.20], [-0.22, -0.20], [-0.22, 0.20]]
+        assert params.footprint_points(cfg)[0] == [0.12, 0.10]              # the native Nav2 / viz footprint is untouched
+        assert params.explorer_inflation_m(cfg) == pytest.approx(math.hypot(0.12, 0.10) + 0.06 + 0.25)   # total does not grow
+        cfg["explorer"]["footprint_padding_m"] = 1.0                        # floor: never below the padded inscribed radius
+        assert params.explorer_inflation_m(cfg) == pytest.approx(1.10)
+        cfg["explorer"]["footprint_padding_m"] = -0.01
+        with pytest.raises(ValueError):
+            params.padded_footprint_points(cfg)
+
+    def test_explorer_template_uses_the_padded_footprint(self, tmp_path):
+        import os
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
+        path = params.fill_file(os.path.join(root, "nav2_explorer.yaml"), params.values(tiny_cfg(), use_sim_time=True), out_dir=str(tmp_path))
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        for costmap in ("local_costmap", "global_costmap"):
+            fp = json.loads(data[costmap][costmap]["ros__parameters"]["footprint"])
+            assert fp[0] == [0.22, 0.2] and len(fp) == 4
 
     def test_fill_refuses_a_missing_token(self):
         with pytest.raises(ValueError):

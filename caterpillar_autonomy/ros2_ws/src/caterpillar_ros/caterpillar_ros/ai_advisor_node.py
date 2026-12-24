@@ -55,7 +55,14 @@ class AdvisorNode(Node):
         gs = dict(ai.get("ground_station") or {})
         spec = str(self.get_parameter("model").value) or str(gs.pop("backend", "ollama:qwen2.5vl:3b"))
         try:
-            be = make_backend(spec, dict(ai, **gs))
+            conf = dict(ai, **gs)
+            if spec.startswith("ollama:"):               # the server may run on the Windows host / another computer: look for it
+                from autonomy.ai.discovery import find_ollama
+                url, why = find_ollama(conf, spec.split(":", 1)[1])
+                self.get_logger().info(f"advisor: {why}")
+                if url:
+                    conf["url"] = url
+            be = make_backend(spec, conf)
             self.adv = VlmAdvisor(dict(ai, backend="ai_advisor_node"), float(self.cfg["camera"]["hfov_rad"]),
                                   log=lambda text, *a, **k: self.get_logger().info(str(text)), backend=be)
             self.get_logger().info(f"advisor model: {be.describe() if hasattr(be, 'describe') else spec}")

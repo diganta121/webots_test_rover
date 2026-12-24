@@ -165,8 +165,15 @@ class NearMemory:
         else:
             self.blind_pts = np.zeros((0, 2))
 
-    def points(self, odo_now, t):
-        """Remembered points (+ the blind stop row) in the robot frame of NOW."""
+    def blind_points(self, odo_now):
+        """The blind stop row alone, robot frame of NOW (empty when the camera is not blind). The core hands it to the safety corridor as its own
+        source ('depth_blind') so a stop caused by it can be told from a stop for a real obstacle (navigator ESCAPE stop marks)."""
+        if not len(self.blind_pts):
+            return np.zeros((0, 2))
+        return self._to_robot(self.blind_pts, odo_now)
+
+    def points(self, odo_now, t, with_blind=True):
+        """Remembered points (+ the blind stop row unless with_blind is False) in the robot frame of NOW."""
         c = self.c
         if self._at is not None:
             dt = t - self._at[0]
@@ -182,7 +189,7 @@ class NearMemory:
             self.old = np.vstack([self.old, np.column_stack([self.pts[sure], self.first[sure]])])[-2000:]
         self.old = self.old[t - self.old[:, 2] <= float(c.get("memory_still_s", 120.0))]
         self.pts, self.ts, self.first = self.pts[keep], self.ts[keep], self.first[keep]
-        p = self.pts if not len(self.blind_pts) else np.vstack([self.pts, self.blind_pts])
+        p = self.pts if (not with_blind or not len(self.blind_pts)) else np.vstack([self.pts, self.blind_pts])
         if not len(p):
             return np.zeros((0, 2))
         r = self._to_robot(p, odo_now)

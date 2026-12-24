@@ -26,11 +26,12 @@ def cfg_(**ov):
 
 class DepthTests(unittest.TestCase):
     def setUp(self):
-        # the mount is pinned here: the base z_m in robot.yaml is the REAL rover's and is edited for it (0.199 -> 0.67)
-        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "z_m": 0.199, "pitch_deg": 0.0})
+        # the mount is pinned here: the base z_m in robot.yaml is the REAL rover's and is edited for it. Pinned to the Webots rover's camera (0.6 m, 12 deg down):
+        # a 0.2 m high camera looking level sees no pit at all (only the far lip), and the craters need depth >= depth.crater_min_depth (0.20 m), so the test pit is 0.30 m deep
+        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "z_m": 0.6, "pitch_deg": 12.0})
         self.sim = KinSim(self.cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
         self.sim.obstacles = [dict(x=4.0, y=1.8, r=0.15)]
-        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.10)]
+        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.30)]
         self.dp = DepthProcessor(self.cfg)
 
     def test_rock_found_where_it_is(self):
@@ -71,7 +72,9 @@ class DepthTests(unittest.TestCase):
 class LiveFloorFitTests(unittest.TestCase):
     """Found on the rover: depth.pitch_deg 0.0 for a mount tilted 4.5 deg showed 100s of craters on a flat floor."""
 
-    TILT_ERROR_DEG = 4.5
+    # 4.5 deg used to give 100s of false craters; since depth.crater_min_depth is 0.20 m (and the range is capped at 2.5 m) a 4.5 deg error is only 0.2 m
+    # at the far end, below the threshold - the safe direction. 9 deg (0.4 m at 2.5 m) still shows the bug the live fit exists for.
+    TILT_ERROR_DEG = 9.0
 
     def setUp(self):
         self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "pitch_deg": 8.0})
@@ -96,7 +99,7 @@ class LiveFloorFitTests(unittest.TestCase):
         self.assertAlmostEqual(r.floor_fit["dpitch_deg"], -self.TILT_ERROR_DEG, delta=0.7)    # and reports how wrong the config was
 
     def test_a_real_pit_is_still_found_with_the_fit_on(self):
-        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.10)]
+        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.30)]
         r = self.believing(True).process(self.sim.render_depth())
         self.assertGreater(len(r.craters), 3)
 
@@ -144,7 +147,9 @@ class LiveFloorFitTests(unittest.TestCase):
 
 class YoloTests(unittest.TestCase):
     def test_projection_puts_rock_and_crater_on_the_map(self):
-        cfg = cfg_(yolo={"enabled": True})
+        # camera pinned to a low level mount: the Webots profile camera (0.6 m, 12 deg down) cannot see the floor contact of a rock 1 m away (box cut at the
+        # image bottom: placed by its width, ~0.16 m off), which is a different case (GroundProjector._project_cut) from what this test checks
+        cfg = cfg_(yolo={"enabled": True}, camera={"z_m": 0.2, "pitch_deg": 0.0})
         sim = KinSim(cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
         sim.obstacles = [dict(x=4.0, y=1.5, r=0.15)]
         sim.craters = [dict(x=5.0, y=1.2, r=0.3)]
@@ -179,7 +184,9 @@ class YoloTests(unittest.TestCase):
         self.assertEqual(len(om.items), 1)
 
     def test_manager_end_to_end_with_sim_backend(self):
-        cfg = cfg_(yolo={"enabled": True, "backend": "sim"})
+        # camera pinned to a low level mount: the Webots profile camera (0.6 m, 12 deg down) cannot see the floor contact of a rock 1 m away (box cut at the
+        # image bottom: placed by its width, ~0.16 m off), which is a different case (GroundProjector._project_cut) from what this test checks
+        cfg = cfg_(yolo={"enabled": True, "backend": "sim"}, camera={"z_m": 0.2, "pitch_deg": 0.0})
         sim = KinSim(cfg, start=dict(x=3.0, y=1.5, yaw=0.0))
         sim.obstacles = [dict(x=4.2, y=1.6, r=0.15)]
         ym = YoloManager(cfg, sim.cam)

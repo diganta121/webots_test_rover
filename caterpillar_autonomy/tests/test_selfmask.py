@@ -126,7 +126,9 @@ class LidarMaskTests(IsolatedTest):
 
 class DepthMaskTests(IsolatedTest):
     def test_depth_mask_covers_the_part_and_never_the_floor(self):
-        part = {"x": 0.45, "y": 0.0, "r": 0.05, "z0": 0.08, "z1": 0.30}
+        # the webots camera / depth mount is now x 0.2, y 0.16, z 0.6 m, pitch 12 deg down: the old arm (x 0.45, z 0.08-0.30) is 0.25 m ahead and 0.3-0.5 m BELOW
+        # the lens, outside its field of view (the "arm" pixels were only floor noise). Put the part in view, 0.5 m in front of the lens, on its axis.
+        part = {"x": 0.70, "y": 0.16, "r": 0.05, "z0": 0.30, "z1": 0.60}
         cfg, io = make([part], depth=True)
         fr = []
         for _ in range(20):
@@ -137,7 +139,7 @@ class DepthMaskTests(IsolatedTest):
         cfg["sim"]["self_parts"] = []
         ref = io.sim.render_depth().depth                                    # the same view without the arm
         cfg["sim"]["self_parts"] = [part]
-        arm = (d0 > 0) & (np.abs(d0 - ref) > 0.05)
+        arm = (d0 > 0) & (ref - d0 > 0.05)                                   # the arm is NEARER than the same view without it (|diff| also caught render noise on the far floor)
         self.assertGreater(arm.sum(), 20, "the simulated arm must be visible in the depth image")
         sm = SelfMask(cfg)
         n = sm.calibrate_depth([x.depth for x in fr], intr=(f.fx, f.fy, f.cx, f.cy), mount=cfg["depth"])
@@ -148,7 +150,9 @@ class DepthMaskTests(IsolatedTest):
         lost = int(((d0 > 0) & (out == 0)).sum())
         self.assertLess(lost, 2.5 * int(arm.sum()), "a coarse cell mask around the arm, never the floor / world")
         naive = SelfMask(cfg)                                                # without the floor model the near floor at the bottom rows would be 'self'
-        self.assertGreater(naive.calibrate_depth([x.depth for x in fr]), 2 * n)
+        # With the camera 0.6 m high (pitch 12 deg) the nearest visible floor is ~1 m away, beyond selfmask.depth_max_m (0.9 m): the floor model has nothing
+        # left to exclude in this view, so the naive mask is no longer 2x larger, only never smaller.
+        self.assertGreaterEqual(naive.calibrate_depth([x.depth for x in fr]), n)
         self.assertGreater(int(floor.sum()), 0)
 
     def test_a_rock_next_to_the_arm_survives(self):

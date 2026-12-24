@@ -141,6 +141,32 @@ class ArenaResetTests(IsolatedTest):
         finally:
             sa.stop()
 
+    def test_the_persistent_3d_map_is_cleared_here_and_its_file_goes_to_one_backup(self):
+        """docs/PLAN_MAP3D.md: take_start_fix / a pose correction never clear the 3D map; the operator's Arena card does (map3d.prev.npz stays)."""
+        import tempfile
+        mem = tempfile.mkdtemp(prefix="cat_m3mem_")
+        sa = SimApp(stage=5, speed=30, start=front_of_cfg(1, 2.0),
+                    overrides={"depth": {"enabled": True}, "map3d": {"enabled": True}, "memory": {"dir": mem}})
+        sa.start()
+        try:
+            c = sa.core
+            sa.wait_sim(4.0)
+            sa.stop()
+            self.assertGreater(c.map3d.status()["voxels"], 0)
+            sa.app._save_memory(quiet=True, wait=True)
+            self.assertTrue(os.path.exists(os.path.join(mem, "map3d.npz")))
+            c.clear_arena_memory("map")                                       # the 2-D clear that take_start_fix does: the 3-D map stays
+            self.assertGreater(c.map3d.status()["voxels"], 0)
+            r = sa.app.command("arena_reset", {"level": "map"})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(c.map3d.status()["voxels"], 0)
+            self.assertFalse(os.path.exists(os.path.join(mem, "map3d.npz")))
+            self.assertTrue(os.path.exists(os.path.join(mem, "map3d.prev.npz")), "one backup is kept")
+            sa.app._save_memory(quiet=True, wait=True)                         # the autosave of an empty map must not bring a file back
+            self.assertFalse(os.path.exists(os.path.join(mem, "map3d.npz")))
+        finally:
+            sa.stop()
+
 
 class ArenaResetHttpTests(IsolatedTest):
     def test_round_trip_through_the_http_endpoint(self):

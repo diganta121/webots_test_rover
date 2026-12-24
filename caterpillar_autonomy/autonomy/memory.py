@@ -6,6 +6,8 @@
   last_pose.json  last pose estimate (optional 'resume pose' after a restart in the middle of a run)
   markers.json    where the tags really are + good viewpoints, learned from sightings (search hints and vantage points)
   meta.json       arena signature: a saved map is only loaded if the arena size, flips and grid match
+  map3d.npz       the persistent 3D map (autonomy/map3d.py): own switches map3d.load / map3d.save, independent of meta.json and memory.load_map;
+                  map3d.prev.npz = the file as the previous session left it (also what "clear" leaves behind)
 """
 import json
 import math
@@ -52,9 +54,37 @@ class WorldMemory:
                         origin=[round(float(v), 3) for v in lc["grid_origin"]])
         return dict(W=w.W, H=w.H, flip_h=w.flip_h, flip_v=w.flip_v, res=lc["grid_res_m"], size=list(lc["grid_size_m"]), origin=list(lc["grid_origin"]))
 
-    def save(self, core):
+    def map3d_signature(self, core):
+        """What a saved 3D map must match: the arena signature and where the tags are (a moved tag = another frame)."""
+        tags = {str(i): [round(float(m["x"]), 3), round(float(m["y"]), 3)] for i, m in self.cfg["markers"].items()}
+        return dict(arena=json.loads(json.dumps(self.signature())), tags=tags)
+
+    def save_map3d(self, core, wait=False):
+        """Write the 3D map on its own thread (wait=True: before returning, for shutdown / rebuild). Only copies arrays here. Returns a text or None."""
+        m = getattr(core, "map3d", None)
+        if m is None or not self.cfg["map3d"].get("save", True):
+            return None
+        started = m.save(self._p("map3d.npz"), self.map3d_signature(core), wait=wait)
+        return f"3D map ({m.status()['voxels']} voxels)" if started else None
+
+    def load_map3d(self, core):
+        """Load map3d.npz into the core's 3D map (before the rover moves). Returns lines for the log; never raises."""
+        m = getattr(core, "map3d", None)
+        if m is None:
+            return []
+        try:
+            if m.load(self._p("map3d.npz"), self.map3d_signature(core)):
+                return [f"3D map loaded: {m.from_file} voxels saved, {m.status()['stored']} kept (session {m.session})"]
+            return ["no usable saved 3D map (starting an empty one)"]
+        except Exception as e:                         # noqa: BLE001
+            return [f"saved 3D map ignored ({e!r})"]
+
+    def save(self, core, wait=False):
         os.makedirs(self.dir, exist_ok=True)
         saved = []
+        s3 = self.save_map3d(core, wait)
+        if s3:
+            saved.append(s3)
         if core.grid is not None and core.grid.scans > 0:
             core.grid.save(self._p("grid.npz"))
             saved.append("map")
@@ -125,9 +155,12 @@ class WorldMemory:
 
     def clear(self, what="map"):
         names = {"map": ["grid.npz"], "obstacles": ["obstacles.json"], "pose": ["last_pose.json"], "layout": ["layout.json"],
-                 "markers": ["markers.json"],
+                 "markers": ["markers.json"], "map3d": [],
                  "all": ["grid.npz", "obstacles.json", "last_pose.json", "meta.json", "layout.json", "markers.json"]}[what]
         gone = []
+        if what in ("map", "map3d", "all") and os.path.exists(self._p("map3d.npz")):
+            os.replace(self._p("map3d.npz"), self._p("map3d.prev.npz"))       # the 3D map goes, one backup stays
+            gone.append("map3d.npz")
         for n in names:
             if os.path.exists(self._p(n)):
                 os.remove(self._p(n))
@@ -136,7 +169,7 @@ class WorldMemory:
 
     def info(self):
         out = {}
-        for n in ("layout.json", "grid.npz", "obstacles.json", "last_pose.json", "markers.json", "meta.json"):
+        for n in ("layout.json", "grid.npz", "obstacles.json", "last_pose.json", "markers.json", "meta.json", "map3d.npz", "map3d.prev.npz"):
             p = self._p(n)
             ex = os.path.exists(p)
             out[n] = dict(exists=ex, kb=round(os.path.getsize(p) / 1024.0, 1) if ex else 0, age_s=round(time.time() - os.path.getmtime(p)) if ex else None)

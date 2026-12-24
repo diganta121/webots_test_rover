@@ -26,6 +26,26 @@ Wheels raised until the floor calibration (page step 6). One person keeps a hand
 `bash scripts/rover.sh calibrate`, Self-test, **Automatic check**, Start. It turns a little left and right and drives 0.3 m. Read the WRONG lines; **Apply and check again** if the proposal
 makes sense, else **Keep the old values**. PASS: **Save fixes**. It does not replace the tape (step 7) or the hand-turned wheel (step 5).
 
+## New on 2026-12-24
+
+Nothing from this list has driven on the real rover. Tested in the simulators only.
+
+| New | On the real rover | What it means for you |
+|---|---|---|
+| Wheel encoders start with `counts_per_rev` 4096 | **ON** | Before, the wheels gave no distance at all. If 4096 is wrong, every distance is wrong: do steps 5 and 7 before any mission. A value in your own `user_overrides.yaml` wins |
+| 3D map, saved between runs | **ON, records and shows only** | Open http://127.0.0.1:8765/mesh and choose "3D map (saved)". It cannot steer, slow or stop the rover. It is wrong until camera height and angle are right (step 6). **Clear map** (Arena card) deletes it |
+| Odometry watch | ON | Says when the distance no longer comes from the wheels, and makes the position less certain then |
+| Rock memory, check along the curve, jam detection, lanes, time bank, narrower planner clearance | **OFF** | In `config/robot.yaml`, `profiles: hardware:`. Try one at a time, only after a good run without it. Leave jam detection off: it gave false alarms |
+
+Fixed in the code that does run: the planner could plan through a thin wall right beside the start; ground behind a rock counted as a drop; "Clear map" also covers the 3D map.
+
+**Known problems:**
+- In the simulator the rover still touches small rocks (radius 8-12 cm) in some layouts. **For the first runs use no rocks, or only rocks you do not mind it touching.**
+- Closer than about 0.7 m the camera cannot see the ground (1.4 m if it still points up). Tilt it down (step 6).
+- Using `rover.sh up hw` (ROS) instead of `main_real.py`: not planned for this test. If you do, run `bash scripts/rover.sh build` first; `up` now refuses to start on an old build.
+
+**To go back to the version from before:** `git checkout cb31bc3` (your settings and logs stay). Back again: `git checkout nav/realsense-explorer`.
+
 ## If it stops
 
 **Read the reason:** it now names the source.

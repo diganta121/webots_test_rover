@@ -40,6 +40,26 @@ def test_overrides(start=None, clutter=False, fast=True):
     return ov
 
 
+# The rulebook layout (cfg sim.obstacles / sim.craters) was drawn for a bigger gap budget than the CAD rover leaves: the planner's lethal
+# radius is 0.5 m (half the 0.47 x 0.51 m diagonal + margin 0.12 m, whole cells), so every gap narrower than ~1.1 m between two things is
+# closed, and with the full layout NO route exists from the start zone to the tag 2 stand-off (7.9, 2.5; its crater at (8.45, 2.28) is
+# 0.25 m from the stand-off point). Found while debugging tests/test_arena.py (docs/KNOWN_TEST_FAILURES.md, Group D): connectivity of the
+# free space at 0.55 m clearance needs these four removals at the least (exhaustive search over all subsets of 1-3: none works). The other
+# 15 things, incl. 5 craters, stay, so the arena is still cluttered and a crater still lies on the straight way to tag 2.
+CAD_LAYOUT_DROP = ((3.0, 2.8), (6.0, 2.6), (4.0, 2.1), (8.45, 2.28))      # (x, y) in the internal frame, matched within DROP_TOL_M
+DROP_TOL_M = 0.05
+
+
+def cad_clutter(profile="webots", drop=CAD_LAYOUT_DROP):
+    """`sim` override for run_mission(..., clutter=True): the rulebook layout minus `drop` (default CAD_LAYOUT_DROP, see above)."""
+    sim = load_config(profile=profile)["sim"]
+
+    def keep(o):
+        return not any(math.hypot(o["x"] - x, o["y"] - y) <= DROP_TOL_M for x, y in drop)
+    return {"obstacles": [dict(o) for o in sim["obstacles"] if keep(o)], "craters": [dict(o) for o in sim.get("craters", []) if keep(o)]}
+
+
+
 def run_mission(stage=1, seed=0, secs=400, start=None, overrides=None, dt=0.05, setup=None, fast=True, hook=None, stop_when=None,
                 clutter=False):
     ov = test_overrides(start, clutter, fast)

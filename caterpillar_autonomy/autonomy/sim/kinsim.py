@@ -377,6 +377,10 @@ class SimIO:
         self._cam_q = []
         self.last_cmd = DriveCommand()
         self.dual, self.fuser = None, None
+        self.errors = None                                                 # sim_errors: seeded sensor error models (default OFF: nothing is touched)
+        if (cfg.get("sim_errors") or {}).get("enabled"):
+            from .sensor_errors import SensorErrors
+            self.errors = SensorErrors(cfg, seed)
         if (s.get("dual_imu") or {}).get("enabled"):                       # V8 FUSE: a BNO055-like and a D435i-like IMU (imu.source picks / fuses them)
             from .dual_imu import DualImu
             from ..imu_fusion import YawFuser
@@ -457,6 +461,8 @@ class SimIO:
             f.aux["detect"] = lambda: sim_detections(sm, drop=sd["drop"], px_noise=sd["px_noise"], false_pos=sd["false_pos"])
         f.mech = self.mech.status(sm.t, (sm.vl, sm.vr)) if self.mech else MechStatus()
         f.truth = (sm.x, sm.y, sm.yaw)
+        if self.errors is not None:
+            f = self.errors.apply(f)
         return f
 
 

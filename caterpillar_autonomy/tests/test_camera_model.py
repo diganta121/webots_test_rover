@@ -32,7 +32,10 @@ class CamFocalTests(IsolatedTest):
 
     def test_focal_length_fit_recovers_the_rendered_fov(self):
         for true_h in (0.80, 1.30):
-            sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0, camera_true={"hfov_rad": true_h})}).start()
+            sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0, camera_true={"hfov_rad": true_h}),
+                                                                                  # tag centre 0.45 m high on the lens axis: the step fits side = fx * size / DISTANCE for a tag straight ahead; the webots
+                                                                                  # profile camera (z 0.6 m, pitch 12 deg down) looks 0.15 m above the tag, which biases the fit by ~2 % (geometry, not a bug)
+                                                                                  "camera": {"z_m": 0.45, "pitch_deg": 0.0}}).start()
             try:
                 sa.wait_sim(1.0)
                 self.assertGreater(abs(sa.core.cam.hfov - true_h), 0.2)               # the config really is wrong
@@ -41,7 +44,9 @@ class CamFocalTests(IsolatedTest):
                     m = re.search(r"Distance (\d) of 3", text)
                     if m:
                         d = {1: 2.0, 2: 3.0, 3: 4.0}[int(m.group(1))]      # the sim tag is 0.45 m above the lens: too close it leaves the narrow view
-                        _place(sa, 1, d)
+                        # the step asks for the distance from the LENS; the robot origin stands camera.x_m behind it (the webots profile mount is 0.2 m forward;
+                        # this test used to place the origin at d, so the fit saw a -15 cm range offset)
+                        _place(sa, 1, d + sa.app.cfg["camera"]["x_m"])
                         sa.wait_sim(0.4)
                         return str(d)
                     if "Measure the PRINTED tag" in text or "Optional 4th" in text:

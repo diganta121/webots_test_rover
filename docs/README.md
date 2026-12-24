@@ -168,3 +168,10 @@ This review covers every README-named file in the repository, including the vend
 3. Mark commands by host (Windows, WSL, Linux, robot) and clearly distinguish simulation, read-only checks, and actions that can move hardware or change network configuration.
 4. Remove personal infrastructure details from tracked guides; use example config files and ignored local settings.
 5. Validate internal links, code paths, command names, versions, and generated-file status when docs change. The repository's documented `scripts/doc_manager.py` harness is currently absent, so these checks are not automated here.
+
+## Field-test readiness (2026-12-24; files are under `caterpillar_autonomy/docs/`)
+- `../FIELD_TEST.md` (steps) and `../FIELD_TEST_DETAILS.md` ("New on 2026-12-24"): what to do at the rover. `PLAN_MAP3D.md`, `PLAN_ROCKS.md`, `PLAN_STRATEGY.md`: plans of 2026-12-24. `KNOWN_TEST_FAILURES.md`.
+- `ODOMETRY_AUDIT.md`: what feeds the pose, what each dead input does, gaps. `ODOMETRY_DRIFT.md`: drift per 10 m per source (kinsim, UNVERIFIED on the rover).
+- `SENSOR_FAULT_TABLE.md`: fault -> behaviour -> pass/fail from the seeded sensor error models and fuzz runs (written by Track C).
+- Tools: `tools/field_doctor.py` (read-only GO / NO-GO), `tools/odom_drift.py`, `scripts/install_ubuntu.sh`.
+- Also (stack `docs/`): `ODOMETRY_DRIFT.md`, `SENSOR_FAULT_TABLE.md`, `TAG_BACKEND_COMPARE.md`, `EXPLORER_COMPARISON.md` (partial), `DECISION_TREE_PROPOSAL.md` (proposal only), `RVIZ_DROPOUTS.md`, `LITERALS_AUDIT.md`, `EASY3_RUN_ANALYSIS_2026-12-24.md` (why the easy3 zone run failed its checks). Tools: `tools/ekf_tune.py` (proposes EKF / UKF values from drift), `tools/odom_drift.py`, `tools/tag_backend_compare.py`, `tools/fuzz_core.py --sim-errors-table`.

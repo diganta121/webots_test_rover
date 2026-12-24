@@ -4,8 +4,8 @@ The occupancy grid (log-odds evidence + arena prior + craters) stays the SENSOR 
 What this module replaces is the binary decision made from it. From the obstacle mask it builds, in the same cells:
 
   rho      distance to the nearest obstacle (metres, exact Euclidean distance transform)
-  lethal   rho <= the robot's inflation radius (body radius + safety margin + the avoidance-stuck extra): the SAME cells the old binary
-           inflation blocked, so safety does not get weaker; these stay forbidden for the planner
+  lethal   rho <= the robot's inflation radius (footprint radius + safety margin + the avoidance-stuck extra; lidar.footprint_mode: real = half width,
+           circumscribed = half diagonal, the old inflation; real is smaller by owner decision 2026-12-24, see CLAUDE.md invariant 16); these stay forbidden for the planner
   U_rep    repulsive potential outside the lethal radius:  0.5 * eta * (1/max(c, rho_min) - 1/rho0)^2  for c < rho0, else 0, where
            c = rho - lethal radius is the clearance beyond the lethal edge, rho0 the influence distance
   U_att    attractive potential of a goal, computed on demand:  0.5 * zeta * d^2 up to d*, then conic  zeta * d* * d - 0.5 * zeta * d*^2
@@ -59,7 +59,7 @@ class PotentialField:
             rho = cv2.distanceTransform((~occ).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE).astype(np.float32) * np.float32(g.res)
         else:
             rho = np.full(occ.shape, 1e3, np.float32)
-        rad = 0.5 * math.hypot(g.rb["length_m"], g.rb["width_m"]) + g.margin + g.extra
+        rad = g.body_radius_m()
         k = int(math.ceil(rad / g.res))
         self._rad = k * g.res                                    # the old dilation radius in whole cells: identical blocked set within a cell
         self._lethal = rho <= self._rad + 1e-6
@@ -104,6 +104,9 @@ class PotentialField:
         self.ensure()
         if self._cost is None:
             self._cost = (1.0 + self.p["cost_gain"] * np.minimum(self._rep / max(self.rep_max, 1e-9), 1.0)).astype(np.float32)
+            soft = getattr(self.grid, "soft", None)              # map3d: remembered obstacles make steps dearer, never blocked (finite factor)
+            if soft is not None and self.grid.soft_gain > 0.0:
+                self._cost = (self._cost * (1.0 + np.float32(self.grid.soft_gain) * soft)).astype(np.float32)
         return self._cost
 
     def _cell(self, x, y):

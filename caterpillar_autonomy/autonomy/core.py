@@ -32,6 +32,7 @@ from .encoders import FAULT, EncoderHealth, EncoderOdometry, RawCounts
 from .explorer import ExternalDrive
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
+from .odomwatch import OdomWatch
 from .lidar_proc import OccupancyGrid, corridor_clearance, filter_scan
 from .selfmask import SelfMask, selfmask_cfg
 from .tagdepth import TagDepthWatch
@@ -132,10 +133,24 @@ class AutonomyCore:
             from .stvl import Stvl
             self.stvl = Stvl(cfg)
         self.depth = DepthProcessor(cfg) if self.f["depth"] else None
+        self.map3d, self.map3d_off = None, ""         # persistent 3D map (map3d.py): depth -> voxels in the arena frame -> file -> back at the next start
+        self._m3_dist_total, self._m3_last_odo, self._m3_grid, self._m3_key, self._m3_t = 0.0, None, None, None, -1e9
+        self._m3_use_t, self._m3_slow, self._m3_stop = -1e9, np.zeros((0, 2)), np.zeros((0, 2))
+        if (cfg.get("map3d") or {}).get("enabled") and self.depth is not None:
+            try:
+                from .map3d import Map3D
+                self.map3d = Map3D(cfg, self._event)
+                self.depth.want_points = True
+            except Exception as e:                                          # noqa: BLE001
+                self.map3d_off = f"build: {e!r}"
+                self._event(f"3D map not built: {e!r}", "ERROR", "depth")
         # v8: self-detection mask (parts of the rover the LiDAR / depth camera see) and the depth marker check; both do nothing without data
         self.selfmask = SelfMask(cfg, self._event) if (self.f["lidar"] or self.f["depth"]) and selfmask_cfg(cfg)["enabled"] else None
         if self.selfmask is not None:
             self.selfmask.load()
+        self.odow = OdomWatch(cfg)                   # odometry source switches, honest drift, slip, pose jumps, counts_per_rev proposal
+        self._odw_tag_t = None
+        self._jump_t = 0.0
         self.live_warn = {}                          # key -> problem text shown in the health panel (selfmask / tagdepth live checks)
         self.tagdepth = TagDepthWatch(cfg, self.cam, self._event) if (self.f["depth"] and self.f["camera"]
                                                                    and (cfg.get("tagdepth") or {}).get("live_check", True)) else None
@@ -144,6 +159,25 @@ class AutonomyCore:
         if self.depth is not None and float(cfg["depth"].get("memory_s", 20.0) or 0.0) > 0.0:
             from .near_memory import NearMemory
             self.near_mem = NearMemory(cfg)
+        # rocks remembered in the corrected position frame until their spot is looked at again (rockmap.py, docs/PLAN_ROCKS.md): a real stop source
+        # ("depth_rock"). Any exception switches it off (_rock_fail) and the rover goes on with the other sources.
+        self.rockmap, self.rock_off = None, ""
+        if self.depth is not None and (cfg.get("rockmap") or {}).get("enabled"):
+            try:
+                from .rockmap import RockMap
+                self.rockmap = RockMap(cfg, self._event)
+            except Exception as e:                                          # noqa: BLE001
+                self.rock_off = f"build: {e!r}"
+                self._event(f"rock memory not built: {e!r}", "ERROR", "depth")
+        # jam detection (jam.py): wheels turn, the depth pictures say "stood still". A missing / broken module leaves the core as it was.
+        self.jam, self.driven, self._jam_t0, self.jam_off = None, None, None, ""
+        if self.depth is not None and (cfg.get("jam") or {}).get("enabled"):
+            try:
+                from .jam import DrivenGround, JamWatch
+                self.jam, self.driven = JamWatch(cfg), DrivenGround(cfg)
+            except Exception as e:                                          # noqa: BLE001
+                self.jam_off = f"build: {e!r}"
+                self._event(f"jam detection not built: {e!r}", "ERROR", "depth")
         self.obstacles = ObstacleMap(cfg)
         self._load_obstacle_prior()
         self.yolo = YoloManager(cfg, self.cam, self._event) if self.f["yolo"] else None
@@ -271,6 +305,9 @@ class AutonomyCore:
         if cfg["memory"]["load_map"]:
             for line in self.memory.load(self):
                 self._event(line, "INFO", "memory")
+        if self.map3d is not None and cfg["map3d"].get("load", True):     # its own switch: the 2-D grid may stay unloaded; the 3-D map is there before the rover moves
+            for line in self.memory.load_map3d(self):
+                self._event(line, "INFO", "memory")
         if cfg["memory"]["resume_pose"]:
             d = self.memory.load_pose()
             if d:
@@ -392,6 +429,12 @@ class AutonomyCore:
         self.ekf.init_pose(x, y, yaw, 2.0, 3.0, self.t_prev or 0.0)
         self.imu.offset = None
         self.pose_found = False
+        self._rock_clear()
+        if self.map3d is not None:                                         # what was seen since the last fix is in the wrong place now; the stored map stays
+            try:
+                self.map3d.restart(False)
+            except Exception as e:                                          # noqa: BLE001
+                self._map3d_fail("restart", e)
         self._fix_idle, self.start_fix = False, StartFix(self.cfg["markers"])
 
     def _idle_start_fix(self, t):
@@ -415,16 +458,20 @@ class AutonomyCore:
         if r["bad"]:
             return False, r["bad"]
         self.start_fix = None
+        pre = self.ekf.x[:3].copy() if self.ekf.initialised else None
         self.ekf.init_pose(r["x"], r["y"], r["yaw"], r["sigma_m"], r["sigma_yaw"], t)
         self.ekf.last_tag_t = t
         self.pose_error = PoseError()
         if self.f["imu"] and self.imu.raw is not None:
             self.imu.zero_world(r["yaw"], weight=1.0, t=t)
             self.pose_error.heading_gain(t, r["sigma_yaw"], 0.0, first=True)
-        self.clear_arena_memory("map")                       # drawn around the wrong place
+        self.clear_arena_memory("map", keep_rocks=True)      # drawn around the wrong place (the rocks seen lately move with the fix instead)
+        if pre is not None:
+            self._rock_jump(pre, t)
         self.reset_tracks()
         self.pose_found = True
         self.pose_epoch += 1
+        self._map3d_anchor()                                 # the 3-D map is NOT cleared here (clear_arena_memory above is the 2-D grid and learned obstacles)
         return True, (f"position found from tags {', '.join(map(str, r['tags']))}: ({r['x']:.2f}, {r['y']:.2f}) +-{r['sigma_m']:.2f} m, "
                       f"{math.degrees(r['yaw']):.0f} deg +-{math.degrees(r['sigma_yaw']):.0f}" + (f", {r['note']}" if r["note"] else "")
                       + (f"; the tags fit the arena file to {100 * r['misfit']:.0f} cm" if len(r["tags"]) > 1 else ""))
@@ -445,7 +492,7 @@ class AutonomyCore:
             self.terrain.clear()
         self._event(f"map started again: the position was {jump:.2f} m wrong ({why})", "WARN", "ekf")
 
-    def clear_arena_memory(self, level):
+    def clear_arena_memory(self, level, keep_rocks=False):
         """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
         level "map": LiDAR occupancy grid, learned obstacles (the layout's own obstacles stay), STVL voxels, terrain memory, camera
         coverage, breadcrumbs / retrace path, the drawn trail. level "all": also the remembered tag sightings and the marker memory.
@@ -463,6 +510,11 @@ class AutonomyCore:
         if self.near_mem is not None:                  # 2026-12-22: it kept stop points 1-12 cm ahead through a "clear all" and the next start
             self.near_mem = type(self.near_mem)(self.cfg)
             self.safety.extra.pop("depth_mem", None)
+            self.safety.extra.pop("depth_blind", None)
+        if not keep_rocks:
+            self._rock_clear()
+        if self.driven is not None:
+            self.driven.clear()
         if self.stvl is not None:
             cleared["voxels"] = int(len(self.stvl.keys))
             self.stvl.clear_all()
@@ -476,6 +528,93 @@ class AutonomyCore:
             cleared["markers"] = len(self.markers_mem.items)
             self.markers_mem.clear()
         return cleared
+
+    # ------------------------------------------------------------------ rock memory / jam hooks (rockmap.py, jam.py)
+    def _rock_fail(self, what, e):
+        """Any exception in the rock memory: log once, switch it off, take its stop points away. The core goes on with the other sources."""
+        self.rockmap, self.rock_off = None, f"{what}: {e!r}"
+        self.safety.extra.pop("depth_rock", None)
+        self._event(f"rock memory switched off ({what}): {e!r}", "ERROR", "depth")
+
+    def _jam_fail(self, what, e):
+        self.jam, self.driven, self.jam_off = None, None, f"{what}: {e!r}"
+        self._event(f"jam detection switched off ({what}): {e!r}", "ERROR", "depth")
+
+    def _rock_clear(self):
+        if self.rockmap is not None:
+            try:
+                self.rockmap.clear()
+            except Exception as e:                                          # noqa: BLE001
+                self._rock_fail("clear", e)
+        self.safety.extra.pop("depth_rock", None)
+
+    def _rock_jump(self, pre, t):
+        """The pose was corrected (tag, wall, start fix) from `pre`: the rocks seen lately move with it; the jam test's pictures and the driven
+        track belong to the old pose, so they start again."""
+        if self.jam is not None:
+            try:
+                self.jam.reset()
+                self._jam_t0 = None
+                if self.driven is not None:
+                    self.driven.clear()
+            except Exception as e:                                          # noqa: BLE001
+                self._jam_fail("reset", e)
+        if self.rockmap is None or not self.ekf.initialised:
+            return
+        try:
+            self.rockmap.pose_jumped(tuple(float(v) for v in pre[:3]), tuple(float(v) for v in self.ekf.x[:3]), t)
+        except Exception as e:                                              # noqa: BLE001
+            self._rock_fail("pose_jumped", e)
+
+    def _rock_depth(self, res, frame, t):
+        """A new depth picture: its obstacle points into the rock memory, at the FUSED pose of the moment it was captured."""
+        if self.rockmap is None or not self.ekf.initialised:
+            return
+        try:
+            from .terrain.runtime import _compose_inv
+            fr = frame.depth
+            pose_cap = _compose_inv(tuple(float(v) for v in self.ekf.x[:3]), self.hist.delta(fr.t))
+            self.rockmap.mount = None if res.floor_fit is None else (res.floor_fit["z_m"], res.floor_fit["pitch_deg"])
+            self.rockmap.update(res.obstacles, fr, pose_cap, t)
+        except Exception as e:                                              # noqa: BLE001
+            self._rock_fail("update", e)
+
+    def _jam_depth(self, frame, t):
+        """A new depth picture for the jam test. An alarm: the rock memory learns the nose is against something, the mission gets a "jam" fault
+        (recovery.py: back off over the driven ground, turn away; never skips the target)."""
+        if self.jam is None:
+            return
+        try:
+            yaw = float(self.imu.raw) if (self.f["imu"] and self.imu.raw is not None and self.imu.fresh(t)) else None
+            text = self.jam.depth(frame.depth, yaw, frame.depth.t)
+            if not text:
+                return
+            self._jam_t0 = t
+            self._event(text, "WARN", "safety")
+            if self.rockmap is not None and self.ekf.initialised:
+                try:
+                    self.rockmap.bump(tuple(float(v) for v in self.ekf.x[:3]), t)
+                except Exception as e:                                      # noqa: BLE001
+                    self._rock_fail("bump", e)
+            if self.mission.running:
+                self.mission.fault(text, t, kind="jam")
+        except Exception as e:                                              # noqa: BLE001
+            self._jam_fail("depth", e)
+
+    def _jam_holds(self, t):
+        """True while the travel must count as 0 (jammed: the wheels turn, the rover does not). Released after jam.window_s: a recovery that
+        ended without a picture pair that says "moved" must not freeze the pose for ever."""
+        j = self.jam
+        if j is None or not j.jammed:
+            return False
+        if self._jam_t0 is None:
+            self._jam_t0 = t
+        if t - self._jam_t0 > float(self.cfg["jam"]["window_s"]):
+            j.reset()
+            self._jam_t0 = None
+            self._event("jam: travel counted again (the jam flag was not cleared by a picture pair within jam.window_s)", "INFO", "safety")
+            return False
+        return True
 
     def _event(self, msg, level="INFO", cat="core", **data):
         self.events.append(msg)
@@ -696,6 +835,41 @@ class AutonomyCore:
         if self._raw_txt:
             why.append(self._raw_txt)
         return ("OK", "") if not why else ("NOT USED" if feed != "ok" else "DEGRADED", "; ".join(why))
+
+    def _odometry_watch(self, frame, t, dt, ds, dth, osrc, noise):
+        """Odometry watch (odomwatch.py): source switch event + health line, honest drift noise, wheel slip in turns, counts_per_rev proposal."""
+        w = self.odow
+        oc = self.cfg["odometry"]
+        if self.ekf.initialised and self.ekf.last_tag_t != self._odw_tag_t:
+            self._odw_tag_t = self.ekf.last_tag_t
+            w.fix(t)
+        sw = w.source(t, dt, osrc)
+        if sw:
+            self._event(f"odometry source {sw[0]} -> {sw[1]} (distance since the last tag fix {w.dist_since_fix:.1f} m)", "WARN" if sw[1] in ("imu", "cmd") else "INFO", "ekf")
+        top = "enc" if self.f["encoders"] else ("imu" if self.f["imu"] else "cmd")        # the best source this configuration has: using it is no problem
+        line = w.fallback_line(top)
+        if line:
+            self.live_warn["odometry"] = line
+        else:
+            self.live_warn.pop("odometry", None)
+        if "pose_jump" in self.live_warn and t - self._jump_t > float(oc.get("jump_show_s", 20.0)):
+            del self.live_warn["pose_jump"]
+        if osrc == "enc" and self.imu.fresh(t) and self.imu.delta is not None:
+            if w.slip_check(dt, self.odo.dth / max(self.health.skid, 1e-3), self.imu.delta, self.w_prev):
+                noise *= float(oc.get("slip_scale", 3.0))
+                self._event_once("wheelslip", "wheels slip in turns: the wheel turn differs from the IMU turn. The wheel distance counts less", "WARN", "enc", 30.0)
+        raw = (frame.aux.get("enc") or {}).get("raw")
+        ref = None
+        vo = self.vo.last if self.vo is not None else None
+        if vo and vo["ok"] and t - float(self.vo.prev_t or -1e9) < 0.4:
+            ref = vo["speed"] * dt
+        elif self.motion.valid:
+            ref = self.motion.ds
+        w.cpr.update(raw, ref, self.w_prev, self.v_prev)
+        if w.cpr.value is not None and not self.cfg["encoders"].get("counts_per_rev"):
+            self._event_once("cpr_proposal", f"encoders.counts_per_rev looks like {w.cpr.value:.0f} (from {w.cpr.dist:.1f} m of straight driving against the camera / IMU distance). "
+                             "PROPOSAL only: measure a tape distance, then set it in robot.yaml", "INFO", "enc", 120.0)
+        return w.noise_mult(osrc, ds, noise)
 
     def _odometry(self, frame, dt, t):
         f, cm = self.f, self.cfg["cmd_model"]
@@ -1033,8 +1207,10 @@ class AutonomyCore:
                 self._event(f"tag {o.id} fix rejected by the gate (disagrees with the pose estimate by "
                             f"{math.hypot(fx - pre[0], fy - pre[1]):.2f} m)", "DEBUG", "ekf")
             if used:
+                self._rock_jump(pre, t)
                 if zone_on:
                     self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
+                self._map3d_anchor()                                # the open 3-D tiles move by the correction (nothing is redrawn)
                 n0 = sum(self.pose_error.measured.values())
                 self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m, pose=self.ekf.x[:2])
                 if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
@@ -1288,7 +1464,9 @@ class AutonomyCore:
             turn = k * wrap(float(self.ekf.x[2]) + r[2] - self.imu.world_yaw)
             self.imu.zero_world(wrap(float(self.ekf.x[2]) + r[2]), weight=k, t=t)         # the line of the wall is a compass
             self.ekf.x[:2] += self.pose_error.swing(turn)                                 # the leg since the last tag was driven with that heading error
+        self._rock_jump(pre, t)
         self._redraw_map(abs(r[1]), "corrected from an arena wall")
+        self._map3d_anchor()
         if self.slam:
             sg = [2.0, 2.0, 1.0]
             sg[r[0]] = 0.08
@@ -1459,9 +1637,12 @@ class AutonomyCore:
                     # REGR-F: the stop row is transient; as grid evidence it survives the back-off, so A* does not replan across the unseen corner
                     self.grid.mark_occupied(Pose2D(*self.ekf.x), self.near_mem.blind_new, float(dc.get("blind_grid_logodds", 3.0)))
                     self._event("depth camera: blind stop row written into the map (depth.blind_to_grid)", "INFO", "depth")
+            self._rock_depth(res, frame, t)
             res.edges = self._real_edges(res.edges)
             self.safety.set_extra("crater", t, res.craters)
             self.safety.set_extra("edge", t, res.edges)             # platform drop-off (acrylic walls: the LiDAR may not see the edge)
+        if not kind:
+            self._jam_depth(frame, t)
         if len(res.edges):
             self._event_once("depth_edge", f"depth camera: floor drop-off {float(np.hypot(res.edges[:, 0], res.edges[:, 1]).min()):.2f} m ahead "
                              "(platform edge)", "INFO", "depth", 5.0)
@@ -1499,7 +1680,8 @@ class AutonomyCore:
                 if self.grid is not None:
                     self._refresh_blind()
         ff = res.floor_fit
-        if ff is not None and (abs(ff["dpitch_deg"]) > dc["floor_fit"]["warn_pitch_deg"] or abs(ff["dz_m"]) > dc["floor_fit"]["warn_z_m"]):
+        fc = dc.get("floor_fit") or {}                        # a config without the thresholds: no warning (a KeyError here stopped the core)
+        if ff is not None and "warn_pitch_deg" in fc and "warn_z_m" in fc and (abs(ff["dpitch_deg"]) > fc["warn_pitch_deg"] or abs(ff["dz_m"]) > fc["warn_z_m"]):
             self._event_once("depth_mount", f"depth camera: the floor fits a mount {ff['pitch_deg']:+.1f} deg / {ff['z_m']:.2f} m but the config says "
                              f"{dc['pitch_deg']:+.1f} deg / {dc['z_m']:.2f} m: using the fitted floor. Set depth.pitch_deg / z_m (self-test "
                              "'Depth camera floor calibration') to make it permanent", "WARN", "depth", 60.0)
@@ -1513,6 +1695,100 @@ class AutonomyCore:
                                  "visual odometry uses the measured one. Set camera.z_m / pitch_deg", "WARN", "vision", 60.0)
         self.depth_stats = dict(min_range=res.min_range, valid=round(res.valid_frac, 2), obstacles=len(res.obstacles), craters=len(res.craters), edges=len(res.edges), fit=ff,
                                 floor=res.floor_residual)
+        if self.map3d is not None:
+            self._map3d_depth(res, frame, t)
+            self._toc("map3d")
+
+    # ------------------------------------------------------------------ persistent 3D map (map3d.py, docs/PLAN_MAP3D.md)
+    def _map3d_fail(self, what, e):
+        """Any exception in the 3D map: logged once, the map is switched off, the rover goes on (the map must never fault the core)."""
+        self.map3d, self.map3d_off = None, f"{what}: {e!r}"
+        if self.depth is not None:
+            self.depth.want_points = False
+        try:
+            if self.grid is not None and hasattr(self.grid, "set_soft"):
+                self.grid.set_soft(None, 0.0)
+            if hasattr(self.safety, "set_slow"):
+                self.safety.set_slow(0.0, None, 0.0)
+            self.safety.extra.pop("map3d", None)
+        except Exception:                                                   # noqa: BLE001
+            pass
+        self._event(f"3D map switched off ({what} failed: {e!r}); the rover goes on without it", "ERROR", "depth")
+
+    def _map3d_trusted(self):
+        """The position is known well enough to write into / read from the map: found from the tags in a zone mission, else an initialised filter,
+        and its std is within map3d.use_max_std_m."""
+        if not self.ekf.initialised or (self.mission.zone.active and not self.pose_found):
+            return False
+        return float(self.ekf.pos_std) <= float(self.cfg["map3d"]["use_max_std_m"])
+
+    def _m3_dist(self, odo):
+        """Path length of the odometry frame so far (it never goes down)."""
+        if self._m3_last_odo is not None:
+            self._m3_dist_total += math.hypot(odo[0] - self._m3_last_odo[0], odo[1] - self._m3_last_odo[1])
+        self._m3_last_odo = (odo[0], odo[1])
+        return self._m3_dist_total
+
+    def _map3d_depth(self, res, frame, t):
+        m = self.map3d
+        if res.points is None:
+            return
+        try:
+            if not self._map3d_trusted():
+                m.note_dropped()
+                return
+            from .terrain.runtime import _compose_inv
+            cap = frame.depth.t
+            odo = self.hist.pose_at(cap)
+            world = _compose_inv(tuple(float(v) for v in self.ekf.x[:3]), self.hist.delta(cap))
+            m.add_points(res.points, odo, world, float(self.ekf.pos_std), self._m3_dist(odo), cap)
+            self._map3d_planner(t)
+        except Exception as e:                                              # noqa: BLE001
+            self._map3d_fail("depth", e)
+
+    def _map3d_anchor(self):
+        """A tag / wall / start fix was accepted: tell the 3D map the corrected pose (it moves its open tiles and stores them)."""
+        m = self.map3d
+        if m is None:
+            return
+        try:
+            if not self._map3d_trusted():
+                return
+            odo = self.hist.pose_at(float("inf"))
+            m.anchor(odo, tuple(float(v) for v in self.ekf.x[:3]), float(self.ekf.pos_std), self._m3_dist(odo), self.t_prev or 0.0)
+        except Exception as e:                                              # noqa: BLE001
+            self._map3d_fail("anchor", e)
+
+    def _map3d_planner(self, t):
+        """Soft cost layer for the planner (OccupancyGrid.set_soft, only when the grid has it): a new grid (map redrawn) gets it again; otherwise at
+        most map3d.planner.hz when the map changed."""
+        pc, g = self.cfg["map3d"]["planner"], self.grid
+        if g is None or not pc.get("enabled", True) or not hasattr(g, "set_soft"):
+            return
+        key = self.map3d.rev
+        if g is self._m3_grid and (key == self._m3_key or t - self._m3_t < 1.0 / max(1e-3, float(pc["hz"]))):
+            return
+        self._m3_grid, self._m3_key, self._m3_t = g, key, t
+        g.set_soft(self.map3d.cost_layer(g), float(pc["gain"]))
+
+    def _map3d_use(self, t):
+        """Every tick: the speed cap for remembered obstacles of earlier runs (and, if safety.stop, stop points of this run)."""
+        m = self.map3d
+        try:
+            sc = self.cfg["map3d"]["safety"]
+            if t - self._m3_use_t >= 0.1:
+                self._m3_use_t = t
+                ok = self._map3d_trusted()
+                pose = tuple(float(v) for v in self.ekf.x[:3])
+                self._m3_slow = m.slow_points(pose) if (ok and sc.get("slow", True)) else np.zeros((0, 2))
+                self._m3_stop = m.stop_points(pose) if (ok and sc.get("stop", False)) else np.zeros((0, 2))
+            if hasattr(self.safety, "set_slow"):
+                self.safety.set_slow(t, self._m3_slow, float(sc["slow_mps"]) if len(self._m3_slow) else 0.0)
+            if sc.get("stop", False):
+                self.safety.set_extra("map3d", t, self._m3_stop)
+            m.challenge(t, self.safety.info)
+        except Exception as e:                                              # noqa: BLE001
+            self._map3d_fail("use", e)
 
     def _stvl_depth(self, frame, t):
         """Depth frame -> voxel layer (marks + frustum clearing), then the height-band cells into the occupancy grid's planner layer. Never raises
@@ -1584,6 +1860,11 @@ class AutonomyCore:
                 isp = np.array([str(d.get("label", "")).lower() in ppl for d in p["disc"]], bool)
                 if isp.any() and band > 0:
                     keep &= ~isp | self.edge.inside_robot(now_xy, pose, self.ekf.pos_std, band=band)
+                hall = [(i, d["hall"]) for i, d in enumerate(p["disc"]) if d.get("hall") is not None]
+                if hall:                                           # a person whose feet are on the HALL floor beyond the walls: a spectator
+                    hxy = np.array([to_now(h, delta) for _, h in hall], float).reshape(-1, 2)
+                    for (i, _), ok in zip(hall, self.edge.inside_robot(hxy, pose, self.ekf.pos_std)):
+                        keep[i] &= bool(ok)
                 if not keep.all():
                     out = [d for d, k in zip(p["disc"], keep) if not k]
                     self.edge_stats["yolo_out"] += len(out)
@@ -1850,17 +2131,38 @@ class AutonomyCore:
         self._toc("imu")
         if self.vio is not None:
             self._vio_step(frame, t)
+        if self.ekf.initialised:
+            jm = self.odow.pose_jump(t, self.ekf.x)
+            if self.pose_found and jm > float(self.cfg["odometry"].get("jump_m", 0.5)):      # the first fix of a run is a normal correction of the start pose
+                self.odow.note_jump(t, jm)
+                self.live_warn["pose_jump"] = f"the position jumped {jm:.2f} m in one step (tag fix or map match): check the markers and the start pose"
+                self._jump_t = t
+                self._event(f"pose jump {jm:.2f} m (pos std {self.ekf.pos_std:.2f} m)", "WARN", "ekf")
         ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
+        noise = self._odometry_watch(frame, t, dt, ds, dth, osrc, noise)
         osrc_key = osrc if osrc in ("enc", "imu", "vo", "vio") else "cmd"
         if self.mission.zone.active and self.cfg["ekf"].get("learn_scale", True):
             ds *= self.pose_error.factor(osrc_key)                       # distance scale measured between tag fixes
+        if self._jam_holds(t):
+            ds = 0.0                                          # jammed: the wheels turn, the rover does not (jam.py); counted as 0 from here on
         self.hist.step(t, ds, dth)
+        if self.rockmap is not None and self.cfg["depth"]["use_for_safety"] and self.ekf.initialised:
+            try:
+                self.safety.set_extra("depth_rock", t, self.rockmap.points(tuple(float(v) for v in self.ekf.x[:3])))
+            except Exception as e:                            # noqa: BLE001
+                self._rock_fail("points", e)
         if self.near_mem is not None and self.cfg["depth"]["use_for_safety"]:
-            self.safety.set_extra("depth_mem", t, self.near_mem.points(self.hist.pose_at(t), t))
+            pose_now = self.hist.pose_at(t)
+            split = not bool((self.cfg["lidar"].get("escape") or {}).get("mark_blind", False))
+            self.safety.set_extra("depth_mem", t, self.near_mem.points(pose_now, t, with_blind=not split))
+            if split:                                       # its own source: a stop for a BLIND camera is not an obstacle (navigator._mark_block)
+                self.safety.set_extra("depth_blind", t, self.near_mem.blind_points(pose_now))
         if self.learned or self.mission.zone.active:                     # zone mission: also what the camera saw long ago (blocks around the rover)
             self.safety.set_extra("map", t, self._map_points())
         if self.stvl is not None and self.stvl.c["safety"].get("enabled", True) and self.ekf.initialised:
             self.safety.set_extra("stvl", t, self.stvl.near_points(self.ekf.x[:3]))
+        if self.map3d is not None and self.ekf.initialised:
+            self._map3d_use(t)
         if f["imu"] and self.imu.raw is not None:
             ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
             self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
@@ -1937,7 +2239,7 @@ class AutonomyCore:
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
-                        ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"),
+                        ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"), stop_source=self.safety.info.get("source", ""),
                         trav=self._steer_trav())
         # ---- mission
         if self.estop:
@@ -1995,6 +2297,16 @@ class AutonomyCore:
             self._event_once("safe:" + lim, f"safety: {lim}" + (f" ({src})" if src else "") + (f" (clearance {self.safety.info['clearance']:.2f} m)" if self.safety.info.get("clearance") is not None else ""),
                              "INFO", "safety", 3.0)
         self.v_prev, self.w_prev = out.v, out.w
+        if self.jam is not None:
+            try:
+                self.jam.command(out.v, out.w, dt)            # what really goes to the motors (after the supervisor and the ramps)
+            except Exception as e:                            # noqa: BLE001
+                self._jam_fail("command", e)
+        if self.rockmap is not None:
+            try:
+                self.rockmap.held(dt, bool(self.safety.info.get("blocked")) and self.safety.info.get("source") == "depth_rock")
+            except Exception as e:                            # noqa: BLE001
+                self._rock_fail("held", e)
         self._toc("safety")
         si = self.safety.info
         self.chain = dict(nav=dict(v=round(raw.v, 3), w=round(raw.w, 3), mode=(self.nav.mode if self.mission.state == "GOTO" else self.mission.state),
@@ -2091,8 +2403,14 @@ class AutonomyCore:
             self._event(f"nav {self._prev_nav} -> {nm}", "DEBUG", "nav", **({k: v for k, v in self.nav.info.items() if v is not None}))
             self._prev_nav = nm
         e = self.ekf
-        if e.initialised and (not self.trail or math.hypot(e.x[0] - self.trail[-1][0], e.x[1] - self.trail[-1][1]) > 0.08):
-            self.trail = (self.trail + [(float(e.x[0]), float(e.x[1]))])[-600:]
+        if e.initialised and not (self.jam is not None and self.jam.jammed):          # jammed: no new trail points (the pose does not move)
+            if self.driven is not None:
+                try:
+                    self.driven.add(tuple(float(v) for v in e.x[:3]))
+                except Exception as ex:                                               # noqa: BLE001
+                    self._jam_fail("driven", ex)
+            if not self.trail or math.hypot(e.x[0] - self.trail[-1][0], e.x[1] - self.trail[-1][1]) > 0.08:
+                self.trail = (self.trail + [(float(e.x[0]), float(e.x[1]))])[-600:]
         hz = max(float(self.cfg.get("runtime", {}).get("status_hz", 10.0)), 1.0)
         if dt < 0.03 and self.status and (t - self._status_t) < 1.0 / hz:       # fast loop: the big status dict only at status_hz
             st = self.status
@@ -2164,6 +2482,9 @@ class AutonomyCore:
             timing={k: round(v, 2) for k, v in self.timing.items()},
             terrain=(self.terrain_stats if self.terrain is not None else None),
             stvl=(self.stvl.status() if self.stvl is not None else None),
+            map3d=(self.map3d.status() if self.map3d is not None else dict(enabled=False, off=self.map3d_off)),
+            rockmap=(self.rockmap.status() if self.rockmap is not None else dict(enabled=False, off=self.rock_off)),
+            jam=(dict(enabled=True, jammed=bool(self.jam.jammed), last=dict(self.jam.last)) if self.jam is not None else dict(enabled=False, off=self.jam_off)),
             map_kind=("learned" if self.learned else "arena"),
             vio=(dict(ok=bool(self.vio_last), mode=self.vio_last.get("mode") if self.vio_last else None,
                       quality=self.vio_last.get("quality") if self.vio_last else None, ms=round(self.vio.vio.last["ms"], 1) if self.vio.vio.last else None,

@@ -129,9 +129,12 @@ class PlannerTests(unittest.TestCase):
         midb = [(a[0] + (b[0] - a[0]) * k / 20.0, a[1] + (b[1] - a[1]) * k / 20.0) for a, b in zip(pb[:-1], pb[1:]) for k in range(20)]
         midb = [q for q in midb if 4.3 <= q[0] <= 5.2]
         self.assertGreater(max(abs(q[1] - 3.0) for q in midb), max(abs(q[1] - 3.0) for q in mid))      # the binary path hugs the wall more
-        narrow = self.corridor("potential", 1.0)
-        self.assertIsNotNone(astar(narrow, (2.0, 3.0), (7.5, 3.0)))                       # lethal radius ~0.45 m each side: 1.0 m is still passable (lethal radius 0.3 m here)
-        shut = self.corridor("potential", 0.5)
+        # The gaps follow the lethal radius (circumscribed circle of the CAD rover 0.47 x 0.51 m + margin, ~0.5 m here): fixed 1.0 / 0.5 m gaps were
+        # written for the old lethal radius of ~0.3 m and are now too narrow for the body. Same intent: just wide enough passes, too narrow is shut.
+        rad = wide.field().rad
+        narrow = self.corridor("potential", 2 * rad + 0.2)
+        self.assertIsNotNone(astar(narrow, (2.0, 3.0), (7.5, 3.0)))
+        shut = self.corridor("potential", rad)
         self.assertIsNone(astar(shut, (2.0, 3.0), (7.5, 3.0)))                            # too narrow for the body: no path (like the binary map)
 
     def test_potential_path_never_enters_lethal_cells(self):

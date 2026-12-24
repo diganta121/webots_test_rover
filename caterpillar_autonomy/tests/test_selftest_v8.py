@@ -150,11 +150,16 @@ class FrameworkTests(IsolatedTest):
         sa = app({"camera_true": {}})
         try:
             sa.wait_sim(1.0)
-            sa.app.set_param("depth.z_m", 0.35, persist=False)                 # the setting no longer matches the real mount (0.199)
+            # STALE (2026-12-24): the simulator renders the depth image from cfg["depth"] unless sim.depth_true is set, and set_param changes that
+            # same dict, so the "real mount" followed the drifted setting and the step measured 0.35 = the setting (pass). Pin the real mount.
+            real_z = float(sa.cfg["depth"]["z_m"])
+            sa.cfg["sim"]["depth_true"] = {"z_m": real_z}
+            drifted = real_z + 0.15
+            sa.app.set_param("depth.z_m", drifted, persist=False)              # the setting no longer matches the real mount
             stt = run(sa, None, quick=True)
             s = stt.step("depth_floor")
             self.assertEqual(s["status"], FAIL if "wall" in s["msg"] or "not the floor" in s["msg"] else WARN, s["msg"])
-            self.assertAlmostEqual(sa.cfg["depth"]["z_m"], 0.35)               # untouched
+            self.assertAlmostEqual(sa.cfg["depth"]["z_m"], drifted)            # untouched
             self.assertEqual(stt.fixes, {})
         finally:
             sa.stop()

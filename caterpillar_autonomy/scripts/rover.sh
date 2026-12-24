@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2|explorer] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2|explorer] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -15,23 +15,36 @@
 # Modes:
 #   sim      kinematic simulator: io_server.py --source sim, then the ROS nodes (bringup, source:=sim)
 #   hw       the real rover: io_server.py --source hw (wheels up, power cut-off in reach; see ROVER_DAY.md)
-#   webots   starts Webots on Windows (through rover.ps1; the controller is the hardware host), then the ROS nodes here
+#   webots   starts Webots (Windows / WSL: on Windows through rover.ps1, the controller is the hardware host; native Linux: here, through
+#            tools/webots_run.py, needs webots on PATH or WEBOTS_EXE), then the ROS nodes here. No Webots on this machine: use `up sim`.
 #   monitor  no robot: RViz with rover.rviz and the operator window
 # --no-server: do not start io_server.py here (hw/sim: it runs elsewhere, e.g. on the Windows host).
 #
-# Environment (all optional): ROS_DISTRO_WANTED (jazzy), ROS_DOMAIN_ID (42), CATERPILLAR_PYLIB (~/.local/share/caterpillar-pylib).
+# Environment (all optional): ROS_DISTRO_WANTED (jazzy), ROS_DOMAIN_ID (42 + slot), CATERPILLAR_PYLIB (~/.local/share/caterpillar-pylib),
+# CATERPILLAR_SLOT (run slot N, default 0: parallel runs, see below).
+#
+# Run slots (docs/PLAN_STRATEGY.md Task C): CATERPILLAR_SLOT=N lets several runs live side by side. The slot sets the default ROS domain (42 + N),
+# the pids / Webots pid files (suffix _slotN for N > 0) and, above all, WHAT `down` and `status` touch: only processes whose environment holds the
+# same CATERPILLAR_SLOT (unset = 0). The ports are not set here: they come from the config overrides (tools/zone_eval.py --slot N).
+# `up` refuses a STALE build (package sources differ from ros2_ws/install: colcon copies them): run `bash scripts/rover.sh build`.
+# Option --allow-stale starts anyway (the old copies run; not for evaluations).
 # The stack folder is found from this file's location; CATERPILLAR_STACK is exported for the ROS launch files.
 # Nothing here uses `pkill python`: stops are by process group (setsid), then by the exact command patterns in NAME_PATTERNS.
 
 STACK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WS="$STACK_DIR/ros2_ws"
 DISTRO="${ROS_DISTRO_WANTED:-jazzy}"
+SLOT="${CATERPILLAR_SLOT:-0}"
+case "$SLOT" in ''|*[!0-9]*) echo "CATERPILLAR_SLOT must be a whole number, got '$SLOT'" >&2; exit 2 ;; esac
+SLOT=$((10#$SLOT))                                # "007" -> 7
+SLOT_SUFFIX=""; [ "$SLOT" -gt 0 ] && SLOT_SUFFIX="_slot$SLOT"
+export CATERPILLAR_SLOT="$SLOT"                   # every child inherits it: that is what the kill filter reads from /proc/<pid>/environ
 PYLIB="${CATERPILLAR_PYLIB:-$HOME/.local/share/caterpillar-pylib}"
 YOLO_ENV="${CATERPILLAR_YOLO_ENV:-$HOME/.local/share/caterpillar-yolo}"
 OPENCV_VERSION="4.10.0.84"                       # numpy 1.x compatible (Ubuntu 24.04 ships numpy 1.26)
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"      # the same number on every machine that should talk (robot.yaml ros.domain_id)
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$((42 + SLOT))}"   # 42 = robot.yaml ros.domain_id: the same number on every machine that should talk; +slot keeps runs apart
 export CATERPILLAR_STACK="$STACK_DIR"
-RUN_DIR="$HOME/.cache/caterpillar_ros"
+RUN_DIR="$HOME/.cache/caterpillar_ros$SLOT_SUFFIX"
 PIDS_FILE="$RUN_DIR/pids"
 RVIZ_CONFIG="$WS/src/caterpillar_description/rviz/rover.rviz"
 # Processes this script may stop (pkill -f patterns; regular expressions). Nav2 names are the nodes the bringup starts.
@@ -60,6 +73,100 @@ red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
 warn()  { printf '\033[33m%s\033[0m\n' "$*"; }
 die()   { red "$*"; exit 2; }
+
+# ------------------------------------------------------------------ run slots: only OUR processes
+slot_of_pid() {   # prints the CATERPILLAR_SLOT in the environment of a process (unset = 0); prints nothing when it cannot be read
+  local raw
+  raw="$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null)" || return 0
+  [ -n "$raw" ] || return 0
+  printf '%s\n' "$raw" | sed -n 's/^CATERPILLAR_SLOT=//p' | head -n 1 | grep . || echo 0
+}
+
+slot_pids() {   # pids of the processes that match ALIVE_PATTERN and belong to THIS slot (another slot's and unreadable ones are left alone)
+  local pid s
+  for pid in $(pgrep -f -- "$ALIVE_PATTERN" 2>/dev/null); do
+    [ "$pid" = "$$" ] && continue
+    s="$(slot_of_pid "$pid")"
+    [ -n "$s" ] && [ $((10#$s)) -eq "$SLOT" ] && echo "$pid"
+  done
+  return 0
+}
+
+kill_slot() {   # SIGTERM to this slot's processes (the old `pkill -f` loop, but filtered)
+  local pid
+  for pid in $(slot_pids); do kill "$pid" 2>/dev/null || true; done
+  return 0
+}
+
+# ------------------------------------------------------------------ stale build check
+# colcon copies the packages (no symlink install): an edited node or Nav2 config does nothing until `build`. Compares file CONTENTS of the
+# package sources with the installed copies (CR/LF differences and a first line "#!..." are ignored). Prints the differing files; exit 1 = stale.
+build_stale_report() {   # args: src_dir install_dir
+  python3 - "$1" "$2" <<'PY'
+import glob
+import os
+import sys
+
+src, inst = sys.argv[1], sys.argv[2]
+SKIP = {"__pycache__", ".pytest_cache"}
+
+
+def norm(path):
+    data = open(path, "rb").read().replace(b"\r\n", b"\n")
+    if data.startswith(b"#!"):
+        data = data.split(b"\n", 1)[1] if b"\n" in data else b""
+    return data
+
+
+def files(root):
+    for d, ds, fs in os.walk(root):
+        ds[:] = sorted(x for x in ds if x not in SKIP)
+        for f in sorted(fs):
+            if not f.endswith((".pyc", ".pyo")):
+                yield os.path.relpath(os.path.join(d, f), root)
+
+
+stale = []
+for pkg in sorted(os.listdir(src)):
+    pdir, idir = os.path.join(src, pkg), os.path.join(inst, pkg)
+    if not os.path.isfile(os.path.join(pdir, "package.xml")):
+        continue
+    if not os.path.isdir(idir):
+        stale.append(f"{pkg}: not installed")
+        continue
+    share = os.path.join(idir, "share", pkg)
+    pairs = [("package.xml", os.path.join(pdir, "package.xml"), os.path.join(share, "package.xml"))]
+    pydir = os.path.join(pdir, pkg)
+    if os.path.isfile(os.path.join(pdir, "setup.py")) and os.path.isdir(pydir):          # ament_python: the modules are copied
+        found = glob.glob(os.path.join(idir, "lib", "python3*", "site-packages", pkg))
+        dest = found[0] if found else os.path.join(idir, "lib", "python3", "site-packages", pkg)
+        pairs += [(os.path.join(pkg, rel), os.path.join(pydir, rel), os.path.join(dest, rel)) for rel in files(pydir) if rel.endswith(".py")]
+    for d in sorted(os.listdir(share)) if os.path.isdir(share) else []:                  # launch / config / rviz / urdf / meshes ...
+        if os.path.isdir(os.path.join(pdir, d)) and os.path.isdir(os.path.join(share, d)):
+            have = {os.path.splitext(r)[1] for r in files(os.path.join(share, d))}       # a source file of a kind that was never installed there is not a new one
+            pairs += [(os.path.join(d, rel), os.path.join(pdir, d, rel), os.path.join(share, d, rel)) for rel in files(os.path.join(pdir, d))
+                      if os.path.splitext(rel)[1] in have or os.path.exists(os.path.join(share, d, rel))]
+    for name, a, b in pairs:
+        if not os.path.exists(b):
+            stale.append(f"{pkg}/{name.replace(os.sep, '/')}: not installed")
+        elif norm(a) != norm(b):
+            stale.append(f"{pkg}/{name.replace(os.sep, '/')}: differs from the installed copy")
+for line in stale[:20]:
+    print("  " + line)
+if len(stale) > 20:
+    print(f"  ... and {len(stale) - 20} more")
+sys.exit(1 if stale else 0)
+PY
+}
+
+require_fresh_build() {   # $1 = allow (true|false)
+  local rep
+  rep="$(build_stale_report "$WS/src" "$WS/install")" && return 0
+  if [ "$1" = true ]; then warn "STALE build ($WS/install): the old copies run (--allow-stale). Differences:"; printf '%s\n' "$rep"; return 0; fi
+  red "STALE build: the package sources differ from the installed copies in $WS/install, and the nodes run the INSTALLED copies:"
+  printf '%s\n' "$rep"
+  die "Run  bash scripts/rover.sh build  (in this distro), then start again. (--allow-stale starts anyway.)"
+}
 
 source_ros() {
   if [ ! -f "/opt/ros/$DISTRO/setup.bash" ]; then
@@ -220,7 +327,10 @@ recorded_groups() {
 cleanup() {                                   # $1 = what made us stop
   trap - INT TERM HUP EXIT
   echo "rover.sh: stopping (${1:-end})"
-  if [ "${STARTED_WEBOTS:-false}" = true ]; then STARTED_WEBOTS=false; win_rover webots-stop; fi
+  if [ "${STARTED_WEBOTS:-false}" = true ]; then
+    STARTED_WEBOTS=false
+    if is_native_linux; then rm -f "$WEBOTS_PID_FILE"; else win_rover webots-stop; fi   # native: its process group is in CHILD_PGS below
+  fi
   if [ ${#CHILD_PGS[@]} -gt 0 ]; then
     echo; echo "Stopping the ROS run (SIGINT, then SIGKILL after 8 s) ..."
     stop_groups "${CHILD_PGS[@]}"
@@ -229,7 +339,7 @@ cleanup() {                                   # $1 = what made us stop
 }
 
 # ------------------------------------------------------------------ Webots lives on Windows: reach it from WSL through rover.ps1
-WEBOTS_PID_FILE="$STACK_DIR/logs/ros_run/webots.pid"
+WEBOTS_PID_FILE="$STACK_DIR/logs/ros_run/webots$SLOT_SUFFIX.pid"
 powershell_exe() {
   command -v powershell.exe 2>/dev/null || { [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ] && echo /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; }
 }
@@ -238,11 +348,31 @@ win_rover() {   # run scripts/rover.ps1 on the Windows side
   "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$STACK_DIR/scripts/rover.ps1")" "$@" < /dev/null
 }
 
+# Native Linux (Ubuntu / Jetson, no WSL): Webots runs on this machine. Nothing below calls powershell.exe / wslpath here.
+is_native_linux() { [ "$(uname -s)" = Linux ] && ! grep -qi microsoft /proc/version 2>/dev/null; }
+
+webots_native_start() {   # args: world headless(true|false) stage(N or empty)
+  local world="$1" headless="$2" stage="$3" exe="${WEBOTS_EXE:-}"
+  [ -n "$exe" ] || exe="$(command -v webots 2>/dev/null || true)"
+  if [ -z "$exe" ] || [ ! -f "$exe" ]; then
+    die "Webots is not installed here: no WEBOTS_EXE and no 'webots' on PATH. Install Webots for Linux (or set WEBOTS_EXE), or run the simulator instead:  bash scripts/rover.sh up sim"
+  fi
+  # tools/webots_run.py is the launcher the Windows side uses too: world copy, controller env, headless flags (webots_run: in robot.yaml)
+  local wa=(python3 -u tools/webots_run.py --world "$world" --keep-open --realtime --env CATERPILLAR_IO_SERVER=1)
+  [ "$headless" = true ] || wa+=(--render)
+  [ -n "$stage" ] && wa+=(--stage "$stage")
+  mkdir -p "$(dirname "$WEBOTS_PID_FILE")"
+  STARTED_WEBOTS=true
+  echo "Starting Webots natively ($exe): ${wa[*]}"
+  start_group webots "${wa[@]}"
+  echo "$LAST_PG" > "$WEBOTS_PID_FILE"
+}
+
 # ------------------------------------------------------------------ up
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena
+  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -252,6 +382,7 @@ cmd_up() {
       --no-server) server=false; shift ;;
       --headless) headless=true; shift ;;           # webots: no 3D view
       --no-dashboard) web=false; shift ;;           # no calibration website
+      --allow-stale) stale_ok=true; shift ;;        # start although the installed copies differ from the sources (not for evaluations)
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
@@ -264,6 +395,7 @@ cmd_up() {
     echo "The workspace is not built yet: building it first."
     cmd_build || die "build failed"
   fi
+  require_fresh_build "$stale_ok"
   source_ros
   require_cv
   if [ -s "$PIDS_FILE" ]; then
@@ -300,7 +432,9 @@ cmd_up() {
     echo "Starting the hardware host: ${io_args[*]}"
     start_group io_server "${io_args[@]}"
   elif [ "$server" = true ] && [ "$mode" = webots ]; then
-    if [ -n "$(powershell_exe)" ]; then
+    if is_native_linux; then
+      webots_native_start "$world" "$headless" "$stage"
+    elif [ -n "$(powershell_exe)" ]; then
       local wa=(webots-start -World "$world")
       [ "$headless" = true ] && wa+=(-Headless)
       [ -n "$stage" ] && wa+=(-Stage "$stage")
@@ -345,8 +479,9 @@ cmd_probe() {
 cmd_status() {
   echo "Recorded run (pids file $PIDS_FILE):"
   if [ -s "$PIDS_FILE" ]; then cat "$PIDS_FILE"; else echo "  none"; fi
-  echo "Processes:"
-  if pgrep -fa "$ALIVE_PATTERN" >/dev/null 2>&1; then pgrep -fa "$ALIVE_PATTERN"; else echo "  none"; fi
+  echo "Processes (slot $SLOT):"
+  local mine; mine="$(slot_pids | paste -sd, -)"
+  if [ -n "$mine" ]; then ps -o pid=,args= -p "$mine"; else echo "  none"; fi
 }
 
 cmd_down() {
@@ -356,15 +491,23 @@ cmd_down() {
     stop_groups "${pgs[@]}"
   fi
   rm -f "$PIDS_FILE"
-  [ -f "$WEBOTS_PID_FILE" ] && win_rover webots-stop
-  local p
-  for p in "${NAME_PATTERNS[@]}"; do pkill -f -- "$p" 2>/dev/null || true; done
+  if [ -f "$WEBOTS_PID_FILE" ]; then
+    if is_native_linux; then
+      local wpg; wpg="$(cat "$WEBOTS_PID_FILE")"
+      case "$wpg" in ''|*[!0-9]*) ;; *) stop_groups "$wpg" ;; esac
+      rm -f "$WEBOTS_PID_FILE"
+    else
+      win_rover webots-stop
+    fi
+  fi
+  kill_slot                                   # only the processes of THIS slot: another slot's run keeps going
   sleep 1
-  if pgrep -fa "$ALIVE_PATTERN" >/dev/null 2>&1; then
-    warn "still running:"; pgrep -fa "$ALIVE_PATTERN"
+  local mine; mine="$(slot_pids | paste -sd, -)"
+  if [ -n "$mine" ]; then
+    warn "still running (slot $SLOT):"; ps -o pid=,args= -p "$mine"
     return 1
   fi
-  green "down: no ROS run processes left"
+  green "down: no ROS run processes left (slot $SLOT)"
 }
 
 # ------------------------------------------------------------------ calibrate: the steps that move the rover need the boards in one process
@@ -383,19 +526,24 @@ cmd_calibrate() {
   exec python3 main_real.py --stage "$stage" --mode debug --camera-source realsense --depth
 }
 
-usage() { sed -n '2,21p' "$0"; }
+usage() { awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; }     # the header comment
 
-cd "$STACK_DIR" || die "cannot enter $STACK_DIR"
-case "${1:-help}" in
-  check)      cmd_check ;;
-  build)      cmd_build ;;
-  up)         shift; cmd_up "$@" ;;
-  status)     cmd_status ;;
-  probe)      shift; cmd_probe "$@" ;;
-  down)       cmd_down ;;
-  calibrate)  shift; cmd_calibrate "$@" ;;
-  fix-opencv) cmd_fix_opencv ;;
-  setup-yolo) cmd_setup_yolo ;;
-  help|-h|--help) usage ;;
-  *)          usage; exit 2 ;;
-esac
+main() {
+  cd "$STACK_DIR" || die "cannot enter $STACK_DIR"
+  case "${1:-help}" in
+    check)      cmd_check ;;
+    build)      cmd_build ;;
+    up)         shift; cmd_up "$@" ;;
+    status)     cmd_status ;;
+    probe)      shift; cmd_probe "$@" ;;
+    down)       cmd_down ;;
+    calibrate)  shift; cmd_calibrate "$@" ;;
+    fix-opencv) cmd_fix_opencv ;;
+    setup-yolo) cmd_setup_yolo ;;
+    help|-h|--help) usage ;;
+    *)          usage; exit 2 ;;
+  esac
+}
+
+# `source scripts/rover.sh` only defines the functions (tests/test_zone_slots.py); running it does the work
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
