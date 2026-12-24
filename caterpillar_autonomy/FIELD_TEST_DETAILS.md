@@ -40,6 +40,7 @@ Nothing from this list has driven on the real rover. Tested in the simulators on
 Fixed in the code that does run: the planner could plan through a thin wall right beside the start; ground behind a rock counted as a drop; "Clear map" also covers the 3D map.
 
 **Known problems:**
+- **Do not expect the simulator results of 2026-12-24.** Those Webots runs were driven by Nav2 (ROS). `main_real.py` uses our own route planner, which has only one easy3 result so far in the fast simulator: 4 of 8 digs and one rock touched. Start with one slow cycle, plenty of space, a hand on the cut-off.
 - In the simulator the rover still touches small rocks (radius 8-12 cm) in some layouts. **For the first runs use no rocks, or only rocks you do not mind it touching.**
 - Closer than about 0.7 m the camera cannot see the ground (1.4 m if it still points up). Tilt it down (step 6).
 - Using `rover.sh up hw` (ROS) instead of `main_real.py`: not planned for this test. If you do, run `bash scripts/rover.sh build` first; `up` now refuses to start on an old build.
