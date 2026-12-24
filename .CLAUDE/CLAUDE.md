@@ -17,7 +17,7 @@
 
 **Who.** The code was written by the owner's friend (GitHub `diganta121`, remote `origin`); `kl mithunvel` (the owner of this brief) is taking the project over. **Licence:** `LICENSE` (kept from the Claude template). **Version:** `VERSION` = 0.1 (not maintained by the friend's work).
 
-**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `caterpillar_autonomy/PLAN_v8.md`). `v7-realsense-3d` is on GitHub since 2026-12-06 (carrying the other two); it is not yet merged into `main` — see `docs/BRANCHES.md`.
+**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `docs/archive/PLAN_v8.md`). `v7-realsense-3d` is on GitHub since 2026-12-06 (carrying the other two); it is not yet merged into `main` — see `docs/BRANCHES.md`.
 
 ### Repository map
 

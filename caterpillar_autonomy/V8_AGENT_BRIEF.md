@@ -1,6 +1,6 @@
 # V8 agent brief (read fully before starting)
 
-You are one workstream of PLAN_v8.md (read it, and CLAUDE.md of this folder: architecture, frames, the 18 invariants). The lead merges.
+You are one workstream of docs/archive/PLAN_v8.md (read it, and CLAUDE.md of this folder: architecture, frames, the 18 invariants). The lead merges.
 
 ## Hard rules
 1. NO HARDWARE TODAY: do not open any serial port, camera or RealSense, do not run main_real.py. Everything is tested against

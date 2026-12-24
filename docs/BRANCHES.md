@@ -45,7 +45,7 @@ Action: ask the friend to `git push origin calib-lab rules-2026` (or send a bund
 
 - `rules-2026` (tip `8aad4fb`) and `calib-lab` (tip `43ce06b`) are **local branches in this clone**; both are ancestors of `v7-realsense-3d`.
   The table above ("NOT in the repository") is history: the work is here and on GitHub through `v7-realsense-3d`.
-- `v7-realsense-3d` = `calib-lab` + V7 (RealSense 3D terrain, VIO; branches `v7/*`) + the v8 work of 2026-12-06 (`caterpillar_autonomy/PLAN_v8.md`;
+- `v7-realsense-3d` = `calib-lab` + V7 (RealSense 3D terrain, VIO; branches `v7/*`) + the v8 work of 2026-12-06 (`docs/archive/PLAN_v8.md`;
   workstream branches `v8/*` merged one at a time with merge commits naming each: hw, map, arm, lead, ai, fuse, gui, ros, auth, mapfix, cal).
   `main` (PR #1, #2) is older: it has `ai-vlm` but not `rules-2026` / `calib-lab` / v7 / v8.
 - `git ls-remote --heads origin` on 2026-12-06 listed only `main`, `ai-vlm`, `cac-aoto-v2`, `cac-autonomy-v3`, `cac-autonomy-v4`, `klm-work`.
@@ -87,3 +87,9 @@ Four had unsaved work from earlier sessions; it was committed to local branches 
 `rescue/2026-12-10-planner` (arc planner `terrain/local.py` + `tests/test_arc_planner.py`, debug scripts), `rescue/2026-12-10-sim` (`adapters/webots_io.py` edits, `tools/terrain_eval.py`),
 `rescue/2026-12-10-v9viz` (RViz STVL config, `tools/capture_window.py`, screenshots), `rescue/2026-12-10-vio` (scratch, waypoints). The old `webots_test_v4` folder's personal settings / map state were copied to
 `C:/Users/dutta/projects/backups/webots_test_v4_state_2026-12-10`; your live ones to `backups/rover_state_2026-12-10`.
+
+## Branch state 2026-12-24 (chore/repo-cleanup)
+
+`main` (`20883de`) is an ancestor of `nav/realsense-explorer`: a merge is a fast-forward, `git merge-tree` reports no conflict. `integration/2026-12-10`, `origin/v7-realsense-3d`, `origin/v9/viz`, `origin/klm-work`, `origin/ai-vlm`, `origin/cac-*` are all ancestors of `nav/realsense-explorer` (history only).
+Branches with work NOT in it (1 commit each): `nav/nav2-3d-terrain` (alternate nav route), `trial/floor-nav` (floor map in Nav2, local), `origin/wip/mission-timing` (time bank / lanes, simulator batch runner), `wip/main-2026-12-09`, `rescue/2026-12-10-{planner,sim,v9viz,vio}` (rescued uncommitted work). Do not delete these without the owner.
+Cleanup of this date: scratch output (`caterpillar_autonomy/data_v7/`) and a settings backup untracked (`.gitignore`); finished plans `PLAN_v5..v9.md`, `PLAN_AI.md`, `docs/PLAN_2026-12-10.md` moved to `docs/archive/`. Nothing deleted.

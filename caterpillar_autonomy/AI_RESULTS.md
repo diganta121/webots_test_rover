@@ -1,6 +1,6 @@
 # AI branch results (`ai-vlm`): local vision-language models and monocular depth, measured in Webots
 
-Plan: PLAN_AI.md. Everything here was measured on this laptop (RTX 4050 Laptop, 6 GB; about 1.5 GB of it used by the desktop),
+Plan: docs/archive/PLAN_AI.md. Everything here was measured on this laptop (RTX 4050 Laptop, 6 GB; about 1.5 GB of it used by the desktop),
 in headless Webots with the FLAT tags (`tools/make_world.py` style, `Webots(flat_tags=True)`), with the truth from the
 simulator. The AI is OFF by default (`ai.enabled`, `ai.monodepth.enabled`): the main stack is unchanged when it is off.
 Raw numbers: `ai_results/` (small files, tracked) and `data_ai/` (images, logs; not tracked, regenerate with the tools).
