@@ -63,7 +63,7 @@ python3 tools/bench_vision.py --yolo       # with the YOLO models (first run exp
 ## Checked here (without a Jetson)
 * Every Python file compiles under Python 3.10.22, and 9 test files pass under 3.10 with numpy / OpenCV / pupil-apriltags
   (`tests/test_units`, `test_camera_model`, `test_turns`, `test_runlog`, `test_record_replay`, `test_world`, `test_imu`,
-  `test_hardware`, `test_fsm`; results in PLAN_v6.md).
+  `test_hardware`, `test_fsm`; results in docs/archive/PLAN_v6.md).
 * No Python 3.11+ standard-library features are used (searched).
 * `platforms.jetson` applied with `platform.force: jetson` (test `tests/test_hostinfo.py`).
 * The V4L2 / GStreamer camera code paths are NOT tested (no Linux camera here); TensorRT export NOT tested (no tensorrt package).

@@ -10,7 +10,7 @@ answer questions: decide, write down why, and report.
   lead from branch `v7-realsense-3d`). The code is in its `caterpillar_autonomy/` sub-folder. Run everything from there
   (`cd C:/Users/dutta/projects/v7wt/<name>/caterpillar_autonomy`). NEVER edit files in `C:/Users/dutta/projects/webots_test` or
   `C:/Users/dutta/projects/webots_test_v4` (the lead's and the owner's folders).
-* Read first: `PLAN_v7.md` (the whole plan; your section is named in your task), `CLAUDE.md` (architecture, frames, the
+* Read first: `docs/archive/PLAN_v7.md` (the whole plan; your section is named in your task), `CLAUDE.md` (architecture, frames, the
   invariants list), and the code you touch. `TASKS_v7.json` has the original task text (ids like MAP-01).
 
 ## Hard rules (break none)
@@ -45,7 +45,7 @@ answer questions: decide, write down why, and report.
 
 Test first (write the failing test from the acceptance line), smallest code that passes, verify with evidence (test output,
 numbers, and for anything spatial a PNG you render and then LOOK at with the Read tool). Timebox: at 2x the estimate, cut scope and
-say so. Frames and units: PLAN_v7.md section 2 (robot x fwd, y left, z up; world = internal x right, y up, yaw CCW, z up; metres,
+say so. Frames and units: docs/archive/PLAN_v7.md section 2 (robot x fwd, y left, z up; world = internal x right, y up, yaw CCW, z up; metres,
 radians; camera optical x right, y down, z forward).
 
 ## Your final report (your last message; the lead only sees this)

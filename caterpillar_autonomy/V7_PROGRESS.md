@@ -1,6 +1,6 @@
 # V7 progress log
 
-Start: 2026-12-01 02:08 (lead session; owner allows 12+ h). Plan: PLAN_v7.md. Tasks: TASKS_v7.json.
+Start: 2026-12-01 02:08 (lead session; owner allows 12+ h). Plan: docs/archive/PLAN_v7.md. Tasks: TASKS_v7.json.
 
 | time | task | result | evidence |
 |---|---|---|---|

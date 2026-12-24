@@ -111,16 +111,16 @@ improve it (add, split, re-order, defer, drop with a reason), but you must keep 
 **Start (first 45 minutes, alone, no subagents yet). TASKS_v7.json P0-01 to P0-04:**
 
 1. Record the start time (`Get-Date`) in a new `V7_PROGRESS.md`. Check the time again at every task boundary. The session lasts 8 hours from then.
-2. Read CONTEXT.md (note: it is stale, because ai-vlm is already merged into calib-lab at 43ce06b), CLAUDE.md, PLAN_v6.md status, AI_RESULTS.md
+2. Read CONTEXT.md (note: it is stale, because ai-vlm is already merged into calib-lab at 43ce06b), CLAUDE.md, docs/archive/PLAN_v6.md status, AI_RESULTS.md
    (sections 2-3c), FINDINGS_FUZZ.md, and the code listed in P0-01.
 3. `git status`: there is **uncommitted livelock work** (`autonomy/navigator.py`, `tests/test_livelock.py`) from a previous session. Read it, run
    its tests, and commit it (as passing, or as WIP with the failing output in the message) BEFORE you spawn any agent: worktree agents start from
    the committed HEAD and would not see it.
 4. Start the full baseline test suite in the background (`python -m unittest discover -s tests`, ~25 min) and record its failures.
-5. Write **`PLAN_v7.md`**: the owner asked for written plans with reasoning. For each workstream: purpose (which failure it answers), design,
+5. Write **`docs/archive/PLAN_v7.md`**: the owner asked for written plans with reasoning. For each workstream: purpose (which failure it answers), design,
    alternatives you rejected and why, interface contracts, acceptance gates, risks and how each is checked, what is out of scope. Put the
    contracts in it as Python signatures with units and frames (section 6 below is the starting point; you may improve it). Every subagent brief
-   points to its section of PLAN_v7.md.
+   points to its section of docs/archive/PLAN_v7.md.
 
 **Then the team (section 5) runs in parallel. For every task, whoever does it:**
 
@@ -143,7 +143,7 @@ If you are behind, cut in this order: VIZ-03, SIM-05, TRV-03, PLN-03, REV-02, V6
 the docs (DOC-01) or the final suite (FIN-01).
 
 **Context survives in files, not in your head.** The session is long and your context will be compacted. Anything you need later goes into
-V7_PROGRESS.md, TASKS_v7.json, PLAN_v7.md or a commit message. After a compaction, re-read those three files before you continue.
+V7_PROGRESS.md, TASKS_v7.json, docs/archive/PLAN_v7.md or a commit message. After a compaction, re-read those three files before you continue.
 
 **Long commands run in the background** (test suites, Webots batches, sweeps). Do not poll in a sleep loop: you are notified when they finish.
 Meanwhile, do other work.
@@ -151,7 +151,7 @@ Meanwhile, do other work.
 ### 5. The team (subagents)
 
 Use the Agent tool. Give each agent `isolation: "worktree"` so it works on its own copy, and a **complete brief**: its tasks from
-TASKS_v7.json (ids + full text), its PLAN_v7.md section, the contracts, the files it owns, the files it must NOT touch, the hard rules from
+TASKS_v7.json (ids + full text), its docs/archive/PLAN_v7.md section, the contracts, the files it owns, the files it must NOT touch, the hard rules from
 section 3 (copy them in: agents do not see this prompt), and "commit on your worktree branch, report the branch name, the commits, the
 test output and the numbers". Agents start cold: write the brief so that someone who has not seen this conversation can do the work.
 
@@ -170,7 +170,7 @@ test output and the numbers". Agents start cold: write the brief so that someone
 Rules for the team:
 * **One writer per file.** A file outside an agent's list goes through the lead (the agent describes the change in its report and the lead applies
   it). `core.py`, `config/robot.yaml` and `app.py` change only on the lead's branch, which avoids merge conflicts in the three busiest files.
-* **Contracts before code.** Agents code against the contracts in PLAN_v7.md and test against synthetic data, so they never wait for each other.
+* **Contracts before code.** Agents code against the contracts in docs/archive/PLAN_v7.md and test against synthetic data, so they never wait for each other.
   The `trav` agent does not wait for the real elevation map: it builds synthetic elevation grids.
 * **Heavy resources**: at most 2 Webots instances at a time (CPU / GPU); only `realsense` uses the camera; GPU models (if any) one at a time
   (6 GB card, ~2.3 GB already in use).
@@ -180,7 +180,7 @@ Rules for the team:
   for follow-ups on its own area instead of starting a new one.
 * For a review, give the reviewer the diff range and the invariants list; ask for concrete failure scenarios, not style notes.
 
-### 6. Starting contracts (refine them in PLAN_v7.md, then freeze them)
+### 6. Starting contracts (refine them in docs/archive/PLAN_v7.md, then freeze them)
 
 Frames: robot frame x forward, y left, **z up** (gravity-aligned after MAP-02); world frame = the internal frame (x right, y up, yaw CCW), z up.
 Units: metres, radians in code, degrees only in config keys that end in `_deg`. Times: `time.monotonic()` capture time on hardware, sim time

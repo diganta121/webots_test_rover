@@ -41,10 +41,10 @@ Docs (full index with sizes: `../docs/README.md`):
 * **USAGE.md**: how to use every part, step by step, with the reasoning behind each module.
 * **CALIBRATION.md**: how to calibrate all of it, in order, with the measured accuracy of every calibration.
 * **FLOW.md**: program flow, threads, one control tick, and the mission / navigator / search / safety decision diagrams.
-* **PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
+* **docs/archive/PLAN_v5.md**: the v5 plan, what is done, and how the older reliability plan maps onto it.
 * **CLAUDE.md**: the handover for whoever (person or AI) works on the code next: architecture, conventions, invariants, open issues.
 
-v8 (2026-12-06, plan **PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md):
+v8 (2026-12-06, plan **docs/archive/PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md):
 
 * **HARDWARE_V2.md**: perfboard v2: motor ESP32 v2 firmware (2x MDD10A, 4 encoders, iBUS), mechanism ESP32 v2, RPLidar, BNO085 on the Jetson.
 * **RECOVERY.md**: `autonomy.mode: competition | debug`, the recovery ladder for every fault, the recovery budget.
@@ -57,7 +57,7 @@ v8 (2026-12-06, plan **PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md):
 * **SELFFIX_WEBOTS.md**: faults injected into headless Webots (`adapters/fault_wrap.py`, `tools/webots_selffix.py`, `faults:` / `selffix:` in robot.yaml), competition vs debug mode per fault, findings.
 * **AI_LAN.md**: the VLM hint server on the laptop (port 8771) and the rover-side remote backend.
 
-Older plans and results: PLAN_v5.md, PLAN_v6.md, PLAN_v7.md (+ V7_PROGRESS.md, V7_RESULTS.md, V7_AGENT_BRIEF.md, PROMPT_v7_AUTONOMOUS.md), PLAN_AI.md / AI_RESULTS.md,
+Older plans and results: docs/archive/PLAN_v5.md, docs/archive/PLAN_v6.md, docs/archive/PLAN_v7.md (+ V7_PROGRESS.md, V7_RESULTS.md, V7_AGENT_BRIEF.md, PROMPT_v7_AUTONOMOUS.md), docs/archive/PLAN_AI.md / AI_RESULTS.md,
 CALIB_LAB.md (calibration lab), FINDINGS_FUZZ.md (fuzzing, 16 bugs), RL_NOTES.md (reinforcement learning assessment), JETSON.md, REVIEW.md.
 
 ```
@@ -143,8 +143,8 @@ Ports and the camera can be picked in the dashboard **Connections** tab and are 
 | Dashboard | Tabs: Dashboard · Setup · Sensors & graphs (3D attitude, 4-wheel slip, odometry % error, sand-collection index, live graphs of ~70 signals with CSV export) · Vision/SLAM · Tools · Connections (ports, camera index, RealSense) · Log (5000 events, filters, search, download). Camera and motion inversion switches. |
 | v4 | Multi-rate threads with time-stamped data, UKF pose filter, faster tag detection and scan matching, LiDAR deskew, every 100 Hz IMU sample, camera gyro, sand-safe search (720 deg cap per spot, vantage point / open space / explore), marker memory. |
 | v5 | Dashboard: what-it-is-doing text, command chain, ESP serial traffic, timing graphs. Behaviour tab (editable mission plan, thresholds, search order). Waypoints and routes. 30 fps vision, 20-200 Hz control loop. Camera focal-length calibration without a chessboard, turn check and turn guards, budgeted calibration motions, worker watchdog. |
-| v6 | **Record and replay** real runs (REC button / `--record`, `tools/replay.py`, `main_replay.py`). **Path drawing** of what the rover did and tried to do (`tools/plot_run.py`, dashboard Runs tab). **Jetson Orin Nano** ready (Python 3.10, platform settings, TensorRT, V4L2 / GStreamer camera; JETSON.md). YOLO on the laptop GPU. Pose-filter presets; particle filter dropped. Flat tags in Webots. See USAGE.md section 17 and PLAN_v6.md. |
-| v7 (in progress, branch `v7-realsense-3d`) | **RealSense D435i as the range sensor** (LiDAR optional): depth SLAM with the LiDAR off (`slam.range_source`), a gravity-aligned **2.5D elevation map**, **traversability** with hard limits + a risk slider (slope, side slope, step, roughness, drop, hidden holes), **safe-ground memory**, terrain-aware planning, D435i IMU + RGB-D **VIO** odometry, terrain worlds in kinsim / Webots. Everything behind switches (`terrain.enabled`). See PLAN_v7.md, V7_PROGRESS.md, V7_RESULTS.md. |
+| v6 | **Record and replay** real runs (REC button / `--record`, `tools/replay.py`, `main_replay.py`). **Path drawing** of what the rover did and tried to do (`tools/plot_run.py`, dashboard Runs tab). **Jetson Orin Nano** ready (Python 3.10, platform settings, TensorRT, V4L2 / GStreamer camera; JETSON.md). YOLO on the laptop GPU. Pose-filter presets; particle filter dropped. Flat tags in Webots. See USAGE.md section 17 and docs/archive/PLAN_v6.md. |
+| v7 (in progress, branch `v7-realsense-3d`) | **RealSense D435i as the range sensor** (LiDAR optional): depth SLAM with the LiDAR off (`slam.range_source`), a gravity-aligned **2.5D elevation map**, **traversability** with hard limits + a risk slider (slope, side slope, step, roughness, drop, hidden holes), **safe-ground memory**, terrain-aware planning, D435i IMU + RGB-D **VIO** odometry, terrain worlds in kinsim / Webots. Everything behind switches (`terrain.enabled`). See docs/archive/PLAN_v7.md, V7_PROGRESS.md, V7_RESULTS.md. |
 | Webots | `tools/make_world.py` builds `worlds/lunar_arena.wbt` from the layout (rocks, craters, zones, tags, supervisor truth). The adapter now reads the accelerometer, gyro and the `camera depth` RangeFinder of your world. |
 
 ## The arena and coordinates (short version)

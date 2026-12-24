@@ -706,7 +706,7 @@ Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz
 * `tools/bench_vision.py --pass-mode all --yolo --webcam-run`, `tools/bench_filters.py`; new tests `test_vision_models`, `test_potential`, `test_filters`.
 * `tools/vision_accuracy.py`: tag range / detection rate and YOLO object distance on rendered images with known distances; `--photo pic.jpg --dist 2.5` calibrates `camera.pitch_deg` from one real photo (CALIBRATION.md). Boxes cut off by the image bottom (`yolo.cut_frac`) are placed by their width, never at the cut edge.
 
-## 17. What is new in v6 (PLAN_v6.md)
+## 17. What is new in v6 (docs/archive/PLAN_v6.md)
 
 * **Record and replay.** Dashboard header `REC` button, or `python main_real.py --record` / `main_sim.py --record`: every control tick (sensor frame,
   JPEG image when new, command, pose, node) goes to `recordings/<time>_<profile>_stage<N>/` on a background thread (`record.*` in robot.yaml; full
@@ -720,7 +720,7 @@ Control loop (`tools/bench_rates.py`, simulator, same mission): 20 / 50 / 100 Hz
   and time plots (commands, tag range, pose error); `--summary` prints a text timeline; `--from / --to` cut a time window. Works on old logs.
   Dashboard **Runs** tab: pick a log, scrub the time slider, "Full plot (PNG)".
 * **Pose filter presets** (Vision tab): UKF (default), EKF, UKF + EKF shadow, fuse UKF + EKF, chain UKF > EKF; `POST /api/filters {action: preset, name}`.
-  The particle filter was dropped from the choices (`tools/filter_eval.py`: never better than the UKF / EKF, sometimes worse; numbers in PLAN_v6.md).
+  The particle filter was dropped from the choices (`tools/filter_eval.py`: never better than the UKF / EKF, sometimes worse; numbers in docs/archive/PLAN_v6.md).
 * **Jetson Orin Nano** (JETSON.md, `requirements-jetson.txt`): Python 3.10 compatible (tested), `platforms.jetson` settings applied automatically on the
   hardware profile (YOLO 416 px + TensorRT engine + fp16, 3 detector threads, V4L2 camera, 50 Hz), `camera.backend: v4l2 | gstreamer`
   (`camera.gstreamer`: CSI camera pipeline), the computer is named in the first log line and in `status.host`. Try the Jetson settings on the
@@ -789,7 +789,7 @@ wall (people) being dropped, the virtual wall in the stop reason ("obstacle ahea
 camera the drop-off ("depth camera: floor drop-off ... (platform edge)" in the log).
 
 
-## 20. What is new in v8 (PLAN_v8.md, 2026-12-06)
+## 20. What is new in v8 (docs/archive/PLAN_v8.md, 2026-12-06)
 
 Everything in this section was tested on the simulators and with fake boards only. Nothing was run on the real rover yet. Each item
 says what is untested. The first hardware day is `ROVER_DAY.md`: do its steps in order and stop at the first one that fails.

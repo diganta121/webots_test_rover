@@ -67,8 +67,8 @@ Done items are ticked.
 - [x] Cut-off YOLO boxes no longer read far too far
 - [x] Docs: README, USAGE, CALIBRATION, CLAUDE, FLOW, PLAN_v5
 - [x] Commit of v5.1 (8ff634e on cac-autonomy-v4; not pushed)
-- [x] v6 (PLAN_v6.md): record + replay, run trace + path drawing (Runs tab, `tools/plot_run.py`), Jetson / Python 3.10 / platform settings, GPU torch measured, one pose-filter preset selector
-- [x] PF decision: dropped from every choice (`tools/filter_eval.py`: never better, sometimes worse; numbers in PLAN_v6.md)
+- [x] v6 (docs/archive/PLAN_v6.md): record + replay, run trace + path drawing (Runs tab, `tools/plot_run.py`), Jetson / Python 3.10 / platform settings, GPU torch measured, one pose-filter preset selector
+- [x] PF decision: dropped from every choice (`tools/filter_eval.py`: never better, sometimes worse; numbers in docs/archive/PLAN_v6.md)
 - [x] Webots tags: flat printed tags in `tools/make_world.py` (the AdvertisingBoard hid part of the tag off-axis; also the 0.24 m offset)
 
 ### P0: on the rover, before anything new
