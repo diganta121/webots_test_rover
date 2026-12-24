@@ -59,8 +59,8 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 
 | Document | Content | Lines |
 |---|---|---|
-| `PLAN_v8.md` | The owner's list, decisions D1–D3, workstreams, integration order, status. | 85 |
-| `PLAN_v9.md` | 2026-12-07 plan: ROS 2 here (WSL2 blocked, native / WSL1 paths), Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness; per part goal / steps / files / success / risks. | 138 |
+| `docs/archive/PLAN_v8.md` | The owner's list, decisions D1–D3, workstreams, integration order, status. | 85 |
+| `docs/archive/PLAN_v9.md` | 2026-12-07 plan: ROS 2 here (WSL2 blocked, native / WSL1 paths), Webots bridge, RViz + STVL, self-fix proof, GUI split, rover readiness; per part goal / steps / files / success / risks. | 138 |
 | `ROVER_DAY.md` | First rover run of the v8 / v9 code: checklist in order, each step with the command, the expected output and what to do if not; preflight and dry run. | 129 |
 | `HARDWARE_V2.md` | Perfboard v2 wiring and first power: motor ESP32 v2, mechanism ESP32 v2, RPLidar, BNO085 on the Jetson. | 55 |
 | `RECOVERY.md` | `autonomy.mode: competition | debug`; recovery ladder per fault; budget. | 29 |
@@ -80,7 +80,7 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 
 | Document | Content | Lines |
 |---|---|---|
-| `PLAN_v7.md` | RealSense D435i as the range sensor: 3D terrain map, depth SLAM, VIO, terrain navigation. | 196 |
+| `docs/archive/PLAN_v7.md` | RealSense D435i as the range sensor: 3D terrain map, depth SLAM, VIO, terrain navigation. | 196 |
 | `V7_PROGRESS.md`, `V7_RESULTS.md` | What happened in the v7 session; numbers and decisions for the owner. | 31 / 23 |
 | `V7_AGENT_BRIEF.md`, `PROMPT_v7_AUTONOMOUS.md` | Agent rules and the session prompt for v7. | 58 / 296 |
 | `CALIB_LAB.md` | Calibration lab: every camera calibration checked against the Webots truth. | 83 |
@@ -95,8 +95,8 @@ Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7
 | Document | Content | Lines |
 |---|---|---|
 | `REVIEW.md` | The critical review that shaped v1. | 102 |
-| `PLAN_v5.md`, `PLAN_v6.md` | Version plans and status. | 551 / 94 |
-| `PLAN_AI.md`, `AI_RESULTS.md` | Local VLM and monocular-depth experiments and results (`ai-vlm`). | 141 / 182 |
+| `docs/archive/PLAN_v5.md`, `docs/archive/PLAN_v6.md` | Version plans and status. | 551 / 94 |
+| `docs/archive/PLAN_AI.md`, `AI_RESULTS.md` | Local VLM and monocular-depth experiments and results (`ai-vlm`). | 141 / 182 |
 
 ## Archive (older generations, kept for history)
 
@@ -104,6 +104,9 @@ Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7
 |---|---|
 | [`archive/v2_AUTONOMY_V2_HANDOVER.md`](archive/v2_AUTONOMY_V2_HANDOVER.md) | Handover of the abandoned `cac-aoto-v2` rewrite (1,971 lines). |
 | [`archive/v2_IMPLEMENTATION_STATUS.md`](archive/v2_IMPLEMENTATION_STATUS.md) | v2 implementation status and blockers. |
+| [`archive/PLAN_v5.md`](archive/PLAN_v5.md), [`PLAN_v6.md`](archive/PLAN_v6.md), [`PLAN_v7.md`](archive/PLAN_v7.md), [`PLAN_v8.md`](archive/PLAN_v8.md), [`PLAN_v9.md`](archive/PLAN_v9.md) | Finished version plans (moved from `caterpillar_autonomy/` on 2026-12-24). Rows above still name them for their topic. |
+| [`archive/PLAN_AI.md`](archive/PLAN_AI.md) | Plan of the finished `ai-vlm` experiments (results: `caterpillar_autonomy/AI_RESULTS.md`). |
+| [`archive/PLAN_2026-12-10.md`](archive/PLAN_2026-12-10.md) | Integration plan of 2026-12-10 (done). |
 
 ## Older, separate code with little or no documentation
 

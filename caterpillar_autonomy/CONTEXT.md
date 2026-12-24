@@ -9,8 +9,8 @@ measured, what is broken or open, and what to do next. The deeper documents are 
 | CALIBRATION.md | every calibration in order, measured accuracy |
 | CLAUDE.md | handover for code work: architecture, invariants, where to change things, open items |
 | CALIB_LAB.md, FINDINGS_FUZZ.md, RL_NOTES.md | calib-lab branch only: calibration lab results, the 16 bugs found by fuzzing, should we use RL |
-| AI_RESULTS.md, PLAN_AI.md | ai-vlm branch: local VLM + monocular depth experiments |
-| PLAN_v5.md, PLAN_v6.md, REVIEW.md, JETSON.md | older plans, the review, Jetson notes |
+| AI_RESULTS.md, docs/archive/PLAN_AI.md | ai-vlm branch: local VLM + monocular depth experiments |
+| docs/archive/PLAN_v5.md, docs/archive/PLAN_v6.md, REVIEW.md, JETSON.md | older plans, the review, Jetson notes |
 
 ---
 
