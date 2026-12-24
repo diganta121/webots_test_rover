@@ -250,12 +250,13 @@ class TerrainRuntime:
         return ok
 
     def free_behind(self, pose, length_m, width_m, dist_m):
-        """True when the strip behind the tail (the body's width, dist_m long) was measured in this run and is drivable: at most 3 % of it unknown and
-        nothing impassable in it. The evidence that lets the rover back out of a corner without a rear sensor."""
-        m = self._drivable()
-        if m is None or pose is None:
+        """True when the strip behind the tail (the body's width + rear_margin_m on each side, dist_m long) was measured in this run and is easy or medium
+        ground: at most 3 % of it unknown or hard and nothing impassable in it (2026-12-25: it backed onto the rim of a crater, which counts as hard). The evidence that lets the rover back out of a corner without a rear sensor."""
+        if self.classes is None or self.seen_now is None or pose is None:
             return False
         C, res = self._class_consts(), float(self.emap.res)
+        m = self.seen_now & np.isin(self.classes, (C.SMOOTH, C.ROUGH))
+        width_m = width_m + 2.0 * float(self.tc.get("rear_margin_m", 0.1))
         d = -0.5 * length_m - np.arange(0.0, dist_m + 1e-6, 0.5 * res)
         w = np.linspace(-0.5 * width_m, 0.5 * width_m, max(3, int(width_m / res) + 1))
         D, S = (a.ravel() for a in np.meshgrid(d, w))

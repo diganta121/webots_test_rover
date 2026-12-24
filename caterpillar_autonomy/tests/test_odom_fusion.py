@@ -141,6 +141,61 @@ class WheelsFirstTests(unittest.TestCase):
         self.assertAlmostEqual(go(20.0, 60, 0.6, True), 0.72, delta=0.06)        # proven: now it corrects a real slip
 
 
+class SmoothWallTests(unittest.TestCase):
+    """Webots 2026-12-25, easy 3, t = 372-389: creeping and turning in front of the smooth arena wall. 34-53 features instead of 100, the picture 'stands', the wheels are sound:
+    the position went 14 cm wrong in half a metre."""
+
+    def drive(self, n_feat, k, v=0.10, w=0.13, **extra):
+        f, tot = OdomFuse(CFG), 0.0
+        def go(t0, n, v, w, k, feat, **more):
+            tot = 0.0
+            for i in range(1, n + 1):
+                t = t0 + i * DT
+                raw = dict(ok=True, dx=v * DT * k, dy=0.0, dth=w * DT, inliers=feat, ratio=0.85, t_prev=t - DT, t=t, cx=None, cy=None, reason="ok", mode="depth", **more)
+                tot += f.step(t, DT, v * DT, w * DT, "enc", [("front", vo_measurement(raw, CFG["odometry"]["fuse"]))])["ds"]
+            return tot
+        go(0.0, 60, 0.3, 0.0, 1.0, 110, cells=20, spread=0.4, rms=0.005)          # proven on this ground
+        n = int(0.5 / v / DT)
+        return f, go(10.0, n, v, w, k, n_feat, **{**dict(cells=9, spread=0.2, rms=0.01), **extra}), n * v * DT
+
+    def test_a_weak_answer_does_not_overrule_sound_wheels(self):
+        for feat, k in ((45, 0.49), (45, 0.75), (53, 0.0), (34, 0.49)):
+            f, got, true = self.drive(feat, k)
+            self.assertAlmostEqual(got, true, delta=0.02, msg=(feat, k))
+            self.assertGreater(float(f.x[0]), 0.95)
+
+    def test_standing_at_a_crawl_does_not_win_alone_even_with_many_features(self):
+        _, got, true = self.drive(120, 0.2, w=0.0, cells=20, spread=0.4)
+        self.assertAlmostEqual(got, true, delta=0.02)
+
+    def test_a_good_answer_still_corrects_a_real_slip(self):
+        _, got, true = self.drive(120, 0.7, v=0.3, w=0.0, cells=20, spread=0.4)
+        self.assertAlmostEqual(got, 0.7 * true, delta=0.10 * true)
+
+    def test_a_useless_answer_is_no_answer_and_the_log_shows_why(self):
+        f, got, true = self.drive(16, 0.4, cells=3, spread=0.03)
+        self.assertAlmostEqual(got, true, delta=0.005)
+        st = f.status(20.0)["sources"]["front"]
+        self.assertIn("not usable here", st["state"])
+        self.assertEqual(st["inl"], 16)
+        self.assertIsNotNone(st["sigma_mm"])
+
+    def test_points_on_one_line_give_little_spread(self):
+        from autonomy.vo import GroundVO
+        cam = CameraModel.from_fov(640, 480, 1.04)
+        r = np.random.default_rng(0)
+        for line in (True, False):
+            vo = GroundVO(CFG, cam)
+            vo.prev, vo.prev_t, vo.prev_d, vo.prev_att = np.zeros((480, 640), np.uint8), 0.0, None, None
+            P = np.column_stack([1.0 + (0.002 * r.normal(size=60) if line else r.uniform(0, 1.5, 60)), r.uniform(-0.6, 0.6, 60), r.uniform(0, 0.3, 60)])
+            vo._points = lambda uv, d, att, P=P: (P, np.ones(60, bool), P[:, 0])
+            out = dict(t=0.1, ok=False)
+            px = r.uniform(0, 470, (60, 2))
+            vo._motion3d(px, px, None, None, out)
+            self.assertTrue(out["ok"], out.get("reason"))
+            self.assertEqual(out["spread"] < 0.02, line)
+
+
 class DepthMotionTests(unittest.TestCase):
     """Rendered hills: the 3D points of the features, levelled with the attitude, give the horizontal motion."""
 

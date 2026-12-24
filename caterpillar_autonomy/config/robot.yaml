@@ -418,6 +418,13 @@ odometry:
     agree_tol: 0.15            # a source within this share of sound wheels (over its last 10 answers) only confirms them; beyond it, it corrects them
     agree_way_m: 0.10          # ... judged over at least this much driving; standing wheels: half of it is sliding
     agree_side_mps: 0.02       # sideways motion counts only when it is faster than this and has added up to 0.4 x agree_way_m
+    quality_inliers: 90        # quality 0..1 of one answer = features / what this camera usually has here (at most this many are asked for) ...
+    quality_cells: 10          # ... x parts of the picture (of 48) that have some / this (depth only)
+    quality_spread_m: 0.15     # ... x how wide they lie across their main direction / this (a smooth wall: a line) (depth only)
+    quality_turn: 0.35         # ... / (1 + (turn rate / this)^2), rad/s
+    quality_min: 0.12          # below: not an answer
+    quality_overrule: 0.6      # needed on average to contradict sound wheels
+    creep_mps: 0.15            # wheels slower than this: one source alone that says "standing" does not win
     key_m: 0.25                # LiDAR: a new reference scan after this distance ...
     key_deg: 12.0              # ... or this turn
   # odometry watch (autonomy/odomwatch.py, docs/ODOMETRY_AUDIT.md)
@@ -545,6 +552,7 @@ vo:
 terrain:
   speed_factor: {easy: 1.0, medium: 0.6, hard: 0.3, unknown: 0.7, min_mps: 0.05}   # CALIBRATE: share of robot.v_max_mps the rover drives on each kind
                                # of ground. ONE table for the route planner and for the speed cap, else "fastest" would be a guess
+  rear_margin_m: 0.10          # reversing over ground the floor map knows: this much wider than the body must be easy or medium ground
   max_hz: 8.0                  # depth pictures used for the floor map per second (the camera gives up to 15)
   route:                       # time-optimal route over the ground classes (autonomy/terrain/fastpath.py): bends at class borders like light (Snell)
     enabled: false             # drive our own legs with it (off until proven)
@@ -580,6 +588,7 @@ terrain:
     edge_only_m: 0.075         # an edge where nothing stands up is an obstacle only from here (between max_step_m and this: HARD ground)
     crater_depth_m: 0.065      # a hole this deep is a crater (wheel radius 8.5 cm; the map reads holes 1-3 cm too shallow, seen from one side)
     crater_reach_m: 0.6        # a crater rises in every direction within this distance (largest radius that is found)
+    crater_grow_m: 0.10        # safety ring round every crater: the outer rim slopes gently, but a wheel on it slides in
     crater_edge_m: 0.03        # its sloping sides count as crater down to this depth
   enabled: false               # build the 3D terrain map from the depth camera (elevation mesh in /mesh, terrain safety points)
   risk: 0.3                    # traversability caution: 0 cautious .. 1 only the hard limits (bends and scales SOFT costs; hard limits never move)

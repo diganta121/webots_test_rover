@@ -27,7 +27,10 @@ class Source:
         self.dropped, self.good, self.rejected = False, 0, 0
         self.speed, self.reason, self.ok = 0.0, "nothing yet", False
         self.total, self.mode, self.ground = 0.0, "", "level"
+        self.inliers, self.sigma, self.quality = 0, None, None
+        self.usual, self.n_seen = 0.0, 0        # running mean of the feature count
         self.t_said = -math.inf
+        self.weights = collections.deque(maxlen=5)              # quality of the last answers that contradicted the wheels
         self.recent, self.sides = collections.deque(maxlen=10), collections.deque(maxlen=20)      # the last (forward, by the wheels), (sideways, seconds)
         self.proof, self.proven = {}, set()     # depth: kinds of ground on which it agreed with the wheels
         self.bias = [0.0, 0.0]                  # running mean of the last differences (forward, sideways) in sigmas
@@ -161,6 +164,14 @@ class OdomFuse:
         k = math.sin(h) / h if abs(h) > 1e-6 else 1.0
         D, Lat = (math.cos(h) * dx + math.sin(h) * dy) / k, (-math.sin(h) * dx + math.cos(h) * dy) / k
         s.speed, s.t_ok = D / dT, t1
+        s.inliers, s.sigma, s.quality = int(m.get("inliers") or 0), float(m["sx"]), float(m.get("quality", 1.0))
+        s.n_seen += 1                                           # few or many features: compared with what this camera usually has on this floor
+        s.usual += max(1.0 / s.n_seen, 0.005) * (s.inliers - s.usual)
+        few = min(s.inliers / min(max(s.usual, 25.0), float(c["quality_inliers"])), 1.0) if s.name != "lidar" else 1.0
+        s.quality *= few
+        if s.quality < float(c["quality_min"]):
+            s.ok, s.reason, s.t_ok = False, f"not usable here: {s.inliers} features, badly spread or turning", -math.inf
+            return None
         s.total += abs(D)
         if abs(dS) > float(c["ratio_min_m"]) and abs(dTH) / dT < 0.3:
             s.ratios.append(D / dS)
@@ -192,6 +203,16 @@ class OdomFuse:
                 differs = abs(sD - sS) >= 0.5 * way
             if not differs:
                 D = dS
+            else:
+                s.weights.append(s.quality)
+                alone = not any(q is not s and not q.dropped and t1 - q.t_used < 1.0 and q.ratio is not None and abs(q.ratio - sD / sS if abs(sS) > 1e-9 else 9.0) < tol0
+                                for q in self.src.values())
+                creeping = abs(sS) > 0.2 * way and 0.02 < abs(dS) / dT < float(c["creep_mps"]) and sD / sS < 0.6
+                if float(np.mean(s.weights)) < float(c["quality_overrule"]) or (creeping and alone):
+                    # Too weak a witness against sound wheels (few features on a smooth wall while turning; "standing" at a crawl). Really spinning wheels are
+                    # found by the slower check of the core (_wheelspin), which goes on because this answer does not count as a look.
+                    s.reason = "too weak a witness against the wheels here"
+                    return None
             if abs(sL) < 0.4 * way or abs(sL) / sT < float(c["agree_side_mps"]):
                 Lat = 0.0
         H = np.array([[dS, dT, 0.0, 0.0], [0.0, 0.0, dT, 0.0], [0.0, 0.0, 0.0, dT]])
@@ -292,6 +313,7 @@ class OdomFuse:
                 continue
             live = t - s.t_ok < 1.0
             out[n] = dict(ok=bool(live), speed=round(s.speed, 3) if live else None, used=bool(live and s.trusted and not s.dropped),
+                          inl=s.inliers, sigma_mm=None if s.sigma is None else round(1000.0 * s.sigma, 1), quality=None if s.quality is None else round(s.quality, 2),
                           ratio=None if s.ratio is None else round(s.ratio, 2),
                           state=("not used: disagrees with the others" if s.dropped else s.reason if not live else "being checked against the wheels" if not s.trusted else ("used (depth)" if s.mode == "depth" else "used (floor)")))
         return dict(base=self.base, slip=round(float(self.x[0]), 2), extra_mps=round(float(self.x[1]), 3), side_mps=round(float(self.x[2]), 3), side_total_m=round(self.dl_total, 2),
@@ -303,6 +325,12 @@ def vo_measurement(v, c, tilt_deg=0.0, d_tilt_deg=0.0):
     if v is None or v.get("t") is None:
         return None
     n = max(int(v.get("inliers") or 0), 1)
+    w = abs(float(v["dth"])) / max(float(v["t"]) - float(v.get("t_prev") or v["t"]), 1e-2)
+    good = 1.0 / (1.0 + (w / float(c["quality_turn"])) ** 2)
+    if v.get("cells") is not None:
+        good *= min(v["cells"] / float(c["quality_cells"]), 1.0) * min(v["spread"] / float(c["quality_spread_m"]), 1.0)
+    if v.get("rms") is not None:
+        good /= max(1.0, float(v["rms"]) / 0.02)
     f = 1.0 / max(float(v.get("ratio") or 0.0), 0.3)
     s0 = float(c["sigma_floor_m"]) * f * math.sqrt(40.0 / min(max(n, 10), 160))
     rel = float(c["sigma_rel"])
@@ -311,7 +339,8 @@ def vo_measurement(v, c, tilt_deg=0.0, d_tilt_deg=0.0):
         s0 += 0.6 * math.radians(d_tilt_deg)
     else:                                                       # measured on rendered hills: 4-6 mm along, 4-13 mm sideways per picture
         s0 = max(s0, float(c["sigma_depth_m"]))
-    return dict(v, slope=tilt_deg > float(c["level_deg"]), sx=math.hypot(s0, rel * float(v["dx"])), sy=2.0 * math.hypot(s0, rel * float(v["dx"]) * 0.5),
+    s0 /= math.sqrt(max(good, 0.05))
+    return dict(v, quality=good, slope=tilt_deg > float(c["level_deg"]), sx=math.hypot(s0, rel * float(v["dx"])), sy=2.0 * math.hypot(s0, rel * float(v["dx"]) * 0.5),
                 sth=0.004 * f + 0.05 * abs(float(v["dth"])))
 
 

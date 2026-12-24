@@ -24,7 +24,7 @@ NAMES = ("unknown", "easy", "medium", "hard", "obstacle", "crater", "too steep")
 IMPASSABLE = (OBSTACLE, CRATER, STEEP)
 COLORS = np.array([[92, 98, 106], [84, 160, 92], [236, 200, 64], [236, 124, 36], [200, 40, 52], [122, 74, 176], [200, 40, 52]], np.uint8)   # too steep: red like an obstacle
 DEFAULTS = {"rough_slope_deg": 8.0, "harsh_slope_deg": 14.0, "rough_rms_m": 0.012, "harsh_rms_m": 0.022, "harsh_height_m": 0.15, "footprint_m": 0.5,
-            "min_cells": 3, "edge_looks": 2, "edge_only_m": 0.075, "crater_depth_m": 0.065, "crater_reach_m": 0.6, "crater_edge_m": 0.03}
+            "min_cells": 3, "edge_looks": 2, "crater_grow_m": 0.1, "edge_only_m": 0.075, "crater_depth_m": 0.065, "crater_reach_m": 0.6, "crater_edge_m": 0.03}
 
 
 def params(cfg_terrain=None):
@@ -126,7 +126,11 @@ def classify(emap, trav, cfg_terrain=None):
     if seam is not None:
         obst &= ~seam
     out[_drop_specks(obst, p["min_cells"])] = OBSTACLE
-    out[_drop_specks(crater, p["min_cells"])] = CRATER
+    crater = _drop_specks(crater, p["min_cells"])
+    k = int(round(float(p["crater_grow_m"]) / float(emap.res)))
+    if k > 0 and crater.any():                              # the outer rim slopes too gently to count as hole, but a wheel on it slides in (medium 2026-12-25)
+        crater = cv2.dilate(crater.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))).astype(bool) & (out != OBSTACLE)
+    out[crater] = CRATER
     return out
 
 

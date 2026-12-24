@@ -15,7 +15,7 @@
   var loc = { p: gl.getAttribLocation(pr, "p"), n: gl.getAttribLocation(pr, "n"), c: gl.getAttribLocation(pr, "c"),
               M: gl.getUniformLocation(pr, "M"), V: gl.getUniformLocation(pr, "V"), L: gl.getUniformLocation(pr, "L") };
   var bufV = gl.createBuffer(), bufI = gl.createBuffer(), bufW = gl.createBuffer(), nIdx = 0, nWire = 0, ext = gl.getExtension("OES_element_index_uint");
-  var cam = { yaw: 0.8, pitch: 0.7, dist: 10, tx: 0, ty: 0, tz: 0 };
+  var cam = { yaw: 0.8, pitch: 0.7, dist: 10, tx: 0, ty: 0, tz: 0 }, home = null;
 
   function parsePly(buf) {
     var u8 = new Uint8Array(buf), s = "", i = 0;
@@ -42,6 +42,7 @@
     for (var i = 0; i < m.nv; i++) for (var d = 0; d < 3; d++) { var v = m.vert[i * 9 + d]; if (v < mn[d]) mn[d] = v; if (v > mx[d]) mx[d] = v; }
     cam.tx = (mn[0] + mx[0]) / 2; cam.ty = (mn[1] + mx[1]) / 2; cam.tz = (mn[2] + mx[2]) / 2;
     cam.dist = 1.2 * Math.max(mx[0] - mn[0], mx[1] - mn[1], 1);
+    home = Object.assign({}, cam, { yaw: 0.8, pitch: 0.7 });
   }
   function mul(a, b) { var o = new Float32Array(16); for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) { var s = 0;
     for (var k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = s; } return o; }
@@ -79,7 +80,7 @@
       if (!r.ok) return r.json().then(function (j) { throw new Error(kind + ": " + (j.state || r.status)); });
       return r.arrayBuffer();
     }).then(function (b) { var m = parsePly(b), view0 = Object.assign({}, cam); upload(m); if (same) cam = view0; shown = kind; msg.textContent = m.nf + " triangles, " + m.nv + " vertices"; draw(); })
-      .catch(function (e) { msg.textContent = String(e.message || e); }).then(function () { busy = false; });
+      .catch(function (e) { msg.textContent = /unavailable|building/.test(String(e.message)) ? String(e.message) + " (the floor map is empty or terrain.enabled is off; waiting)" : String(e.message || e); }).then(function () { busy = false; });
     if (kind === "terrain") fetch("/api/mesh/status?kind=terrain").then(function (r) { return r.json(); }).then(function (j) {
       var a = (j.info || {}).area_m2 || {}; document.getElementById("area").textContent = Object.keys(a).length ? "  |  m²: " + Object.keys(a).map(function (k) { return k + " " + a[k]; }).join(", ") : "";
     }).catch(function () {});
@@ -95,6 +96,8 @@
   cv.addEventListener("wheel", function (e) { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.001); draw(); }, { passive: false });
   cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   window.addEventListener("resize", draw);
+  document.getElementById("top").onclick = function () { cam.pitch = 1.5; cam.yaw = 0; draw(); };
+  document.getElementById("fit").onclick = function () { if (home) { cam = Object.assign({}, home); draw(); } };
   document.getElementById("reload").onclick = load; document.getElementById("kind").onchange = load; document.getElementById("wire").onchange = draw;
   load();
 })();

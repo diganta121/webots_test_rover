@@ -49,3 +49,11 @@ Pose filter on `medium`, 60 s of driving, 1 seed, no tag or wall fixes (`python 
 
 Not solved: slip from the very first metre (depth cannot prove itself, the wheels win); slip below 15 %. The Webots recording could not be replayed: its pictures are 106x60 px and
 the file is damaged. UNVERIFIED in Webots and on the rover.
+
+## Quality of one answer (2026-12-25, after Webots easy 3, t = 372-389)
+Creeping and turning in front of the smooth wall, the front camera had 34-53 features instead of about 100, measured x0.49 and pulled the position 14 cm off sound wheels. Now each answer
+has a quality 0..1: feature count against what this camera usually has, parts of the picture covered, spread across the main direction, residuals, turn rate. It widens sigma; below
+`quality_min` the answer is "not usable here"; to contradict sound wheels it must average `quality_overrule` (0.6). Below `creep_mps` (0.15) one source alone that says "standing" does not win.
+Status per source: `inl`, `sigma_mm`, `quality`.
+`medium`, simulator, 1 seed, error at the end / largest: wheels fine 0.05 / 0.07 m (wheels alone 0.05 / 0.07; before this change 0.13 / 0.15); wheels +40 % from 15 to 35 s: 0.26 / 0.27 m
+(wheels alone 1.57; before this change 0.15 / 0.15: slip is taken over a little later). UNVERIFIED in Webots and on the rover.

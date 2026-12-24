@@ -98,6 +98,7 @@ class GroundVO:
         if out["n"] < self.c["min_inliers"]:
             out["reason"] = f"only {out['n']} features with depth"
             return
+        px = a[ok]
         A, B, tol = A[ok], B[ok], 0.015 + 0.008 * np.maximum(za, zb)[ok] ** 2
         dz = A[:, 2] - B[:, 2]
         dz0 = float(np.median(dz))
@@ -127,6 +128,11 @@ class GroundVO:
         res = np.linalg.norm(A[best, :2] - (B[best, :2] @ R.T + tr), axis=1)
         out.update(ok=True, dx=float(tr[0]), dy=float(tr[1]), dth=math.atan2(R[1, 0], R[0, 0]), inliers=int(best.sum()), ratio=float(best.mean()), reason="ok",
                    cx=float(mid[0]), cy=float(mid[1]), rms=float(np.sqrt((res ** 2).mean())), speed=float(math.hypot(tr[0], tr[1]) / dt * (1 if tr[0] >= 0 else -1)))
+        # how well this picture can answer at all: parts of the picture with features (8 x 6), and how wide the points lie ACROSS their main direction
+        # (all of them along one smooth wall: the motion along it is hardly seen)
+        h, w = self.prev.shape
+        cells = np.unique((px[best, 0] * 8 / w).astype(int) * 10 + (px[best, 1] * 6 / h).astype(int))
+        out.update(cells=int(len(cells)), spread=float(math.sqrt(max(np.linalg.eigvalsh(np.cov(B[best, :2].T))[0], 0.0))))
         if out["ratio"] < self.c["min_ratio"]:
             out.update(ok=False, reason=f"inlier ratio {out['ratio']:.2f} (moving objects?)")
         if abs(out["speed"]) > float(self.c.get("max_speed_mps", 1.0)):

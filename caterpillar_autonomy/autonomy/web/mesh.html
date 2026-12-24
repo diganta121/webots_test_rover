@@ -12,7 +12,7 @@ select,button{background:#2b323a;color:#d8dde3;border:1px solid #444c55;border-r
 </style></head><body>
 <div id="bar"><b>Mesh</b>
 <select id="kind"><option value="terrain">floor map (difficulty)</option><option value="map3d">obstacle blocks</option><option value="map">learned map</option><option value="voxels">voxel layer</option><option value="elevation">elevation</option></select>
-<button id="reload">Reload</button><label><input type="checkbox" id="wire"> wireframe</label><label><input type="checkbox" id="live" checked> live</label>
+<button id="reload">Reload</button><button id="top">Top view</button><button id="fit">Reset view</button><label><input type="checkbox" id="wire"> wireframe</label><label><input type="checkbox" id="live" checked> live</label>
 <span id="msg">drag = rotate, wheel / pinch = zoom, right drag = pan</span></div>
 <canvas id="c"></canvas>
 <div id="legend"><i style="background:#54a05c"></i>easy <i style="background:#ecc840"></i>medium <i style="background:#ec7c24"></i>hard <i style="background:#c82834"></i>obstacle <i style="background:#961a6e"></i>too steep <i style="background:#7a4ab0"></i>crater <i style="background:#5c626a"></i>not seen <i style="background:#ff00c8"></i>rover <i style="background:#fff;height:4px"></i>fastest way <i style="background:#3cc8ff;height:4px"></i>optimal way <span id="area"></span></div>

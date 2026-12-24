@@ -57,7 +57,7 @@ v8 (2026-12-06, plan **docs/archive/PLAN_v8.md**; agent rules V8_AGENT_BRIEF.md)
 * **SELFFIX_WEBOTS.md**: faults injected into headless Webots (`adapters/fault_wrap.py`, `tools/webots_selffix.py`, `faults:` / `selffix:` in robot.yaml), competition vs debug mode per fault, findings.
 * **AI_LAN.md**: the VLM hint server on the laptop (port 8771) and the rover-side remote backend.
 
-Older plans and results: docs/archive/PLAN_v5.md, docs/archive/PLAN_v6.md, docs/archive/PLAN_v7.md (+ V7_PROGRESS.md, V7_RESULTS.md, V7_AGENT_BRIEF.md, PROMPT_v7_AUTONOMOUS.md), docs/archive/PLAN_AI.md / AI_RESULTS.md,
+Older plans and results: docs/archive/PLAN_v5.md, docs/archive/PLAN_v6.md, docs/archive/PLAN_v7.md (+ reports/V7_PROGRESS.md, reports/V7_RESULTS.md, V7_AGENT_BRIEF.md, PROMPT_v7_AUTONOMOUS.md), docs/archive/PLAN_AI.md / AI_RESULTS.md,
 CALIB_LAB.md (calibration lab), FINDINGS_FUZZ.md (fuzzing, 16 bugs), RL_NOTES.md (reinforcement learning assessment), JETSON.md, REVIEW.md.
 
 ```
