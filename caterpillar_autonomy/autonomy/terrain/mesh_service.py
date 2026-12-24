@@ -1,7 +1,7 @@
 """Dashboard mesh service (v8): builds meshes on its OWN worker thread from SNAPSHOTS of the maps, caches the PLY bytes per map revision.
 The control loop never waits for it: the snapshot is a copy of a few arrays taken under the app lock, the numpy work happens off the lock.
 
-kinds: map3d (the persistent 3D map, saved between runs: map3d.enabled), elevation (terrain.enabled: heightfield), voxels (stvl.enabled: surface of
+kinds: terrain (terrain.enabled: the whole floor, coloured by difficulty, with the routes), map3d (the persistent 3D map, saved between runs: map3d.enabled), elevation (terrain.enabled: heightfield), voxels (stvl.enabled: surface of
 the voxel layer), map (the occupancy grid extruded)."""
 import threading
 import time
@@ -12,7 +12,8 @@ from . import mesh as M
 
 
 class MeshService:
-    KINDS = ("map3d", "elevation", "voxels", "map")
+    ROUTE_RGB = {"fastest": (255, 255, 255), "optimal": (60, 200, 255)}
+    KINDS = ("terrain", "map3d", "elevation", "voxels", "map")
 
     def __init__(self, core_getter, lock=None, height_m=0.5):
         self._core = core_getter
@@ -31,6 +32,21 @@ class MeshService:
         c = self._core()
         if c is None:
             return None
+        if kind == "terrain":                   # the floor as one surface, coloured by difficulty, with the live routes on it
+            t = getattr(c, "terrain", None)
+            if t is None or getattr(t, "classes", None) is None:
+                return None
+            snap, cls = t.emap.copy(), np.array(t.classes)
+            r = getattr(getattr(c, "route", None), "result", None)
+            routes = [(np.asarray(p), self.ROUTE_RGB[m]) for m, p in ((r or {}).get("shown") or {}).items() if p is not None]
+            rover = None
+            ekf = getattr(c, "ekf", None)
+            if ekf is not None and getattr(ekf, "initialised", False):
+                cfg = getattr(c, "cfg", None) or {}
+                rb = (cfg.get("robot") or {}) if hasattr(cfg, "get") else {}
+                rover = (float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]), float(rb.get("length_m", 0.47)), float(rb.get("width_m", 0.51)))
+            rev = (snap.rev, None if r is None else round(r["t"], 2), None if rover is None else tuple(round(q, 1) for q in rover[:2]) + (round(rover[2], 1),))
+            return rev, lambda: M.terrain_mesh(snap, cls, routes, z_scale=1.5, rover=rover)
         if kind == "map3d":
             m = getattr(c, "map3d", None)
             if m is None:

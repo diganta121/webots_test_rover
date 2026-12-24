@@ -196,6 +196,75 @@ class ElevationBehaviourTests(unittest.TestCase):
         self.assertLess(np.percentile(ts, 50), 250.0)         # sanity only: the CPU is shared; gate measured with tools/terrain_debug_png.py --bench
 
 
+class StandingStillTests(unittest.TestCase):
+    """Webots 2026-12-24: the rover stood in front of a wall while digging; matched against wall cells ten times a second, its height estimate crept
+    up 0.34 m and the next turn lifted the whole floor around it."""
+
+    @staticmethod
+    def cloud(floor_z, x0=0.7, x1=2.0, n=1500, seed=0):
+        from autonomy.terrain.cloud import Cloud
+        r = np.random.default_rng(seed)
+        P = np.column_stack([r.uniform(x0, x1, n), r.uniform(-0.8, 0.8, n), np.full(n, floor_z) + r.normal(0, 0.003, n)]).astype(np.float32)
+        return Cloud(pts=P, rng=np.hypot(P[:, 0], P[:, 1]).astype(np.float32), t=0.0, src="test", aligned=True, att_src="test",
+                     origin=np.array([0.0, 0.0, 0.6], np.float32), att=(0.0, 0.0), n_valid=n, valid_frac=1.0)
+
+    def test_a_standing_rover_does_not_change_its_height(self):
+        m = emap()
+        m.integrate(self.cloud(0.0), (0.0, 0.0, 0.0), 0.02, 0.0)
+        for i in range(60):                                   # a wrong match again and again (every point seems 0.3 m too low)
+            m.integrate(self.cloud(-0.3, seed=i), (0.0, 0.0, 0.0), 0.02, 0.1 * (i + 1))
+        self.assertLess(abs(m.z0), 0.02)
+
+    def test_a_driving_rover_still_follows_the_ground_up_a_slope(self):
+        m = emap()
+        a = math.tan(math.radians(12.0))
+        for i in range(40):                                   # floor rising at 12 deg, the cloud is level-aligned
+            x = 0.05 * i
+            c = self.cloud(0.0, seed=i)
+            c.pts[:, 2] += a * c.pts[:, 0]
+            m.integrate(c, (x, 0.0, 0.0), 0.02, 0.1 * i)
+        self.assertAlmostEqual(m.z0, a * 0.05 * 39, delta=0.04)
+
+    def test_a_wrong_height_does_not_repaint_the_map(self):
+        m = emap()
+        for i in range(6):
+            m.integrate(self.cloud(0.0, n=6000, seed=i), (0.1 * i, 0.0, 0.0), 0.02, 0.3 * i, dist=0.1 * i)
+        m.z0 += 0.13                                             # the height slipped (slope, wheel slip, a pose jump)
+        for i in range(6, 12):
+            m.integrate(self.cloud(0.0, n=6000, seed=i), (0.1 * i, 0.0, 0.0), 0.02, 0.3 * i, dist=0.1 * i)
+        self.assertLess(abs(m.z0), 0.03)
+        self.assertLess(float(np.quantile(np.abs(m.h[m.seen]), 0.95)), 0.03)
+
+
+class RockingTests(unittest.TestCase):
+    """Webots 2026-12-24 (run floor2): one picture taken while the rover rocked over a stone wrote rows of cells 10 cm too low 3-4 m away; nine out of ten
+    "obstacle" cells of the map were false and both planners found no way."""
+
+    def test_a_lone_wrong_cell_is_levelled_and_a_stone_is_not(self):
+        m = emap()
+        m.integrate(StandingStillTests.cloud(0.0, n=9000), (0.0, 0.0, 0.0), 0.02, 0.0)
+        iy, ix = m.world_to_cell(1.2, 0.0)[::-1] if hasattr(m, "world_to_cell") else (int((0.0 - m.oy) / m.res), int((1.2 - m.ox) / m.res))
+        m.h[iy, ix] = -0.12                                      # lone
+        m.h[iy + 8:iy + 10, ix:ix + 2] = 0.12                    # a stone of 10 x 10 cm
+        m._dirty()
+        c = m.despeckled()
+        self.assertLess(abs(float(c.h[iy, ix])), 0.02)
+        self.assertGreater(float(c.h[iy + 8:iy + 10, ix:ix + 2].min()), 0.1)
+        self.assertAlmostEqual(float(m.h[iy, ix]), -0.12, places=5)      # the map itself is not changed
+
+    def test_a_tilted_picture_while_rocking_leaves_the_far_floor_alone(self):
+        m = emap()
+        for i in range(5):
+            m.integrate(StandingStillTests.cloud(0.0, x0=0.5, x1=3.8, n=9000, seed=i), (0.0, 0.0, 0.0), 0.02, 0.1 * i, dist=0.0)
+        before = m.h.copy()
+        for i in range(3):                                       # tilt 2 deg wrong while the attitude moves 25 deg/s
+            c = StandingStillTests.cloud(0.0, x0=0.5, x1=3.8, n=9000, seed=20 + i)
+            c.pts[:, 2] -= math.tan(math.radians(2.0)) * c.pts[:, 0]
+            m.integrate(c._replace(att=(0.0, 0.044 * (i + 1))) if hasattr(c, "_replace") else __import__("dataclasses").replace(c, att=(0.0, 0.044 * (i + 1))),
+                        (0.0, 0.0, 0.0), 0.02, 0.5 + 0.1 * i, dist=0.0)
+        self.assertLess(float(np.abs(m.h - before)[m.seen & np.isfinite(before)].max()), 0.05)
+
+
 class LocalMapTests(unittest.TestCase):
     def test_obstacle_seen_at_1_5_m_is_still_there_at_0_2_m(self):
         """MAP-04: the box leaves the view (blind zone / below the FOV) while the rover closes in; the local map keeps it."""

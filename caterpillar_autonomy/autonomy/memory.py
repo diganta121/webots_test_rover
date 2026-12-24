@@ -8,6 +8,8 @@
   meta.json       arena signature: a saved map is only loaded if the arena size, flips and grid match
   map3d.npz       the persistent 3D map (autonomy/map3d.py): own switches map3d.load / map3d.save, independent of meta.json and memory.load_map;
                   map3d.prev.npz = the file as the previous session left it (also what "clear" leaves behind)
+  terrain.npz     the floor map (autonomy/terrain/: fused heights per cell): own switches terrain.load / terrain.save; terrain.prev.npz as above.
+                  A file of another arena / grid / tag layout, or a corrupt one, is ignored (the next start never fails because of it)
 """
 import json
 import math
@@ -59,6 +61,30 @@ class WorldMemory:
         tags = {str(i): [round(float(m["x"]), 3), round(float(m["y"]), 3)] for i, m in self.cfg["markers"].items()}
         return dict(arena=json.loads(json.dumps(self.signature())), tags=tags)
 
+    def terrain_signature(self, core):
+        """What a saved floor map must match: the same as the 3D map (arena signature + where the tags are)."""
+        return self.map3d_signature(core)
+
+    def save_terrain(self, core, wait=False):
+        """Write the floor map on its own thread (wait=True: before returning, for shutdown / rebuild). Returns a text or None."""
+        t = getattr(core, "terrain", None)
+        if t is None or not (self.cfg.get("terrain") or {}).get("save", True):
+            return None
+        started = t.save(self._p("terrain.npz"), self.terrain_signature(core), wait=wait)
+        return f"floor map ({int(t.emap.seen.sum())} cells)" if started else None
+
+    def load_terrain(self, core):
+        """Load terrain.npz into the core's floor map (before the rover moves). Returns lines for the log; never raises."""
+        t = getattr(core, "terrain", None)
+        if t is None:
+            return []
+        try:
+            if t.load(self._p("terrain.npz"), self.terrain_signature(core)):
+                return [f"floor map loaded: {t.from_file} cells (remembered, shown as such until seen again)"]
+            return ["no usable saved floor map (starting an empty one)"]
+        except Exception as e:                         # noqa: BLE001
+            return [f"saved floor map ignored ({e!r})"]
+
     def save_map3d(self, core, wait=False):
         """Write the 3D map on its own thread (wait=True: before returning, for shutdown / rebuild). Only copies arrays here. Returns a text or None."""
         m = getattr(core, "map3d", None)
@@ -85,6 +111,9 @@ class WorldMemory:
         s3 = self.save_map3d(core, wait)
         if s3:
             saved.append(s3)
+        st = self.save_terrain(core, wait)
+        if st:
+            saved.append(st)
         if core.grid is not None and core.grid.scans > 0:
             core.grid.save(self._p("grid.npz"))
             saved.append("map")
@@ -155,12 +184,15 @@ class WorldMemory:
 
     def clear(self, what="map"):
         names = {"map": ["grid.npz"], "obstacles": ["obstacles.json"], "pose": ["last_pose.json"], "layout": ["layout.json"],
-                 "markers": ["markers.json"], "map3d": [],
+                 "markers": ["markers.json"], "map3d": [], "terrain": [],
                  "all": ["grid.npz", "obstacles.json", "last_pose.json", "meta.json", "layout.json", "markers.json"]}[what]
         gone = []
         if what in ("map", "map3d", "all") and os.path.exists(self._p("map3d.npz")):
             os.replace(self._p("map3d.npz"), self._p("map3d.prev.npz"))       # the 3D map goes, one backup stays
             gone.append("map3d.npz")
+        if what in ("map", "terrain", "all") and os.path.exists(self._p("terrain.npz")):
+            os.replace(self._p("terrain.npz"), self._p("terrain.prev.npz"))   # so does the floor map
+            gone.append("terrain.npz")
         for n in names:
             if os.path.exists(self._p(n)):
                 os.remove(self._p(n))
@@ -169,7 +201,7 @@ class WorldMemory:
 
     def info(self):
         out = {}
-        for n in ("layout.json", "grid.npz", "obstacles.json", "last_pose.json", "markers.json", "meta.json", "map3d.npz", "map3d.prev.npz"):
+        for n in ("layout.json", "grid.npz", "obstacles.json", "last_pose.json", "markers.json", "meta.json", "map3d.npz", "map3d.prev.npz", "terrain.npz", "terrain.prev.npz"):
             p = self._p(n)
             ex = os.path.exists(p)
             out[n] = dict(exists=ex, kb=round(os.path.getsize(p) / 1024.0, 1) if ex else 0, age_s=round(time.time() - os.path.getmtime(p)) if ex else None)

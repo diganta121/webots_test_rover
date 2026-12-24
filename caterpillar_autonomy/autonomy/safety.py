@@ -38,6 +38,7 @@ class SafetySupervisor:
         self.hold = ""                # non-empty = stop and say why (e.g. tilt)
         self.no_forward = ""          # non-empty = the depth camera sees nothing in front (sensor_guard.py): no driving forward
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
+        self.ground = None            # terrain classes: (t, v_forward or None, v_backward or None) speed caps for rough / harsh ground
         self.slow = None              # map3d: (t, points (N,2) robot frame, v_mps) remembered obstacles: a speed cap only, never a stop
         self.scan = None
         self.back_m = 0.0             # length of the current straight reverse run (m); reset by real forward driving
@@ -124,6 +125,20 @@ class SafetySupervisor:
             self.slow = None
         else:
             self.slow = (t, np.asarray(pts, float).reshape(-1, 2), float(v_mps))
+
+    def set_ground_speed(self, t, v_fwd, v_back):
+        """Rough / harsh ground under or just ahead of (behind) the rover (terrain.use.speed): |v| is capped at v_fwd when driving forward, v_back
+        in reverse. Same rules as set_slow: it only lowers a speed, never raises one and never produces zero (None or <= 0 = no cap), and it
+        expires with safety.extra_max_age_s. Not an extra source: it cannot block, stop or hold anything."""
+        f = float(v_fwd) if v_fwd is not None and float(v_fwd) > 0.0 else None
+        b = float(v_back) if v_back is not None and float(v_back) > 0.0 else None
+        self.ground = None if f is None and b is None else (t, f, b)
+
+    def _ground_cap(self, t, v):
+        """The speed cap of set_ground_speed for a drive command v (m/s), or None."""
+        if self.ground is None or abs(v) <= 1e-3 or t - self.ground[0] > self.sc.get("extra_max_age_s", 1.0):
+            return None
+        return self.ground[1] if v > 0 else self.ground[2]
 
     def _slow_cap(self, t, v):
         """The speed cap of set_slow for a drive command v (m/s), or None."""
@@ -320,6 +335,11 @@ class SafetySupervisor:
             v = math.copysign(cap, v)
             if not info["limit"]:
                 info["limit"], info["source"] = "slow: remembered obstacle", "map3d"
+        gcap = self._ground_cap(t, v)
+        if gcap is not None and abs(v) > gcap:
+            v = math.copysign(gcap, v)
+            if not info["limit"]:
+                info["limit"], info["source"] = "slow: rough ground", "terrain"
         v = self._limit_reverse(v, cmd.reverse_long)
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)

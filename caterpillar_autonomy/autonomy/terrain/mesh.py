@@ -81,6 +81,116 @@ def _vertex_normals(v, f):
     return out.astype(np.float32)
 
 
+def fill_gaps(emap, max_gap_m=0.35):
+    """(h, seen, filled): unseen floor cells enclosed closely by seen ones get the mean height of the seen cells around them, so that the floor is
+    one surface. `filled` marks them: they are drawn, never used for driving."""
+    import cv2
+    seen = np.asarray(emap.seen, bool)
+    k = max(1, int(round(max_gap_m / 2.0 / float(emap.res))))
+    ker = np.ones((2 * k + 1, 2 * k + 1), np.uint8)
+    closed = cv2.morphologyEx(np.pad(seen.astype(np.uint8), k), cv2.MORPH_CLOSE, ker)[k:-k, k:-k].astype(bool)
+    h, have = np.where(seen, np.asarray(emap.h, np.float32), 0.0).astype(np.float32), seen.astype(np.float32)
+    todo = closed & ~seen
+    for _ in range(2 * k + 1):
+        if not todo.any():
+            break
+        n = cv2.boxFilter(have, -1, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT)
+        z = cv2.boxFilter(h * have, -1, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT)
+        new = todo & (n > 0)
+        h[new], have[new] = z[new] / n[new], 1.0
+        todo &= ~new
+    return h, have > 0, (have > 0) & ~seen
+
+
+def route_strip(path, height_at, rgb, width=0.10, lift=0.05):
+    """A flat ribbon along a route (N, 2) in metres, lying `lift` above the floor: (vertices, faces, normals, colours)."""
+    P = np.asarray(path, float)
+    if len(P) < 2:
+        return None
+    L = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(P, axis=0).T))])
+    t = np.linspace(0.0, L[-1], max(2, int(L[-1] / 0.05) + 1))
+    x, y = np.interp(t, L, P[:, 0]), np.interp(t, L, P[:, 1])
+    dx, dy = np.gradient(x), np.gradient(y)
+    n = np.maximum(np.hypot(dx, dy), 1e-9)
+    ox, oy = -dy / n * width / 2, dx / n * width / 2
+    z = np.array([height_at(a, b) for a, b in zip(x, y)]) + lift
+    v = np.concatenate([np.column_stack([x + ox, y + oy, z]), np.column_stack([x - ox, y - oy, z])]).astype(np.float32)
+    m, i = len(x), np.arange(len(x) - 1)
+    f = np.concatenate([np.column_stack([i, i + m, i + 1]), np.column_stack([i + 1, i + m, i + m + 1])]).astype(np.int32)
+    return v, f, np.tile(np.array([0, 0, 1], np.float32), (2 * m, 1)), np.tile(np.array(rgb, np.uint8), (2 * m, 1))
+
+
+DISPLAY_H_MIN_M, DISPLAY_H_MAX_M = -0.35, 0.45            # the picture only: arena walls and noise spikes are cut here so hills, rocks and craters stay readable
+STEEP_RGB = (150, 20, 110)                                  # too steep: dark magenta, not the obstacle red (the map class colour is the same red)
+ROVER_RGB = (255, 0, 200)
+
+
+def rover_box(pose, length, width, height_at, lift=0.02, h=0.22):
+    """A box for the rover at pose (x, y, yaw) with a nose wedge at the front: (vertices, faces, normals, colours). Flat-shaded, 5 faces + wedge."""
+    x, y, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    z0 = height_at(x, y) + lift
+    L, W = length / 2.0, width / 2.0
+
+    def pt(a, b, z):
+        return [x + a * c - b * s, y + a * s + b * c, z]
+    corners = [(-L, -W), (L, -W), (L, W), (-L, W)]
+    v, f = [], []
+    for k in range(4):                                       # side walls
+        a, b = corners[k], corners[(k + 1) % 4]
+        i = len(v)
+        v += [pt(*a, z0), pt(*b, z0), pt(*b, z0 + h), pt(*a, z0 + h)]
+        f += [[i, i + 1, i + 2], [i, i + 2, i + 3]]
+    i = len(v)
+    v += [pt(a, b, z0 + h) for a, b in corners]
+    f += [[i, i + 1, i + 2], [i, i + 2, i + 3]]
+    i = len(v)                                               # nose: a wedge sticking out of the front, so the heading reads
+    v += [pt(L, -W * 0.6, z0 + h), pt(L, W * 0.6, z0 + h), pt(L + length * 0.45, 0.0, z0 + h)]
+    f += [[i, i + 1, i + 2]]
+    v = np.array(v, np.float32)
+    n = np.tile(np.array([0, 0, 1], np.float32), (len(v), 1))
+    return v, np.array(f, np.int32), n, np.tile(np.array(ROVER_RGB, np.uint8), (len(v), 1))
+
+
+def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None):
+    """The floor as ONE surface, coloured by difficulty (classes.COLORS); routes: [(path, rgb)] drawn as ribbons on it;
+    rover: (x, y, yaw, length_m, width_m) drawn as a box with a nose."""
+    from types import SimpleNamespace
+    from . import classes as K
+    h, have, filled = fill_gaps(emap)
+    h = np.clip(h, DISPLAY_H_MIN_M, DISPLAY_H_MAX_M)
+    m = heightfield_mesh(SimpleNamespace(h=h, seen=have, var=np.zeros_like(h), res=emap.res, ox=emap.ox, oy=emap.oy), color="flat", max_cells=10 ** 9,
+                         z_scale=z_scale)
+    if m.empty:
+        return m
+    ix = np.clip(((m.v[:, 0] - emap.ox) / emap.res).astype(int), 0, h.shape[1] - 1)
+    iy = np.clip(((m.v[:, 1] - emap.oy) / emap.res).astype(int), 0, h.shape[0] - 1)
+    c = np.where(filled, K.UNKNOWN, cls)
+    pal = K.COLORS.copy()
+    pal[K.STEEP] = STEEP_RGB
+    m.c = pal[c[iy, ix]]
+
+    def height_at(x, y):
+        i, j = int((x - emap.ox) / emap.res), int((y - emap.oy) / emap.res)
+        w = h[max(0, j - 2):j + 3, max(0, i - 2):i + 3]
+        s = have[max(0, j - 2):j + 3, max(0, i - 2):i + 3]
+        return float(w[s].max()) * z_scale if s.any() else 0.0
+
+    for path, rgb in routes:
+        r = route_strip(path, height_at, rgb) if path is not None else None
+        if r is not None:
+            n0 = len(m.v)
+            m.v, m.n, m.c = np.concatenate([m.v, r[0]]), np.concatenate([m.n, r[2]]), np.concatenate([m.c, r[3]])
+            m.f = np.concatenate([m.f, r[1] + n0])
+    if rover is not None:
+        r = rover_box(tuple(float(q) for q in rover[:3]), float(rover[3]), float(rover[4]), height_at)
+        n0 = len(m.v)
+        m.v, m.n, m.c = np.concatenate([m.v, r[0]]), np.concatenate([m.n, r[2]]), np.concatenate([m.c, r[3]])
+        m.f = np.concatenate([m.f, r[1] + n0])
+    m.info.update(kind="terrain", area_m2=K.summary(c, float(emap.res)), filled_m2=round(float(filled.sum()) * float(emap.res) ** 2, 2), z_scale=z_scale)
+    return m
+
+
 def heightfield_mesh(emap, color="height", max_cells=250000, z_scale=1.0, hmin=None, hmax=None):
     """Mesh of an ElevationMap (autonomy/terrain/elevation.py): cells with `seen`, height `h` (m). color: height | slope | sigma | flat."""
     t0 = time.perf_counter()

@@ -11,11 +11,31 @@
 #   - the planner is NavFn with unknown space allowed (the map is still filling in)
 #
 # Frames: map (global), odom (local, the odometry that never jumps), base_link (the robot).
+#
+# BLOCKS. Lines "#@if NAME" ... "#@endif" are kept or dropped by caterpillar_ros/params.py (select_blocks) from explorer.controller and
+# the terrain switches of robot.yaml, then the tokens are filled. Two controllers share every other line (no second copy of this file):
+#   dwb        NavFn + rotation shim + DWB: exactly the parameters used before 2026-12-24 (explorer.controller: dwb)
+#   pursuit    Smac 2D planner + Regulated Pure Pursuit (explorer.controller: pursuit). The planner / controller numbers are from
+#              github.com/sharon169961/autonomous-docking-and-self-docking, used with the author's permission. allow_reversing stays false.
+#   terrain    (pursuit + terrain.enabled + terrain.use.planner + explorer.odom_source fused): our floor map as a nav2_costmap_2d::StaticLayer
+#              on /terrain/costs in both costmaps; RTAB-Map's /map is then NOT a static layer (it would overrule the floor map on hills).
+#              trinary_costmap / use_maximum are COSTMAP-level parameters in Nav2 (the layer reads them from the costmap node, not under its
+#              own name): a "terrain_layer.trinary_costmap" would be ignored. See params.terrain_layer_on.
+#   noterrain  the opposite of terrain: RTAB-Map's /map is the global static layer (LiDAR only: the core's SLAM grid /core/map).
+#   depth / nodepth, lidar / nolidar   the range sensors of this run (depth.enabled, features.lidar)
+#   cleanmap   the global costmap stands on a persistent map that corrects itself (terrain, or LiDAR only): no depth marks of its own there, only the
+#              hard hazards. rawmap = the opposite (RTAB-Map's grid; always with depth).
+# Several names on one "if" line = all of them must be on.
+# Plan frame (token PLAN_FRAME, params.plan_frame): odom with cleanmap (= the arena frame, odom_source fused), else map.
 
 bt_navigator:
   ros__parameters:
     use_sim_time: __USE_SIM_TIME__
-    global_frame: map
+#@if pursuit
+    # no recovery spins, no back-up (never reverse blind), no long waits: clear the costmaps, try again, then our own ladder decides
+    default_nav_to_pose_bt_xml: "__BT_XML__"
+#@endif
+    global_frame: __PLAN_FRAME__
     robot_base_frame: base_link
     odom_topic: /odom
     bt_loop_duration: 10
@@ -46,6 +66,7 @@ controller_server:
       yaw_goal_tolerance: 3.14        # our navigator aligns the rover; Nav2 only has to bring it to the position
       stateful: true
 
+#@if dwb
     FollowPath:
       # Turn towards the path first, then drive. DWB alone twitched on the spot for up to 60 s when the path began behind the rover: turning left
       # and right score the same there (Webots 2026-12-23, moved rocks: dig 3 skipped at the dump, flat ground)
@@ -98,16 +119,58 @@ controller_server:
       RotateToGoal.scale: 32.0
       RotateToGoal.slowing_factor: 5.0
       RotateToGoal.lookahead_time: -1.0
+#@endif
+#@if pursuit
+    FollowPath:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      # Regulated Pure Pursuit follows the planned path itself and slows down in bends and near obstacles (DWB scores samples)
+      desired_linear_vel: __V_MAX__
+      lookahead_dist: 0.6
+      min_lookahead_dist: 0.3
+      max_lookahead_dist: 0.9
+      lookahead_time: 1.5
+      use_velocity_scaled_lookahead_dist: false
+      transform_tolerance: 0.5
+      min_approach_linear_velocity: 0.05
+      approach_velocity_scaling_dist: 1.0
+      use_collision_detection: true
+      max_allowed_time_to_collision_up_to_carrot: 1.0
+      use_regulated_linear_velocity_scaling: true
+      regulated_linear_scaling_min_radius: 0.9
+      regulated_linear_scaling_min_speed: 0.25
+      use_cost_regulated_linear_velocity_scaling: false
+      cost_scaling_dist: 0.3
+      cost_scaling_gain: 1.0
+      inflation_cost_scaling_factor: 3.0
+      use_rotate_to_heading: true
+      rotate_to_heading_min_angle: 0.785
+      rotate_to_heading_angular_vel: __W_MAX__
+      max_angular_accel: __ALPHA__
+      allow_reversing: false          # never reverse blind
+      max_robot_pose_search_dist: 10.0
+#@endif
 
 planner_server:
   ros__parameters:
     use_sim_time: __USE_SIM_TIME__
     planner_plugins: ["GridBased"]
     GridBased:
+#@if dwb
       plugin: "nav2_navfn_planner::NavfnPlanner"
       tolerance: 0.3
       use_astar: false
       allow_unknown: true
+#@endif
+#@if pursuit
+      plugin: "nav2_smac_planner::SmacPlanner2D"      # keeps away from high cost and smooths the path
+      tolerance: 0.125
+      allow_unknown: true
+      downsample_costmap: false
+      max_iterations: 1000000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0
+      cost_travel_multiplier: 2.0
+#@endif
 
 behavior_server:
   ros__parameters:
@@ -117,7 +180,7 @@ behavior_server:
     local_footprint_topic: local_costmap/published_footprint
     global_footprint_topic: global_costmap/published_footprint
     local_frame: odom
-    global_frame: map
+    global_frame: __PLAN_FRAME__
     robot_base_frame: base_link
     transform_tolerance: 1.0
     cycle_frequency: 10.0
@@ -164,12 +227,38 @@ local_costmap:
       update_frequency: 10.0
       publish_frequency: 2.0
       footprint: "__FOOTPRINT_EXPLORER__"
+#@if terrain
+      plugins: ["terrain_layer", "obstacle_layer", "hazard_layer", "inflation_layer"]
+      trinary_costmap: false          # costmap-level: values 1..99 stay costs (the StaticLayer reads it from the costmap node)
+      use_maximum: true               # the floor map never lowers a cost another layer put there
+#@endif
+#@if noterrain
       plugins: ["obstacle_layer", "hazard_layer", "inflation_layer"]
+#@endif
+#@if terrain
+
+      # Our floor map (brain_node, /terrain/costs, frame odom = the arena frame while odom_source is fused). Before the inflation layer.
+      terrain_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /terrain/costs
+        map_subscribe_transient_local: true
+        subscribe_to_updates: false
+        footprint_clearing_enabled: true       # where the rover stands is free: a stray cell under it must not lock the planner in
+#@endif
 
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
+#@if depth nolidar
         observation_sources: depth
+#@endif
+#@if nodepth lidar
+        observation_sources: scan
+#@endif
+#@if depth lidar
+        observation_sources: depth scan
+#@endif
+#@if depth
         depth:
           topic: /depth/obstacles   # z = height above the ground it stands on: hills are not walls
           data_type: "PointCloud2"
@@ -183,6 +272,20 @@ local_costmap:
           raytrace_min_range: 0.0
           expected_update_rate: 0.0
           observation_persistence: 0.0
+#@endif
+#@if lidar
+        scan:
+          topic: /scan
+          data_type: "LaserScan"
+          marking: true
+          clearing: true
+          inf_is_valid: true
+          max_obstacle_height: 2.0
+          obstacle_max_range: 3.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+#@endif
 
       # Our SafetySupervisor's hazards (brain_node /hazards, base_link frame): what our safety will stop for, so Nav2 plans around it instead
       # of driving into it. Their OWN layer: inside obstacle_layer the depth source's ray clearing erased them every update (RX pass 1:
@@ -205,7 +308,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         enabled: true
-        inflation_radius: __INFLATION__
+        inflation_radius: __EXPLORER_INFLATION__
         cost_scaling_factor: 3.0
         inflate_unknown: false
         inflate_around_unknown: false
@@ -216,7 +319,7 @@ global_costmap:
   global_costmap:
     ros__parameters:
       use_sim_time: __USE_SIM_TIME__
-      global_frame: map
+      global_frame: __PLAN_FRAME__
       robot_base_frame: base_link
       # Rolling and centred on the rover: it must reach ANY arena goal from anywhere in the arena (a goal outside it is "outside bounds" and
       # Nav2 aborts at once; found in spike 2, EXPLORER.md). Side = 2 x arena diagonal (params.py __ROLL_M__). The static layer copies
@@ -228,16 +331,50 @@ global_costmap:
       track_unknown_space: false
       transform_tolerance: 1.0
       footprint: "__FOOTPRINT_EXPLORER__"
+#@if terrain
+      # no depth marks here (suspected to stay where the pose had been wrong for a moment): the floor map holds the same rocks and corrects itself
+      plugins: ["terrain_layer", "hazard_layer", "inflation_layer"]
+      trinary_costmap: false          # costmap-level (see the header): 1..99 stay costs
+      use_maximum: true
+#@endif
+#@if noterrain rawmap
       plugins: ["static_layer", "obstacle_layer", "hazard_layer", "inflation_layer"]
+#@endif
+#@if noterrain cleanmap
+      plugins: ["static_layer", "hazard_layer", "inflation_layer"]
+#@endif
 
+#@if terrain
+      # Our floor map instead of RTAB-Map's /map (which would overrule it on hills). In this rolling window the layer is read through TF
+      # (/terrain/costs is in frame odom, the window in map); cells outside the floor map stay free.
+      terrain_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /terrain/costs
+        map_subscribe_transient_local: true
+        subscribe_to_updates: false
+        footprint_clearing_enabled: true       # where the rover stands is free: a stray cell under it must not lock the planner in
+#@endif
+#@if noterrain
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
+#@endif
+#@if noterrain cleanmap
+        map_topic: /core/map          # LiDAR only: no RTAB-Map runs, the core's own SLAM grid is the map
+#@endif
 
+#@if rawmap
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
+#@endif
+#@if rawmap nolidar
         observation_sources: depth
+#@endif
+#@if rawmap lidar
+        observation_sources: depth scan
+#@endif
+#@if rawmap
         depth:
           topic: /depth/obstacles   # z = height above the ground it stands on: hills are not walls
           data_type: "PointCloud2"
@@ -251,6 +388,20 @@ global_costmap:
           raytrace_min_range: 0.0
           expected_update_rate: 0.0
           observation_persistence: 0.0
+#@endif
+#@if rawmap lidar
+        scan:
+          topic: /scan
+          data_type: "LaserScan"
+          marking: true
+          clearing: true
+          inf_is_valid: true
+          max_obstacle_height: 2.0
+          obstacle_max_range: 3.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+#@endif
 
       # Our SafetySupervisor's hazards (brain_node /hazards, base_link frame): what our safety will stop for, so Nav2 plans around it instead
       # of driving into it. Their OWN layer: inside obstacle_layer the depth source's ray clearing erased them every update (RX pass 1:
@@ -260,7 +411,12 @@ global_costmap:
         enabled: true
         observation_sources: hazards
         hazards:
+#@if rawmap
           topic: /hazards
+#@endif
+#@if cleanmap
+          topic: /hazards_hard        # crater / edge / fence / detections only: what no map holds
+#@endif
           data_type: "PointCloud2"
           marking: true
           clearing: true
@@ -272,7 +428,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         enabled: true
-        inflation_radius: __INFLATION__
+        inflation_radius: __EXPLORER_INFLATION__
         cost_scaling_factor: 3.0
         inflate_unknown: false
         inflate_around_unknown: false

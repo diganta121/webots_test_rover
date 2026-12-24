@@ -1,37 +1,72 @@
-# One hour with the rover (2026-12-23)
+# Field test: the new navigation on the real rover (2026-12-24)
 
-Goal: **one complete dig and dump at 0.15 m/s, recorded.** This version has not driven on the real rover yet.
-Do the steps in order. One person keeps a hand on the power cut-off all the time. More help for every step: **FIELD_TEST_DETAILS.md**.
+For a person who did not write the code. **UNVERIFIED** = never tried on the real rover (only in simulators). Today that is **everything on this page**
+except the old `main_real.py` start (section 7). One person keeps a hand on the power cut-off the whole time. More detail: **FIELD_TEST_DETAILS.md**.
 
-**At home, first get this version** (branch `nav/realsense-explorer`; your settings file is kept):
+## 1. Before you touch anything
+- **Wheels raised** (blocks under the frame), **arm unplugged**, **power cut-off within reach**, RealSense in a USB 3 port.
+- Turn the RC transmitter on only to test the stop in section 6 (CH5 up = manual = the program sends zero).
+- Write down the version you are leaving: `git log --oneline -1` (needed to go back, section 7).
+- Settings file (once): `cd ~/webots_test_rover/caterpillar_autonomy && cp -n config/user_overrides.field.yaml config/user_overrides.yaml`.
+  Without it the motors can run the wrong way round, and `rover.sh up hw` refuses to start.
+
+## 2. Build (after every `git pull` or checkout)
 ```bash
-cd ~/webots_test_rover && git status --short && git checkout nav/realsense-explorer && git pull
-cd caterpillar_autonomy && python3 tools/field_doctor.py --camera-source realsense --depth     # reads only, moves nothing
+cd ~/webots_test_rover/caterpillar_autonomy
+bash scripts/rover.sh check      # all lines PASS; fix FAIL lines first
+bash scripts/rover.sh build      # takes minutes
 ```
-What changed and what is switched off on the real rover: **FIELD_TEST_DETAILS.md**, "New on 2026-12-24".
+An old build is **refused** on the real rover: the start names the changed files and tells you to type `cd ... && bash scripts/rover.sh build`. `--allow-stale` does not work on `up hw`.
 
-IMU rule installed (commands: details, "Tonight"). Pack tape measure, blocks, spare USB cables.
+## 3. Start
+```bash
+bash scripts/rover.sh up hw --nav explorer
+```
+Dashboard: http://127.0.0.1:8765. Nothing moves until you press **Start** there. Everything printed is also saved in `logs/ros_run/ros.log`.
 
-| [ ] | Min | Do this | If it fails |
+**What must be visible before you press Start:**
+1. The block `EXPLORER SETUP` in the terminal says `Nav2 : Smac 2D planner + Regulated Pure Pursuit`, `floor map : ... records and shows only`, and the sensors you want (section 5).
+   If it says `EXPLORER CONFIG ERROR`, nothing was started: read the reason.
+2. After about a minute `ros.log` has both class names (the wording around them is UNVERIFIED; the names are what counts):
+   `grep -E "SmacPlanner2D|RegulatedPurePursuit" logs/ros_run/ros.log`. If you see `NavfnPlanner` or `DWBLocalPlanner` only: it is the old setup, stop.
+3. Dashboard, Connections tab: motor board, IMU and camera connected, problems list empty. The **IMU** row shows roll and pitch that change when you tilt the rover.
+
+## 4. The floor map (the ground map from the depth camera)
+- **Default, safe: it only records and shows.** It cannot steer, slow or stop the rover.
+- `bash scripts/rover.sh up hw --nav explorer --floor-map steer` lets it steer for **this run only** (nothing is saved). **Do not use it before the same run passed in Webots.**
+  `--floor-map record` is the default written out. Steering needs the depth camera; without it the start refuses.
+
+## 5. Sensors: three modes (set once in `config/user_overrides.yaml`, under `hardware:`)
+| Mode | `depth: enabled:` | `features: lidar:` | Sees craters, slopes, low rocks |
 |---|---|---|---|
-| 1 | 0-2 | **Settings file first:** `cd caterpillar_autonomy && cp -n config/user_overrides.field.yaml config/user_overrides.yaml` (keeps a file that is already there) | Do not go on without this file: the motors would run the wrong way round |
-| 2 | 2-5 | **Wheels raised. Arm unplugged.** RC transmitter off. RealSense in a USB 3 port. `bash scripts/rover.sh calibrate`, open http://127.0.0.1:8765. Test the E-STOP button | Page does not open: read the last lines in the terminal, check the USB plugs |
-| 3 | 5-7 | **IMU** row: roll and pitch change when you tilt the camera. It gave no data on 2026-12-22 | Install the IMU rule, unplug the RealSense, plug it in again. Without an IMU no mission starts; steps 4-9 still help |
-| 4 | 7-11 | **Motor directions:** forward = all wheels forward. Left = left wheels backwards, right wheels forwards | STOP. Self-test **Motor mapping**, **Save fixes**, try again. Still wrong: do not put it on the floor |
-| 5 | 11-18 | **Encoders:** turn each front wheel by hand and watch its ENC number (both were 0 all day on 2026-12-22). Then Self-test **Wheel encoders** (5 full turns by hand), **Save fixes**. The program now starts with 4096 counts per turn (owner's number, never checked): **the self-test decides** | Check plug, 3.3/5 V and A/B wires for 5 min at most, then go on: the camera also measures distance |
-| 6 | 18-26 | **Front camera:** it was about 0.60 m high and tilted 5.6 deg UP. Tilt it 15-20 deg DOWN and fix it. Measure height and sideways position (CAD: 0.16 m left of the middle, setting: 0). Write height, sideways and rough new angle into the settings (names below), restart. On the floor: Self-test **Depth camera floor calibration**, **Save fixes**. Measure the **rear webcam** too and write it down | Refused: the angle you wrote is more than 25 deg off. Clear the floor in front and repeat |
-| 7 | 26-34 | **2 m drive,** 3 m clear, tape and stopwatch. Tools tab, **Pattern test**, `straight`, size 2.0, speed 0.12. It drove 2.3 x too fast on 2026-12-22. New `hardware.full_pwm_speed_mps` = old x (metres / seconds) / 0.12. Restart, repeat once | Distance more than 5 % off: details, "2 m tape drive". It hums or cannot turn: put the old speed value back |
-| 8 | 34-42 | **Measure the arena,** edit `config/arena_2026_zones.yaml`: inner size, start pose, every tag. Tags 0 and 1 stood 1.10 m apart, the file says 1.50 m. Set the dig and dump points and `cycles_total: 1` in the settings | Position on the map more than 10 cm or 5 deg off: measure the tags and the tag size again |
-| 9 | 42-45 | **Stop test:** drive slowly, step in front with a box. Drive again, press E-STOP | It does not stop both times: cut the power, no mission today |
-| 10 | 45-55 | **One cycle, recorded.** Stop the calibration (Ctrl+C), run the start command below. Rover in the start zone, 1 m clear around it. Press **Start**. It turns up to 40 s to find the tags, then drives | Wrong place on the map or driving at a wall: E-STOP or cut the power, back to step 8. It stands still: read the reason, details, "If it stops" |
-| 11 | 55-60 | **Bring back** the folders `logs/` and `recordings/` and the file `config/user_overrides.yaml`, also after a bad run | |
+| RealSense only (the settings file as shipped) | true | false | yes (depth camera) |
+| LiDAR only | false | true | **NO** |
+| both | true | true | yes |
 
-**Start command (step 10):**
-```bash
-export PYTHONPATH=$HOME/.local/share/caterpillar-pylib
-python3 main_real.py --stage 6 --mode competition --camera-source realsense --depth --record
-```
+**A 2D LiDAR alone cannot see craters, slopes or rocks lower than its beam.** Use LiDAR only on flat, clear ground and never near a crater. The LiDAR needs `stage` 5 or 6.
+After a change read the `sensors :` line of `EXPLORER SETUP`. All three modes: UNVERIFIED on the rover.
 
-**Names in `config/user_overrides.yaml` (step 6),** under `hardware:`. Set `camera` and `depth` the same, it is one camera: `z_m` height, `y_m` sideways (+ = left), `pitch_deg` angle (+ = down).
+## 6. How to stop (fastest first)
+1. **Power switch / cut-off.** The surest.
+2. **RC transmitter, CH5 above 1500** (switch up) = manual, the program sends zero.
+3. **Dashboard E-STOP** button.
+4. **Ctrl+C** in the terminal, or `bash scripts/rover.sh down` from a second terminal: stops the motors and every ROS program.
+Test 2 and 3 once with the wheels raised, before the first Start.
 
-**Time left?** Self-test **Automatic check** after step 6 (rover on the floor, 1 m free, a tag 1.5-3 m ahead). New, tested only in the simulator: read what it proposes before you accept.
+## 7. Going back
+- **To `main_real.py` (no ROS):** `bash scripts/rover.sh down`, then
+  `export PYTHONPATH=$HOME/.local/share/caterpillar-pylib; python3 main_real.py --stage 6 --mode competition --camera-source realsense --depth --record`.
+  Same settings file, same dashboard address.
+- **To the old Nav2 setup (NavFn + DWB), same ROS start:** under `hardware:` in `config/user_overrides.yaml` add `explorer:` with `controller: dwb` below it (remove them to get Smac back).
+  `EXPLORER SETUP` must then say `NavFn planner + DWB`.
+- **To the previous code (git):** `git status --short` empty (else `git stash`), then `git checkout <version from section 1>` and `bash scripts/rover.sh build`
+  (the start refuses to run until you do). `git checkout cb31bc3` is the older version that was tried. Settings and logs stay. Back to this version: `git checkout nav/realsense-explorer`.
+
+## 8. Not tried on the rover (all UNVERIFIED)
+Smac + Pure Pursuit on the real floor; the floor map (recording and steering); the three sensor modes; the build check on the rover; the `ros.log` wording.
+Also unmeasured: camera height and angle, wheel encoders (`counts_per_rev` 4096 comes from the owner, not checked by driving a measured distance), real speed against commanded (2.3 x too fast on 2026-12-22): do the steps in FIELD_TEST_DETAILS.md first.
+**Before the floor map may steer (`--floor-map steer`):** drive the rover slowly, with a hand on the power cut-off, at a real hole and at a low rock (5-10 cm). It must stop by itself both times. The safety stop and the route planner share the same rules for what is a hole or a rock, so one wrong rule would fool both. UNVERIFIED.
+
+First run: `cycles_total: 1`, plenty of space, clear ground, no rocks you mind touching.
+
+**Bring home:** `logs/` (ros.log, motor_lines.txt), `recordings/`, `config/user_overrides.yaml`, also after a bad run.

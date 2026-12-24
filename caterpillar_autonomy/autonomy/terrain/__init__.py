@@ -25,6 +25,8 @@ DEFAULTS = {
     "fuse": {
         "gate": 3.0,               # Mahalanobis gate (sigma); higher -> replace at once (obstacle appeared), lower -> after low_frames
         "low_frames": 2,           # consecutive frames that read clearly LOWER before the cell is replaced (obstacle left)
+        "low_every_s": 0.25,       # ... counted at most this often
+        "confirm_range_m": 2.0,    # ground measured from this near counts as known; farther away it costs but never closes a way
         "split_m": 0.04,           # a cell whose points spread more than split_m + 3 sigma holds an edge: its measurement is the top
         "min_pts_new": 2,          # a cell never seen before needs this many points in one frame (a lone noisy pixel is ignored)
         "n_cap": 4,                # points in one cell are correlated (spatial filter): at most n_cap count as independent
@@ -32,7 +34,16 @@ DEFAULTS = {
         "q_per_s": 0.0,            # process noise (m^2/s): lets an old cell follow new readings; 0 = off
         "z_match": True,           # find the robot's ground height (world z) by matching the new frame against the map
         "z_match_min_cells": 40,
-        "z_match_max_step_m": 0.05,
+        "z_match_every_m": 0.03,   # match only after driving this far: standing still brings nothing new
+        "z_match_range_m": 2.5,    # ... against map cells this near (a tilt error grows with the distance)
+        "z_match_agree": 0.5,      # this share of the floor cells within 3 cm of one offset = the rover height was wrong, the map is right
+        "z_match_max_slope": 0.6,  # map cells steeper than this (tan) are walls or edges, not floor
+        "z_match_sigma_m": 0.01,   # one match is at best this good
+        "tilt_sigma_deg": 0.25,    # tilt error of a picture while the rover stands or rolls smoothly; the match corrects it, gravity is the prior
+        "tilt_lag_s": 0.06,        # ... plus tilt rate x this: attitude and picture are not from the same instant (rocking over a stone)
+        "tilt_max_err_m": 0.05,    # points whose height the tilt error could move by more than this (far away while rocking) are not used
+        "speck_m": 0.04,           # a lone cell this far off all its neighbours is levelled before the ground is judged
+        "z_drift_m": 0.2,          # height uncertainty after 1 m driven by pitch alone (grows with the root of the distance; a body 1.5 m long pitches unlike the ground under its middle)
     },
     "clear": {
         "every": 3,                # ray clearing every N frames (reduced rate)

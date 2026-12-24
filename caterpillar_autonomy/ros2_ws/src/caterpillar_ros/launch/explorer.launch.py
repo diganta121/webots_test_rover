@@ -3,7 +3,7 @@
     ros2 launch caterpillar_ros explorer.launch.py source:=sim        # normally included by bringup.launch.py with nav:=explorer
 
 Nodes: rtabmap (rtabmap_slam; grid on /map, map -> odom; its image is /camera/registered/image_raw, made by camera_node),
-and the Nav2 servers without a collision monitor (controller with DWB, planner, behaviours, BT navigator, velocity smoother, lifecycle
+and the Nav2 servers without a collision monitor (controller DWB or Regulated Pure Pursuit by explorer.controller, planner, behaviours, BT navigator, velocity smoother, lifecycle
 manager). The Nav2 velocity goes cmd_vel_nav -> velocity_smoother -> /cmd_vel, which brain_node takes as the core's outside command.
 
 The parameter files are config/rtabmap_explorer.yaml and config/nav2_explorer.yaml, with their tokens filled from robot.yaml at launch
@@ -31,9 +31,10 @@ def build(context):
     cfg, _ov, _lc = load_for(source, stage)
     vals = params.values(cfg, use_sim)
     share = get_package_share_directory("caterpillar_ros")
-    nav2 = params.fill_file(os.path.join(share, "config", "nav2_explorer.yaml"), vals)
-    rtab = params.fill_file(os.path.join(share, "config", "rtabmap_explorer.yaml"), vals)
-    nodes = [
+    # explorer.controller (dwb | pursuit) and the floor-map layer choose the "#@if" blocks of the template (params.explorer_blocks)
+    nav2 = params.fill_file(os.path.join(share, "config", "nav2_explorer.yaml"), vals, blocks=params.explorer_blocks(cfg))
+    rtab = None if params.lidar_only(cfg) else params.fill_file(os.path.join(share, "config", "rtabmap_explorer.yaml"), vals)
+    rtabmap = [] if rtab is None else [        # LiDAR only: no depth, so no RTAB-Map; the core's SLAM grid (/core/map) is the map
         # RTAB-Map needs rgb and depth of the same size ratio, aligned. The rgb image is registered to the depth by construction: the
         # camera node makes it from the depth (Webots: the colour camera is not registered to the depth in the v7_terrain worlds, its
         # 640x480 colour and 53x30 RangeFinder fail RTAB-Map's size check) or uses the D435 IR / gray image registered to the depth.
@@ -41,6 +42,8 @@ def build(context):
              remappings=[("rgb/image", "/camera/registered/image_raw"), ("rgb/camera_info", "/camera/registered/camera_info"),
                          ("depth/image", "/camera/depth/image_rect_raw"), ("depth/camera_info", "/camera/depth/camera_info"),
                          ("odom", "/odom")]),
+    ]
+    nodes = rtabmap + [
         Node(package="nav2_controller", executable="controller_server", name="controller_server", output="screen",
              parameters=[nav2], remappings=[("cmd_vel", "cmd_vel_nav")]),
         Node(package="nav2_planner", executable="planner_server", name="planner_server", output="screen", parameters=[nav2]),

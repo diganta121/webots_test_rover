@@ -25,7 +25,9 @@ front of / under the bumper (the D435 blind zone < 0.3 m) stays known from earli
 from __future__ import annotations
 
 import json
+import copy
 import math
+import os
 import time
 
 import numpy as np
@@ -56,6 +58,8 @@ class ElevationMap:
         self.rev = 0
         self.frames = 0
         self.z0 = None                  # robot ground height (world z) at the last integrate
+        self.loaded = False             # load() found a map: the floor height is matched against it from the first frame on
+        self.load_why = ""
         self.stats = dict(ms=0.0, pts=0, cells=0, replaced=0, cleared=0, z0=0.0, z_match=0)
 
     # ------------------------------------------------------------------ layers
@@ -69,12 +73,25 @@ class ElevationMap:
         self.last_t = np.full(shp, -np.inf, np.float64)
         self.seen = np.zeros(shp, bool)
         self.low_n = np.zeros(shp, np.int8)
+        # path length (odometry, m) at which a cell was NEWLY measured or replaced since the last pose fix; nan = committed (anchor() moves
+        # only the cells that have a stamp). Not in LAYERS: the robot-centric crops and the local map do not use it.
+        self.ds = np.full(shp, np.nan, np.float32)
+        self.anchor_dist = None
+        self.close = np.zeros(shp, bool)         # measured from within fuse.confirm_range_m at least once in this run
 
+    # working state, class-level so that blank() / copy() have it too
+    _att_last, _att_rate = None, 0.0            # _tilt_sigma: (t, roll, pitch) of the last picture, tilt rate (rad/s)
+    _look_t = None                              # time of the last picture that counted for low_frames
+    _clean = None                               # despeckled(): (rev, map)
+    skip_bad = True                             # a picture that does not fit the map is not written (the safety layer's local map takes every one)
+    _z_pose = _z_dist = None                    # _ground_height: where / at which path length z0 was last updated
+    _z_var, _z_since = 0.0, 0.0                 # ... its variance, the way driven since the last match
     LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n")
 
     def clear(self):
         self._alloc()
-        self.z0 = None
+        self.z0 = self._z_pose = None
+        self.loaded = False
         self._dirty()
 
     def _dirty(self):
@@ -88,7 +105,7 @@ class ElevationMap:
         m.ox, m.oy = float(origin[0]), float(origin[1])
         m.ny, m.nx = int(shape[0]), int(shape[1])
         m._alloc()
-        m.rev, m.frames, m.z0 = 0, 0, None
+        m.rev, m.frames, m.z0, m.loaded, m.load_why = 0, 0, None, False, ""
         m.stats = dict(ms=0.0, pts=0, cells=0, replaced=0, cleared=0, z0=0.0, z_match=0)
         return m
 
@@ -96,6 +113,7 @@ class ElevationMap:
         m = ElevationMap.blank(self.res, (self.ox, self.oy), (self.ny, self.nx), self.tc)
         for k in self.LAYERS:
             setattr(m, k, getattr(self, k).copy())
+        m.ds, m.anchor_dist, m.close = self.ds.copy(), self.anchor_dist, self.close.copy()
         m.rev, m.frames, m.z0, m.stats = self.rev, self.frames, self.z0, dict(self.stats)
         return m
 
@@ -121,6 +139,11 @@ class ElevationMap:
             return float(hh[0]), float(vv[0])
         return hh.reshape(np.shape(x)), vv.reshape(np.shape(x))
 
+    def remembered(self):
+        """Seen cells that were loaded from a file and not measured again in this run (last_t is -inf: the monotonic clock of the
+        saved run means nothing now). Their age is inf."""
+        return self.seen & ~np.isfinite(self.last_t)
+
     def known_age(self, t):
         """Seconds since each cell was last measured (inf = never)."""
         return np.where(self.seen, float(t) - self.last_t, np.inf)
@@ -133,10 +156,112 @@ class ElevationMap:
         g[~self.seen] = 0.0
         return g
 
+    # ------------------------------------------------------------------ the rover's own height
+    def _tilt_sigma(self, cloud, t):
+        """Tilt uncertainty of a picture (rad): tilt_sigma_deg standing or rolling smoothly, plus the tilt rate times tilt_lag_s when it rocks."""
+        fu, last = self.tc["fuse"], self._att_last
+        if last is None or t - last[0] > 0.02:
+            if last is not None and t - last[0] < 1.0:
+                self._att_rate = max(abs(cloud.att[0] - last[1]), abs(cloud.att[1] - last[2])) / (t - last[0])
+            self._att_last = (t, cloud.att[0], cloud.att[1])
+        return math.hypot(math.radians(float(fu["tilt_sigma_deg"])), self._att_rate * float(fu["tilt_lag_s"]))
+
+    def _ground_height(self, cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s):
+        """-> (height of the ground under the rover, height correction of every cell for a small tilt error of this picture).
+        Height: predicted from the distance driven times the pitch (gravity), corrected by matching the frame with
+        the map. The uncertainty grows ONLY with the distance driven, so a rover that stands cannot change its height (Webots 2026-12-24: matched ten
+        times a second in front of a wall it had crept up 0.3 m), and a match that disagrees more than the uncertainty allows is not used.
+        Tilt: a picture taken while the rover rocks over a stone is 1-2 deg off (attitude and picture are not from the same instant) = 5-10 cm at 3 m,
+        rows of false steps. The same match solves for it; gravity is the prior (_tilt_sigma), so the map cannot bend away from level."""
+        fu = self.tc["fuse"]
+        if self.z0 is None and not self.loaded:                  # the first frame of a new map defines height 0 here
+            self._z_pose, self._z_dist, self._z_var, self._z_since = (x, y), dist, 0.0, 0.0
+            return 0.0, 0.0
+        z = 0.0 if self.z0 is None else self.z0
+        if self._z_pose is None:                                 # a map from a file: anything until the first match
+            self._z_var, self._z_since = 1.0, math.inf
+        else:
+            d = (x - self._z_pose[0]) * math.cos(yaw) + (y - self._z_pose[1]) * math.sin(yaw)
+            if dist is not None and self._z_dist is not None:    # a pose correction is not driving: at most what the odometry says
+                lim = 1.2 * abs(float(dist) - self._z_dist)
+                d = min(max(d, -lim), lim)
+            z += math.tan(float(cloud.att[1])) * d
+            self._z_var += float(fu["z_drift_m"]) ** 2 * abs(d)
+            self._z_since += abs(d)
+        self._z_pose, self._z_dist = (x, y), dist
+        moved = self._z_since >= float(fu["z_match_every_m"])
+        rx, ry = (cx + 0.5) * self.res + self.ox - x, (cy + 0.5) * self.res + self.oy - y
+        # floor cells only: beside a wall the map height changes by a metre from one cell to the next
+        ov = (seen & (np.hypot(rx, ry) <= float(fu["z_match_range_m"])) & (~edge) & (self.var[cy, cx] < 0.03 ** 2)
+              & (self.slope()[cy, cx] < float(fu["z_match_max_slope"])))
+        n = int(ov.sum())
+        self.stats["z_match"] = n
+        if n < int(fu["z_match_min_cells"]):
+            return z, 0.0
+        q = self.h[cy[ov], cx[ov]] - m[ov] - z
+        s0, vz = float(fu["z_match_sigma_m"]), max(self._z_var, 1e-10) if moved else 1e-10
+        if vz > 0.1 ** 2:                                        # height unknown (map from a file): start the robust fit at the median
+            z, q = z + float(np.median(q)), q - float(np.median(q))
+            vz = 0.03 ** 2
+        A = np.column_stack([np.ones(n), rx[ov], ry[ov]])
+        vt = max(tilt_s ** 2, 1e-10)
+        prior = np.diag([1.0 / vz, 1.0 / vt, 1.0 / vt])
+        p = np.zeros(3)
+        for _ in range(4):                                       # Huber weights: a stone or a hole that is new does not pull the floor
+            w = np.minimum(1.0, 0.02 / np.maximum(np.abs(q - A @ p), 1e-6)) / (s0 ** 2 * 10.0)      # / 10: neighbouring cells are not independent
+            N = (A * w[:, None]).T @ A + prior
+            p = np.linalg.solve(N, A.T @ (w * q))
+        lim = 3.0 * math.sqrt(vt)
+        med = float(np.median(q))
+        off = abs(med) > max(0.04, 3.0 * math.sqrt(vz + s0 ** 2))
+        if off or max(abs(p[1]), abs(p[2])) > lim:
+            # The picture does not fit the map. The map was measured from many places, this height from one: the map wins. Kept, a wrong height painted the
+            # whole far side 13 cm too high over the good floor and closed every way (Webots floor5, t = 480 s, on a slope with 12 deg of roll).
+            agree = float(np.mean(np.abs(q - med) < 0.03))
+            if moved:
+                self._z_since = 0.0
+                if agree >= float(fu["z_match_agree"]):          # most of the floor says the same: that is the height
+                    self._z_var = (2.0 * s0) ** 2
+                    return z + med, 0.0
+                self._z_var += (2.0 * s0) ** 2                   # unsure: a later match may move it further
+            self.stats["skipped"] = self.stats.get("skipped", 0) + 1
+            return (None, 0.0) if self.skip_bad else (z, 0.0)
+        if moved:
+            self._z_since = 0.0
+            self._z_var = float(np.linalg.inv(N)[0, 0]) + 0.1 * s0 ** 2
+        return z + float(p[0]), p[1] * rx + p[2] * ry
+
+    # ------------------------------------------------------------------ lone wrong cells
+    def despeckled(self):
+        """This map with every lone outlier levelled: a cell more than speck_m off the median of its seen neighbours while NO neighbour is off in the
+        same direction. One 5 cm cell alone is a stray reading (a far cell read once), never a stone the rover has to respect: that covers several
+        cells, and what stands up close is seen by the safety layer from the picture itself. A view (other arrays shared); cached until the map changes."""
+        if self._clean is not None and self._clean[0] == self.rev:
+            return self._clean[1]
+        lim = float(self.tc["fuse"]["speck_m"])
+        pad = np.pad(np.where(self.seen, self.h, np.nan).astype(np.float32), 1, constant_values=np.nan)
+        nb = np.stack([pad[1 + dy:1 + dy + self.ny, 1 + dx:1 + dx + self.nx] for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy], 0)
+        cand = self.seen & (np.isfinite(nb).sum(0) >= 3)
+        iy, ix = np.nonzero(cand)
+        c = nb[:, iy, ix]
+        med = np.nanmedian(c, axis=0) if len(iy) else np.zeros(0, np.float32)
+        d = self.h[iy, ix] - med
+        with np.errstate(invalid="ignore"):
+            friend = ((c - med) * np.sign(d) > np.maximum(0.5 * lim, 0.5 * np.abs(d))).any(0)
+        bad = (np.abs(d) > lim) & ~friend
+        out = copy.copy(self)
+        out.h = self.h.copy()
+        out.h[iy[bad], ix[bad]] = med[bad]
+        out._clean = None
+        self._clean = (self.rev, out)
+        return out
+
     # ------------------------------------------------------------------ integrate one cloud
-    def integrate(self, cloud, pose, pose_std: float = 0.0, t=None, z0=None):
+    def integrate(self, cloud, pose, pose_std: float = 0.0, t=None, z0=None, dist=None):
         """Add one gravity-aligned robot-frame cloud. pose = (x, y, yaw[, z]) of the robot in THIS map's frame at cloud.t;
-        z0 = robot ground height (world z) when known (else pose[3], else matched against the map)."""
+        z0 = robot ground height (world z) when known (else pose[3], else matched against the map).
+        dist = path length driven so far (odometry, m): new / replaced cells are stamped with it so that anchor() can move them by their
+        share of a later pose correction (None = no stamping: the cells stay where they are)."""
         t0 = time.perf_counter()
         tc, fu = self.tc, self.tc["fuse"]
         t = float(cloud.t if t is None else t)
@@ -164,6 +289,15 @@ class ElevationMap:
         nz = tc["noise"]
         sig = (height_sigma(cloud, float(nz["a"]), float(nz["b"]), np.stack([px, py, pz], 1), rng)
                + math.radians(float(tc["att_sigma_deg"])) * np.hypot(px - o[0], py - o[1])).astype(np.float64)
+        # a picture taken while the rover rocks: the attitude belongs to another instant. What it says far away is worth nothing: not used.
+        tilt_s = self._tilt_sigma(cloud, t)
+        hd = np.hypot(px - o[0], py - o[1])
+        sig = sig + tilt_s * hd
+        if tilt_s * 4.0 > float(fu["tilt_max_err_m"]):
+            ok = tilt_s * hd <= float(fu["tilt_max_err_m"])
+            if not ok.any():
+                return
+            ix, iy, pz, px, py, rng, sig = ix[ok], iy[ok], pz[ok], px[ok], py[ok], rng[ok], sig[ok]
         lin = iy.astype(np.int64) * self.nx + ix
         N = self.nx * self.ny
         cnt = np.bincount(lin, minlength=N)
@@ -191,15 +325,14 @@ class ElevationMap:
                     cells, k, mean, zmax, zmin, sig_c, edge, m, r, cy, cx, seen))
         # robot ground height: anchor, explicit, or matched against what the map already holds
         if z0 is None:
-            prev = 0.0 if self.z0 is None else self.z0
-            z0 = prev
-            if fu["z_match"] and self.z0 is not None:
-                ov = seen & (~edge) & (self.var[cy, cx] < 0.03 ** 2)
-                if int(ov.sum()) >= int(fu["z_match_min_cells"]):
-                    dz = float(np.median(self.h[cy[ov], cx[ov]] - m[ov]))
-                    step = float(fu["z_match_max_step_m"])
-                    z0 = float(np.clip(dz, prev - step, prev + step))
-                    self.stats["z_match"] = int(ov.sum())
+            if fu["z_match"]:
+                z0, tilt = self._ground_height(cloud, x, y, yaw, dist, seen, edge, cy, cx, m, tilt_s)
+                if z0 is None:                                  # does not fit the map: nothing of it is written
+                    self.frames += 1
+                    return
+                m = m + tilt
+            else:
+                z0 = self.z0 or 0.0
         self.z0 = float(z0)
         m = m + self.z0
         if pose_std > 0:
@@ -216,11 +349,19 @@ class ElevationMap:
         g2 = float(fu["gate"]) ** 2
         up = seen & (d2 > g2) & (m > h0)
         down = seen & (d2 > g2) & (m < h0)
-        low = self.low_n[cy, cx].astype(np.int16) + 1
+        look = self._look_t is None or not 0.0 <= t - self._look_t < float(fu["low_every_s"])      # pictures right after each other share their error
+        if look:
+            self._look_t = t
+        near = np.hypot((cx + 0.5) * self.res + self.ox - x, (cy + 0.5) * self.res + self.oy - y) <= float(fu["confirm_range_m"])
+        self.close[cy, cx] |= near
+        # something higher is believed at once when it is near; from far away (a single noisy reading at 3-4 m is 10 cm off) on the second look
+        low = self.low_n[cy, cx].astype(np.int16) + (1 if look else 0)
+        up_wait = up & ~near & (low < int(fu["low_frames"]))
+        up &= ~up_wait
         down_now = down & (low >= int(fu["low_frames"]))
         down_wait = down & ~down_now
         replace = (~seen) | up | down_now
-        kal = seen & ~replace & ~down_wait
+        kal = seen & ~replace & ~down_wait & ~up_wait
         with np.errstate(invalid="ignore"):
             K = np.where(kal, v0 / (v0 + r), 0.0)
         hn = np.where(replace, m, np.where(kal, h0 + K * (m - h0), h0))
@@ -231,24 +372,29 @@ class ElevationMap:
         hmin0, hmax0 = self.hmin[cy, cx], self.hmax[cy, cx]
         self.hmin[cy, cx] = np.where(replace, m, np.where(kal, np.minimum(hmin0, m), hmin0))
         self.hmax[cy, cx] = np.where(replace, m, np.where(kal, np.maximum(hmax0, m), hmax0))
-        self.low_n[cy, cx] = np.where(down_wait, np.minimum(low, 100), 0).astype(np.int8)
-        upd = ~down_wait
+        self.low_n[cy, cx] = np.where(down_wait | up_wait, np.minimum(low, 100), 0).astype(np.int8)
+        upd = ~down_wait & ~up_wait
         self.last_t[cy[upd], cx[upd]] = t
         self.n[cy, cx] += k.astype(np.float32)
         self.seen[cy, cx] = True
+        if dist is not None:
+            rp = replace
+            self.ds[cy[rp], cx[rp]] = np.float32(dist)
         self.stats["replaced"] = int((up | down_now).sum())
         self.frames += 1
         every = int(tc["clear"]["every"])
         self.stats["cleared"] = 0
         if every > 0 and self.frames % every == 0:
-            self.stats["cleared"] = self._clear_rays(cloud, (x, y, yaw), inb)
+            self.stats["cleared"] = self._clear_rays(cloud, (x, y, yaw), inb, tilt_s)
         self._dirty()
         self.stats.update(ms=round((time.perf_counter() - t0) * 1e3, 3), pts=int(len(ix)), cells=int(len(cells)), z0=round(self.z0, 4))
 
-    def _clear_rays(self, cloud, pose, inb):
+    def _clear_rays(self, cloud, pose, inb, tilt_s=0.0):
         """Cells whose stored top lies clearly ABOVE a ray that passed over them to a farther point: the top is gone (or was wrong).
         Lowers them to the ray height (an upper bound) with a large variance. Returns the number of cells lowered."""
         cl = self.tc["clear"]
+        if tilt_s * 3.0 > float(self.tc["fuse"]["tilt_max_err_m"]):      # rocking: the rays point somewhere else than we think (they cut the far floor 10 cm down)
+            return 0
         P = cloud.pts[inb] if not inb.all() else cloud.pts
         nr = int(cl["rays"])
         if len(P) == 0:
@@ -271,7 +417,7 @@ class ElevationMap:
         Z = O[2] + (E[:, 2] - O[2])[:, None] * f
         ix = np.floor((X[ok] - self.ox) / self.res).astype(np.int64)
         iy = np.floor((Y[ok] - self.oy) / self.res).astype(np.int64)
-        z = Z[ok]
+        z = Z[ok] + 3.0 * tilt_s * (f * L[:, None])[ok]           # the lowest the ray can surely be said to have passed below
         inb2 = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
         ix, iy, z = ix[inb2], iy[inb2], z[inb2]
         if len(z) == 0:
@@ -292,6 +438,113 @@ class ElevationMap:
         self.var[cy, cx] = np.maximum(self.var[cy, cx], float(cl["margin_m"]) ** 2)
         self.low_n[cy, cx] = 0
         return int(len(cells))
+
+    # ------------------------------------------------------------------ pose corrections
+    @staticmethod
+    def _fill_nearest(v, ok, iters):
+        """v (float, nan where unknown): nan cells take the value of a filled 4-neighbour, `iters` times (nearest-source fill)."""
+        v = v.copy()
+        v[~ok] = np.nan
+        for _ in range(int(iters)):
+            nan = np.isnan(v)
+            if not nan.any():
+                break
+            nb = np.full_like(v, np.nan)
+            for ax, sh in ((0, 1), (0, -1), (1, 1), (1, -1)):
+                r = np.roll(v, sh, axis=ax)
+                if ax == 0:
+                    r[0 if sh == 1 else -1, :] = np.nan
+                else:
+                    r[:, 0 if sh == 1 else -1] = np.nan
+                nb = np.where(np.isnan(nb), r, nb)
+            v = np.where(nan, nb, v)
+        return v
+
+    def _vacate(self, m):
+        self.seen[m] = False
+        self.var[m] = np.inf
+        self.h[m] = self.hmin[m] = self.hmax[m] = 0.0
+        self.n[m] = 0.0
+        self.last_t[m] = -np.inf
+        self.low_n[m] = 0
+        self.ds[m] = np.nan
+
+    def anchor(self, p_pre, p_post, dist, max_jump_m=1.0, sigma_k=0.0, min_move_m=0.0, min_move_rad=0.0):
+        """An accepted tag / wall / start fix: the pose is now `p_post` where the filter said `p_pre` (x, y, yaw, world). The cells measured
+        since the previous fix (stamped by integrate(dist=...)) are moved by the share w of the correction that belongs to them: w = the path
+        driven since the previous fix up to their measurement / the path between the two fixes (as Map3D.anchor). Cells from before the
+        previous fix do not move. A jump above max_jump_m drops those cells (the old position was nonsense) and nothing else.
+        The move is an INVERSE resample: every destination cell reads its source cell (nearest), so no hole and no doubled ridge is made by
+        the rotation / sub-cell shift. Where a moved cell lands on a committed one the two are fused (agree) or the newer measurement wins.
+        A correction below min_move_m and min_move_rad moves nothing. The cells' variance grows by (sigma_k w jump)^2.
+        Returns dict(moved, dropped, jump)."""
+        d_prev, self.anchor_dist = self.anchor_dist, float(dist)
+        out = dict(moved=0, dropped=0, jump=0.0)
+        self.ds[~self.seen] = np.nan
+        op = np.isfinite(self.ds)
+        if not op.any():
+            return out
+        jump = math.hypot(float(p_post[0]) - float(p_pre[0]), float(p_post[1]) - float(p_pre[1]))
+        dyaw = math.atan2(math.sin(float(p_post[2]) - float(p_pre[2])), math.cos(float(p_post[2]) - float(p_pre[2])))
+        out["jump"] = jump
+        if not (math.isfinite(jump) and math.isfinite(dyaw)) or jump > float(max_jump_m):
+            out["dropped"] = int(op.sum())
+            self._vacate(op)
+            self._dirty()
+            return out
+        if jump < max(1e-4, min_move_m) and abs(dyaw) < max(1e-5, min_move_rad):
+            self.ds[:] = np.nan                                   # nothing worth moving: they are committed as they are (they lie right to within a cell)
+            return out
+        span = float(dist) - d_prev if d_prev is not None else 0.0
+        w_cell = np.ones(self.ds.shape, np.float64) if span < 0.05 else np.clip((self.ds.astype(np.float64) - d_prev) / span, 0.0, 1.0)
+        reach = int(min(60, math.ceil(jump / self.res) + 3))
+        w_field = self._fill_nearest(np.where(op, w_cell, np.nan), op, reach)
+        w_field = np.where(np.isnan(w_field), float(np.nanmean(w_cell[op])), w_field)
+        iy, ix = np.mgrid[0:self.ny, 0:self.nx]
+        X, Y = self.ox + (ix + 0.5) * self.res, self.oy + (iy + 0.5) * self.res
+        W = w_field
+        for _ in range(3):                                         # the weight belongs to the SOURCE cell: iterate the inverse map
+            dxp = X - float(p_pre[0]) - W * (float(p_post[0]) - float(p_pre[0]))
+            dyp = Y - float(p_pre[1]) - W * (float(p_post[1]) - float(p_pre[1]))
+            c, s = np.cos(-W * dyaw), np.sin(-W * dyaw)
+            sx, sy = float(p_pre[0]) + c * dxp - s * dyp, float(p_pre[1]) + s * dxp + c * dyp
+            six = np.floor((sx - self.ox) / self.res).astype(np.int64)
+            siy = np.floor((sy - self.oy) / self.res).astype(np.int64)
+            inb = (six >= 0) & (six < self.nx) & (siy >= 0) & (siy < self.ny)
+            W = np.where(inb, w_field[np.clip(siy, 0, self.ny - 1), np.clip(six, 0, self.nx - 1)], W)
+        valid = inb & op[np.clip(siy, 0, self.ny - 1), np.clip(six, 0, self.nx - 1)]
+        dy, dx = np.nonzero(valid)
+        sy_, sx_ = siy[valid], six[valid]
+        mv = {k: getattr(self, k)[sy_, sx_].astype(np.float64) for k in ("h", "var", "n", "hmin", "hmax", "last_t")}
+        mv["var"] = mv["var"] + (float(sigma_k) * W[valid] * jump) ** 2
+        self._vacate(op)
+        cs = self.seen[dy, dx]                                     # committed cells the moved ones land on
+        gate = float(self.tc["fuse"]["gate"])
+        h_c, v_c = self.h[dy, dx].astype(np.float64), self.var[dy, dx].astype(np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            agree = cs & (np.abs(mv["h"] - h_c) <= gate * np.sqrt(mv["var"] + v_c))
+            kal = (v_c * mv["h"] + mv["var"] * h_c) / (v_c + mv["var"])
+            kv = mv["var"] * v_c / (mv["var"] + v_c)
+        # onto empty ground, or where the two disagree: the NEWER measurement. "The higher one wins" ratcheted the floor upwards, a little noise at
+        # every one of 2900 fixes, and the height matching followed it: 25 cm too high on the far side (Webots 2026-12-24)
+        take = ~cs | (cs & ~agree & (mv["last_t"] >= self.last_t[dy, dx]))
+        fuse = cs & agree
+        sel = take | fuse
+        hn = np.where(fuse, kal, mv["h"])
+        vn = np.where(fuse, kv, mv["var"])
+        nn = mv["n"] + np.where(cs, self.n[dy, dx], 0.0)
+        mn = np.where(cs, np.minimum(mv["hmin"], self.hmin[dy, dx]), mv["hmin"])
+        mx = np.where(cs, np.maximum(mv["hmax"], self.hmax[dy, dx]), mv["hmax"])
+        lt = np.where(cs, np.maximum(mv["last_t"], self.last_t[dy, dx]), mv["last_t"])
+        d_, c_ = dy[sel], dx[sel]
+        self.h[d_, c_], self.var[d_, c_], self.n[d_, c_] = hn[sel], vn[sel], nn[sel]
+        self.hmin[d_, c_], self.hmax[d_, c_], self.last_t[d_, c_] = mn[sel], mx[sel], lt[sel]
+        self.seen[d_, c_] = True
+        self.low_n[d_, c_] = 0
+        self.ds[:] = np.nan
+        out["moved"] = int(sel.sum())
+        self._dirty()
+        return out
 
     # ------------------------------------------------------------------ robot-centric crop
     def local(self, pose, half_m: float):
@@ -316,33 +569,52 @@ class ElevationMap:
 
     # ------------------------------------------------------------------ persistence
     def save(self, path, sig=None):
-        np.savez_compressed(path, h=self.h, var=self.var, n=self.n, hmin=self.hmin, hmax=self.hmax, last_t=self.last_t, seen=self.seen,
+        np.savez_compressed(path, version=np.int64(1), h=self.h, var=self.var, n=self.n, hmin=self.hmin, hmax=self.hmax, last_t=self.last_t, seen=self.seen,
                             res=self.res, ox=self.ox, oy=self.oy, nx=self.nx, ny=self.ny,
                             sig=json.dumps(sig if sig is not None else {}, sort_keys=True, default=str))
 
     def load(self, path, sig=None, log=None) -> bool:
         """Load a saved map. Different grid / arena signature or a corrupt file -> ignored, False (invariant 6: never raises).
         last_t is not meaningful across runs (monotonic clock): loaded cells get last_t = -inf (known, age unknown = inf)."""
+        self.load_why = "corrupt"
         try:
+            if not os.path.exists(path):
+                self.load_why = "missing"
+                raise FileNotFoundError(path)
             with np.load(path, allow_pickle=False) as d:
+                if "version" in d.files and int(d["version"]) != 1:
+                    self.load_why = "foreign"
+                    raise ValueError(f"file version {int(d['version'])}")
                 if int(d["nx"]) != self.nx or int(d["ny"]) != self.ny or abs(float(d["res"]) - self.res) > 1e-9 \
                         or abs(float(d["ox"]) - self.ox) > 1e-9 or abs(float(d["oy"]) - self.oy) > 1e-9:
+                    self.load_why = "foreign"
                     raise ValueError("grid size / origin / resolution differ")
                 if sig is not None:
                     saved = json.loads(str(d["sig"]))
                     want = json.loads(json.dumps(sig, sort_keys=True, default=str))
                     if saved != want:
+                        self.load_why = "foreign"
                         raise ValueError("arena signature differs")
                 layers = {k: d[k] for k in ("h", "var", "n", "hmin", "hmax", "seen")}
             for k, v in layers.items():
                 if v.shape != (self.ny, self.nx):
                     raise ValueError(f"layer {k} has shape {v.shape}")
-            if not np.isfinite(layers["h"][layers["seen"]]).all():
-                raise ValueError("non-finite heights")
+            sn = layers["seen"].astype(bool)
+            for k in ("h", "var", "n", "hmin", "hmax"):
+                if not np.isfinite(layers[k][sn]).all():
+                    raise ValueError(f"non-finite {k}")
+            if (layers["var"][sn] <= 0).any() or (layers["n"][sn] < 0).any():
+                raise ValueError("impossible variance / count")
             for k, v in layers.items():
                 getattr(self, k)[:] = v
+            self.var[~self.seen] = np.inf
             self.last_t[:] = -np.inf
             self.low_n[:] = 0
+            self.ds[:] = np.nan
+            self.anchor_dist = None
+            self.z0 = None
+            self.loaded = bool(self.seen.any())
+            self.load_why = ""
             self._dirty()
             return True
         except Exception as e:                                   # noqa: BLE001  (corrupt / foreign file: ignore, keep going)
@@ -374,6 +646,7 @@ class LocalMap:
         side = 2.0 * self.half
         self.map = ElevationMap(cfg, res=self.res, origin=(-self.half, -self.half), size=(side, side))
         self.shifts = 0
+        self.map.skip_bad = False
 
     @property
     def rev(self):

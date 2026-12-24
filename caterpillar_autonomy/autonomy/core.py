@@ -29,7 +29,7 @@ from .marker_memory import MarkerMemory
 from .ukf import make_pose_filter
 from .workers import VisionWorker
 from .encoders import FAULT, EncoderHealth, EncoderOdometry, RawCounts
-from .explorer import ExternalDrive
+from .explorer import LIDAR as LIDAR_ONLY, ExternalDrive, SensorWatch
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
 from .odomwatch import OdomWatch
@@ -123,11 +123,15 @@ class AutonomyCore:
         self.grid = self._fresh_grid() if (self.range_src or self._md_on) else None
         self.slam = Slam(cfg, self._event) if (self.f["slam"] and self.range_src) else None
         self._depth_scan_n = 0
+        self.route = None                            # terrain.route: the time-optimal way (built with the first floor map)
         self.terrain = None                          # V7 3D terrain (terrain.enabled + depth): local map -> safety, global map -> planner
         if self.f.get("depth") and (cfg.get("terrain") or {}).get("enabled"):
             from .terrain.runtime import TerrainRuntime
             self.terrain = TerrainRuntime(cfg, self._event)
         self.terrain_stats = {}
+        self.terrain_off = ""                        # why the terrain stack was switched off (an exception in it): the rover goes on without it
+        self._soft_m3, self._soft_tr = None, None    # planner soft cost layers (layer, gain) of the 3D map and of the terrain classes; the grid gets their cell-wise maximum
+        self._tr_grid, self._tr_key, self._tr_use_t = None, None, -1e9
         self.stvl = None                             # v8 spatio-temporal voxel layer (stvl.py): depth cloud + LiDAR -> voxels -> planner layer + safety points
         if (cfg.get("stvl") or {}).get("enabled") and (self.f.get("depth") or self.f.get("lidar")):
             from .stvl import Stvl
@@ -274,6 +278,8 @@ class AutonomyCore:
         self.narrative, self.narrative_key = "", ""
         self.override = None          # dashboard / tuner drive: (v, w, expires_t[, pwm_override])
         self.ext = ExternalDrive(cfg) if (cfg.get("explorer") or {}).get("enabled") else None     # nav:=explorer (explorer.py)
+        self.sensors = SensorWatch(cfg, self.f["depth"], self.f["lidar"]) if self.ext is not None else None      # which range sensors work now
+        self._sensors_told = False
         self.estop = False
         self._prev_state = "STOPPED"
         self._prev_nav = None
@@ -307,6 +313,9 @@ class AutonomyCore:
                 self._event(line, "INFO", "memory")
         if self.map3d is not None and cfg["map3d"].get("load", True):     # its own switch: the 2-D grid may stay unloaded; the 3-D map is there before the rover moves
             for line in self.memory.load_map3d(self):
+                self._event(line, "INFO", "memory")
+        if self.terrain is not None and (cfg.get("terrain") or {}).get("load", True):      # the floor map: its own switch, also before the rover moves
+            for line in self.memory.load_terrain(self):
                 self._event(line, "INFO", "memory")
         if cfg["memory"]["resume_pose"]:
             d = self.memory.load_pose()
@@ -397,6 +406,37 @@ class AutonomyCore:
         self.obstacles.load_prior([dict(o, kind="rock") for o in self.cfg["sim"]["obstacles"]] if use else [],
                                   [dict(o, kind="crater") for o in self.cfg["sim"]["craters"]] if use else [])
 
+    def _route_update(self, t, pose):
+        """The time-optimal way to the current goal over the floor map (terrain.route), or None. Advisory: any trouble = the older planners."""
+        rc = (self.cfg.get("terrain") or {}).get("route") or {}
+        tr = self.terrain
+        if not rc.get("enabled", False) or self.grid is None:
+            return None
+        flat = tr is None and self.ext is not None and self.f["lidar"]       # LiDAR only (or the floor map failed): the same planner over unknown ground
+        if not flat and (tr is None or getattr(tr, "classes", None) is None):
+            return None
+        try:
+            if self.route is None:
+                from .terrain.route import Route
+                self.route = Route(self.cfg, inline=self.deterministic, log=self._event)
+            from .terrain.route import sample_mask
+            live = pose is not None and self.nav.goal_w is not None and t - self.nav.goal_t < 1.0 and self.mission.running
+            emap = self.grid if flat else tr.emap
+            if not live:
+                return self.route.update(t, emap, None, None, None, None, None, 0.0)
+            occ = None
+            if t - self.route._last[0] >= float(rc["period_s"]) or self.route.result is None:
+                g = self.grid                            # everything but the terrain layer: the classes say that better (steep is not a solid)
+                occ = sample_mask((g.L > g.thresh) | g.prior | g.blind | g.stvl | g.marks, g, emap)
+            if flat:
+                blank = np.zeros((emap.ny, emap.nx), np.uint8)               # class 0 = unknown: slower than easy ground, never a wall
+                return self.route.update(t, emap, blank, None, occ, (pose.x, pose.y), self.nav.goal_w, self.grid.body_radius_m() - float(self.grid.extra))
+            return self.route.update(t, tr.emap, tr.classes, tr.seen_now, occ, (pose.x, pose.y), self.nav.goal_w,
+                                     self.grid.body_radius_m() - float(self.grid.extra), tr.suspect(), tr.trav.slope)       # extra: swelling while stuck, not the body
+        except Exception as e:                                              # noqa: BLE001
+            self._event_once("route", f"route over the floor map failed, driving without it: {e!r}", "ERROR", "nav", 30.0)
+            return None
+
     def _steer_trav(self):
         """Traversability for the navigator's route planner (v11 phase 4, terrain.steer), or None = plain A* on the grid."""
         tc = self.cfg.get("terrain") or {}
@@ -435,6 +475,8 @@ class AutonomyCore:
                 self.map3d.restart(False)
             except Exception as e:                                          # noqa: BLE001
                 self._map3d_fail("restart", e)
+        if self.terrain is not None:                                       # the same for the floor map: the cells since the last fix are in an unknown place
+            self.terrain.restart()
         self._fix_idle, self.start_fix = False, StartFix(self.cfg["markers"])
 
     def _idle_start_fix(self, t):
@@ -465,13 +507,14 @@ class AutonomyCore:
         if self.f["imu"] and self.imu.raw is not None:
             self.imu.zero_world(r["yaw"], weight=1.0, t=t)
             self.pose_error.heading_gain(t, r["sigma_yaw"], 0.0, first=True)
-        self.clear_arena_memory("map", keep_rocks=True)      # drawn around the wrong place (the rocks seen lately move with the fix instead)
+        self.clear_arena_memory("map", keep_rocks=True, keep_terrain=True)      # drawn around the wrong place (the rocks seen lately move with the fix instead)
         if pre is not None:
             self._rock_jump(pre, t)
         self.reset_tracks()
         self.pose_found = True
         self.pose_epoch += 1
         self._map3d_anchor()                                 # the 3-D map is NOT cleared here (clear_arena_memory above is the 2-D grid and learned obstacles)
+        self._terrain_anchor(pre)                            # nor is the floor map: the cells since the last fix move by their share
         return True, (f"position found from tags {', '.join(map(str, r['tags']))}: ({r['x']:.2f}, {r['y']:.2f}) +-{r['sigma_m']:.2f} m, "
                       f"{math.degrees(r['yaw']):.0f} deg +-{math.degrees(r['sigma_yaw']):.0f}" + (f", {r['note']}" if r["note"] else "")
                       + (f"; the tags fit the arena file to {100 * r['misfit']:.0f} cm" if len(r["tags"]) > 1 else ""))
@@ -488,11 +531,9 @@ class AutonomyCore:
             self.slam = Slam(self.cfg, self._event)
         if self.stvl is not None:
             self.stvl.clear_all()
-        if self.terrain is not None:
-            self.terrain.clear()
         self._event(f"map started again: the position was {jump:.2f} m wrong ({why})", "WARN", "ekf")
 
-    def clear_arena_memory(self, level, keep_rocks=False):
+    def clear_arena_memory(self, level, keep_rocks=False, keep_terrain=False):
         """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
         level "map": LiDAR occupancy grid, learned obstacles (the layout's own obstacles stay), STVL voxels, terrain memory, camera
         coverage, breadcrumbs / retrace path, the drawn trail. level "all": also the remembered tag sightings and the marker memory.
@@ -518,7 +559,7 @@ class AutonomyCore:
         if self.stvl is not None:
             cleared["voxels"] = int(len(self.stvl.keys))
             self.stvl.clear_all()
-        if self.terrain is not None:
+        if self.terrain is not None and not keep_terrain:
             self.terrain.clear()
         self.coverage.clear()
         # sightings point into the breadcrumb list (crumb_seq), so they go with it
@@ -1211,6 +1252,7 @@ class AutonomyCore:
                 if zone_on:
                     self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
                 self._map3d_anchor()                                # the open 3-D tiles move by the correction (nothing is redrawn)
+                self._terrain_anchor(pre)                           # so do the floor map's just-measured cells
                 n0 = sum(self.pose_error.measured.values())
                 self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m, pose=self.ekf.x[:2])
                 if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
@@ -1467,6 +1509,7 @@ class AutonomyCore:
         self._rock_jump(pre, t)
         self._redraw_map(abs(r[1]), "corrected from an arena wall")
         self._map3d_anchor()
+        self._terrain_anchor(pre)
         if self.slam:
             sg = [2.0, 2.0, 1.0]
             sg[r[0]] = 0.08
@@ -1649,13 +1692,10 @@ class AutonomyCore:
             if dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
                 self.grid.integrate(Pose2D(*self.ekf.x), res.edges, free=False)
         if self.terrain is not None:
-            self.safety.set_extra("terrain", t, self.terrain.step(frame.depth, frame, self, t))
-            if self.grid is not None:
-                self.grid.set_terrain(self.terrain.planner_mask(self.grid))
-                if self.cfg["terrain"].get("clear_slope_walls", False):
-                    n = self.grid.clear_mask(self.terrain.walkable_mask(self.grid), float(self.cfg["terrain"].get("slope_clear_logodds", -0.4)))
-                    self.terrain_cleared = getattr(self, "terrain_cleared", 0) + n
-            self.terrain_stats = self.terrain.status()
+            try:
+                self._terrain_depth(frame, t)
+            except Exception as e:                                          # noqa: BLE001
+                self._terrain_fail("depth", e)
             self._toc("terrain")
         if self.stvl is not None:
             self._stvl_depth(frame, t)
@@ -1674,6 +1714,8 @@ class AutonomyCore:
             new = 0
             for p in res.craters[:: max(1, len(res.craters) // 12)]:
                 wx, wy = pose.to_world((float(p[0]), float(p[1])))
+                if self.route is not None and self.terrain is not None and self.terrain.use("planner"):
+                    break                                     # the floor map finds the holes; this per-picture guess took hillsides for craters
                 new += self.obstacles.observe("crater", wx, wy, 0.15, 0.8, t, "depth")
             if new:
                 self._event(f"depth camera: {new} new crater cell(s) ahead", "INFO", "depth")
@@ -1699,6 +1741,109 @@ class AutonomyCore:
             self._map3d_depth(res, frame, t)
             self._toc("map3d")
 
+    # ------------------------------------------------------------------ floor map (terrain/: elevation map -> classes -> planner / safety / speed)
+    def _terrain_fail(self, what, e):
+        """Any exception in the terrain stack: logged once, the stack is switched off, the rover goes on (it must never fault the core)."""
+        self.terrain, self.terrain_off = None, f"{what}: {e!r}"
+        self.terrain_stats = dict(enabled=False, off=self.terrain_off)
+        try:
+            if self.grid is not None:
+                self.grid.set_terrain(None)
+            self._soft_tr = None
+            self._push_soft()
+            self.safety.extra.pop("terrain", None)
+            self.safety.set_ground_speed(0.0, None, None)
+        except Exception:                                                   # noqa: BLE001
+            pass
+        self._event(f"terrain map switched off ({what} failed: {e!r}); the rover goes on without it", "ERROR", "depth")
+
+    def _terrain_depth(self, frame, t):
+        tr = self.terrain
+        pts = tr.step(frame.depth, frame, self, t)
+        self.safety.set_extra("terrain", t, pts if tr.use("safety") else np.zeros((0, 2)))
+        g = self.grid
+        if g is not None:
+            if tr.use("planner"):
+                g.set_terrain(tr.planner_mask(g))
+                if (self.cfg["terrain"].get("route") or {}).get("enabled", False):
+                    g.clear_mask(tr.drivable_mask(g), float(self.cfg["terrain"].get("slope_clear_logodds", -0.4)))
+                    keep = [i for i in self.obstacles.items if not (i["kind"] == "crater" and i["src"] == "depth")]     # holes come from the floor map
+                    if len(keep) != len(self.obstacles.items):
+                        self.obstacles.items = keep
+                        self._refresh_blind()
+                elif self.cfg["terrain"].get("clear_slope_walls", False):
+                    n = g.clear_mask(tr.walkable_mask(g), float(self.cfg["terrain"].get("slope_clear_logodds", -0.4)))
+                    self.terrain_cleared = getattr(self, "terrain_cleared", 0) + n
+                self._terrain_soft(t)
+            else:
+                g.set_terrain(None)
+                if self._soft_tr is not None:
+                    self._soft_tr = None
+                    self._push_soft()
+        self.terrain_stats = tr.status()
+        if self.route is not None:
+            self.terrain_stats["route"] = self.route.status()
+
+    def _terrain_soft(self, t):
+        """ROUGH / HARSH and remembered-only impassable ground as a soft planner cost; a new grid (map redrawn) gets it again, otherwise only when
+        the classes or the map changed."""
+        tr, g = self.terrain, self.grid
+        if not hasattr(g, "set_soft"):
+            return
+        key = (tr.cls_rev, tr.emap.rev)
+        if g is self._tr_grid and key == self._tr_key:
+            return
+        self._tr_grid, self._tr_key = g, key
+        layer = tr.soft_layer(g)
+        self._soft_tr = None if layer is None else (layer, float(tr.tc["planner"]["gain"]))
+        self._push_soft()
+
+    def _push_soft(self):
+        """The grid's ONE soft layer = the cell-wise maximum of the 3D map's and the terrain's (cost = 1 + gain * soft: each keeps its own gain)."""
+        g = self.grid
+        if g is None or not hasattr(g, "set_soft"):
+            return
+        a, b = self._soft_m3, self._soft_tr
+        if a is None or b is None:
+            lay, gain = a if a is not None else (b if b is not None else (None, 0.0))
+        else:
+            gain = max(float(a[1]), float(b[1]))
+            lay = np.maximum(np.asarray(a[0], np.float32) * np.float32(a[1]), np.asarray(b[0], np.float32) * np.float32(b[1])) / np.float32(max(gain, 1e-9))
+        g.set_soft(lay, gain)
+
+    def _terrain_trusted_pose(self):
+        return self.terrain is not None and self.terrain.trusted(self)
+
+    def _terrain_anchor(self, pre):
+        """A tag / wall / start fix was accepted: the floor map's cells measured since the previous fix move by the correction (pre = the pose
+        before it). Nothing is wiped. Never raises."""
+        tr = self.terrain
+        if tr is None or not self.ekf.initialised:
+            return
+        try:
+            if pre is None:
+                tr.restart()
+            else:
+                tr.anchor(tuple(float(v) for v in pre[:3]), tuple(float(v) for v in self.ekf.x[:3]), self)
+        except Exception as e:                                              # noqa: BLE001
+            self._terrain_fail("anchor", e)
+
+    def _terrain_use(self, t):
+        """Every tick: the speed cap from the ground class under and ahead of the rover (terrain.use.speed)."""
+        tr = self.terrain
+        try:
+            if tr.use("speed") and tr.trusted(self):
+                if t - self._tr_use_t >= 0.1:
+                    self._tr_use_t = t
+                    rb = self.cfg["robot"]
+                    self._tr_cap = tr.ground_speed(tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["v_max_mps"]))
+                fwd, back = getattr(self, "_tr_cap", (None, None))
+                self.safety.set_ground_speed(t, fwd, back)
+            else:
+                self.safety.set_ground_speed(t, None, None)
+        except Exception as e:                                              # noqa: BLE001
+            self._terrain_fail("use", e)
+
     # ------------------------------------------------------------------ persistent 3D map (map3d.py, docs/PLAN_MAP3D.md)
     def _map3d_fail(self, what, e):
         """Any exception in the 3D map: logged once, the map is switched off, the rover goes on (the map must never fault the core)."""
@@ -1706,8 +1851,8 @@ class AutonomyCore:
         if self.depth is not None:
             self.depth.want_points = False
         try:
-            if self.grid is not None and hasattr(self.grid, "set_soft"):
-                self.grid.set_soft(None, 0.0)
+            self._soft_m3 = None
+            self._push_soft()
             if hasattr(self.safety, "set_slow"):
                 self.safety.set_slow(0.0, None, 0.0)
             self.safety.extra.pop("map3d", None)
@@ -1769,7 +1914,9 @@ class AutonomyCore:
         if g is self._m3_grid and (key == self._m3_key or t - self._m3_t < 1.0 / max(1e-3, float(pc["hz"]))):
             return
         self._m3_grid, self._m3_key, self._m3_t = g, key, t
-        g.set_soft(self.map3d.cost_layer(g), float(pc["gain"]))
+        lay = self.map3d.cost_layer(g)
+        self._soft_m3 = None if lay is None else (lay, float(pc["gain"]))
+        self._push_soft()
 
     def _map3d_use(self, t):
         """Every tick: the speed cap for remembered obstacles of earlier runs (and, if safety.stop, stop points of this run)."""
@@ -1815,6 +1962,18 @@ class AutonomyCore:
             self._toc("stvl")
         except Exception as e:                                        # noqa: BLE001
             self._event_once("stvl_fail", f"stvl (depth) failed: {e!r}", "WARN", "depth", 30.0)
+
+    def _sensor_watch(self, t, raw):
+        """Explorer mode: which range sensors work now (explorer.SensorWatch). Slows the command down when the LiDAR is alone; its hold goes to the
+        safety supervisor. It never adds motion."""
+        s = self.sensors
+        changed = s.update(t, getattr(self, "_depth_t", None), None if self.safety.scan is None else self.safety.scan.t)
+        if changed or not self._sensors_told:
+            blind = " A 2D LiDAR cannot see craters, slopes or rocks lower than its beam: slow, and only with somebody at the stop button" if s.mode == LIDAR_ONLY else ""
+            self._event(f"explorer sensors: {s.mode} (set up: {s.setup}).{blind}", "INFO" if s.mode == s.setup and not blind else "WARN", "nav")
+            self._sensors_told = True
+        v, w = s.cap(raw.v, raw.w)
+        return raw if (v, w) == (raw.v, raw.w) else dataclasses.replace(raw, v=v, w=w)
 
     def _depth_stale(self, t):
         """'' or why the rover must hold: the depth camera is the ONLY range sensor (depth.required auto = depth on and used for safety,
@@ -2163,6 +2322,8 @@ class AutonomyCore:
             self.safety.set_extra("stvl", t, self.stvl.near_points(self.ekf.x[:3]))
         if self.map3d is not None and self.ekf.initialised:
             self._map3d_use(t)
+        if self.terrain is not None and self.ekf.initialised:
+            self._terrain_use(t)
         if f["imu"] and self.imu.raw is not None:
             ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
             self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
@@ -2240,7 +2401,7 @@ class AutonomyCore:
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
                         ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"), stop_source=self.safety.info.get("source", ""),
-                        trav=self._steer_trav())
+                        trav=self._steer_trav(), route=self._route_update(t, pose_trusted))
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -2256,6 +2417,7 @@ class AutonomyCore:
             self.mission.recovery.lost_sample(t, self.ekf.pos_std, t - self.ekf.last_tag_t)   # lost pose: spin and find a marker (recovery.py lost)
         if self.ext is not None:
             self.ext.idle(t)             # no-op when the navigator delegated this tick
+            raw = self._sensor_watch(t, raw)
         self._toc("nav")
         self._ai_nav_note()
         self._collect(dt)
@@ -2271,7 +2433,7 @@ class AutonomyCore:
         gate_hold = self.mission.recovery.gate(frame, tilt_now, t)
         tilt_escape = bool(tilt_now and not gate_hold and self.mission.recovery.tilt_escape)
         self.safety.hold = (gate_hold or ("tilt too large" if tilt_now and not tilt_escape else
-                            (self.wd.text() if self.wd.critical else self._depth_stale(t))))
+                            (self.wd.text() if self.wd.critical else (self._depth_stale(t) or (self.sensors.hold if self.sensors is not None else "")))))
         if tilt_escape:                      # stuck on a slope: only a REVERSE, no turn, passes (still through the safety filter below)
             raw = DriveCommand(v=min(raw.v, 0.0), w=0.0, reason="tilt escape: reversing", mech_action=raw.mech_action, mech_seq=raw.mech_seq)
         if self.estop:
@@ -2504,7 +2666,7 @@ class AutonomyCore:
                         spots=len(self.nav.spots), recoveries=self.nav.recoveries, plan=self.planner.last, seen=round(self.coverage.fraction, 3)),
             markers_learned=self.markers_mem.as_list(),
             trace=self._trace(),
-            explorer=(self.ext.status(t) if self.ext is not None else None),
+            explorer=(dict(self.ext.status(t), sensors=self.sensors.status()) if self.ext is not None else None),
             events=self.events[-12:])
         if self.logger:
             self.logger.sample(t, {k: v for k, v in self.status.items() if k not in ("events", "features")})

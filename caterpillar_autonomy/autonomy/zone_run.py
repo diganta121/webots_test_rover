@@ -10,6 +10,10 @@ again for ever. This object belongs to the Mission and only acts on steps that c
               mechanism action or a wheel stall lifts the arm and goes on to dump.
   dump leg    a poor position estimate first passes a spot that sees the start tags.
 Nothing here bypasses the SafetySupervisor: it only changes which step the mission is on. Limits: mission.zones.limits.
+
+Time bank (limits.bank, docs/PLAN_STRATEGY.md S1 / S2): ONE clock for the whole run. A blocked or slow leg no longer ends the cycle: it gives up the LANE
+(a pass-through waypoint beside the straight line dump <-> dig, mission.zones.lanes), never the target. Only when the time left is needed for the
+remaining dump legs and dumps (reserve_s) does the dig leg go to dump empty. lanes.enabled false: the same leg again, no lane points. bank: false = the per-cycle rules above, as before.
 """
 import math
 import random
@@ -18,8 +22,11 @@ from .mathutil import wrap
 
 DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
-                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True)
+                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True,
+                run_s=1800.0, bank=True, leg_reserve_s=90.0, dump_reserve_s=15.0)
 
+
+LANES = dict(enabled=True, offsets_m=[0.0, -1.2, 1.2], wall_m=0.8, tol_m=0.5, far_m=2.0)
 
 DIG = dict(method="advance", scoops=1, move_m=0.5, random_m=0.0, keep_in_m=0.15, arrive_m=0.12, action="EXCAVATE", timeout_s=60.0, hold_s=3.0, seed=None)
 
@@ -44,6 +51,11 @@ class ZoneRun:
         self.looked = False            # the start heading was checked against a tag (once per run)
         self.best, self.best_t, self.goal = math.inf, None, None
         self.rng = random.Random(self.dig_cfg["seed"])     # seed null = different spots every run
+        self.t0 = None                 # time bank: mission clock at the start of the run
+        self.leg_key, self.leg_s = None, 0.0               # (cycle, phase) of the leg the lane state belongs to, seconds on it
+        self.lane, self.lane_fail = 0, set()               # index into lanes.offsets_m in use on this leg, lanes that failed on it
+        self.lane_log = []             # one dict per lane change (telemetry, tests, batch report)
+        self.ctx = None                # the latest control context (grid, terrain) for the lane reachability check
         self.scooped = None            # where the last scoop of this cycle was taken
         self.summary = []              # one dict per cycle: what happened (telemetry, scoring)
 
@@ -51,6 +63,16 @@ class ZoneRun:
     @property
     def c(self):
         return {**DEFAULTS, **((self.m.cfg["mission"].get("zones") or {}).get("limits") or {})}
+
+    @property
+    def lanes(self):
+        L = {**LANES, **((self.m.cfg["mission"].get("zones") or {}).get("lanes") or {})}
+        return L if L["enabled"] else {**L, "offsets_m": [0.0]}          # off: only the direct way, driven again and again
+
+    @property
+    def bank(self):
+        """Time bank on (limits.bank): the run clock decides about an empty dump, a blocked leg changes the lane."""
+        return bool(self.c["bank"])
 
     @property
     def dig_cfg(self):
@@ -103,8 +125,23 @@ class ZoneRun:
         p, mk = self._pose(), self.m.cfg.get("markers") or {}
         return math.inf if p is None or not mk else min(math.hypot(v["x"] - p[0], v["y"] - p[1]) for v in mk.values())
 
+    # ---------------------------------------------------------------- time bank
+    def time_left(self, t):
+        """Seconds of the run (limits.run_s) not used yet. Manual and link-lost time COUNTS: the competition clock runs."""
+        return float(self.c["run_s"]) - (0.0 if self.t0 is None else t - self.t0)
+
+    def reserve_s(self):
+        """Time the remaining dumps need: for every dump step still ahead (this cycle's included) a leg and the dump itself."""
+        n = sum(1 for s in self.m.plan[max(self.m.idx, 0):] if s.get("kind") == "dump")
+        return n * (float(self.c["leg_reserve_s"]) + float(self.c["dump_reserve_s"]))
+
+    def bank_short(self, t):
+        return self.bank and self.time_left(t) < self.reserve_s()
+
     # ---------------------------------------------------------------- called by the mission
     def on_step(self, t):
+        if self.t0 is None:
+            self.t0 = t
         self.done = self.arm_failed = False
         self.block_s = 0.0
         self.best, self.best_t, self.goal = math.inf, None, None
@@ -123,6 +160,11 @@ class ZoneRun:
                 self._random_spot(str(st["target"])[2:])
         if st.get("scoop"):
             self.near_best, self.stall_s = math.inf, 0.0         # a new short way: its own "not getting closer" clock
+        key = (n, st.get("phase"))
+        if self.bank and not st.get("via") and key != self.leg_key:      # a new leg: its own clocks, no failed lanes yet
+            self.leg_key, self.leg_s = key, 0.0
+            self.lane, self.lane_fail = 0, set()
+            self.near_best, self.stall_s = math.inf, 0.0
         if st["phase"] == "dump" and st["kind"] == "goto_waypoint" and not self.reloc and self.competition:
             std = self.pose_std()
             if std > float(self.c["reloc_std_m"]) and self._reloc_point():
@@ -216,6 +258,7 @@ class ZoneRun:
                 m.recovery.find_start(t)
             return                                               # no clocks and no distances while the position is unknown
         self.cyc_s += c.dt
+        self.ctx = c
         kind, state = st["kind"], m.state
         if kind == "excavate" and state in ("EXC_ARM_UP", "EXC_RETREAT", "SETTLE") and not self.done:
             self.done = True
@@ -234,6 +277,14 @@ class ZoneRun:
                 self._note(f"position known again (+-{self.pose_std():.2f} m)", "INFO")
                 m._next(t, "tags seen")
             return
+        if self.bank:
+            self.leg_s += c.dt
+            if st["phase"] == "dig" and not st.get("scoop") and self.bank_short(t):
+                return self.go_dump(t, f"time bank: {self.time_left(t):.0f} s left, the dumps need {self.reserve_s():.0f} s")
+            if st.get("via"):                                    # on the way to a lane point: only the leg clock, never an arrival at the target
+                if self.leg_s > float(L["cycle_s"]) and state == "GOTO":
+                    self._lane_failed(t, f"no lane point reached in {self.leg_s:.0f} s")
+                return
         wp = self._wp(str(st["target"])[2:])
         d = self._dist(str(st["target"])[2:])
         if wp is None or not math.isfinite(d):
@@ -255,12 +306,28 @@ class ZoneRun:
                 self.near_best, self.stall_s = d, 0.0
             home = self._dist("z_dump")
             back = home / max(float(m.cfg["approach"]["v_max_mps"]) * float(L["return_speed_frac"]), 0.02) + float(L["return_extra_s"])
-            if self.near_s > float(L["stuck_s"]):
-                return self.go_dump(t, f"stuck near the excavation point for {self.near_s:.0f} s")
-            if self.stall_s > float(L["far_stall_s"]) + float(L["far_stall_s_per_m"]) * max(0.0, self.near_best - 8.0):      # far away a detour takes longer (16 m: 108 s)
-                return self.go_dump(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)")
-            if self.cyc_s > float(L["cycle_s"]) - back:
-                return self.go_dump(t, f"{self.cyc_s:.0f} s used and the way back needs about {back:.0f} s")
+            stall_lim = float(L["far_stall_s"]) + float(L["far_stall_s_per_m"]) * max(0.0, self.near_best - 8.0)      # far away a detour takes longer (16 m: 108 s)
+            if self.bank and not st.get("scoop"):
+                if self.near_s > float(L["stuck_s"]):
+                    why, self.near_s = f"stuck near the excavation point for {self.near_s:.0f} s", 0.0
+                    return self.leg_blocked(t, why, d)
+                if self.stall_s > stall_lim:
+                    return self.leg_blocked(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)", d)
+                if self.leg_s > float(L["cycle_s"]) - back:
+                    return self.leg_blocked(t, f"{self.leg_s:.0f} s on this leg and the way back needs about {back:.0f} s", d)
+            else:
+                if self.near_s > float(L["stuck_s"]):
+                    return self.go_dump(t, f"stuck near the excavation point for {self.near_s:.0f} s")
+                if self.stall_s > stall_lim:
+                    return self.go_dump(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)")
+                if self.cyc_s > float(L["cycle_s"]) - back and not self.bank:        # (bank: only the leg clock above; a second scoop is a short way)
+                    return self.go_dump(t, f"{self.cyc_s:.0f} s used and the way back needs about {back:.0f} s")
+        elif st["phase"] == "dump" and self.bank and self.lanes["enabled"]:       # the way back: same "not getting closer" rule, the lane changes
+            self.stall_s += c.dt
+            if d < self.near_best - 0.25:
+                self.near_best, self.stall_s = d, 0.0
+            if self.stall_s > float(L["far_stall_s"]) + float(L["far_stall_s_per_m"]) * max(0.0, self.near_best - 8.0):
+                return self.leg_blocked(t, f"not getting closer to the dump point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)", d)
         if st.get("scoop") and state == "GOTO" and self.scooped is not None:
             p = self._pose()
             if math.dist(p[:2], self.scooped) >= float(st.get("move_m", math.inf)) - 0.03 and self._close_enough(st, wp, d, float(L["accept_margin_m"])):
@@ -354,11 +421,114 @@ class ZoneRun:
             m._enter_step(t, why)
         return True
 
+    # ---------------------------------------------------------------- lanes (S2)
+    def lane_point(self, i):
+        """(x, y) of lane i for this cycle: the middle of the line dump <-> dig point, `offsets_m[i]` to its left, at least wall_m inside the known
+        arena. None when the point cannot be placed away from the straight line (clipped to nothing) or the waypoints are missing."""
+        a, b = self._wp("z_dump"), self._wp(f"z_dig_{self.step.get('cycle')}")
+        if a is None or b is None:
+            return None
+        dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+        n = math.hypot(dx, dy)
+        off = float(self.lanes["offsets_m"][i])
+        if n < 1e-6:
+            return None
+        x, y = 0.5 * (a["x"] + b["x"]) - dy / n * off, 0.5 * (a["y"] + b["y"]) + dx / n * off
+        k = self.core
+        rect = k.edge.rect() if k is not None and (self.m.cfg.get("arena_edge") or {}).get("virtual_walls", True) else None
+        if rect is not None:
+            w = float(self.lanes["wall_m"])
+            x, y = min(max(x, rect[0] + w), rect[1] - w), min(max(y, rect[2] + w), rect[3] - w)
+        if off != 0.0 and math.hypot(x - 0.5 * (a["x"] + b["x"]), y - 0.5 * (a["y"] + b["y"])) < 0.5 * abs(off):
+            return None                                          # the wall margin ate the sideways step: this lane is the same as the straight line
+        return x, y
+
+    def _reachable(self, a, b):
+        """The rover's own planner (terrain planner when it steers, else A*) finds a route a -> b on the grid it has now. True when there is no grid to ask."""
+        grid = getattr(self.ctx, "grid", None)
+        if grid is None:
+            return True
+        try:
+            if (self.m.cfg.get("terrain") or {}).get("steer", False) and getattr(self.ctx, "trav", None) is not None:
+                from .terrain.planner import plan as terrain_plan
+                path, _cost, _why = terrain_plan(grid, self.ctx.trav, None, a, b, self.m.cfg)
+                if path:
+                    return True
+            from .lidar_proc import astar
+            return astar(grid, a, b) is not None
+        except Exception:                                        # advisory: a planner error must not stop the lane change
+            return True
+
+    def leg_blocked(self, t, why, d):
+        """A dig / dump leg is blocked or too slow (bank on). Near the target: today's small shift of the dig point, once. Otherwise the LANE is
+        given up, never the target. d = distance to the target (inf = unknown)."""
+        m, st = self.m, self.step
+        if self.bank_short(t) and st["phase"] == "dig":
+            return self.go_dump(t, f"time bank: {self.time_left(t):.0f} s left, the dumps need {self.reserve_s():.0f} s ({why[:60]})")
+        near = d <= float(self.lanes["far_m"])
+        if near and st["phase"] == "dig" and not self.shifted and not st.get("scoop") and self._shift_dig_point(t, why):
+            return True
+        if near and st["phase"] == "dump" and self.dump_fails < int(self.c["dump_tries"]) - 1:
+            self.dump_fails += 1
+            self._note(f"way to dump blocked near the point ({why[:80]}): try {self.dump_fails + 1}")
+            self.near_best, self.stall_s = math.inf, 0.0
+            m._enter_step(t, "dump leg again")
+            return True
+        self.dump_fails = 0
+        return self._lane_failed(t, why)
+
+    def _lane_failed(self, t, why):
+        """The lane in use failed on this leg: take the next lane that did not (all used: the list starts again). A via step in progress is dropped."""
+        m, st = self.m, self.step
+        if st.get("via"):
+            del m.plan[m.idx]                                    # the next step is the leg itself
+            st = self.step
+        offs = list(self.lanes["offsets_m"])
+        self.lane_fail.add(self.lane)
+        if len(self.lane_fail) >= len(offs) > 1:
+            self._note("every lane failed on this leg: starting the list again", "WARN")
+            self.lane_fail = {self.lane}
+        order = [(self.lane + k) % len(offs) for k in range(1, len(offs) + 1)] if offs else []
+        nxt, pt = None, None
+        for i in order:
+            if i in self.lane_fail:
+                continue
+            pt = None if float(offs[i]) == 0.0 else self.lane_point(i)
+            if float(offs[i]) == 0.0 or pt is not None:
+                p, tw = self._pose(), self._wp(str(st["target"])[2:])
+                if pt is None or p is None or tw is None or (self._reachable(p[:2], pt) and self._reachable(pt, (tw["x"], tw["y"]))):
+                    nxt = i
+                    break
+            self.lane_fail.add(i)                                # cannot be placed here, or the rover's planner finds no route through it
+        self.near_best, self.stall_s, self.leg_s, self.near_s = math.inf, 0.0, 0.0, 0.0
+        self.best, self.best_t = math.inf, None
+        old, self.lane = self.lane, (self.lane if nxt is None else nxt)
+        self.lane_log.append(dict(t=round(t, 1), cycle=st.get("cycle"), phase=st.get("phase"), frm=old, to=self.lane, why=why[:100]))
+        if nxt is None or pt is None:
+            self._note(f"{why}: the same target again ({self.time_left(t):.0f} s of the run left)" if nxt is None else f"{why}: lane {self.lane} (direct)")
+            m._enter_step(t, "lane: direct")
+            return True
+        name = f"z_lane_{st.get('cycle')}_{st.get('phase')}_{len(self.lane_log)}"
+        m.cfg["waypoints"][name] = dict(x=pt[0], y=pt[1], yaw=None, tol_m=float(self.lanes["tol_m"]), pass_through=True)
+        m.plan.insert(m.idx, dict(kind="goto_waypoint", target=f"w:{name}", cycle=st.get("cycle"), phase=st["phase"], via=True))
+        self._note(f"{why}: other lane {self.lane} (offset {float(offs[self.lane]):+.1f} m) via ({pt[0]:.1f}, {pt[1]:.1f}); the target stays", "WARN")
+        m._enter_step(t, "lane changed")
+        return True
+
     def on_skip(self, t, why):
         """The recovery ladder gave up on this step (Mission.skip_target). True = handled here (a zone step is never queued for later)."""
         st, m = self.step, self.m
         if st.get("phase") is None:
             return False
+        if self.bank and st.get("via"):
+            return self._lane_failed(t, f"lane point not reachable ({why[:60]})")
+        if self.bank and st["kind"] == "goto_waypoint" and st["phase"] in ("dig", "dump") and not st.get("scoop"):
+            d = self._dist(str(st["target"])[2:])
+            if st["phase"] == "dump" and not self.lanes["enabled"]:       # no lanes: the same leg again, the cycle is never ended
+                self._note(f"way to dump blocked ({why[:80]}): again", "WARN")
+                m._enter_step(t, "dump leg again")
+                return True
+            return self.leg_blocked(t, f"blocked ({why[:80]})", d)
         if st["phase"] == "reloc":
             m._next(t, "could not reach the start tags: straight to dump")
         elif st["kind"] == "excavate":                          # digging itself was given up (too steep here); before 2026-12-23 a crash: no target
@@ -366,20 +536,8 @@ class ZoneRun:
         elif st["kind"] == "dump":
             m._next(t, f"dump step given up ({why[:60]})")
         elif st["phase"] == "dig":
-            wp, sp = self._wp(str(st["target"])[2:]), m.cfg["start_pose"]
-            s = float(self.c["retry_shift_m"])
-            d = math.hypot(sp["x"] - wp["x"], sp["y"] - wp["y"])
-            if self.shifted or st.get("scoop") or s <= 0 or d < 2 * s:
+            if st.get("scoop") or not self._shift_dig_point(t, why):
                 return self.go_dump(t, f"the excavation point is blocked ({why[:80]})")
-            self.shifted = True
-            wp["x"] += (sp["x"] - wp["x"]) / d * s
-            wp["y"] += (sp["y"] - wp["y"]) / d * s
-            if "cx" in wp and self.dig_cfg["method"] == "spot":     # random spot + shift may be too far from the given point to count
-                r, keep = math.hypot(wp["x"] - wp["cx"], wp["y"] - wp["cy"]), float(wp["tol_m"]) - float(self.dig_cfg["keep_in_m"])
-                if r > keep > 0:
-                    wp["x"], wp["y"] = wp["cx"] + (wp["x"] - wp["cx"]) * keep / r, wp["cy"] + (wp["y"] - wp["cy"]) * keep / r
-            self._note(f"the excavation point is blocked: one try up to {s:.2f} m nearer the start")
-            m._enter_step(t, "dig point moved")
         else:
             self.dump_fails += 1
             if self.dump_fails >= int(self.c["dump_tries"]):
@@ -390,6 +548,25 @@ class ZoneRun:
             else:
                 self._note(f"way to dump blocked ({why[:80]}): try {self.dump_fails + 1}")
                 m._enter_step(t, "dump leg again")
+        return True
+
+    def _shift_dig_point(self, t, why):
+        """The dig point of this cycle moves retry_shift_m nearer the start (once per cycle) and the leg starts again. False = not possible."""
+        m, st = self.m, self.step
+        wp, sp = self._wp(str(st["target"])[2:]), m.cfg["start_pose"]
+        s = float(self.c["retry_shift_m"])
+        d = math.hypot(sp["x"] - wp["x"], sp["y"] - wp["y"])
+        if self.shifted or s <= 0 or d < 2 * s:
+            return False
+        self.shifted = True
+        wp["x"] += (sp["x"] - wp["x"]) / d * s
+        wp["y"] += (sp["y"] - wp["y"]) / d * s
+        if "cx" in wp and self.dig_cfg["method"] == "spot":     # random spot + shift may be too far from the given point to count
+            r, keep = math.hypot(wp["x"] - wp["cx"], wp["y"] - wp["cy"]), float(wp["tol_m"]) - float(self.dig_cfg["keep_in_m"])
+            if r > keep > 0:
+                wp["x"], wp["y"] = wp["cx"] + (wp["x"] - wp["cx"]) * keep / r, wp["cy"] + (wp["y"] - wp["cy"]) * keep / r
+        self._note(f"the excavation point is blocked: one try up to {s:.2f} m nearer the start")
+        m._enter_step(t, "dig point moved")
         return True
 
     def mech_failed(self, what, t):
@@ -422,7 +599,8 @@ class ZoneRun:
         """On the dig leg a blocked spot gets ONE recovery, not the whole ladder; digging on a slope that trips the tilt stop gets two."""
         if self.competition and self.step["kind"] == "excavate" and kind == "tilt":
             return n > 2
-        return self.competition and self.step["phase"] in ("dig", "reloc") and kind in ("no_path", "stuck", "dither", "stall", "not_found", "lost") and n > 1
+        phases = ("dig", "reloc") + (("dump",) if self.bank and self.lanes["enabled"] and self.step["kind"] == "goto_waypoint" else ())
+        return self.competition and self.step["phase"] in phases and kind in ("no_path", "stuck", "dither", "stall", "not_found", "lost") and n > 1
 
     def owns_lost_pose(self):
         return self.active and (self.step["phase"] == "dig" or self.tag_dist() > float(self.c["tag_view_m"]))

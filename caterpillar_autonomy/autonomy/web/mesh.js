@@ -70,14 +70,21 @@
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wire ? bufW : bufI);
     gl.drawElements(wire ? gl.LINES : gl.TRIANGLES, wire ? nWire : nIdx, gl.UNSIGNED_INT, 0);
   }
+  var shown = "", busy = false;
   function load() {
-    var kind = document.getElementById("kind").value; msg.textContent = "loading " + kind + " ...";
+    if (busy) return;
+    var kind = document.getElementById("kind").value, same = kind === shown; busy = true; if (!same) msg.textContent = "loading " + kind + " ...";
+    document.getElementById("legend").style.display = kind === "terrain" ? "block" : "none";
     fetch("/api/mesh.ply?kind=" + kind).then(function (r) {
       if (!r.ok) return r.json().then(function (j) { throw new Error(kind + ": " + (j.state || r.status)); });
       return r.arrayBuffer();
-    }).then(function (b) { var m = parsePly(b); upload(m); msg.textContent = m.nf + " triangles, " + m.nv + " vertices"; draw(); })
-      .catch(function (e) { msg.textContent = String(e.message || e); });
+    }).then(function (b) { var m = parsePly(b), view0 = Object.assign({}, cam); upload(m); if (same) cam = view0; shown = kind; msg.textContent = m.nf + " triangles, " + m.nv + " vertices"; draw(); })
+      .catch(function (e) { msg.textContent = String(e.message || e); }).then(function () { busy = false; });
+    if (kind === "terrain") fetch("/api/mesh/status?kind=terrain").then(function (r) { return r.json(); }).then(function (j) {
+      var a = (j.info || {}).area_m2 || {}; document.getElementById("area").textContent = Object.keys(a).length ? "  |  m²: " + Object.keys(a).map(function (k) { return k + " " + a[k]; }).join(", ") : "";
+    }).catch(function () {});
   }
+  setInterval(function () { if (document.getElementById("live").checked && !document.hidden) load(); }, 3000);
   var drag = null;
   cv.addEventListener("pointerdown", function (e) { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; cv.setPointerCapture(e.pointerId); });
   cv.addEventListener("pointerup", function () { drag = null; });

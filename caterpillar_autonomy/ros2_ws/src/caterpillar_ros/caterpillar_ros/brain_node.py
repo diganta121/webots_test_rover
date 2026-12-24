@@ -18,6 +18,10 @@ mission_node: Start goes to the core. RTAB-Map owns /map and map->odom, so the c
 explorer.odom_source == "fused" (read once in __init__ as self.odom_fused): the odom->base_link TF and /odom carry the core's tag-corrected
 pose (core.ekf.x) instead of the raw odometry, so RTAB-Map's odometry is the corrected pose; falls back to the raw odometry until the
 filter is initialised. Default "raw" = unchanged.
+With "fused" the frame `odom` IS the arena frame (the core's own pose is odom -> base_link, the internal frame, x right / y up), so two
+things of ours are exact in it and go to Nav2 in frame `odom`: the floor map as costs (/terrain/costs, a StaticLayer in pursuit mode) and
+our route (core.route.result) as a FollowPath action instead of NavigateToPose when it is fresh (autonomy/explorer.py ActionChooser). The
+core's SafetySupervisor caps the speed by ground class (terrain.use.speed); nothing here does that.
 
 Control thread: runs app.tick() on every new state (or after state_timeout_s without one, which lets the core see the link as lost).
 If the thread dies, the motors are stopped and the node exits with an error. Nothing may keep driving on a dead loop.
@@ -44,7 +48,7 @@ from std_msgs.msg import Header, String
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 from action_msgs.msg import GoalStatus
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import FollowPath, NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
 from std_srvs.srv import Empty
 from rclpy.action import ActionClient
@@ -74,6 +78,11 @@ NAVS = ("native", "nav2", "explorer")
 MAP_HZ, PLAN_HZ, MARKER_HZ, HAZARD_HZ, GUARD_HZ = 2.0, 2.0, 2.0, 5.0, 10.0
 NAV2_GOAL_TTL_S = 0.4          # Nav2 cmd_vel: each command drives this long (the core's own clamp applies on top)
 NAV2_ACTION = "navigate_to_pose"
+FOLLOW_ACTION = "follow_path"
+FOLLOW_CONTROLLER_ID = "FollowPath"          # the controller plugin id in config/nav2_explorer.yaml
+FOLLOW_GOAL_CHECKER_ID = "goal_checker"      # ... and its goal / progress checkers
+FOLLOW_PROGRESS_CHECKER_ID = "progress_checker"
+TERRAIN_COSTS_TOPIC = "/terrain/costs"       # the same name as map_topic of terrain_layer in config/nav2_explorer.yaml
 GOAL_STATUS_TEXT = {GoalStatus.STATUS_ABORTED: "aborted", GoalStatus.STATUS_CANCELED: "canceled", GoalStatus.STATUS_UNKNOWN: "unknown status"}
 
 
@@ -149,7 +158,11 @@ class BrainNode(Node):
         if self.nav == "explorer":              # before the App is built: the core then owns the ExternalDrive hand-over
             ov.setdefault("explorer", {})["enabled"] = True
             cfg["explorer"]["enabled"] = True
-        self.odom_fused = self.nav == "explorer" and str(cfg["explorer"].get("odom_source", "raw")) == "fused"
+        from . import params
+        explorer = self.nav == "explorer"
+        self.odom_fused = explorer and params.odom_fused(cfg)
+        self.lidar_only = explorer and params.lidar_only(cfg)                   # no RTAB-Map: map = odom = the arena frame
+        self.plan_frame = params.plan_frame(cfg) if explorer else "map"         # the frame Nav2 plans in: goals are sent in it
         self.lc = lc
         stride = max(1, int(cfg["depth"]["stride"]) // max(1, int(lc["depth_stride"])))     # the camera node sent it reduced
         web = bool(self.get_parameter("dashboard").value)
@@ -205,6 +218,7 @@ class BrainNode(Node):
         self.pub_map = self.create_publisher(OccupancyGrid, "/core/map" if explorer else "/map", MAP_QOS)
         self.pub_plan = self.create_publisher(Path, "/core/plan" if explorer else "/plan", RELIABLE5)
         self.pub_markers = self.create_publisher(MarkerArray, "/markers", RELIABLE5)
+        self.pub_hard = self.create_publisher(PointCloud2, "/hazards_hard", RELIABLE2) if explorer else None    # for the global costmap (cleanmap)
         self.pub_hazards = self.create_publisher(PointCloud2, "/hazards", RELIABLE2)   # reliable serves both kinds of subscriber (RViz, costmaps)
         self.tf = TransformBroadcaster(self)
         self.create_subscription(RoverState, "/rover/state", self._on_state, RELIABLE)
@@ -236,16 +250,26 @@ class BrainNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.nav_client = ActionClient(self, NavigateToPose, NAV2_ACTION)
-        self._goal_todo = None           # the goal taken from the core and not yet sent (no TF yet, or Nav2 not up)
-        self._goal_handle = None         # the Nav2 goal handle of the goal in flight
-        self._goal_seq = None            # its ExternalDrive seq
-        self._canceled_seq = None        # a goal we cancelled: its result is not reported as a failure
+        from autonomy.explorer import ActionChooser, ActionSlot
+        self.follow_client = ActionClient(self, FollowPath, FOLLOW_ACTION)
+        # Our route is in the arena frame = odom only with odom_source fused; otherwise NavigateToPose always (ActionChooser.use_route)
+        self.chooser = ActionChooser(self.cfg, use_route=self.odom_fused)
+        self.slot = ActionSlot(float(ex["cancel_wait_s"]))      # one Nav2 action in flight at most
+        self._want = None                # what the chooser wants sent and is not sent yet (no TF yet, Nav2 not up, a cancel to wait for)
+        self._handles = {}               # send_id -> goal handle (accepted goals)
+        self._clear_clients = {}         # service name -> client (_clear_costmaps)
+        self._once = set()               # messages logged once (a stale / missing route or costs never repeats a warning)
+        self._costs_key = None           # (classes rev, elevation rev) of the last /terrain/costs published
+        self.pub_costs = None
         self._pose_epoch = 0             # core.pose_epoch the maps belong to
         self._map_wait = 0.0             # no goal before this time (monotonic): RTAB-Map was just started again
         self.align = {}                  # last alignment numbers (also in the "ALIGN" log line)
         self.create_subscription(Twist, "/cmd_vel", self._on_explorer_cmd_vel, RELIABLE5)
         self.create_timer(1.0 / float(ex["goal_hz"]), self._tick_explorer, clock=STEADY)
         self.create_timer(1.0 / float(ex["align_log_hz"]), self._tick_align, clock=STEADY)
+        if self.odom_fused:                  # frame odom is exact only then (see _tick_costs); another odom_source: nothing is published
+            self.pub_costs = self.create_publisher(OccupancyGrid, TERRAIN_COSTS_TOPIC, MAP_QOS)
+            self.create_timer(1.0 / float(ex["terrain_costs"]["hz"]), self._tick_costs, clock=STEADY)
 
     def _wire_gui(self):
         # the stack's ros/ package (GUI bridge, topic names, QoS): the same objects ros/wrapper_node.py uses
@@ -361,24 +385,92 @@ class BrainNode(Node):
         with self.app.lock:
             self.app.core.ext_cmd(float(m.linear.x), float(m.angular.z))
 
+    def _log_once(self, key, msg, level="warn"):
+        if key not in self._once:
+            self._once.add(key)
+            getattr(self.get_logger(), level)(msg)
+
     def _tick_explorer(self):
-        """Hands the core's goal to Nav2 and cancels the Nav2 goal when the navigator no longer asks for one (executor thread)."""
+        """Hands the core's goal to Nav2 and cancels the Nav2 action when the navigator no longer asks for one (executor thread). The chooser
+        decides NavigateToPose or FollowPath (our route); the slot lets one action drive at a time (cancel, wait for the answer, then send)."""
         with self.app.lock:
             core = self.app.core
             g = core.ext.pending()
+            clear = core.ext.take_clear()
             cancel = bool(core.ext.cancel_wanted)
             core.ext.cancel_wanted = False
             epoch = core.pose_epoch
+            t = float(core.t_prev or 0.0)
+            goal = g if g is not None else (dict(core.ext.goal) if (self.chooser.cur is not None and core.ext.goal is not None) else None)
+            route = getattr(core, "route", None)
+            result = None if route is None else route.result
+            pose_xy = [float(v) for v in core.ekf.x[:2]] if core.ekf.initialised else None
         if epoch != self._pose_epoch:
             self._pose_epoch = epoch
             self._restart_maps()
-        if g is not None:
-            self._goal_todo = g
+        elif clear:
+            self._clear_costmaps()
+        if goal is not None:
+            try:
+                want = self.chooser.decide(t, goal, result, pose_xy)
+            except Exception as e:                       # noqa: BLE001  a broken route must never stop the drive: Nav2's own planner then
+                self._log_once("route", f"explorer: our route could not be used ({e!r}), NavigateToPose only")
+                self.chooser.use_route = False
+                want = self.chooser.decide(t, goal, None, pose_xy)
+            if want is not None:
+                self._want = want
+                self.get_logger().info(f"explorer: goal {want['seq']} -> {self.chooser.why}")
         if cancel:
-            self._goal_todo = None
-            self._cancel_nav_goal()
-        if self._goal_todo is not None and time.monotonic() >= self._map_wait and self._send_explorer_goal(self._goal_todo):
-            self._goal_todo = None
+            self._want = None
+            self.chooser.reset()
+            if self.slot.cancel_now(time.monotonic()):
+                self._cancel_inflight()
+        if self._want is not None and time.monotonic() >= self._map_wait:
+            self._advance_want()
+
+    def _advance_want(self):
+        """One step towards sending self._want: send it when nothing is in flight, else cancel what is and wait for its answer."""
+        step = self.slot.step(time.monotonic())
+        if step == "cancel":
+            self._cancel_inflight()
+        elif step == "send":
+            if self.slot.cur is None and any(self._handles):      # the slot forgot an action that never answered: do not leave it running
+                self._log_once("slot", "explorer: an old Nav2 action never answered its cancel, it was forgotten")
+                self._cancel_all_handles()
+            w = self._want
+            sent = self._send_follow(w) if w["kind"] == "follow" else self._send_explorer_goal(w["goal"], w)
+            if sent:
+                self._want = None
+
+    def _clear_costmaps(self):
+        """A try on this leg failed: both Nav2 costmaps start again from the maps and the sensors, before the goal is sent again (retry_s later)."""
+        done = 0
+        for n, types in self.get_service_names_and_types():
+            if types == ["nav2_msgs/srv/ClearEntireCostmap"] and n.rsplit("/", 1)[-1].startswith("clear_entirely_"):
+                if n not in self._clear_clients:
+                    self._clear_clients[n] = self.create_client(ClearEntireCostmap, n)
+                self._clear_clients[n].call_async(ClearEntireCostmap.Request())
+                done += 1
+        self.get_logger().info(f"explorer: a try failed, {done} costmaps cleared; in front: {self._what_is_in_front()}")
+
+    def _what_is_in_front(self):
+        """For the log: what each source holds in the 1.2 m ahead of the nose, so that a failed try says which layer stopped it. Never raises."""
+        try:
+            with self.app.lock:
+                core = self.app.core
+                now, pose = core.t_prev or 0.0, [float(v) for v in core.ekf.x[:3]]
+                near = {k: np.asarray(p, float).reshape(-1, 2) for k, (t, p) in core.safety.extra.items() if len(p) and now - t < 1.0}
+                tr = core.terrain
+                if tr is not None and tr.classes is not None and tr.seen_now is not None and tr.classes.shape == (tr.emap.ny, tr.emap.nx):
+                    from autonomy.terrain import classes as K
+                    e = tr.emap
+                    iy, ix = np.nonzero(np.isin(tr.classes, K.IMPASSABLE) & tr.seen_now)
+                    near["floor map"] = to_robot_points(pose, np.column_stack([e.ox + (ix + 0.5) * e.res, e.oy + (iy + 0.5) * e.res]))
+            half = 0.5 * float(self.cfg["robot"]["length_m"])
+            n = {k: int(((p[:, 0] > 0.0) & (p[:, 0] < half + 1.2) & (np.abs(p[:, 1]) < 0.45)).sum()) for k, p in near.items()}
+            return ", ".join(f"{k} {v}" for k, v in n.items() if v) or "nothing of ours"
+        except Exception as e:                           # noqa: BLE001  a log line only
+            return f"unknown ({e!r})"
 
     def _restart_maps(self):
         """The start position was just found from the tags: the pose jumped, and what RTAB-Map and the costmaps drew before is in the wrong place."""
@@ -392,25 +484,29 @@ class BrainNode(Node):
                 self.create_client(ClearEntireCostmap, n).call_async(ClearEntireCostmap.Request())
                 done.append(n)
         self._map_wait = time.monotonic() + 1.5
-        if not any("reset" in n for n in done):
+        if not self.lidar_only and not any("reset" in n for n in done):
             self.get_logger().error("explorer: RTAB-Map's reset service was not found: its map keeps the wrong start position")
         self.get_logger().info("explorer: start position found, maps started again: " + ", ".join(done))
 
     def _rtab_pose(self):
         """map->base_link (RTAB-Map's pose of the rover) as (x, y, yaw), or None. Never waits (see _wire_explorer)."""
+        return self._frame_pose("map")
+
+    def _frame_pose(self, frame):
+        """frame->base_link as (x, y, yaw), or None. Never waits."""
         try:
-            tf = self.tf_buffer.lookup_transform("map", "base_link", Time(), timeout=Duration(seconds=0.0))
+            tf = self.tf_buffer.lookup_transform(frame, "base_link", Time(), timeout=Duration(seconds=0.0))
         except TransformException:
             return None
         q = tf.transform.rotation
         return (float(tf.transform.translation.x), float(tf.transform.translation.y), 2.0 * math.atan2(q.z, q.w))
 
-    def _send_explorer_goal(self, g):
-        """Sends one robot-relative goal g (ExternalDrive.pending()) to Nav2 in the map frame. True when it was sent; False (no TF yet, or
-        Nav2 not up) keeps it for the next tick."""
-        pose = self._rtab_pose()
+    def _send_explorer_goal(self, g, want):
+        """Sends one robot-relative goal g (ExternalDrive.pending()) to Nav2 as NavigateToPose in the frame Nav2 plans in. True when it was sent; False
+        (no TF yet, or Nav2 not up) keeps it for the next tick."""
+        pose = self._frame_pose(self.plan_frame)
         if pose is None:
-            self.get_logger().warn("explorer: no map->base_link yet (RTAB-Map not up?), goal kept", throttle_duration_sec=5.0)
+            self.get_logger().warn(f"explorer: no {self.plan_frame}->base_link yet, goal kept", throttle_duration_sec=5.0)
             return False
         if not self.nav_client.server_is_ready():
             self.get_logger().warn("explorer: Nav2 navigate_to_pose server not ready, goal kept", throttle_duration_sec=5.0)
@@ -425,44 +521,128 @@ class BrainNode(Node):
             dx, dy = gx - bx, gy - by
             gyaw = math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-6 else byaw
         ps = PoseStamped()
-        ps.header = Header(frame_id="map", stamp=self.get_clock().now().to_msg())
+        ps.header = Header(frame_id=self.plan_frame, stamp=self.get_clock().now().to_msg())
         ps.pose.position.x, ps.pose.position.y = gx, gy
         ps.pose.orientation = yaw_quat(math.atan2(math.sin(gyaw), math.cos(gyaw)))
-        self._cancel_nav_goal()                      # one goal at a time: the new one replaces the old
-        seq = int(g["seq"])
         goal = NavigateToPose.Goal()
         goal.pose = ps
-        self._goal_seq = seq
-        self.nav_client.send_goal_async(goal).add_done_callback(lambda f: self._on_goal_response(seq, f))
+        self._start_action(self.nav_client, goal, want)
         return True
 
-    def _cancel_nav_goal(self):
-        if self._goal_handle is None:
-            return
-        self._canceled_seq = self._goal_seq
-        self._goal_handle.cancel_goal_async()
-        self._goal_handle = None
+    def _send_follow(self, want):
+        """Sends OUR route (want["path"], arena frame = odom) as a FollowPath action: the controller drives the path, no planner. False keeps it."""
+        if not self.follow_client.server_is_ready():
+            self.get_logger().warn("explorer: Nav2 follow_path server not ready, route kept", throttle_duration_sec=5.0)
+            return False
+        from autonomy.explorer import path_yaws
+        stamp = self.get_clock().now().to_msg()
+        pts = want["path"]
+        path = Path()
+        path.header = Header(frame_id="odom", stamp=stamp)
+        for (x, y), yaw in zip(pts, path_yaws(pts)):
+            ps = PoseStamped()
+            ps.header = Header(frame_id="odom", stamp=stamp)
+            ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+            ps.pose.orientation = yaw_quat(float(yaw))
+            path.poses.append(ps)
+        goal = FollowPath.Goal()
+        goal.path = path
+        goal.controller_id = FOLLOW_CONTROLLER_ID
+        goal.goal_checker_id = FOLLOW_GOAL_CHECKER_ID
+        goal.progress_checker_id = FOLLOW_PROGRESS_CHECKER_ID
+        self._start_action(self.follow_client, goal, want)
+        return True
 
-    def _on_goal_response(self, seq, future):
+    def _start_action(self, client, goal, want):
+        send_id = int(want["send_id"])
+        self.slot.started(want)
+        client.send_goal_async(goal).add_done_callback(lambda f: self._on_goal_response(send_id, f))
+
+    def _cancel_inflight(self):
+        """Cancel the action in flight. One not accepted yet is cancelled in _on_goal_response. The slot waits for the answer."""
+        c = self.slot.cur
+        h = None if c is None else self._handles.get(c["send_id"])
+        if h is not None:
+            h.cancel_goal_async()
+
+    def _cancel_all_handles(self):
+        for h in list(self._handles.values()):
+            h.cancel_goal_async()
+        self._handles.clear()
+
+    def _on_goal_response(self, send_id, future):
         handle = future.result()
+        c = self.slot.cur
+        known = c is not None and c["send_id"] == send_id
         if not handle.accepted:
-            self._report_goal(seq, False, "goal rejected by Nav2")
+            if known:
+                self.slot.finished(send_id)
+                self._report_send(send_id, False, "goal rejected by Nav2")
             return
-        self._goal_handle = handle
-        handle.get_result_async().add_done_callback(lambda f: self._on_goal_result(seq, f))
+        if not known:                                # forgotten (never answered its cancel) or superseded: it must not drive
+            handle.cancel_goal_async()
+            return
+        self._handles[send_id] = handle
+        handle.get_result_async().add_done_callback(lambda f: self._on_goal_result(send_id, f))
+        if c["cancel_t"] is not None:                # cancelled while it was being accepted
+            handle.cancel_goal_async()
 
-    def _on_goal_result(self, seq, future):
-        if self._goal_handle is not None and seq == self._goal_seq:
-            self._goal_handle = None
+    def _on_goal_result(self, send_id, future):
+        self._handles.pop(send_id, None)
+        known, ours = self.slot.finished(send_id)
+        if not known:
+            return
         status = future.result().status
-        if status == GoalStatus.STATUS_CANCELED and seq == self._canceled_seq:
+        if ours and status == GoalStatus.STATUS_CANCELED:
             return                                   # we cancelled it ourselves: not a failure
         text = GOAL_STATUS_TEXT.get(status, f"status {status}")
-        self._report_goal(seq, status == GoalStatus.STATUS_SUCCEEDED, text)
+        self._report_send(send_id, status == GoalStatus.STATUS_SUCCEEDED, text)
 
-    def _report_goal(self, seq, ok, text):
+    def _report_send(self, send_id, ok, text):
+        """The result of send `send_id` goes to the core only while it is still the chooser's current send (an old action never counts for a new one)."""
+        seq = self.chooser.report(send_id)
+        if seq is None:
+            return
         with self.app.lock:
             self.app.core.ext.on_result(seq, ok, self.app.core.t_prev or 0.0, text)
+
+    def _tick_costs(self):
+        """/terrain/costs: the core's floor map as Nav2 occupancy values (explorer.terrain_costs), on change, at most explorer.terrain_costs.hz.
+        FRAME: `odom`. With explorer.odom_source fused, odom -> base_link is the core's own pose (core.ekf.x, _after_tick / _send_tf), and the
+        floor map is in the core's frame (internal: x right, y up), so the map's cells are exact in `odom` and need no transform. That holds only
+        while the filter is initialised (before, odom -> base_link is the raw odometry): nothing is published until then. A pose jump (tag fix)
+        moves odom -> base_link, the map stays where it is; the core itself drops the cells measured since the last fix. Without the floor
+        map or the filter this does nothing; an error is logged once and never reaches the drive."""
+        try:
+            from autonomy.explorer import terrain_cost_grid, terrain_cost_table
+            with self.app.lock:
+                core = self.app.core
+                tr = core.terrain
+                if tr is None or tr.classes is None or tr.seen_now is None or not core.ekf.initialised:
+                    return
+                e = tr.emap
+                g = core.grid if core.f["lidar"] else None         # both sensors: walls and tall things the LiDAR sees are added to the floor map
+                key = (tr.cls_rev, e.rev, None if g is None else g.rev)
+                if key == self._costs_key or tr.classes.shape != (e.ny, e.nx):
+                    return
+                cls, seen, suspect = tr.classes.copy(), tr.seen_now.copy(), tr.suspect()
+                res, ox, oy, nx, ny = float(e.res), float(e.ox), float(e.oy), int(e.nx), int(e.ny)
+                solid = None
+                if g is not None:
+                    from autonomy.terrain.route import sample_mask
+                    solid = sample_mask(g.L > g.thresh, g, e)
+            data = terrain_cost_grid(cls, seen, suspect, terrain_cost_table(self.cfg), solid)
+            m = OccupancyGrid()
+            m.header = Header(frame_id="odom", stamp=self.get_clock().now().to_msg())
+            m.info.resolution = res
+            m.info.width, m.info.height = nx, ny
+            m.info.origin.position.x, m.info.origin.position.y = ox, oy
+            m.info.origin.orientation.w = 1.0
+            m.data = data.ravel().tolist()
+            self.pub_costs.publish(m)
+            self._costs_key = key
+        except Exception as e:                       # noqa: BLE001  the costs are advisory: Nav2 keeps the last map (transient local) or none
+            self._log_once("costs", f"explorer: /terrain/costs not published ({e!r}); Nav2 keeps its last floor map or none")
 
     def _tick_align(self):
         """The map-alignment check (ALIGN line, 1 Hz): RTAB-Map's pose of the rover, the core's own pose and the simulator's truth."""
@@ -550,6 +730,9 @@ class BrainNode(Node):
 
     def _send_tf(self, stamp, odom, ekf_pose):
         self.tf.sendTransform([self._tf("odom", "base_link", stamp, odom)])
+        if self.lidar_only:                          # no RTAB-Map: odom is the arena frame already (odom_fused)
+            self.tf.sendTransform([self._tf("map", "odom", stamp, (0.0, 0.0, 0.0))])
+            return
         if self.nav == "explorer":                   # RTAB-Map publishes map->odom
             return
         if ekf_pose is not None:
@@ -659,7 +842,7 @@ class BrainNode(Node):
         """Our safety's hazards for Nav2's costmap (topic /hazards). Native / nav2 modes: world points in frame map (the core pose).
         Explorer mode: robot-frame points in frame base_link, because RTAB-Map owns the map frame and its origin is not the core's."""
         explorer = self.nav == "explorer"
-        pts = []
+        pts, hard = [], []                 # hard: what no map holds (HAZARD_PREFIXES + craters), for the global costmap of a clean map
         with self.app.lock:
             core = self.app.core
             now = core.t_prev or 0.0
@@ -670,14 +853,20 @@ class BrainNode(Node):
                 for name, (t, p) in list(core.safety.extra.items()):
                     if name.startswith(self.hazard_prefixes) and now - t <= max_age and len(p):
                         pts.append(np.asarray(p, float).reshape(-1, 2) if explorer else to_world(pose, p))
+                        if name.startswith(HAZARD_PREFIXES):
+                            hard.append(pts[-1])
             for it in (core.obstacles.items if core.obstacles else []):
                 if it.get("kind") == "crater" and (pose is not None or not explorer):
                     disc = crater_disc(float(it["x"]), float(it["y"]), float(it.get("r", 0.1)))
                     pts.append(to_robot_points(pose, disc) if explorer else disc)
-        flat = np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in pts]) if pts else np.zeros((0, 2), np.float32)
-        arr = np.column_stack([flat, np.full(len(flat), HAZARD_Z_M, np.float32)]) if len(flat) else np.zeros((0, 3), np.float32)
-        frame = "base_link" if explorer else "map"
-        self.pub_hazards.publish(common.make_cloud(Header(frame_id=frame, stamp=self.get_clock().now().to_msg()), ("x", "y", "z"), arr))
+                    hard.append(pts[-1])
+        hdr = Header(frame_id="base_link" if explorer else "map", stamp=self.get_clock().now().to_msg())
+        for pub, part in ((self.pub_hazards, pts), (self.pub_hard, hard)):
+            if pub is None:
+                continue
+            flat = np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in part]) if part else np.zeros((0, 2), np.float32)
+            arr = np.column_stack([flat, np.full(len(flat), HAZARD_Z_M, np.float32)]) if len(flat) else np.zeros((0, 3), np.float32)
+            pub.publish(common.make_cloud(hdr, ("x", "y", "z"), arr))
 
     # ------------------------------------------------------------------ GUI topics (as ros/wrapper_node.py)
     def _on_gui_heartbeat(self, msg):

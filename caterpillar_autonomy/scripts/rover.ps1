@@ -19,7 +19,7 @@
     webots           Webots world with the controller in io-server mode (CATERPILLAR_IO_SERVER=1), ROS nodes with source:=webots
     monitor          no robot: RViz and the operator window only
 
-  Options: -Nav native|nav2|explorer, -World NAME (webots: the world, default lunar_arena), -NoRviz, -NoGui, -Stage N (passed to the hardware host and the bringup), -MaxPwm N (bench: cap every PWM of the
+  Options: -FloorMap record|steer (with -Nav explorer: the floor map only records, or steers for this ONE run; UNVERIFIED on the rover), -Nav native|nav2|explorer, -World NAME (webots: the world, default lunar_arena), -NoRviz, -NoGui, -Stage N (passed to the hardware host and the bringup), -MaxPwm N (bench: cap every PWM of the
   Windows hardware host), -Distro cac-jazzy, -Headless (webots: no 3D view).
 
 .EXAMPLE
@@ -44,7 +44,8 @@ param(
     [string]$Distro = 'cac-jazzy',
     [switch]$Headless,
     [string]$Ai = '',
-    [switch]$NoDashboard
+    [switch]$NoDashboard,
+    [string]$FloorMap = ''
 )
 
 $Stack = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -215,6 +216,7 @@ function Invoke-Up {
         if ($Stage -ge 0) { $roverArgs += @('--stage', "$Stage") }
         if ($Ai) { $roverArgs += @('--ai', $Ai) }
         if ($NoDashboard) { $roverArgs += '--no-dashboard' }
+        if ($FloorMap) { $roverArgs += @('--floor-map', $FloorMap) }        # rover.sh checks the value
         $rc = Invoke-Rover $roverArgs
         Write-Host "ROS nodes ended with exit code $rc"
     }

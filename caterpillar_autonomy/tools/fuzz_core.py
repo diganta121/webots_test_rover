@@ -377,6 +377,7 @@ def inject(f, frame, io, core, st, rng):
         flags.add("must_stop")
     elif k == "kidnap" and not st.get("kidnapped"):
         st["kidnapped"] = True
+        st["kidnap_t"] = st.get("last_t", 0.0)
         s = io.sim
         A = io.cfg["sim"]["arena"]                                    # land INSIDE the arena (first version teleported through a wall)
         m = 0.95                                                      # > half the footprint diagonal (0.6 still put a corner through)
@@ -401,6 +402,38 @@ def _critical_window(case, io, cfg):
         s = case["sim_errors"]["serial"]
         return (float(s["from_s"]), float(s["until_s"]))
     return None
+
+
+def _nearest_obstacle(s):
+    """(distance from the rover centre to the nearest rock / box surface, 'rock' | 'box')."""
+    from autonomy.sim.kinsim import box_distance
+    near = [(math.hypot(s.x - ox, s.y - oy) - orad, "rock") for ox, oy, orad in s._circles()]
+    near += [(box_distance(b, s.x, s.y), "box") for b in s.boxes]
+    return min(near, key=lambda r: r[0]) if near else (float("nan"), "-")
+
+
+def _contact_context(io, core, cmd, tele, t, tele_end, st):
+    """State at the first contact with a rock / box: time, who drove (RC burst / just after one / just after a kidnap / autonomy), the mode,
+    the commanded v / w and the nearest obstacle. The driver tells a defect of the autonomy from a harness artefact."""
+    s = io.sim
+    if tele is not None:
+        driver = "teleop"
+    elif t - tele_end < RC_AFTER_S:
+        driver = f"autonomy {t - tele_end:.1f}s after RC burst"
+    elif st.get("kidnapped") and t - st.get("kidnap_t", -1e9) < RC_AFTER_S:
+        driver = "autonomy just after kidnap"
+    else:
+        driver = "autonomy"
+    d, kind = _nearest_obstacle(s)
+    f = core.f
+    return dict(t=round(t, 2), driver=driver, node=core.nav.node(), mode=core.nav.mode, mission=core.mission.state,
+                manual=bool(tele is not None), cmd_v=round(cmd.v, 3), cmd_w=round(cmd.w, 3), cmd_reason=str(cmd.reason)[:40],
+                true_v=round(s.v_true, 3), start_d=st.get("start_d"), t_since_kidnap=round(t - st["kidnap_t"], 1) if "kidnap_t" in st else None, pose=(round(s.x, 2), round(s.y, 2), round(s.yaw, 2)), nearest=kind, nearest_d=round(d, 2),
+                features={k: bool(f.get(k)) for k in ("camera", "imu", "encoders", "lidar", "depth", "yolo", "slam")})
+
+
+RC_AFTER_S = 5.0                         # an S1 within this many seconds after an RC burst / kidnap is attributed to the harness event
+contacts_out = []
 
 
 def run_case(case, verbose=False):
@@ -444,6 +477,7 @@ def run_case(case, verbose=False):
     crit_win = _critical_window(case, io, core_cfg)
     estop_at = case.get("estop_at")
     estop_on = False
+    st["start_d"] = round(_nearest_obstacle(io.sim)[0], 2)               # clearance at the start: a start inside the contact radius is a harness artefact
     for i in range(n):
         io.advance(dt)
         fr = io.read_frame()
@@ -492,11 +526,17 @@ def run_case(case, verbose=False):
         else:
             io.apply(cmd)
         s = io.sim
+        if s.collided and "contact" not in st:                           # the FIRST tick the simulator flags a contact: who was driving?
+            st["contact"] = _contact_context(io, core, cmd, tele, t, tele_end, st)
         w = wall_clear(io_cfg, s.x, s.y, s.yaw)
         if tele is not None:
             tele_end, tele_w = t, w
         elif w < 0.0 and (t - tele_end > 30.0 or w < min(tele_w, 0.0) - 0.02):
-            find("I4", f"footprint {-w:.2f} m through a wall at ({s.x:.2f}, {s.y:.2f}) [{core.nav.node()}]", t)
+            find("I4", f"footprint {-w:.2f} m through a wall at ({s.x:.2f}, {s.y:.2f}) [{core.nav.node()}] "
+                       f"cmd v={cmd.v:.2f} w={cmd.w:.2f} mode={core.nav.mode} {t - tele_end:.1f}s after RC burst (left {-tele_w:.2f} m) "
+                       f"features={ {k: bool(core.f.get(k)) for k in ('imu', 'encoders', 'lidar', 'depth')} }", t)
+        if tele is not None:
+            spin["anchor"] = None                                           # RC rotation is the person's, not the autonomy's spin
         if spin["anchor"] is None or math.hypot(s.x - spin["anchor"][0], s.y - spin["anchor"][1]) > 0.5:
             spin.update(anchor=(s.x, s.y), acc=0.0, last=s.yaw)
         else:
@@ -515,7 +555,15 @@ def run_case(case, verbose=False):
         if state == "DONE":
             break
     if io.sim.collided:
-        find("S1", f"collision with a rock / box (min distance {io.sim.min_dist_to_obstacle:.2f} m) [{core.nav.node()}]", io.sim.t)
+        c = st.get("contact") or {}
+        rb = io_cfg["robot"]
+        lim = 0.5 * min(rb["length_m"], rb["width_m"]) * 0.8                # the simulator's contact radius (kinsim.py, collision bookkeeping)
+        started_inside = st.get("start_d", 1e9) < lim                      # the random start was already inside it: not the autonomy's doing
+        find("H1" if started_inside else "S1", ("harness: start inside the contact radius; " if started_inside else "") + f"collision with a rock / box (min distance {io.sim.min_dist_to_obstacle:.2f} m) [{core.nav.node()}]"
+                   + (f" first contact t={c['t']} driver={c['driver']} node={c['node']} mode={c['mode']}" if c else ""),
+             c.get("t", io.sim.t))
+        if c:
+            contacts_out.append(c)
     if estop_on and not core.estop:
         find("S3", "E-STOP is off at the end of the run", io.sim.t)
     for e in list(getattr(core, "events", []) or [])[-400:]:
@@ -663,6 +711,8 @@ def main():
         print(json.dumps(c))
         r = run_case(c, verbose=True)
         print(json.dumps({k: v for k, v in r.items()}, indent=1, default=str))
+        for c in contacts_out:
+            print("FIRST CONTACT:", json.dumps(c, default=str))
         return
     ids = list(range(a.start, a.start + a.cases))
     rows = []

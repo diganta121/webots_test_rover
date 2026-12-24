@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2|explorer] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav native|nav2|explorer] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale] [--floor-map record|steer]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -27,7 +27,14 @@
 # the pids / Webots pid files (suffix _slotN for N > 0) and, above all, WHAT `down` and `status` touch: only processes whose environment holds the
 # same CATERPILLAR_SLOT (unset = 0). The ports are not set here: they come from the config overrides (tools/zone_eval.py --slot N).
 # `up` refuses a STALE build (package sources differ from ros2_ws/install: colcon copies them): run `bash scripts/rover.sh build`.
-# Option --allow-stale starts anyway (the old copies run; not for evaluations).
+# Option --allow-stale starts anyway (the old copies run; not for evaluations; REFUSED for `up hw`: the real rover never runs an old build).
+# Option --floor-map (needs --nav explorer; one run only, nothing is written to a file; FIELD_TEST.md):
+#   record  the floor map is only recorded and shown; it cannot steer, slow or stop the rover (what profiles.hardware says; the default on `up hw`)
+#   steer   the floor map steers this run: terrain.use.planner / safety / speed, terrain.route.enabled, explorer.controller pursuit, odom_source fused.
+#           UNVERIFIED on the real rover: only after Webots passed. Without the option nothing is changed (the profile and user_overrides.yaml decide).
+#   The option is passed to every ROS node through CATERPILLAR_OVERRIDES (ros2_ws/.../common.py load_for), so brain and nodes see the same config.
+# Old Nav2 setup back (NavFn + DWB): explorer.controller: dwb under `hardware: explorer:` in config/user_overrides.yaml (profiles.hardware says pursuit).
+# `up hw` writes everything it prints to logs/ros_run/ros.log too (the lines FIELD_TEST.md tells you to look for).
 # The stack folder is found from this file's location; CATERPILLAR_STACK is exported for the ROS launch files.
 # Nothing here uses `pkill python`: stops are by process group (setsid), then by the exact command patterns in NAME_PATTERNS.
 
@@ -165,7 +172,7 @@ require_fresh_build() {   # $1 = allow (true|false)
   if [ "$1" = true ]; then warn "STALE build ($WS/install): the old copies run (--allow-stale). Differences:"; printf '%s\n' "$rep"; return 0; fi
   red "STALE build: the package sources differ from the installed copies in $WS/install, and the nodes run the INSTALLED copies:"
   printf '%s\n' "$rep"
-  die "Run  bash scripts/rover.sh build  (in this distro), then start again. (--allow-stale starts anyway.)"
+  die "The build is OLD. Type:  cd $STACK_DIR && bash scripts/rover.sh build   then start again. (--allow-stale starts anyway, except on the real rover.)"
 }
 
 source_ros() {
@@ -368,11 +375,57 @@ webots_native_start() {   # args: world headless(true|false) stage(N or empty)
   echo "$LAST_PG" > "$WEBOTS_PID_FILE"
 }
 
+# ------------------------------------------------------------------ --floor-map: the config of ONE run, as JSON for CATERPILLAR_OVERRIDES
+# Pure text (no python): tests/test_hw_explorer_path.py runs this function. Keys are those of robot.yaml (terrain.use.*, terrain.route, explorer.*).
+floor_map_overrides() {   # $1 = record | steer
+  case "$1" in
+    record) printf '%s' '{"terrain":{"use":{"planner":false,"safety":false,"speed":false},"route":{"enabled":false}}}' ;;
+    steer)  printf '%s' '{"explorer":{"controller":"pursuit","odom_source":"fused"},"terrain":{"enabled":true,"use":{"planner":true,"safety":true,"speed":true},"route":{"enabled":true}}}' ;;
+    *)      return 1 ;;
+  esac
+}
+
+# What the explorer nodes will load (the same functions the launch file calls). Exit 1 = this config cannot start (reason printed).
+# $1 = source (sim|webots|hw), $2 = stage or -1, $3 = floor map (record|steer|"")
+explorer_summary() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import os
+import sys
+
+source, stage, fm = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, os.path.join(os.environ["CATERPILLAR_STACK"], "ros2_ws", "src", "caterpillar_ros"))
+from caterpillar_ros import common, params
+try:
+    cfg, _ov, _lc = common.load_for(source, stage)
+    blocks = params.explorer_blocks(cfg)
+except Exception as e:
+    print(f"EXPLORER CONFIG ERROR: {e}")
+    print("  The depth camera (depth.enabled) or the LiDAR (features.lidar) must be on, in config/user_overrides.yaml under the profile of this run.")
+    sys.exit(1)
+t, use, ex = cfg["terrain"], cfg["terrain"]["use"], cfg["explorer"]
+depth, lidar = params.range_sensors(cfg)
+mode = "RealSense + LiDAR" if depth and lidar else "RealSense only" if depth else "LiDAR only"
+steers = bool(use["planner"] or use["safety"] or use["speed"] or t["route"]["enabled"])
+names = {"pursuit": "Smac 2D planner + Regulated Pure Pursuit", "dwb": "NavFn planner + DWB (the old setup)"}
+print(f"EXPLORER SETUP (source {source}, stage {cfg['stage']}):")
+print(f"  sensors        : {mode}  (depth.enabled {depth}, features.lidar {lidar})")
+print(f"  Nav2           : {names[params.explorer_controller(cfg)]}  (explorer.controller {ex['controller']})")
+print(f"  odom_source    : {ex['odom_source']}   Nav2 plans in frame: {params.plan_frame(cfg)}")
+print(f"  floor map      : enabled {t['enabled']}, " + ("STEERS (use.planner %s, safety %s, speed %s, route %s)" % (
+    use["planner"], use["safety"], use["speed"], t["route"]["enabled"]) if steers else "records and shows only (use.* false, route off)"))
+print(f"  Nav2 map layer : {'floor map (terrain layer)' if params.terrain_layer_on(cfg) else 'RTAB-Map grid' if not params.clean_map(cfg) else 'core SLAM grid (LiDAR only)'}")
+print(f"  blocks         : {' '.join(sorted(blocks))}")
+if fm == "steer" and not (params.terrain_layer_on(cfg) and t["route"]["enabled"]):
+    print("EXPLORER CONFIG ERROR: --floor-map steer needs the depth camera and terrain.enabled (the floor map is built from depth): switch depth.enabled on.")
+    sys.exit(1)
+PY
+}
+
 # ------------------------------------------------------------------ up
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false
+  local nav=native rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false floor_map=
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -383,6 +436,7 @@ cmd_up() {
       --headless) headless=true; shift ;;           # webots: no 3D view
       --no-dashboard) web=false; shift ;;           # no calibration website
       --allow-stale) stale_ok=true; shift ;;        # start although the installed copies differ from the sources (not for evaluations)
+      --floor-map) floor_map="${2:-}"; shift 2 ;;     # record | steer, one run only (needs --nav explorer)
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
@@ -390,6 +444,19 @@ cmd_up() {
     esac
   done
   case "$nav" in native|nav2|explorer) ;; *) die "--nav must be native, nav2 or explorer" ;; esac
+  if [ -n "$floor_map" ]; then
+    floor_map_overrides "$floor_map" >/dev/null || die "--floor-map must be record or steer, got '$floor_map'"
+    [ "$nav" = explorer ] && [ "$mode" != monitor ] || die "--floor-map needs --nav explorer (and not the monitor mode)"
+    [ -z "${CATERPILLAR_OVERRIDES:-}" ] || die "--floor-map and the environment variable CATERPILLAR_OVERRIDES are both set: use one of them"
+    export CATERPILLAR_OVERRIDES="$(floor_map_overrides "$floor_map")"
+  fi
+  if [ "$mode" = hw ]; then
+    [ "$stale_ok" = false ] || die "--allow-stale is not allowed on the real rover: type  cd $STACK_DIR && bash scripts/rover.sh build"
+    [ -f "${CATERPILLAR_CONFIG_DIR:-$STACK_DIR/config}/user_overrides.yaml" ] \
+      || die "No settings file for this rover (config/user_overrides.yaml): the motors could run the wrong way round. Type:  cd $STACK_DIR && cp -n config/user_overrides.field.yaml config/user_overrides.yaml"
+    mkdir -p "$STACK_DIR/logs/ros_run"      # everything below is also written to ros.log; tee ignores Ctrl+C so that it outlives the shutdown messages
+    exec > >(trap '' INT; exec tee -a "$STACK_DIR/logs/ros_run/ros$SLOT_SUFFIX.log") 2>&1
+  fi
   [ -d "$WS/src/caterpillar_description" ] || die "no workspace at $WS"
   if [ ! -f "$WS/install/setup.bash" ]; then
     echo "The workspace is not built yet: building it first."
@@ -398,6 +465,11 @@ cmd_up() {
   require_fresh_build "$stale_ok"
   source_ros
   require_cv
+  if [ "$nav" = explorer ] && [ "$mode" != monitor ]; then
+    explorer_summary "$mode" "${stage:--1}" "$floor_map" || die "The explorer cannot start with this config (see above). Nothing was started."
+    [ -n "$floor_map" ] && warn "--floor-map $floor_map: for THIS run only, nothing is saved. UNVERIFIED on the real rover."
+  fi
+  if [ "$mode" = hw ]; then warn "REAL ROVER: wheels raised, power cut-off in reach. Nothing moves until you press Start."; fi
   if [ -s "$PIDS_FILE" ]; then
     warn "a previous run left $PIDS_FILE: stopping the groups it recorded"
     local old=()

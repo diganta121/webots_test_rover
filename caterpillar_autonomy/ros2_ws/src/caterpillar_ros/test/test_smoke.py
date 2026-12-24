@@ -35,14 +35,32 @@ def tiny_cfg():
     return dict(
         robot=dict(length_m=0.24, width_m=0.20, v_max_mps=0.35, w_max_rad_s=1.2),
         safety=dict(accel_mps2=0.6, decel_mps2=0.4, alpha_rad_s2=2.5, alpha_decel_rad_s2=4.0, margin_m=0.12),
-        explorer=dict(inflation_margin_m=0.25, footprint_padding_m=0.10,
+        explorer=dict(inflation_margin_m=0.25, footprint_padding_m=0.10, controller="dwb", odom_source="fused", pursuit_inflation_m=0.55,
                       rtabmap=dict(cell_m=0.05, range_max_m=4.0, max_ground_angle_deg=35.0, max_ground_height_m=0.15,
                                    max_obstacle_height_m=1.0, detection_rate_hz=2.0)),
         _world=types.SimpleNamespace(W=9.0, H=5.0),
         markers={0: dict(x=0.1, y=4.9, normal_yaw=-math.pi / 4, center_z=0.45, size_m=0.4),
                  1: dict(x=4.5, y=0.1, normal_yaw=math.pi / 2, center_z=0.45, size_m=0.4)},
         mission=dict(tour=[0, 1], offsets={}),
+        terrain=dict(enabled=True, use=dict(planner=True)),
     )
+
+
+def tiny_with(controller="dwb", odom="fused", terrain=True, planner=True):
+    cfg = tiny_cfg()
+    cfg["explorer"].update(controller=controller, odom_source=odom)
+    cfg["terrain"] = dict(enabled=terrain, use=dict(planner=planner))
+    return cfg
+
+
+def render_explorer(cfg, tmp_path):
+    """config/nav2_explorer.yaml as launch/explorer.launch.py fills it: blocks chosen from cfg, tokens filled, parsed."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
+    path = params.fill_file(os.path.join(root, "nav2_explorer.yaml"), params.values(cfg, use_sim_time=True), out_dir=str(tmp_path),
+                            blocks=params.explorer_blocks(cfg))
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    return text, yaml.safe_load(text)
 
 
 class TestImport:
@@ -197,6 +215,191 @@ class TestBrainHelper:
         assert sent == ["start", "stop"] and calls == ["stop"]
 
 
+class _Future:
+    def __init__(self, value=None):
+        self.value, self.callbacks = value, []
+
+    def add_done_callback(self, fn):
+        self.callbacks.append(fn)
+
+    def result(self):
+        return self.value
+
+    def finish(self, value):
+        self.value = value
+        for fn in self.callbacks:
+            fn(self)
+
+
+class _Handle:
+    def __init__(self, accepted=True):
+        self.accepted, self.cancelled, self.result_future = accepted, False, _Future()
+
+    def cancel_goal_async(self):
+        self.cancelled = True
+
+    def get_result_async(self):
+        return self.result_future
+
+
+class _Client:
+    def __init__(self):
+        self.sent, self.ready = [], True
+
+    def server_is_ready(self):
+        return self.ready
+
+    def send_goal_async(self, goal):
+        f = _Future()
+        self.sent.append((goal, f))
+        return f
+
+
+class _Logger:
+    def __init__(self):
+        self.lines = []
+
+    def __getattr__(self, name):
+        return lambda msg, **kw: self.lines.append((name, msg))
+
+
+class _Clock:
+    def now(self):
+        return types.SimpleNamespace(to_msg=lambda: None)
+
+
+def explorer_stub(stack, route_on=True):
+    """A brain_node stand-in that runs the REAL explorer methods of BrainNode against fake Nav2 clients (no ROS graph, no network)."""
+    from autonomy.explorer import ActionChooser, ActionSlot, ExternalDrive
+    ex = dict(cmd_ttl_s=0.4, goal_resend_m=0.3, retry_s=2.0, max_fails=3, silent_s=6.0, blocked_s=8.0, route_resend_m=0.10, route_goal_tol_m=0.15,
+              cancel_wait_s=3.0)
+    cfg = dict(explorer=ex, terrain=dict(route=dict(max_age_s=4.0)))
+    node = types.SimpleNamespace()
+    node.cfg = cfg
+    node.nav_client, node.follow_client = _Client(), _Client()
+    node.chooser, node.slot = ActionChooser(cfg, use_route=route_on), ActionSlot(ex["cancel_wait_s"])
+    node._want, node._handles, node._once, node._map_wait, node._pose_epoch = None, {}, set(), 0.0, 0
+    ext = ExternalDrive(cfg)
+    node.core = types.SimpleNamespace(ext=ext, t_prev=10.0, pose_epoch=0, route=types.SimpleNamespace(result=None),
+                                      ekf=types.SimpleNamespace(initialised=True, x=np.array([1.0, 2.0, 0.0])))
+    node.core.ext.results = []
+    node.app = types.SimpleNamespace(lock=__import__("threading").RLock(), core=node.core)
+    node.get_logger, node.get_clock = (lambda: _Logger()), (lambda: _Clock())
+    node.plan_frame, node.cleared = "map", []
+    node._frame_pose = lambda frame: (1.0, 2.0, 0.0)
+    node._restart_maps = lambda: None
+    node._clear_costmaps = lambda: node.cleared.append(1)
+    for name in ("_log_once", "_tick_explorer", "_advance_want", "_send_explorer_goal", "_send_follow", "_start_action", "_cancel_inflight",
+                 "_cancel_all_handles", "_on_goal_response", "_on_goal_result", "_report_send"):
+        setattr(node, name, getattr(brain_node.BrainNode, name).__get__(node))
+    return node
+
+
+def drive_goal(node, t, key=("w:g", 1), S=(4.0, 0.0)):
+    from autonomy.mathutil import Pose2D
+    node.core.t_prev = t
+    node.core.ext.drive(t, key, S, None, Pose2D(1.0, 2.0, 0.0))
+
+
+class TestExplorerActions:
+    """brain_node's explorer methods with fake Nav2 clients: which action goes out, one at a time, and whose result counts."""
+
+    def route(self, node, t, dy=0.0, ok=True):
+        goal = node.core.ext.goal["world"]
+        path = [(1.0 + 0.12 * i, 2.0 + dy) for i in range(34)]
+        node.core.route.result = dict(t=t, goal=goal, ok=ok, path=path if ok else [], mode="optimal")
+
+    def test_no_route_sends_navigate_to_pose(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        assert len(n.nav_client.sent) == 1 and not n.follow_client.sent
+
+    def test_fresh_route_goes_out_as_follow_path_in_frame_odom(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        self.route(n, 10.0)
+        n._tick_explorer()
+        assert not n.nav_client.sent and len(n.follow_client.sent) == 1
+        g = n.follow_client.sent[0][0]
+        assert g.controller_id == "FollowPath" and g.path.header.frame_id == "odom" and len(g.path.poses) == 34
+        assert g.path.poses[0].pose.orientation.w == pytest.approx(1.0)                # heading along +x
+
+    def test_route_switch_cancels_first_and_sends_after_the_cancel_answer(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()                                                   # NavigateToPose out
+        h = _Handle()
+        n.nav_client.sent[0][1].finish(h)                                    # accepted
+        self.route(n, 10.5)
+        drive_goal(n, 10.5)
+        n._tick_explorer()
+        assert h.cancelled and not n.follow_client.sent                      # the old one is cancelled; the new one waits
+        n._tick_explorer()
+        assert not n.follow_client.sent
+        h.result_future.finish(types.SimpleNamespace(status=brain_node.GoalStatus.STATUS_CANCELED))   # its answer
+        n._tick_explorer()
+        assert len(n.follow_client.sent) == 1 and len(n.nav_client.sent) == 1
+        assert n.core.ext.results == []                                      # our own cancel is not a failure
+
+    def test_a_rejected_or_old_result_never_reaches_the_new_goal(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        h = _Handle()
+        n.nav_client.sent[0][1].finish(h)
+        self.route(n, 10.5)
+        n._tick_explorer()
+        h.result_future.finish(types.SimpleNamespace(status=brain_node.GoalStatus.STATUS_ABORTED))     # the old action ended by itself
+        assert n.core.ext.results == [] and n.core.ext.fails == 0           # superseded: not reported
+        n._tick_explorer()
+        assert len(n.follow_client.sent) == 1
+        h2 = _Handle()
+        n.follow_client.sent[0][1].finish(h2)
+        h2.result_future.finish(types.SimpleNamespace(status=brain_node.GoalStatus.STATUS_ABORTED))    # the current one fails: counted once
+        assert n.core.ext.fails == 1 and len(n.core.ext.results) == 1
+
+    def test_navigator_stop_cancels_and_forgets_the_goal(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        h = _Handle()
+        n.nav_client.sent[0][1].finish(h)
+        n.core.ext.idle(11.0)
+        n._tick_explorer()
+        assert h.cancelled and n._want is None and n.chooser.cur is None
+        n.core.t_prev = 12.0
+        n._tick_explorer()
+        assert len(n.nav_client.sent) == 1 and not n.follow_client.sent      # nothing is sent behind the navigator's back
+
+    def test_route_errors_fall_back_to_navigate_to_pose(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n.core.route.result = dict(t=10.0, goal=n.core.ext.goal["world"], ok=True, path=[(0.0, 0.0), "garbage"])
+        n._tick_explorer()
+        assert len(n.nav_client.sent) == 1 and not n.follow_client.sent and not n.chooser.use_route
+
+    def test_server_not_ready_keeps_the_want(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        self.route(n, 10.0)
+        n.follow_client.ready = False
+        n._tick_explorer()
+        assert n._want is not None and not n.follow_client.sent
+        n.follow_client.ready = True
+        n._tick_explorer()
+        assert n._want is None and len(n.follow_client.sent) == 1
+
+    def test_a_late_accept_of_a_forgotten_action_is_cancelled(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        late = _Handle()
+        n.slot.finished(1)                                                  # the slot forgot send 1
+        n.nav_client.sent[0][1].finish(late)
+        assert late.cancelled
+
+
 class TestParams:
     def test_tour_goals_stand_off_in_front_of_each_tag(self):
         cfg = tiny_cfg()
@@ -220,7 +423,8 @@ class TestParams:
         root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
         vals = params.values(tiny_cfg(), use_sim_time=True)
         for name in ("nav2_params.yaml", "collision_monitor.yaml", "costmap_viz.yaml", "nav2_explorer.yaml", "rtabmap_explorer.yaml"):
-            path = params.fill_file(os.path.join(root, name), vals, out_dir=str(tmp_path))
+            blocks = params.explorer_blocks(tiny_cfg()) if name == "nav2_explorer.yaml" else None
+            path = params.fill_file(os.path.join(root, name), vals, out_dir=str(tmp_path), blocks=blocks)
             with open(path, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)
             assert isinstance(data, dict) and data
@@ -255,12 +459,103 @@ class TestParams:
     def test_explorer_template_uses_the_padded_footprint(self, tmp_path):
         import os
         root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
-        path = params.fill_file(os.path.join(root, "nav2_explorer.yaml"), params.values(tiny_cfg(), use_sim_time=True), out_dir=str(tmp_path))
+        path = params.fill_file(os.path.join(root, "nav2_explorer.yaml"), params.values(tiny_cfg(), use_sim_time=True), out_dir=str(tmp_path),
+                                blocks=params.explorer_blocks(tiny_cfg()))
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
         for costmap in ("local_costmap", "global_costmap"):
             fp = json.loads(data[costmap][costmap]["ros__parameters"]["footprint"])
             assert fp[0] == [0.22, 0.2] and len(fp) == 4
+
+    # ---- explorer.controller: dwb (today's parameters) | pursuit (Smac 2D + Regulated Pure Pursuit), the floor-map layer
+    def test_dwb_is_the_setup_before_pursuit(self, tmp_path):
+        text, d = render_explorer(tiny_with("dwb"), tmp_path)
+        assert not [ln for ln in text.splitlines() if ln.strip().startswith("#@")] and not params.TOKEN.findall(text)
+        fp = d["controller_server"]["ros__parameters"]["FollowPath"]
+        assert fp["plugin"] == "nav2_rotation_shim_controller::RotationShimController"
+        assert fp["primary_controller"] == "dwb_core::DWBLocalPlanner"
+        assert fp["max_vel_x"] == pytest.approx(0.35) and fp["critics"][0] == "RotateToGoal"
+        assert d["planner_server"]["ros__parameters"]["GridBased"] == dict(plugin="nav2_navfn_planner::NavfnPlanner", tolerance=0.3,
+                                                                             use_astar=False, allow_unknown=True)
+        old_radius = math.hypot(0.12, 0.10) + 0.5 * 0.12 + 0.25
+        for cm, layers in (("local_costmap", ["obstacle_layer", "hazard_layer", "inflation_layer"]),
+                           ("global_costmap", ["static_layer", "obstacle_layer", "hazard_layer", "inflation_layer"])):
+            c = d[cm][cm]["ros__parameters"]
+            assert c["plugins"] == layers
+            assert c["inflation_layer"]["inflation_radius"] == pytest.approx(round(old_radius, 2))
+            assert "terrain_layer" not in c and "trinary_costmap" not in c
+
+    def test_dwb_does_not_change_when_the_terrain_switches_change(self, tmp_path):
+        base = render_explorer(tiny_with("dwb", terrain=False), tmp_path)[1]
+        assert render_explorer(tiny_with("dwb", terrain=True), tmp_path)[1] == base         # the layer is a pursuit-only extra
+
+    def test_pursuit_has_the_trial_numbers(self, tmp_path):
+        text, d = render_explorer(tiny_with("pursuit", terrain=False), tmp_path)
+        assert not [ln for ln in text.splitlines() if ln.strip().startswith("#@")] and not params.TOKEN.findall(text)
+        fp = d["controller_server"]["ros__parameters"]["FollowPath"]
+        assert fp["plugin"] == "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+        assert fp["allow_reversing"] is False
+        assert fp["desired_linear_vel"] == pytest.approx(0.35) and fp["rotate_to_heading_angular_vel"] == pytest.approx(1.2)
+        assert (fp["lookahead_dist"], fp["min_lookahead_dist"], fp["max_lookahead_dist"]) == (0.6, 0.3, 0.9)
+        assert fp["regulated_linear_scaling_min_radius"] == 0.9 and fp["use_cost_regulated_linear_velocity_scaling"] is False
+        assert "primary_controller" not in fp
+        gb = d["planner_server"]["ros__parameters"]["GridBased"]
+        assert gb["plugin"] == "nav2_smac_planner::SmacPlanner2D" and gb["tolerance"] == 0.125 and gb["cost_travel_multiplier"] == 2.0
+        for cm in ("local_costmap", "global_costmap"):
+            assert d[cm][cm]["ros__parameters"]["inflation_layer"]["inflation_radius"] == pytest.approx(0.55)
+        assert d["global_costmap"]["global_costmap"]["ros__parameters"]["plugins"][0] == "static_layer"        # RTAB-Map's /map stays
+
+    def test_pursuit_with_the_floor_map_uses_it_instead_of_the_rtab_map(self, tmp_path):
+        text, d = render_explorer(tiny_with("pursuit"), tmp_path)
+        for cm in ("local_costmap", "global_costmap"):
+            c = d[cm][cm]["ros__parameters"]
+            near = ["obstacle_layer"] if cm == "local_costmap" else []              # depth marks only near the rover (docs/PLAN_NAV.md)
+            assert c["plugins"] == ["terrain_layer"] + near + ["hazard_layer", "inflation_layer"]             # before the inflation layer
+            assert "static_layer" not in c                                                                    # RTAB-Map must not overrule it on hills
+            assert c["trinary_costmap"] is False and c["use_maximum"] is True       # costmap-level: the layer's own name would be ignored
+            tl = c["terrain_layer"]
+            assert tl["plugin"] == "nav2_costmap_2d::StaticLayer" and tl["map_topic"] == brain_node.TERRAIN_COSTS_TOPIC
+            assert tl["map_subscribe_transient_local"] is True
+            assert "trinary_costmap" not in tl and "use_maximum" not in tl
+            assert c["inflation_layer"]["inflate_unknown"] is False
+        assert d["global_costmap"]["global_costmap"]["ros__parameters"]["track_unknown_space"] is False
+
+    def test_the_floor_map_layer_needs_every_switch(self):
+        assert params.terrain_layer_on(tiny_with("pursuit"))
+        assert not params.terrain_layer_on(tiny_with("dwb"))
+        assert not params.terrain_layer_on(tiny_with("pursuit", odom="raw"))        # frame odom is the arena frame only when fused: nothing published
+        assert not params.terrain_layer_on(tiny_with("pursuit", terrain=False))
+        assert not params.terrain_layer_on(tiny_with("pursuit", planner=False))
+        assert params.explorer_blocks(tiny_with("pursuit")) == {"pursuit", "terrain", "depth", "nolidar", "cleanmap"}
+        assert params.explorer_blocks(tiny_with("dwb", terrain=False)) == {"dwb", "noterrain", "depth", "nolidar", "rawmap"}
+
+    def test_a_wrong_controller_name_is_an_error(self):
+        cfg = tiny_with("pure_pursuit")
+        with pytest.raises(ValueError):
+            params.explorer_controller(cfg)
+        with pytest.raises(ValueError):
+            params.values(cfg, use_sim_time=True)
+
+    def test_select_blocks(self):
+        text = "a: 1\n#@if dwb\nb: 2\n#@endif\n#@if pursuit\nb: 3\n#@endif\nc: 4\n"
+        assert params.select_blocks(text, {"dwb"}) == "a: 1\nb: 2\nc: 4\n"
+        assert params.select_blocks(text, {"pursuit"}) == "a: 1\nb: 3\nc: 4\n"
+        assert params.select_blocks("x: 1\n", set()) == "x: 1\n"
+        both = chr(10).join(("#@if dwb depth", "x: 1", "#@endif"))              # two names = both must be on
+        assert params.select_blocks(both, {"dwb"}) == "" and params.select_blocks(both, {"dwb", "depth"}) == "x: 1"
+        for bad in ("#@if dwb\nx: 1\n", "#@endif\n", "#@if nope\n#@endif\n", "#@if dwb\n#@if pursuit\n#@endif\n#@endif\n"):
+            with pytest.raises(ValueError):
+                params.select_blocks(bad, {"dwb"})
+        with pytest.raises(ValueError):
+            params.select_blocks("x: 1\n", {"typo"})
+
+    def test_brain_node_actions_match_the_template(self, tmp_path):
+        d = render_explorer(tiny_with("pursuit"), tmp_path)[1]
+        assert brain_node.FOLLOW_ACTION == "follow_path" and brain_node.NAV2_ACTION == "navigate_to_pose"
+        cs = d["controller_server"]["ros__parameters"]
+        assert brain_node.FOLLOW_CONTROLLER_ID in cs["controller_plugins"]
+        assert brain_node.FOLLOW_GOAL_CHECKER_ID in cs["goal_checker_plugins"]
+        assert brain_node.FOLLOW_PROGRESS_CHECKER_ID in cs and "plugin" in cs[brain_node.FOLLOW_PROGRESS_CHECKER_ID]
 
     def test_fill_refuses_a_missing_token(self):
         with pytest.raises(ValueError):

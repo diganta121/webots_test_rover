@@ -1,7 +1,8 @@
 """Fills the Nav2 / collision monitor / costmap templates (config/*.yaml) from the stack config at launch time.
 
 A template is plain YAML with tokens such as __FOOTPRINT__ inside quotes. Every token must be filled: a token left over is an error,
-so a template can never reach Nav2 half-written. The values come from robot.yaml (robot.length_m / width_m / v_max_mps / w_max_rad_s)
+so a template can never reach Nav2 half-written. A template may also hold blocks ("#@if NAME" ... "#@endif" on lines of their own, see
+select_blocks): config/nav2_explorer.yaml has one copy of everything common and one block per controller / costmap variant. The values come from robot.yaml (robot.length_m / width_m / v_max_mps / w_max_rad_s)
 and the arena size (cfg["_world"].W / .H). No numbers are typed here.
 """
 import json
@@ -53,6 +54,117 @@ def explorer_inflation_m(cfg):
     pad = float((cfg.get("explorer") or {})["footprint_padding_m"])
     veto = math.hypot(hl, hw) + 0.5 * float(cfg["safety"]["margin_m"]) + float(cfg["explorer"]["inflation_margin_m"])
     return max(veto, hw + pad)
+
+
+CONTROLLERS = ("dwb", "pursuit")
+BLOCK_NAMES = ("dwb", "pursuit", "terrain", "noterrain", "depth", "nodepth", "lidar", "nolidar", "cleanmap", "rawmap")
+BT_FILE = "bt_explorer.xml"
+BLOCK_IF = "#@if "
+BLOCK_END = "#@endif"
+
+
+def explorer_controller(cfg):
+    """explorer.controller: "dwb" (NavFn + rotation shim + DWB, the setup before 2026-12-24) or "pursuit" (Smac 2D + Regulated Pure Pursuit)."""
+    name = str((cfg.get("explorer") or {})["controller"])
+    if name not in CONTROLLERS:
+        raise ValueError(f"explorer.controller must be one of {CONTROLLERS}, got {name!r}")
+    return name
+
+
+def terrain_layer_on(cfg):
+    """True when Nav2 gets our floor map as a costmap layer: pursuit controller, terrain.enabled, terrain.use.planner AND explorer.odom_source
+    fused. fused is required because /terrain/costs is published in frame `odom` and only then is odom the arena frame the floor map is in
+    (brain_node._send_tf: odom -> base_link is the core's tag-corrected pose); with another odom_source brain_node publishes nothing."""
+    terrain = cfg.get("terrain") or {}
+    use = terrain.get("use") or {}
+    return (explorer_controller(cfg) == "pursuit" and range_sensors(cfg)[0] and bool(terrain.get("enabled", False)) and bool(use.get("planner", False))
+            and str((cfg.get("explorer") or {}).get("odom_source", "raw")) == "fused")
+
+
+def range_sensors(cfg):
+    """(depth, lidar) of this run: depth.enabled and features.lidar, the two switches the core reads too (autonomy/explorer.py SensorWatch)."""
+    return bool((cfg.get("depth") or {}).get("enabled", True)), bool((cfg.get("features") or {}).get("lidar", False))
+
+
+def lidar_only(cfg):
+    depth, lidar = range_sensors(cfg)
+    return lidar and not depth
+
+
+def odom_fused(cfg):
+    """True when odom -> base_link carries the core's own pose. LiDAR only: always (RTAB-Map does not run, nothing else corrects the odometry)."""
+    return str((cfg.get("explorer") or {}).get("odom_source", "raw")) == "fused" or lidar_only(cfg)
+
+
+def clean_map(cfg):
+    """True when the global costmap stands on a persistent map in the arena frame: our floor map, or the core's SLAM grid (LiDAR only)."""
+    return lidar_only(cfg) or terrain_layer_on(cfg)
+
+
+def plan_frame(cfg):
+    """The frame Nav2 plans in: odom (= the arena frame, corrected by the tags) with a clean map, else RTAB-Map's map."""
+    return "odom" if clean_map(cfg) else "map"
+
+
+def bt_xml_path():
+    """config/bt_explorer.xml: the installed copy, else the one beside this package's sources (tests without ROS)."""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        path = os.path.join(get_package_share_directory("caterpillar_ros"), "config", BT_FILE)
+        if os.path.isfile(path):
+            return path
+    except Exception:                                    # noqa: BLE001  no ROS here, or the package is not installed
+        pass
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", BT_FILE).replace(os.sep, "/")
+
+
+def explorer_blocks(cfg):
+    """The block names that are ON for config/nav2_explorer.yaml: the controller, terrain / noterrain (terrain_layer_on), the sensors, cleanmap / rawmap."""
+    depth, lidar = range_sensors(cfg)
+    if not depth and not lidar:
+        raise ValueError("explorer needs a range sensor: switch on depth.enabled or features.lidar")
+    return {explorer_controller(cfg), "terrain" if terrain_layer_on(cfg) else "noterrain", "depth" if depth else "nodepth",
+            "lidar" if lidar else "nolidar", "cleanmap" if clean_map(cfg) else "rawmap"}
+
+
+def select_blocks(text, on):
+    """Keeps the lines of the blocks named in `on` and drops the others, and drops the marker lines themselves. A block is "#@if NAME" on a line
+    of its own up to "#@endif" ("#@if A B" = both must be on); blocks do not nest. An unknown name, a nested / unclosed block or a stray "#@endif" is an error (a typo must not
+    silently drop a block). A text without markers comes back as it is."""
+    on = set(on)
+    unknown = on - set(BLOCK_NAMES)
+    if unknown:
+        raise ValueError(f"unknown block names {sorted(unknown)}; known: {BLOCK_NAMES}")
+    out, name, keep = [], None, True
+    for n, line in enumerate(text.split("\n"), 1):
+        mark = line.strip()
+        if mark.startswith(BLOCK_IF):
+            if name is not None:
+                raise ValueError(f"line {n}: '#@if {mark[len(BLOCK_IF):].strip()}' inside the block '{name}' (blocks do not nest)")
+            name = mark[len(BLOCK_IF):].strip()
+            names = name.split()
+            if not names or any(k not in BLOCK_NAMES for k in names):
+                raise ValueError(f"line {n}: unknown block '{name}'; known: {BLOCK_NAMES}")
+            keep = all(k in on for k in names)
+        elif mark == BLOCK_END:
+            if name is None:
+                raise ValueError(f"line {n}: '#@endif' without '#@if'")
+            name, keep = None, True
+        elif keep:
+            out.append(line)
+    if name is not None:
+        raise ValueError(f"block '{name}' is never closed")
+    return "\n".join(out)
+
+
+def explorer_inflation_text(cfg):
+    """The explorer's Nav2 inflation radius as written into the template: dwb = explorer_inflation_m, pursuit = explorer.pursuit_inflation_m."""
+    if explorer_controller(cfg) == "pursuit":
+        r = float(cfg["explorer"]["pursuit_inflation_m"])
+        if r <= 0.0:
+            raise ValueError(f"explorer.pursuit_inflation_m must be > 0, got {r}")
+        return f"{r:.2f}"
+    return f"{explorer_inflation_m(cfg):.2f}"
 
 
 def box(x0, x1, y0, y1):
@@ -129,6 +241,10 @@ def values(cfg, use_sim_time):
         "__ROLL_M__": str(int(math.ceil(2.0 * math.hypot(float(world.W), float(world.H))))),
         # explorer: see explorer_inflation_m (veto radius + margin, floored at the padded inscribed radius)
         "__INFLATION__": f"{explorer_inflation_m(cfg):.2f}",
+        # nav2_explorer.yaml: dwb keeps that radius, pursuit uses explorer.pursuit_inflation_m (the trial's 0.55)
+        "__EXPLORER_INFLATION__": explorer_inflation_text(cfg),
+        "__PLAN_FRAME__": plan_frame(cfg) if "controller" in (cfg.get("explorer") or {}) else "map",
+        "__BT_XML__": bt_xml_path(),
         "__STOP_POINTS__": json.dumps(stop, separators=(",", ":")),
         "__SLOW_POINTS__": json.dumps(slow, separators=(",", ":")),
     }
@@ -149,10 +265,14 @@ def fill(text, vals):
     return out
 
 
-def fill_file(template_path, vals, out_dir=None, name=None):
-    """Fill a template file and write the result. Returns the written path. The default folder is the system temp dir (per run)."""
+def fill_file(template_path, vals, out_dir=None, name=None, blocks=None):
+    """Fill a template file and write the result. Returns the written path. The default folder is the system temp dir (per run).
+    blocks = names of the "#@if" blocks to keep (select_blocks), None = the template has none."""
     with open(template_path, "r", encoding="utf-8") as f:
-        text = fill(f.read(), vals)
+        text = f.read()
+    if blocks is not None:
+        text = select_blocks(text, blocks)
+    text = fill(text, vals)
     out_dir = out_dir or tempfile.mkdtemp(prefix="caterpillar_nav2_")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, name or os.path.basename(template_path))

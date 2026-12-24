@@ -90,6 +90,7 @@ def make_ctx(**kw):
              ext=None, trail=None,                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
              clearance=None,                        # safety corridor clearance (m from the bumper) of the last command, None = not measured
              stop_source="",                        # which safety source held the rover last ("lidar", "depth", "depth_blind" = camera blind ...), "" = none
+             route=None,                            # terrain.route.Route.result: the time-optimal way to this goal over the floor map, or None
              trav=None)                             # terrain.traversability.Traversability when terrain.steer is on (phase 4), else None
     d.update(kw)
     return SimpleNamespace(**d)
@@ -206,7 +207,8 @@ class Navigator:
         self._native_leg = -1         # the leg the explorer gave up on (our own planner drives it)
         self.marks = []               # (x, y, r, t_expire): where the safety corridor stopped the rover (ESCAPE cooldown); survives new targets
         self._steer_off_leg = -1      # phase 4: the leg on which the terrain planner failed (A* plans the rest of that leg: no chatter)
-        self.planner_used = ""        # "terrain" | "astar": who planned the last path
+        self.planner_used = ""        # "route" | "terrain" | "astar": who planned the last path
+        self.goal_w, self.goal_t = None, -1e9      # world point this leg drives to and when it was last known (the core plans the route to it)
 
     @property
     def tol(self):
@@ -567,6 +569,9 @@ class Navigator:
     def _approach(self, c, fresh):
         tr, a = self.tr, self.a
         d, beta = tr.dist, tr.beta
+        if c.pose is not None:                                 # before the hand-over: Nav2 follows the route to this point too
+            G = c.pose.to_world(tr.S)
+            self.goal_w, self.goal_t = (float(G[0]), float(G[1])), c.t
         if self._delegate(c, fresh, d):
             return self._external(c, d)
         # --- obstacle avoidance trigger (stage 5)
@@ -608,6 +613,7 @@ class Navigator:
                     self.backoff, self.backoff_t0, self.block_t = self.backoff_len(lc), 0.0, 0.0
                     self.follower.set_path([])
                     self.log("avoid: blocked and no path from here; backing off, then replanning", "INFO", "nav")
+            self._take_route(c, d)
         if self.mode == NO_PATH:                                   # _may_reverse gave up in this cycle
             return 0.0, 0.0
         if self.mode == ESCAPE:
@@ -762,6 +768,10 @@ class Navigator:
         """Global route: the terrain planner when terrain.steer is on and its traversability exists (phase 4), else A*. The terrain
         planner's path is never trusted over the grid: an empty result, an exception or a path through a lethal cell falls back to A*,
         and A* keeps the rest of that leg (hysteresis: two planners must not take turns near a hill edge). Returns a path or None."""
+        way = self._route_path(c, start, goal)
+        if way:
+            self._planner_note("route", c)
+            return way
         tc = self.cfg.get("terrain") or {}
         if tc.get("steer", False) and c.trav is not None and self._steer_off_leg != self.leg:
             why = ""
@@ -780,16 +790,47 @@ class Navigator:
             self._planner_note("astar", c)
         return path
 
+    def _route_path(self, c, start, goal):
+        """The rest of the time-optimal way (terrain.route) from here, or None: too old, for another goal, too far away, or through a cell the
+        grid calls occupied by now (then the older planners take over)."""
+        r = c.route
+        if not r or not r["ok"] or c.t - r["t"] > float(self.cfg["terrain"]["route"]["max_age_s"]) or math.dist(r["goal"], goal) > 0.15:
+            return None
+        P = r["path"]
+        d = [math.dist(p, start) for p in P]
+        k = min(range(len(P)), key=d.__getitem__)
+        if d[k] > 0.5:
+            return None
+        rest = P[k:]
+        return None if self._path_hits_lethal(c.grid, rest, over_terrain=True) else rest
+
+    def _take_route(self, c, d):
+        """Drive the planned way although nothing blocks the straight one: it is quicker / safer over this ground (terrain.route.min_gain)."""
+        r, rc = c.route, (self.cfg.get("terrain") or {}).get("route") or {}
+        if not r or not r["better"] or self.mode in (AVOID, ESCAPE, NO_PATH) or self.aligning or d < float(rc["min_dist_m"]):
+            return False
+        path = self._route_path(c, (c.pose.x, c.pose.y), self.goal_w)
+        if not path or len(path) < 2:
+            return False
+        self._planner_note("route", c)
+        self.follower.set_path(path)
+        self.avoid_t = self.replan_t = 0.0
+        s = "blocked" if math.isinf(r["straight_s"]) else f"{r['straight_s']:.0f} s"
+        self._go(AVOID, f"{r['mode']} way over this ground: {r['time_s']:.0f} s for {r['length_m']:.1f} m (straight ahead: {s})")
+        return True
+
     def _planner_note(self, who, c):
         if who != self.planner_used:
             self.planner_used = who
-            self.log(f"route planned by {'the terrain planner (terrain.steer)' if who == 'terrain' else 'A* on the occupancy grid'}", "INFO", "nav")
+            self.log(f"route planned by {dict(route='travel time over the floor map (terrain.route)', terrain='the terrain planner (terrain.steer)').get(who, 'A* on the occupancy grid')}", "INFO", "nav")
 
     @staticmethod
-    def _path_hits_lethal(grid, path):
+    def _path_hits_lethal(grid, path, over_terrain=False):
         """True when a waypoint between the first and the last lies in an OCCUPIED cell (the planner must never route through what the grid
         calls an obstacle; the start and the goal disc may lie inside a margin, as in astar)."""
         occ = grid.occupied()
+        if over_terrain:                              # a way made from the ground classes: they know better than the grid's terrain layer
+            occ = (grid.L > grid.thresh) | grid.prior | grid.blind | grid.stvl | grid.marks
         for x, y in path[1:-1]:
             ix, iy = grid.world_to_cell(x, y)
             if 0 <= ix < grid.nx and 0 <= iy < grid.ny and occ[iy, ix]:

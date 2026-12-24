@@ -5,6 +5,9 @@ Invariants (CLAUDE.md): terrain never bypasses the safety supervisor (it only AD
 (no world pose) feeds safety, the global map feeds planning; everything is behind terrain.enabled (the core builds this object only
 then); every map change bumps its rev (ElevationMap._dirty)."""
 import math
+import os
+import shutil
+import threading
 import time
 
 import numpy as np
@@ -19,6 +22,32 @@ LIMIT_DEFAULTS = {
 }
 
 
+USE_DEFAULTS = {"planner": True, "safety": True, "speed": False}        # the code's defaults = what `terrain.enabled` always did (+ no speed cap);
+                                                                        # robot.yaml profiles.hardware switches all three off (record and show only)
+
+
+# Fallbacks for keys of the persistent-map / ground-class work, used only when robot.yaml lacks the block (the yaml is the source of the numbers).
+EXTRA_DEFAULTS = {
+    "use": dict(USE_DEFAULTS),
+    "max_std_m": 0.0,
+    "anchor": {"max_jump_m": 1.0, "sigma_k": 1.0},
+    "planner": {"gain": 4.0, "remembered": 1.0},
+    "speed_factor": {"easy": 1.0, "medium": 0.6, "hard": 0.3, "unknown": 0.7, "min_mps": 0.05},      # the owner's table (robot.yaml wins): share of the top speed
+}
+
+
+def _with_extra_defaults(tc):
+    for k, v in EXTRA_DEFAULTS.items():
+        if isinstance(v, dict):
+            cur = dict(tc.get(k) or {})
+            for kk, vv in v.items():
+                cur.setdefault(kk, vv)
+            tc[k] = cur
+        else:
+            tc.setdefault(k, v)
+    return tc
+
+
 def _compose_inv(pose, delta):
     """World pose at capture time from the world pose NOW and the robot motion capture->now (expressed at capture)."""
     x, y, th = pose
@@ -31,7 +60,7 @@ def _compose_inv(pose, delta):
 class TerrainRuntime:
     def __init__(self, cfg, log=None):
         self.cfg = cfg
-        self.tc = terrain_cfg(cfg)
+        self.tc = _with_extra_defaults(terrain_cfg(cfg))
         self.log = log or (lambda *a, **k: None)
         self.emap = ElevationMap(cfg)
         self.local = LocalMap(cfg)
@@ -51,14 +80,37 @@ class TerrainRuntime:
         self._trav_t = -1e9
         self.n = 0
         self.last_cloud = None
+        self.classes = None                    # uint8 (ny, nx) on the elevation grid (classes.classify), None until the first traversability
+        self.seen_now = None                   # bool (ny, nx): cells measured in THIS run (not only remembered from a file); same moment as classes
+        self.cls_rev = 0                       # bumped when classes (or the map under them) changed: the core re-derives the planner layers
+        self._classify = None                  # classes.classify, resolved lazily (tests may set a stand-in)
+        self._cls_key = None
+        self._layers = (None, None, None)      # (key, hard bool, soft float32) on the elevation grid
+        self._dist_total, self._last_odo = 0.0, None
+        self.anchor_stats = dict(fixes=0, moved=0, dropped=0)
+        self.last_error = ""
+        # persistence (like map3d.py): the file is written on a thread from a copy; one previous copy; a bad file is ignored
+        self._wlock = threading.Lock()
+        self._wthread = None
+        self._saved_rev, self._backed_up, self._bak_ok = -1, False, True
+        self.saved_wall, self.from_file = None, 0
+
+    def use(self, name):
+        """terrain.use.<name> (planner | safety | speed): what the map may DO. Off = it only records (and shows)."""
+        u = ((self.cfg.get("terrain") if self.cfg is not None else None) or {}).get("use") or {}     # live: a dashboard switch acts at once
+        return bool(u.get(name, USE_DEFAULTS[name]))
 
     def clear(self):
         """Forget the terrain memory (global elevation map and the robot-centric local map). Called by the Arena reset: the next
         depth frames rebuild it from scratch, and the cached traversability is recomputed at once."""
-        self.emap.clear()
+        with self._wlock:                                      # a write in progress finishes first, so it cannot bring the old map back
+            self.emap.clear()
         self.local = LocalMap(self.cfg)
         self.safety_pts = np.zeros((0, 2))
         self.lethal_world = None
+        self.classes, self._cls_key, self._layers = None, None, (None, None, None)
+        self.cls_rev += 1
+        self._dist_total, self._last_odo = 0.0, None
         self._trav_t = -1e9
 
     # ------------------------------------------------------------------ per depth frame
@@ -70,21 +122,248 @@ class TerrainRuntime:
                              "WARN", "terrain", 10.0)
         self.last_cloud = cloud                                 # the STVL (stvl.py) reuses it instead of building a second one
         odo = core.hist.pose_at(fr.t) if core.hist is not None else None
-        self.local.add(cloud, odo, t=fr.t)
-        if core.ekf.initialised:
+        if self.use("safety"):                                  # the local map feeds ONLY the safety stop points
+            self.local.add(cloud, odo, t=fr.t)
+        if self.trusted(core):
             pose_cap = _compose_inv(tuple(float(v) for v in core.ekf.x[:3]), core.hist.delta(fr.t))
-            self.emap.integrate(cloud, pose_cap, float(core.ekf.pos_std), fr.t)
+            self.emap.integrate(cloud, pose_cap, float(core.ekf.pos_std), fr.t, dist=self._dist(odo))
         self.n += 1
-        self.safety_pts = self._local_lethal(core, t)
+        self.safety_pts = self._local_lethal(core, t) if self.use("safety") else np.zeros((0, 2))
         hz = float(self.tc.get("trav_hz", 2.0))
         if self.trav is not None and t - self._trav_t >= 1.0 / max(hz, 0.1):
             self._trav_t = t
-            self.trav.update(self.emap, None, self.risk)
+            self.trav.update(self.emap.despeckled(), None, self.risk)
             self.lethal_world = self.trav.lethal
+            self._update_classes()
         self.last = dict(ms=round((time.perf_counter() - t0) * 1e3, 2), att=att.src, cells=int(self.emap.seen.sum()),
                          lethal=int(self.lethal_world.sum()) if self.lethal_world is not None else 0, pts=int(len(cloud.pts)),
-                         safety_pts=int(len(self.safety_pts)), rev=self.emap.rev)
+                         safety_pts=int(len(self.safety_pts)), rev=self.emap.rev, remembered=int(self.emap.remembered().sum()))
         return self.safety_pts
+
+    def trusted(self, core):
+        """May this frame be written into the (persistent) global map: the pose filter is initialised, a zone mission has FOUND its position
+        (before that the rover may stand anywhere), and the position std is within terrain.max_std_m (0 = no limit)."""
+        if not core.ekf.initialised or (core.mission.zone.active and not core.pose_found):
+            return False
+        lim = float(self.tc.get("max_std_m", 0.0))
+        return lim <= 0.0 or float(core.ekf.pos_std) <= lim
+
+    def _dist(self, odo):
+        """Path length of the odometry frame so far (never goes down); None without odometry."""
+        if odo is None:
+            return None
+        if self._last_odo is not None:
+            self._dist_total += math.hypot(odo[0] - self._last_odo[0], odo[1] - self._last_odo[1])
+        self._last_odo = (odo[0], odo[1])
+        return self._dist_total
+
+    # ------------------------------------------------------------------ pose corrections
+    def anchor(self, pre, post, core):
+        """A tag / wall / start fix was accepted (pose `pre` before, `post` now): move the cells measured since the previous fix by their share."""
+        odo = core.hist.pose_at(float("inf")) if core.hist is not None else None
+        a = self.tc.get("anchor") or {}
+        r = self.emap.anchor(pre, post, self._dist(odo) if odo is not None else self._dist_total,
+                             float(a.get("max_jump_m", 1.0)), float(a.get("sigma_k", 1.0)),
+                             float(a.get("min_move_m", 0.04)), math.radians(float(a.get("min_move_deg", 1.0))))
+        st = self.anchor_stats
+        st["fixes"] += 1
+        st["moved"] += r["moved"]
+        st["dropped"] += r["dropped"]
+        if r["dropped"]:
+            core._event(f"terrain: pose jumped {r['jump']:.2f} m at a fix, {r['dropped']} just-measured cells dropped", "WARN", "terrain")
+        return r
+
+    def restart(self):
+        """The position is lost (forget_pose) or the rover was carried: the cells measured since the last fix are in an unknown place: drop
+        them. The committed map stays."""
+        op = np.isfinite(self.emap.ds) & self.emap.seen
+        n = int(op.sum())
+        if n:
+            self.emap._vacate(op)
+            self.emap._dirty()
+            self.anchor_stats["dropped"] += n
+        self.emap.anchor_dist = None
+        self._last_odo = None
+
+    # ------------------------------------------------------------------ ground classes
+    def _update_classes(self):
+        if self._classify is None:
+            try:
+                from .classes import classify
+                self._classify = classify
+            except Exception as e:                              # noqa: BLE001
+                self._classify = False
+                self.log(f"terrain: ground classes not available ({e!r}): planner / speed use only the lethal cells", "WARN", "terrain")
+        if not self._classify or self.trav is None:
+            return
+        key = (self.emap.rev, self.trav.rev)
+        if key == self._cls_key:
+            return
+        self._cls_key = key
+        self.classes = np.asarray(self._classify(self.emap.despeckled(), self.trav, self.tc), np.uint8)
+        # what this run has measured itself, from near enough to be sure; the rest (a file, a glimpse from far away) costs, but never closes a way
+        self.seen_now = self.emap.seen & np.isfinite(self.emap.last_t) & self.emap.close
+        self.cls_rev += 1
+
+    def _class_consts(self):
+        from . import classes as C
+        return C
+
+    def _drivable(self):
+        if self.classes is None or self.seen_now is None:
+            return None
+        C = self._class_consts()
+        return self.seen_now & np.isin(self.classes, (C.SMOOTH, C.ROUGH, C.HARSH))
+
+    def drivable_mask(self, grid):
+        """Grid cells whose floor was SEEN in this run and found drivable. There the floor map decides: a 2-D range hit is a slope seen edge-on, and a
+        `crater` of the older per-picture detector is the far side of a hill."""
+        m = self._drivable()
+        return None if m is None else self._to_grid(m, grid)
+
+    def is_drivable(self, x, y):
+        m = self._drivable()
+        ix, iy = self.emap.world_to_cell(x, y)
+        return bool(m is not None and 0 <= ix < self.emap.nx and 0 <= iy < self.emap.ny and m[iy, ix])
+
+    def suspect(self):
+        """Unseen ground that may hide a hole (bool, elevation grid): the route planner counts it as HARSH until it has been looked at."""
+        return self._hidden((self.emap.ny, self.emap.nx))
+
+    def _hidden(self, shape):
+        """Compact unseen patches that are likely holes (the inside of a crater the camera looks over). The traversability also guesses hidden drops
+        across single rows / columns of ground nobody has seen: those thin lines closed every way through (2026-12-24) and are left out."""
+        sh = getattr(self.trav, "shadow", None)
+        if sh is None or sh.shape != shape or not sh.any():
+            return np.zeros(shape, bool)
+        import cv2
+        return cv2.morphologyEx((sh & ~self.emap.seen).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+
+    def layers(self):
+        """(hard bool, soft float32) on the ELEVATION grid, cached per class revision.
+        hard: impassable ground (OBSTACLE / CRATER / STEEP, plus today's lethal cells) that was SEEN IN THIS RUN.
+        soft (0..1, times terrain.planner.gain in the planner): impassable ground that is only REMEMBERED from a file and not seen again yet:
+        a high cost, never a wall (an old rock that is gone must not close the only way for ever). ROUGH / HARSH are NOT costed here: the
+        route planner (terrain/fastpath.py) reads `classes` and `seen_now` and weighs them by speed."""
+        key = (self.cls_rev, self.emap.rev)
+        if self._layers[0] == key:
+            return self._layers[1], self._layers[2]
+        e = self.emap
+        pc = self.tc.get("planner") or {}
+        imp = np.zeros((e.ny, e.nx), bool)
+        soft = np.zeros((e.ny, e.nx), np.float32)
+        if self.classes is not None and self.classes.shape == imp.shape:
+            C = self._class_consts()
+            imp |= np.isin(self.classes, C.IMPASSABLE)
+        elif self.lethal_world is not None and self.lethal_world.shape == imp.shape:
+            imp |= np.asarray(self.lethal_world, bool)
+        old = imp & e.remembered()
+        hard = imp & ~old
+        soft = np.where(old | self._hidden(imp.shape), np.float32(pc.get("remembered", 1.0)), soft).astype(np.float32)     # a guess is never a wall
+        self._layers = (key, hard, soft)
+        return hard, soft
+
+    def ground_speed(self, pose, length_m, v_max_mps):
+        """Speed caps from the ground class under and just ahead of / behind the rover: (v_forward, v_backward), each a positive m/s or None.
+        The table is terrain.speed_factor (the owner's, shared with the route planner): cap = factor(class) * v_max_mps, not below min_mps;
+        easy = SMOOTH, medium = ROUGH, hard = HARSH, unknown = never seen. Impassable classes give no cap (planner / safety deal with them).
+        Samples: the rover centre, the bumper and one body length from the centre, along the heading (reverse: behind)."""
+        if self.classes is None:
+            return None, None
+        sf = self.tc["speed_factor"]
+        C = self._class_consts()
+        fac = {C.SMOOTH: float(sf["easy"]), C.ROUGH: float(sf["medium"]), C.HARSH: float(sf["hard"]), C.UNKNOWN: float(sf["unknown"])}
+        e = self.emap
+        x, y, yaw = (float(v) for v in pose[:3])
+        c, s = math.cos(yaw), math.sin(yaw)
+        out = []
+        for sign in (1.0, -1.0):
+            worst = None
+            for d in (0.0, 0.5 * length_m, length_m):
+                ix, iy = e.world_to_cell(x + sign * d * c, y + sign * d * s)
+                if 0 <= ix < e.nx and 0 <= iy < e.ny:
+                    f = fac.get(int(self.classes[iy, ix]))
+                    if f is not None and f < 1.0 and (worst is None or f < worst):
+                        worst = f
+            out.append(None if worst is None else max(worst * float(v_max_mps), float(sf["min_mps"])))
+        return out[0], out[1]
+
+    # ------------------------------------------------------------------ file
+    def snapshot_rev(self):
+        return self.emap.rev
+
+    def save(self, path, sig, wait=False):
+        """Write the floor map to `path` (npz) on a thread (wait=True: here, for shutdown / rebuild). Copies the arrays in the caller, writes a
+        temporary file, os.replace; the file the previous session left is kept once as <name>.prev.npz. Never raises. True when a write started."""
+        try:
+            e = self.emap
+            if not e.seen.any() and not os.path.exists(path):
+                return False
+            if e.rev == self._saved_rev:
+                return False
+            if not wait and self._wthread is not None and self._wthread.is_alive():
+                return False                                   # the last write still runs: the next autosave takes it
+            snap = e.copy()
+            self._saved_rev = e.rev
+            if wait:
+                self._write(path, sig, snap)
+            else:
+                self._wthread = threading.Thread(target=self._write, args=(path, sig, snap), daemon=True, name="terrain-save")
+                self._wthread.start()
+            return True
+        except Exception as ex:                                # noqa: BLE001
+            self.last_error = repr(ex)
+            self.log(f"terrain map save failed: {ex!r}", "WARN", "terrain")
+            return False
+
+    @staticmethod
+    def prev_path(path):
+        root, ext = os.path.splitext(path)
+        return root + ".prev" + ext
+
+    def _write(self, path, sig, snap):
+        tmp = path + ".tmp"
+        try:
+            with self._wlock:
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                with open(tmp, "wb") as f:                     # a file object: numpy adds no ".npz" to the name
+                    snap.save(f, sig)
+                if not self._backed_up and self._bak_ok and os.path.exists(path):
+                    shutil.copy2(path, self.prev_path(path) + ".tmp")
+                    os.replace(self.prev_path(path) + ".tmp", self.prev_path(path))
+                self._backed_up = True
+                os.replace(tmp, path)
+                self.saved_wall = time.time()
+                self.last_error = ""
+        except Exception as ex:                                # noqa: BLE001
+            self.last_error = repr(ex)
+            self._saved_rev = -1
+            self.log(f"terrain map save failed: {ex!r}", "WARN", "terrain")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    def load(self, path, sig):
+        """Load the saved floor map (before the rover moves). True when loaded; a corrupt file falls back to the previous copy; a file of another
+        arena (size, flips, tag positions) or grid is ignored. Never raises."""
+        try:
+            with self._wlock:
+                ok = self.emap.load(path, sig, self.log)
+                self._bak_ok = self.emap.load_why != "corrupt"      # never copy a broken file over a good previous copy
+                if not ok and self.emap.load_why == "corrupt" and os.path.exists(self.prev_path(path)):
+                    ok = self.emap.load(self.prev_path(path), sig, self.log)
+                    if ok:
+                        self.log("terrain map: the saved file was unreadable, the previous session's copy is used", "WARN", "terrain")
+                if ok:
+                    self.from_file = int(self.emap.seen.sum())
+                    self._saved_rev = -1
+                    self._cls_key, self._layers, self._trav_t = None, (None, None, None), -1e9
+                    self.cls_rev += 1
+                return ok
+        except Exception as ex:                                # noqa: BLE001
+            self.log(f"terrain map file ignored ({ex!r})", "WARN", "terrain")
+            return False
 
     def _local_lethal(self, core, t):
         """Lethal cells of the robot-frame local map near the robot, as robot-frame points for the safety corridor."""
@@ -92,11 +371,21 @@ class TerrainRuntime:
         odo = core.hist.pose_at(t) if core.hist is not None else None
         c = self.local.crop(odo, half)
         if self.trav_local is not None:
+            c = c.despeckled()
             self.trav_local.update(c, dict(self.limits, unknown="allowed_near_known"), self.risk)
-            m = self.trav_local.lethal & c.seen
-            r = getattr(self.trav_local, "reason", None)
-            if r is not None:
-                m = m & (r != 6)                              # 6 = unknown: a PLANNING cost; safety stops only for seen bad ground
+            slope = np.nan_to_num(self.trav_local.slope, nan=0.0)
+            if (self.tc.get("route") or {}).get("enabled", False) and self._classify:
+                # the same judge as the route planner, on this map of the last seconds alone (no position needed): solid things and holes stop the
+                # rover, hard ground only slows it (owner 2026-12-24), a slope stops it from stop_slope_deg. Two judges with two rules stopped the
+                # rover on every hill crest the route led over (Webots floor3).
+                from . import classes as K
+                cls = self._classify(c, self.trav_local, self.tc)
+                m = c.seen & ((cls == K.OBSTACLE) | (cls == K.CRATER) | (slope > math.radians(float(self.tc["route"]["stop_slope_deg"]))))
+            else:
+                m = self.trav_local.lethal & c.seen
+                r = getattr(self.trav_local, "reason", None)
+                if r is not None:
+                    m = m & (r != 6)                          # 6 = unknown: a PLANNING cost; safety stops only for seen bad ground
         else:
             h = np.where(c.seen, c.h, 0.0)
             m = c.seen & ((h > float(self.limits["max_step_m"])) | (h < -float(self.limits["max_drop_m"])))
@@ -107,8 +396,17 @@ class TerrainRuntime:
         return np.stack([np.asarray(x, float), np.asarray(y, float)], 1)
 
     def planner_mask(self, grid):
-        """Global lethal terrain resampled onto the occupancy grid (bool, grid shape) or None."""
-        return self._to_grid(self.lethal_world, grid)
+        """Impassable terrain seen in this run (lethal cells + OBSTACLE / CRATER / STEEP) resampled onto the occupancy grid (bool, grid shape) or
+        None until the first traversability. Remembered-only ground is a soft cost instead (soft_layer)."""
+        if self.lethal_world is None:
+            return None
+        return self._to_grid(self.layers()[0], grid)
+
+    def soft_layer(self, grid):
+        """Remembered-only impassable ground as a 0..1 layer for OccupancyGrid.set_soft (grid shape), or None."""
+        if self.lethal_world is None:
+            return None
+        return self._to_grid(self.layers()[1], grid)
 
     def walkable_mask(self, grid):
         """Cells the 3D map has SEEN and judged traversable (known, not lethal, not 'unknown' reason): gentle hills, slopes below
@@ -127,15 +425,18 @@ class TerrainRuntime:
             return None
         e = self.emap
         if (e.nx, e.ny, round(e.res, 6), round(e.ox, 6), round(e.oy, 6)) == (grid.nx, grid.ny, round(grid.res, 6), round(grid.ox, 6), round(grid.oy, 6)):
-            return np.asarray(L).astype(bool)
+            return np.array(L)
         iy, ix = np.mgrid[0:grid.ny, 0:grid.nx]
         wx, wy = grid.ox + (ix + 0.5) * grid.res, grid.oy + (iy + 0.5) * grid.res
         ex = np.floor((wx - e.ox) / e.res).astype(int)
         ey = np.floor((wy - e.oy) / e.res).astype(int)
         ok = (ex >= 0) & (ex < e.nx) & (ey >= 0) & (ey < e.ny)
-        out = np.zeros((grid.ny, grid.nx), bool)
-        out[ok] = np.asarray(L)[ey[ok], ex[ok]]
+        L = np.asarray(L)
+        out = np.zeros((grid.ny, grid.nx), L.dtype)
+        out[ok] = L[ey[ok], ex[ok]]
         return out
 
     def status(self):
-        return dict(self.last, limits=self.limits, risk=self.risk)
+        return dict(self.last, limits=self.limits, risk=self.risk, anchors=dict(self.anchor_stats), from_file=self.from_file,
+                    saved_wall=self.saved_wall, save_error=self.last_error, classes=self.classes is not None,
+                    use={k: self.use(k) for k in USE_DEFAULTS})

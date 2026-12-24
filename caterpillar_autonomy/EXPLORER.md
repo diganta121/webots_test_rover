@@ -482,3 +482,37 @@ DONE at 677.4 s, 4 of 8 digs (0.26-0.35 m), 4 dumps, touched a wall (-0.004 m) a
 
 ## Pushed for a hardware test by the owner's friend (2026-12-24)
 New behaviour is OFF in `profiles.hardware` (rockmap, jam, sweep, lanes, time bank, `footprint_mode: circumscribed`); the 3D map records and shows only. Not in the push: the unfinished mission-timing change (`zone_run.py`, `mission.py`, `zone_batch.py`) and a comment edit in the mechanism firmware that is not ours. `tests.test_map3d` end-to-end test is timing-dependent (1 of 3 runs fails waiting for a tag fix after a nudge).
+
+## Fresh build, more layouts, and mission timing (2026-12-24)
+Fresh Nav2 build, frozen copy, visible: easy2 seed 1 **PASS** (383 s, 8/8 digs, no contacts); easy3 seed 1 **PASS** (302 s); easy3 seed 2 FAIL (677 s, 4/8, wall and rock touched); easy3 seed 3 FAIL (720 s, 6/8, wall and rock touched). easy2 seed 2 was stopped on purpose to make room for two parallel runs: not a result.
+**Time bank and lanes (branch `wip/mission-timing`): worse.** Fast simulator, easy3 seed 1: off = 4/8 digs, 658 s, 1 rock contact; on = 4/8 digs, 1930 s, 28 rock contacts, 49 lane changes. A later fix (skip lane points the planner cannot reach) is untested. Do not merge.
+**Two Webots runs in parallel work** (`zone_eval.py --slot 0` / `--slot 1`): separate dashboards (8765 / 8785), ROS domains and databases, both advancing. `rover.sh down` also stops a shell whose own command line contains a node name.
+
+## Floor map with difficulty classes and time-optimal routes (2026-12-24, owner request; NOT pushed, NOT in Webots yet)
+The first "3D map" (`map3d.py`) held obstacle blocks only and was rightly rejected. Now: `terrain/elevation.py` (existing, was unused) is saved per arena, survives pose corrections (only unit-tested) and is classified in `terrain/classes.py`: easy / medium / hard / obstacle / crater / too steep. `terrain/fastpath.py` solves the travel-time (eikonal) equation, so routes refract like light; `terrain/route.py` keeps fastest and optimal up to date; the navigator drives the better one.
+- Map against true ground (fast simulator): height error median 3-7 mm, p90 about 2 cm; all 3 craters of `medium` found; no false craters on easy, easy2, easy3, medium, 0.26 m2 on hard (perfect-map check).
+- Snell check: angles within 1.5 deg, times within 0.1 % of the exact solution; at or below an exhaustive 16-direction search on random ground.
+- Driving 4 crossings, easy3 seed 1: fastest 148 s, optimal 147 s, no rock contacts; without the route the first crossing was not finished after 145 s.
+- `medium` (craters, steep hills): optimal, seeds 1 and 2: no rock or crater contacts, still 41-63 s of "no path" on seed 2; runs cut off by the wall clock, not finished. Fastest: parks at a crater edge (4 entries of the marked edge). OPEN.
+- With the route on, safety stops for a slope only from 22 deg (was 18) and no longer for uneven ground; rocks, sharp edges and holes stop the rover as before. Suspected holes in unseen ground cost time instead of blocking.
+- Nav2 (`--nav explorer`) does not use these routes yet.
+
+## Rock memory: worse in Webots, switched off everywhere (2026-12-24)
+Two Webots runs side by side, easy3 seed 2: with `rockmap` + `safety.sweep` 2 of 8 digs, 1624 s, 1314 s standing still, 6 rock touches; without 8 of 8 digs, 622 s, 2 rock touches. `rockmap.enabled: false`. The curve check was on in the same run, so its share is not known.
+
+## Trial: Nav2 Smac 2D + Regulated Pure Pursuit (idea and numbers: github.com/sharon169961/autonomous-docking-and-self-docking, used with the author's permission)
+Local branch `trial/friend-nav2-pure-pursuit`. Not usable as it is: needs a LiDAR and a ready-made map, 0.27 m robot, flat floor, reverses blind. With our own numbers, easy3 seed 2: 0 rock touches, 465 s, 6 of 8 digs, wall touched by 1 cm (DWB: 2 touches, 622 s, 8 of 8). Seed 3 with the original numbers and with ours: running.
+
+## Floor map + Smac + Pure Pursuit in Webots: five failed runs and what they taught (2026-12-24, all easy3:9x5 seed 2)
+Nav2 now drives on the floor map (`explorer.controller: pursuit`, `terrain.use.*`, `terrain.route.enabled`). None of these five runs passed.
+
+| Run | Result | Cause found | Fix |
+|---|---|---|---|
+| floor1 | stopped at ~600 s, locked in at the far side | height matched against wall cells ten times a second while standing: the floor crept up 25-30 cm | height only changes with distance driven; predicted from pitch, corrected by the map |
+| floor2 | FAIL, 2 of 8 digs, no touches | first fix froze the height on slopes; pictures taken while rocking (1-2 deg tilt error) and ray clearing cut rows of false steps: 90 % of the "obstacle" cells were false | tilt solved in the match, gravity as prior; far points of a rocking picture not used; clearing respects the tilt error; lone cells levelled |
+| floor3 | stopped, cycle 2 empty, cycle 3 over time | the safety map judged with older rules than the route planner and stopped on hill crests | one judge (`classes.py`) for both, safety on its own local map |
+| floor4 | invalid | the laptop was overloaded by parallel test runs: 99 link losses (0-4 in the other runs) | no other heavy process during a Webots run |
+| floor5 | stopped at ~730 s; 3 full cycles in 385 s and the 4th dig, then no way home | rover height slipped 13 cm on a slope, the right match was thrown away as an outlier, the good map was painted over | the map wins: most of the floor agrees on one offset = take it, otherwise the picture is not written |
+
+Replaying the recorded depth pictures of floor1, floor2 and floor5 through the final code: height error median 0.9-2.3 cm, false obstacle cells 11-79 (up to 2,900 before), a way home in every case. Replays are not runs: the Webots table below counts.
+Known risk: safety and route planner now share the rules for "hole / stone / too steep". A real hazard that these rules call drivable is objected to by neither; depth obstacles and walls are still checked separately.

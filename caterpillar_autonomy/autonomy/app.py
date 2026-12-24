@@ -1020,6 +1020,8 @@ class App:
             what = act[6:]
             if what in ("map", "map3d", "all") and getattr(self.core, "map3d", None) is not None:
                 self.core.map3d.clear()                             # first: waits for a write in progress, so it cannot bring the file back
+            if what in ("map", "terrain", "all") and getattr(self.core, "terrain", None) is not None:
+                self.core.terrain.clear()                           # the floor map too (same reason)
             gone = m.clear(what)
             if what in ("markers", "all"):
                 self.core.markers_mem.clear()

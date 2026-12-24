@@ -118,6 +118,8 @@ class Tamper:
                 w = w0
             elif k == "enc_left_dead":
                 w[[0, 2]] = w0[[0, 2]]
+            elif k == "enc_fl_dead":                                # one wheel: the front-left counter stops, the other three count on
+                w[0] = w0[0]
             elif k == "enc_reversed":
                 w = w0 - (w - w0)
             elif k == "enc_x2":
@@ -130,7 +132,7 @@ class Tamper:
 
 
 KINDS = ["none", "depth_frozen", "depth_covered", "depth_far", "depth_half", "depth_x2", "depth_noise", "depth_silent", "cam_frozen", "cam_covered", "cam_silent",
-         "all_camera_frozen", "imu_frozen", "imu_silent", "imu_nan", "imu_drift", "imu_jump", "enc_dead", "enc_left_dead", "enc_reversed", "enc_x2", "enc_silent"]
+         "all_camera_frozen", "imu_frozen", "imu_silent", "imu_nan", "imu_drift", "imu_jump", "enc_dead", "enc_left_dead", "enc_fl_dead", "enc_reversed", "enc_x2", "enc_silent"]
 USELESS_DEPTH = ("depth_frozen", "depth_covered", "depth_far", "depth_silent", "all_camera_frozen")
 
 
