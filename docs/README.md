@@ -190,3 +190,4 @@ This review covers every README-named file in the repository, including the vend
 | `archive/readmes/` | Old READMEs: the root README of 2026-12-06 and the single-node ROS wrapper README of 2026-12-07. |
 | Root `README.md` | Current branch, branch table and the timeline of what has happened. |
 | `caterpillar_autonomy/START_HERE.md`, `FIELD_TEST.md`, `FIELD_TEST_DETAILS.md`, `OPEN_ITEMS.md`, `EXPLORER.md`, `ROS_HOWTO.md` | The rover-day and Nav2 explorer documents of 2026-12-13 to 12-25. |
+- For agents: `/AGENTS.md` (goal, scoring, limits, council: read first), `agents/COUNCIL.md` (deciding without the owner), `agents/PROJECT_DETAILS.md` and `agents/STACK_DETAILS.md` (the former long CLAUDE.md files, word for word), `DECISIONS.md` (decisions, newest first).

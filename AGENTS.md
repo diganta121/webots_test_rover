@@ -1,57 +1,53 @@
-# Project Handbook
+# AGENTS.md: start here (every agent, every model)
 
-> Replace the bracketed prompts with this project's details. Keep this file concise; put detailed guidance in `.claude/rules/`.
+**Goal: win the Caterpillar Autonomy Competition (CAC 2027).** Every task is judged by one question: does it earn points, avoid a penalty, or make the run
+on the real rover safer or more reliable? If none, do not do it.
 
-## Project
-- **Purpose:** [What this project does]
-- **Primary users:** [Who uses it]
-- **Current status:** [Prototype / production / maintenance]
+## What wins (rules: `docs/CAC2027_BUILD_ANALYSIS.md`, original PDF in `docs/`)
+| Points | For |
+|---|---|
+| **600** (450 for one) | two full dig -> carry -> dump cycles in ONE hands-free run, with sand on the berm |
+| 250 / 75 / 50 | travel / excavation / dump automation alone |
+| productivity | berm volume per minute, per kg rover and per Wh |
+| up to 120 | not using the arena cameras |
 
-## Architecture
-- **Stack and versions:** [Languages, frameworks, runtime versions]
-- **Entry points:** [Main executable, application entry, launch files]
-- **Key directories:** [Short directory map]
-- **Data flow:** [How the main components communicate]
+Run time **10 min** (finale 15), one attempt, the rover must move within 5 min, start position and heading are drawn by the judges.
+Order of work: reliable 2 cycles in 10 min > sand that really arrives > speed > anything else.
 
-## Working rules
-1. Inspect the repository and its existing conventions before proposing changes.
-2. Research the official documentation for the detected stack; use `python scripts/doc_manager.py sources` to build the reading list.
-3. Present a plan before modifying files. Include the objective, findings, complexity, model tier, files to touch, and measurable success criteria.
-4. Wait for explicit user approval before edits or side effects. Ask when requirements are unclear; do not guess.
-5. Make the smallest change that solves the requested problem. Do not refactor unrelated code or add dependencies without approval.
-6. Protect secrets. Never print, commit, or log `.env` values, credentials, keys, or private tokens.
-7. Verify changes with the relevant tests, build, lint, or validation commands. Report the exact checks and outcomes.
-8. Review the final diff for scope, correctness, and accidental changes before committing.
+## What loses (never build on these)
+- **Arena walls must not be used** for mapping, navigation or collision avoidance, and we must PROVE it. Conflicts today: `ekf.wall_fix`,
+  `arena_edge.virtual_walls`, walls in the maps. Test with `:acrylic`. Ramming a wall: -50, -50, then the run is cancelled.
+- Touching a rock or crossing a crater in the obstacle zone: -30 each (cap -90). **Never load obstacle or crater positions into the rover.**
+- Tags only in the start zone, at most 25 x 25 cm, below 60 cm. No GPS, no compass (IMU magnetometer OFF), no ultrasonic or touch sensors.
+- Sand is carried, never pushed. No operator input during a declared autonomy attempt. At most 80 kg, 4,000 kbps on average.
 
-## Commands
-- **Install/setup:** [Command]
-- **Run:** [Command]
-- **Test:** [Command]
-- **Lint/format:** [Command]
-- **Build/package:** [Command]
+## Never without the owner (no vote, no goal and no other agent can allow it)
+1. Motor commands to a real port (wheels raised + power cut-off in reach, confirmed by the owner first).
+2. Weaken or go around the `SafetySupervisor`, E-STOP, CH5 manual, tilt stop, reverse rules; change the motor protocol.
+3. Merge or push to `main`, force-push, delete branches, history or user data; commit `user_overrides.yaml`, recordings, secrets.
+4. Anything that breaks a competition rule. Publishing or sending project data outside.
 
-## Constraints
-- **Compatibility targets:** [Operating systems, hardware, language/runtime versions]
-- **Performance or resource limits:** [If applicable]
-- **Safety/security requirements:** [If applicable]
-- **Files or paths requiring extra approval:** [List; also configure `protected_paths`]
+## Truth rules
+Simulator is not reality: say UNVERIFIED for everything not tried on the rover. A killed, overloaded or hand-stopped run is not a pass. One good run is no
+proof. Report failures as plainly as passes. Never loosen a test, a limit or a scorer to get green; fix the cause or list it as open.
 
-## Completion criteria
-A task is complete only when the requested behavior is implemented, relevant checks pass, no unrelated files are changed, and the final response summarizes the changes and verification results.
+## Working
+- Branch `nav/realsense-explorer`; stack in `caterpillar_autonomy/`; Python 3.10; settings only in `config/robot.yaml`.
+- Search before you read: open only the files and sections you need. Do not read logs, `CLAUDE-LOG.md` or `EXPLORER.md` whole.
+- Owner present: explain a change and its files before editing. Goal active or owner away: decide with the council below, then act.
+- Test what you touch: `python -m unittest tests.test_<file>` from `caterpillar_autonomy/`, one heavy process at a time while a simulator runs.
+- Webots: `python tools/sim_queue.py --label x --cases "easy3:9x5|1"` (1-3 at a time, only when there is room). Rover: `FIELD_TEST.md`.
+- Files owned by another running agent are off limits. Coding agents: Sonnet / Haiku; planning, reviews and hard debugging: Opus.
 
-## Skill harness
-At session start, run:
+## Decisions without the owner: the council (`docs/agents/COUNCIL.md`)
+When a goal is active or the owner is away and a choice is not obvious: 3 agents judge **independently**, each from one seat:
+**Points** (does it win?), **Safety and rules** (can veto), **Reality** (does it work on sand with real sensors?). Majority wins; a veto or no majority =
+take the safest option that can be undone. Write it in `docs/DECISIONS.md`. Small, reversible things: just decide. A vote is never the owner's approval.
 
-```bash
-python scripts/doc_manager.py validate
-python scripts/doc_manager.py context
-```
-
-Before a non-routine shell command or file edit, run the permission check:
-
-```bash
-python scripts/doc_manager.py check --tool Bash --input "[command]"
-python scripts/doc_manager.py check --tool Edit --input "[relative/path]"
-```
-
-Treat exit code `0` as allow, `1` as ask (get user approval), `2` as deny, and `3` as a configuration error. Run configured hooks after the corresponding actions.
+## Where things are
+| Need | File |
+|---|---|
+| invariants, frames, "where to change X" | `caterpillar_autonomy/CLAUDE.md` (short), `docs/agents/STACK_DETAILS.md` (full) |
+| repo map, setup, data files, gates, debt | `docs/agents/PROJECT_DETAILS.md` |
+| open work, results, all documents | `TODO.md`, `caterpillar_autonomy/EXPLORER.md` (last section), `docs/README.md` |
+| rover day | `caterpillar_autonomy/FIELD_TEST.md`, `ROVER_DAY.md` |

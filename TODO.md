@@ -1,5 +1,10 @@
 # TODO
 
+## Competition rules against the code (2026-12-25, found in the review)
+- [ ] 🔴 **Walls may not be used** (CAC 2027): `ekf.wall_fix`, `arena_edge.virtual_walls` and walls in the maps. Make the rover pass with both off and `:acrylic`; write the proof for the judges
+- [ ] 🔴 Run time is 10 minutes: 2 full cycles inside 600 s at a speed the real rover can drive (today the field setting is 0.15 m/s)
+- [ ] 🔴 `medium`: still drives into the small crater in some runs (fin2 layout 1, 2026-12-25): -30 each in the competition
+
 ## Nav2 on the 3D floor map is the default (2026-12-25; branch `nav/realsense-explorer`, results in `caterpillar_autonomy/EXPLORER.md`)
 - [x] `--nav explorer` is the default start (`rover.sh`, `rover.ps1`, `bringup.launch.py`); Smac 2D + Regulated Pure Pursuit; floor map steers in the simulators, records only on `hw` — aec770e
 - [x] One ladder for a blocked way, routes that always have a next move (`full / steep / tight / partial`), own route process, `brain_fast` thread for IMU and state, camera odometry fusion, crater ring, quality of every camera answer — aec770e, c7bcdd8
