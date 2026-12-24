@@ -377,8 +377,11 @@ class Mission:
         self._set(RECOVER, t, "recovery: " + why)
 
     def skip_target(self, t, why):
-        """Give up on this target for now: skip its step and the mechanism steps that depend on it, come back at the end of the plan (once)."""
+        """Give up on this target for now (never for a "jam"): skip its step and the mechanism steps that depend on it, come back at the end of the plan (once)."""
         self.recovery.cancel()
+        if why.startswith("jam "):           # a jam (recovery kind "jam", Mission.fault(..., kind="jam")) never gives the target up: the same step again
+            self.recovery._note(f"{self.step_text()}: {why}; the same target again", "WARN")
+            return self._enter_step(t, "jam: same target again")
         if self.zone.on_skip(t, why):
             return
         i, j = self.idx, self.idx + 1
