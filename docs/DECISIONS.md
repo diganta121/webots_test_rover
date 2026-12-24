@@ -6,6 +6,19 @@ Format: date - question - votes (seat: option, confidence) - result - undo - loo
 - **Walls.** The rules forbid using them; `ekf.wall_fix` and `arena_edge.virtual_walls` do. Every Webots pass up to today had wall fixes available. No vote taken:
   a competition rule is not up for a vote. Next step: runs with clear walls and both switches off.
 
+## 2026-12-25 - council: the next two steps
+Question: agents have room for two steps while the owner is away from the rover. Plan by an Opus agent; its claims were checked in the code.
+| Seat | First | Second | Confidence |
+|---|---|---|---|
+| Points | C crater entries | A | 60 % |
+| Safety and rules | A | B as a switch | 70 % (veto: D moving the real arm, E waiting) |
+| Reality | E wait for the real recordings | A | 60 % |
+
+**Result:** A (dump heading, sand scored on the berm, 600 s clock): 3 of 3. Second place: no majority, so the safest one that can be undone: **B, position without walls, as a switch**.
+C next. D waits for the owner's bench measurements. **Conditions on B:** the SafetySupervisor is not changed; a stop for what the depth camera sees stays; proven on `:acrylic`.
+**Undo:** both are switches in `config/robot.yaml`. **Look again:** when the real recordings are analysed (drift above 0.3 m per dump moves B first).
+**Open for the owner:** may the rover respect a boundary computed from its own position and the drawn arena size? Ask the judges.
+
 ## Taken by the owner
 - 2026-12-25: Nav2 (Smac 2D + Regulated Pure Pursuit) on the 3D floor map is the default; 1-3 simulators at a time instead of one.
 - 2026-12-14: no LiDAR in the explorer setup; lost = spin and look for a marker; failed targets are queued again, never given up; no blind reverse.
