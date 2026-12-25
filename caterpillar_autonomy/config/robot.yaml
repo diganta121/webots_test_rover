@@ -1495,7 +1495,10 @@ zone_eval:
   parallel_cpu_pct: 75         # ... and the CPU below this load; an overloaded computer makes false failures
   parallel_settle_s: 150       # ... and this long after the last start
   slot_min_free_mb: 1200       # refuse to start another run below this
-  accept_dig_m: 0.5            # a dig counts as on the spot when the rover's stop point is within this of the excavation point (also the zone tolerance the rover is told)
+  accept_dig_m: 1.0            # a dig counts when the rover's stop point is within this of the excavation point AND the arm's reach there is free (tools/arm_reach.py) AND
+                               # the rover touches nothing and enters no crater. Owner 2026-12-26 (docs/DECISIONS.md), was 0.5
+  accept_dig_old_m: 0.5        # the rule before: reported beside the new one (fails_old_rule), so old and new runs can be compared
+  dig_tol_told_m: 0.5          # the zone tolerance the rover is told. Not widened with the score: it still aims as exactly as before
   accept_dump_m: 0.3           # the same for the dump point
   distro: cac-jazzy            # Windows only: the WSL distro with the built ros2_ws (ignored on Linux)
   sim_limit_s: 1800.0          # simulated seconds one run may take before it is stopped
