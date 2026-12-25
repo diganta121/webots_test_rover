@@ -44,7 +44,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [x] Third trip is tried while there is hope (df37972). Open: seconds lost to "Nav2 aborted" at the dig point and on the way back
 - [x] IMU drift is also learned from tags (53b9359, `ekf.tag_heading.drift_from_tags`, also on the rover); medium 2 drifted 2.07 deg/min unnoticed for 366 s. Open: why no rear tag was read from 174 to 296 s
 - [x] Depth scale too long is found after 0.4 m on level ground (74fbdef). Too short, or on slopes: still about 2 m
-- [ ] 🟡 `test_sim_missions` seed 4 (not a zone mission): false "not moving" stop on a tag 6.3 m away since the simulator camera looks 20 deg down (567df2c). The guard against far tags exists only for zone missions
+- [x] `test_sim_missions` seed 4: FIXED 2026-12-26. Not the distance: tag 2 came into the picture with two ranges 0.2 m too short, and these two were the whole first group of the check (6.29, then 6.50 -> 6.21 m while driving). All pictures in between must now say "stands still" too (`camera_stall_check`); a rover that is really stuck is found as before. Seeds 1 - 4 DONE, 0.25 / 0.18 / 0.10 / 0.06 m
 - [x] `test_filters fuse_lies_between`: claim replaced 2026-12-26 by two true ones: the fused pose has the smallest weighted distance to all members, and no direction is more certain than the most certain direction of any member (6 filter seeds each run, 48 of 48 good)
 - [ ] 🟡 Fuzz case 30: driving by hand (CH5) the laptop cannot stop the rover before a rock it knows; only the motor firmware could. Owner decides
 - [ ] 🔴 [R] How old is the real IMU heading in a turn (`sim_real.lag.imu_s` is partly a guess)? One recording with fast turns
