@@ -444,8 +444,6 @@ class BrainNode(Node):
             route = getattr(core, "route", None)
             result = None if route is None else route.result
             if route is not None:
-                route.yaw = float(core.ekf.x[2]) if core.ekf.initialised else None
-                route.marks = core.ext.marks(t)        # places where the rover was stopped cost more (ladder.py), fading
                 if core.ext.lad is not None and core.ext.lad.active:
                     route.hurry = True                 # the ladder waits for the next route: no waiting for the period
             core.ext.partial = bool(result and result.get("ok") and result.get("level") == "partial")
