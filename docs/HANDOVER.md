@@ -15,8 +15,10 @@ A command: `python tools/sim_queue.py --label NAME --cycles 3 --sim-limit 600 --
 `:real` = all measured rover errors, `:real-v0.3` = 0.3 m/s, `:pile` = sand after each dump). Results: `logs/results_NAME.txt`. A run takes about 8 - 12 min and needs 2.5 - 3 GB of free memory.
 Analysis scripts: `caterpillar_autonomy/tools/run_analysis/README.md`.
 
-## Newest: frozen commit 983a025 (2026-12-25, 23:26)
-1 of 6 Webots runs PASS so far (36 planned), 173 of 177 test files pass, no-wall proof passes. Table: last section of `EXPLORER.md`; failures: Group J in `KNOWN_TEST_FAILURES.md`; next: top of `TODO.md`.
+## Newest: frozen commit 983a025, 36 runs (2026-12-26) = the baseline
+**2 of 36 valid Webots runs PASS.** Easy + easy2: three trips in 14 of 18; easy3 + medium: 0 of 18. Causes: (1) late IMU readings step the heading in turns, (2) digs 0.51 - 0.88 m off while the rover
+believes about 0.2 m, (3) bad ground and getting stuck, up to 324 s at one spot. Table: last section of `EXPLORER.md`; next tasks: top of `TODO.md`; goal and plan: `docs/agents/GOAL_NEXT.md`.
+173 of 177 test files pass, no-wall proof passes; failures: Group J in `KNOWN_TEST_FAILURES.md`.
 On on the real rover too (owner 2026-12-26), UNVERIFIED there: `ekf.redraw_stuck_s`, `ekf.tag_heading.drift_from_tags`. **Real camera at 20 deg down: may read no tag beyond 1.5 m, check first.**
 
 ## Before that: frozen commit 91fbe1e, all rover errors, digs of 60 s, one run each
