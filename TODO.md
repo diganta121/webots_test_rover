@@ -1,5 +1,11 @@
 # TODO
 
+## Now: next 3 tasks from the 36 baseline runs (983a025: 2 PASS; table and causes: last section of `caterpillar_autonomy/EXPLORER.md`; order: `docs/agents/GOAL_NEXT.md`)
+- [x] Baseline complete: 36 valid runs, easy + easy2 three trips in 14 of 18, easy3 + medium 0 of 18
+- [ ] 🔴 **1. Heading steps in turns** (fail reason in 25 of 36 runs, the only one in 5): late IMU readings step it 8 - 19 deg and back within a second. `imu.py` guards only steps above 20 deg; catch smaller ones with the wheels
+- [ ] 🔴 **2. Position at the dig** (13 of 80 digs 0.51 - 0.88 m off, believed 0.17 - 0.29 m): rear camera corrects it there, honest error estimate, scorer 0.5 m and 1.0 m with the arm's reach checked
+- [ ] 🔴 **3. Bad ground and getting stuck** (easy3, medium; up to 324 s at one spot): the 8 cm step seen and forgotten, 603 of 624 Nav2 aborts are "collision ahead" in mid-route, rough-ground speed limit costs up to 94 s (easy3), learn gyro drift while stuck
+
 ## Later (owner, 2026-12-25: noted, do not start yet)
 - [x] (started on the owner's word 2026-12-25, see "Lanes" below) **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
   faster on the next trips. Start points: `terrain/route.py own_track`, `terrain/safe_memory.py` (proven ground), speed table `terrain.speed_factor`. Keep: a
