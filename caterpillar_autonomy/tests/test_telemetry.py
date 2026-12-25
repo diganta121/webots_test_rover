@@ -202,8 +202,9 @@ class _LayerBase(IsolatedTest):
         self.sa.stop()
         super().tearDown()
 
-    def collect(self, channels, want, secs=20.0):
-        """Connect, subscribe to `channels` (None = no subscribe frame), read until every channel in `want` has come or `secs` passed."""
+    def collect(self, channels, want, secs=20.0, skip=lambda h: False):
+        """Connect, subscribe to `channels` (None = no subscribe frame), read until every channel in `want` has come or `secs` passed.
+        skip(header): True = not the message the test waits for, read on."""
         s = socket.create_connection(("127.0.0.1", self.srv.port), timeout=5)
         if channels is not None:
             s.sendall(pack_json(dict(cmd="subscribe", channels=channels)))
@@ -216,7 +217,8 @@ class _LayerBase(IsolatedTest):
                     h, p = read_frame(s)
                 except socket.timeout:
                     continue
-                got.setdefault(h["ch"], (h, p))
+                if not skip(h):
+                    got.setdefault(h["ch"], (h, p))
         finally:
             s.close()
         return got
@@ -235,7 +237,8 @@ class LayerChannelTests(_LayerBase):
 
     def test_a_subscribed_client_gets_stvl_voxels_with_their_age_capped_to_the_configured_count(self):
         self.app.command("start")
-        got = self.collect(["state", "stvl", "path", "obstacles"], {"stvl", "path", "obstacles"})
+        got = self.collect(["state", "stvl", "path", "obstacles"], {"stvl", "path", "obstacles"},
+                           skip=lambda h: h["ch"] == "stvl" and not h["n"])   # Start empties the map: the first message may rightly hold no voxel
         self.assertTrue({"stvl", "path", "obstacles"} <= set(got), sorted(got))
         h, p = got["stvl"]
         a = np.frombuffer(zlib.decompress(p), np.float32).reshape(-1, 4)
