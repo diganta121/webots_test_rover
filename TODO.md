@@ -14,6 +14,13 @@
 - [ ] 🟡 Agents were at work when the session ended, their files may be half done and are NOT committed: dump on the berm (`mission.py`, `zone_run.py`, `tools/berm_score.py`), no walls (`arena_edge.py`, `wall_fix.py`, `tools/no_wall_proof.py`), realistic simulator (`tools/zone_eval.py`, `sim_real:`), real recordings (`tools/replay_*.py`, `docs/REAL_DATA_*.md`), fault tables, `perf/terrain-step`
 - [ ] 🟡 Full test suite on the final code, then push (nothing of 2026-12-24/25 is pushed)
 
+## Found in the real rover recordings (2026-12-25; `caterpillar_autonomy/docs/REAL_DATA_ODOMETRY.md`, `REAL_DATA_FLOOR_MAP.md`)
+- [ ] 🔴 **Owner, at the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
+- [ ] 🔴 Owner: camera bracket is loose (about 2 deg between days); stiffen, then measure height, pitch, roll and the sideways place (lens looks 0.24 m left of the turning centre)
+- [ ] 🔴 Owner: record raw wheel counts and a 2 m tape drive with a tag ahead: no recording holds usable encoder data, `counts_per_rev` is unproven; speed was 2.3 x the command
+- [ ] 🟡 Being fixed on `perf/terrain-step`: broken accelerometer believed (g/4 read, 42 deg false roll), gravity clock on the ROS path, attitude at picture time, one camera mount
+- [ ] 🟡 After that merge: camera odometry drops to the floor model when the IMU is 0.1 s late (84 % of real pictures); `creep_mps` 0.05 and `quality_overrule` 0.4 only after the smooth-wall case passes in Webots
+
 ## Competition rules against the code (2026-12-25, found in the review)
 - [ ] 🔴 **Walls may not be used** (CAC 2027): `ekf.wall_fix`, `arena_edge.virtual_walls` and walls in the maps. Make the rover pass with both off and `:acrylic`; write the proof for the judges
 - [ ] 🔴 **3 full cycles inside 600 s** (owner 2026-12-25) at a speed the real rover can drive (field setting today: 0.15 m/s), with arm times counted
