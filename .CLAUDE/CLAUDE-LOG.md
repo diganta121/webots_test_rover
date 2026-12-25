@@ -1,5 +1,12 @@
 # Claude Log
 
+## 2026-12-25 — Competition run in Webots: berm dump, 600 s clock, no walls, real rover errors
+- Berm scorer on 49 old Webots runs: 51 of 142 dumps would have counted, no run passes. The heading at the dump was wrong, not the position. New profile `cac10` fixes it.
+- 12 Webots runs (table in `caterpillar_autonomy/EXPLORER.md`): 5 PASS, 7 FAIL. Easy courses: 3 trips on the berm in 9 of 10 runs (2 trips at 0.2 m/s); medium with all errors: 0 trips.
+- Real recordings: the rover turned opposite to every command on 2026-12-16 (direction check in FIELD_TEST.md), camera mount values were wrong, a broken accelerometer was believed (fixed on `perf/terrain-step`).
+- Merged on `perf/terrain-step` as 167dea7 (not in this branch yet). Decision: `depth.x_m` stays 0 (obstacles count as nearer) until the camera is measured by tape.
+- Open: hidden slopes, tilt deadlock, position drift, full test suite on the merged code. Nothing of this was tried on the real rover.
+
 ## 2026-12-12 (2) — Emergency: motor ESP32 link kept disconnecting; encoders end to end
 - Root cause: `LineLink` sets `alive=False` on any read/write error and never recovers; `MotorEsp32._sender` then skipped silently; `io_server` connects once. Only the ROS socket peers reconnected. So `link_ok=False` held the rover at zero until restart.
 - `adapters/hardware.py`: `_open_motor`, `supervise_motor` (called first in `read_frame`, so `main_real` and `io_server` both get it), `_reconnect_motor` (background thread, remembered port, backoff `motor_reconnect_s` .. `motor_reconnect_max_s`, `motor_boot_s` wait, re-handshake, `ENCRATE` again, new encoder baseline, old link closed AFTER the swap). `health()["motor"]` gains `link_alive / link_error / reconnects / reconnecting`. `disconnect("motor")` forgets the port (no resurrecting).

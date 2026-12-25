@@ -15,6 +15,15 @@
 - [ ] 🟡 Agents were at work when the session ended, their files may be half done and are NOT committed: dump on the berm (`mission.py`, `zone_run.py`, `tools/berm_score.py`), no walls (`arena_edge.py`, `wall_fix.py`, `tools/no_wall_proof.py`), realistic simulator (`tools/zone_eval.py`, `sim_real:`), real recordings (`tools/replay_*.py`, `docs/REAL_DATA_*.md`), fault tables, `perf/terrain-step`
 - [ ] 🟡 Full test suite on the final code, then push (nothing of 2026-12-24/25 is pushed)
 
+## Competition runs in Webots (2026-12-25, table in `caterpillar_autonomy/EXPLORER.md`)
+- [x] First run with berm dump, 600 s clock and no walls: easy3 3 trips in 377 s, all on the berm (01afd3e)
+- [x] With all measured rover errors on easy3: 3 trips in 547 s on the berm, but digs 0.75 m off and a rock missed by only 6 mm: not a pass
+- [ ] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock (being fixed, `perf/terrain-step`)
+- [ ] 🔴 Position drift 0.3 - 0.85 m with all errors (being worked on, `perf/terrain-step`)
+- [ ] 🟡 Repeat every course with 3 layouts on the merged code (`mrg_*` runs started 11:13)
+- [ ] 🟡 Owner decision: may the rover reverse further than today while it stands tilted on its own track? (no safety limit is changed without the owner)
+- [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
+
 ## Found in the real rover recordings (2026-12-25; `caterpillar_autonomy/docs/REAL_DATA_ODOMETRY.md`, `REAL_DATA_FLOOR_MAP.md`)
 - [ ] 🔴 **Owner, at the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
 - [ ] 🔴 Owner: camera bracket is loose (about 2 deg between days); stiffen, then measure height, pitch, roll and the sideways place (lens looks 0.24 m left of the turning centre)
