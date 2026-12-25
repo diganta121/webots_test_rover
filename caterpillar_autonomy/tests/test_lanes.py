@@ -216,6 +216,51 @@ class LadderTests(Base):
         l, e = self.lad(2.0, left=0.7)
         self.assertEqual(l._len("back_far", l.spot, e), 0.7)
 
+    def test_a_late_round_takes_the_track_there_is(self):
+        """Easy 3, 2026-12-25: round 5 asked for more than the 0.4 m of track it had and skipped the rung, although 0.4 m were allowed."""
+        l, e = self.lad(0.4)
+        l.spot.round = 6
+        self.assertEqual(l._can("back", e, l.spot), "")
+        self.assertEqual(l._len("back", l.spot, e), 0.4)
+        l, e = self.lad(0.1)                                                    # too short to change anything
+        l.spot.round = 6
+        self.assertIn("not known free", l._can("back", e, l.spot))
+
+
+class RedrawStuckTests(Base):
+    """Easy 3, 2026-12-25: the position crept 0.3 m in small steps, a wall lay through the body, the rover stood 247 s. The map is started again after 60 s."""
+    def run_(self, creep, secs=70.0, state="GOTO", moving=0.0, stuck_s=60.0):
+        from types import SimpleNamespace
+        from autonomy.core import AutonomyCore
+        self.cfg["ekf"]["redraw_stuck_s"] = stuck_s
+        core = AutonomyCore(self.cfg)
+        self.addCleanup(core.close)
+        core.grid = core._fresh_grid()
+        core.ekf.init_pose(4.0, 2.5, 0.5, 0.05, 0.05, 0.0)
+        core.mission = SimpleNamespace(zone=SimpleNamespace(active=True), running=True, state=state)
+        g, at, t = core.grid, [], 0.0
+        while t < secs:
+            t += 0.05
+            core.hist.step(t, moving * 0.05, 0.0)
+            core.ekf.x[0] += moving * 0.05 * np.cos(core.ekf.x[2])
+            core.ekf.x[1] += moving * 0.05 * np.sin(core.ekf.x[2]) + creep * 0.05 / 60.0
+            core._redraw_stuck(t)
+            if core.grid is not g:
+                g = core.grid
+                at.append(t)
+        return at
+
+    def test_small_corrections_add_up(self):
+        at = self.run_(0.3)
+        self.assertEqual(len(at), 1)
+        self.assertAlmostEqual(at[0], 60.0, delta=1.0)
+
+    def test_not_without_a_wrong_position_nor_while_driving_or_digging(self):
+        self.assertEqual(self.run_(0.05), [])
+        self.assertEqual(self.run_(0.3, moving=0.1), [])
+        self.assertEqual(self.run_(0.3, state="EXC_ARM_DOWN"), [])
+        self.assertEqual(self.run_(0.3, stuck_s=0.0), [])
+
 
 class ProfileTests(Base):
     def test_off_on_the_rover(self):

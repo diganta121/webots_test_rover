@@ -323,6 +323,8 @@ class AutonomyCore:
         self._last_event_key = {}
         self.slam_last = {}
         self.depth_stats = {}
+        self._offs = collections.deque(maxlen=180)      # (t, x, y, yaw) once a second: how the odometry frame lay in the arena while the map was drawn
+        self._stand_at = None                           # (t, x, y): not moved since, odometry frame (_redraw_stuck)
         self.pose_epoch = 0           # counts the position jumps from take_start_fix (brain_node: RTAB-Map starts again)
         rc = cfg.get("camera_rear") or {}
         self.rear_trust = RearTrust(rc.get("verified", False)) if rc.get("enabled") else None
@@ -573,12 +575,38 @@ class AutonomyCore:
             return
         self.obstacles.items = [i for i in self.obstacles.items if i["src"] in ("layout", "tilt")]
         self.grid = self._fresh_grid()
+        self._offs.clear()
         self._refresh_blind()
         if self.slam is not None:
             self.slam = Slam(self.cfg, self._event)
         if self.stvl is not None:
             self.stvl.clear_all()
         self._event(f"map started again: the position was {jump:.2f} m wrong ({why})", "WARN", "ekf")
+
+    def _redraw_stuck(self, t):
+        """Zone mission: the rover has not moved for ekf.redraw_stuck_s on a drive, and since the map around it was drawn many small corrections, each below
+        redraw_map_m, have together moved the position by more than that: the same case as one large correction, so the same answer (_redraw_map). Easy 3,
+        2026-12-25: a wall drawn 0.33 m too near lay through the body, every way out was refused for 247 s."""
+        c = self.cfg["ekf"]
+        hold = float(c.get("redraw_stuck_s", 0.0) or 0.0)
+        if hold <= 0.0 or self.grid is None or not self.ekf.initialised or not (self.mission.zone.active and self.mission.running):
+            self._offs.clear()
+            self._stand_at = None
+            return
+        o, p = self.hist.pose_at(float("inf")), self.ekf.x
+        if not self._offs or t - self._offs[-1][0] >= 1.0:             # odometry frame -> arena, as the map was drawn with it
+            a = wrap(float(p[2]) - o[2])
+            self._offs.append((t, float(p[0]) - math.cos(a) * o[0] + math.sin(a) * o[1], float(p[1]) - math.sin(a) * o[0] - math.cos(a) * o[1], a))
+        s = self._stand_at
+        if s is None or self.mission.state != "GOTO" or math.hypot(o[0] - s[1], o[1] - s[2]) > 0.3:
+            self._stand_at = (t, o[0], o[1])
+            return
+        if t - s[0] < hold:
+            return
+        jump = max(math.hypot(q[1] + math.cos(q[3]) * o[0] - math.sin(q[3]) * o[1] - p[0], q[2] + math.sin(q[3]) * o[0] + math.cos(q[3]) * o[1] - p[1])
+                   for q in self._offs)
+        if jump >= float(c.get("redraw_map_m", 0.15)):
+            self._redraw_map(jump, f"many small corrections, no way out for {t - s[0]:.0f} s")
 
     def clear_arena_memory(self, level, keep_rocks=False, keep_terrain=False, keep_near=False):
         """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
@@ -2628,6 +2656,7 @@ class AutonomyCore:
             ds = self._dl = 0.0                               # jammed: the wheels turn, the rover does not (jam.py); counted as 0 from here on
         dl = self._dl
         self.hist.step(t, ds, dth, dl)
+        self._redraw_stuck(t)
         if self.rockmap is not None and self.cfg["depth"]["use_for_safety"] and self.ekf.initialised:
             try:
                 self.safety.set_extra("depth_rock", t, self.rockmap.points(tuple(float(v) for v in self.ekf.x[:3])))

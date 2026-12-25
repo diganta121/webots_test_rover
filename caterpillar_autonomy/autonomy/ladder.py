@@ -23,6 +23,9 @@ from .mathutil import wrap
 RUNGS = ("reroute", "back", "look", "back_far", "creep", "look_other")
 
 
+MIN_BACK_M = 0.15          # backing out less than this changes nothing
+
+
 class Spot:
     __slots__ = ("x", "y", "t", "tried", "round")
 
@@ -152,7 +155,12 @@ class BlockLadder:
         n = min(float(self.c["back_far_m" if rung == "back_far" else "back_m"]) * (1.0 + 0.5 * (s.round - 1)), float(self.c["back_max_m"]))
         if env is not None and env.lane is not None:                # on its own track it goes back farther (owner 2026-12-25: 1 to 2 m)
             n = max(n, min(env.lane["m"], float(env.lane["back_far_m" if rung == "back_far" else "back_m"])))
-        return n if env is None else min(n, env.back_left_m)
+        if env is None:
+            return n
+        n = min(n, env.back_left_m)
+        if env.lane is not None and n > env.lane["m"] >= MIN_BACK_M and not env.rear_free(n):
+            n = float(env.lane["m"])                                # later rounds ask for more than its track is long: what there is, not nothing (easy 3, 2026-12-25)
+        return n
 
     def _next(self, t, p, env, why, first=()):
         s = self.spot

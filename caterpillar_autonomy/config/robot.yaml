@@ -446,6 +446,8 @@ ekf:                           # pose filter (the section keeps its old name)
     still_max_deg_min: 8.0     # more than this is no drift: somebody turns the rover
   gate_chi2: 16.3              # 3 dof, p=0.999
   trusted_pos_std_m: 0.35
+  redraw_map_m: 0.15           # zone mission: the position was this far wrong = the map drawn with it is started again
+  redraw_stuck_s: 60.0         # ... also when many small corrections add up to it and the rover has not moved for this long on a drive (easy 3, 2026-12-25). 0 = off
   tag_max_range_m: 6.0
   goto_arrive_m: 0.25
   learn_scale: true             # zone mission: measure true / odometry distance between tag fixes and use it (pose_error.py)
@@ -2113,7 +2115,7 @@ profiles:
     camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, use_for_odometry: true, downscale: 2}          # the FRONT camera may move the position (needed by odometry.fuse.steer)
-    ekf: {tag_heading: {enabled: true}}        # Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
+    ekf: {redraw_stuck_s: 0.0, tag_heading: {enabled: true}}        # redraw_stuck_s: off until Webots proves it. Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
     lanes: {enabled: false}    # driven lanes and reversing up to 2 m on the own track: OFF, Webots showed no time saved. UNVERIFIED on the rover
     odometry: {fuse: {steer: true}}            # camera (+ LiDAR when on) corrects the wheel distance (slip). false = measured and shown only
     runtime: {control_hz: 50}
