@@ -423,6 +423,7 @@ ekf:                           # pose filter (the section keeps its old name)
     range_rel: 0.03            # ... + this share of the distance
     lag_s: 0.04                # what is left in the picture's time stamp: x turn rate = more bearing error
     share_s: 1.5               # pictures within this time share their errors and count as one
+    alone: 4.0                 # a single picture after a gap counts 1 / this: one bad look (rover turning, late time stamp) must not turn the heading
     floor_yaw_deg: 0.7         # the heading is never called better than this (tags measured in by tape, camera mount)
     near_sizes: 8.0            # nearer than this many tag sizes the tag's own angle counts, with this error at least ...
     near_yaw_deg: 5.0

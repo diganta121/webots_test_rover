@@ -73,6 +73,16 @@ class MisreadTests(IsolatedTest):
             self.assertLess(o[:, 1].max(), quiet[:, 1].max() + 0.05)
             self.assertLess(abs(o[:, 2]).max(), 3.5)
 
+    def test_one_look_after_a_long_leg_does_not_turn_the_heading(self):
+        """Real sighting, Webots 2026-12-25: 90 s without a tag, then one picture 3.8 deg off (the rover was turning) moved a right heading by 6 deg."""
+        core = make_core()
+        run(core, *stand(90, 4.0, 2.5, 0.0), seed=1)                              # no tag in view
+        core.ekf.x[:], core.ekf.P[:2, :2] = FAR, np.eye(2) * 0.15 ** 2
+        obs = sight(core, (FAR[0], FAR[1], FAR[2] - math.radians(3.8)), np.random.default_rng(0), 90.0, only=(1,), noise=0.0)
+        r = core.tagh.update(core.ekf, [(o, core.cfg["markers"][1], 0.18) for o in obs], 90.0)
+        self.assertTrue(r["used"])
+        self.assertLess(abs(math.degrees(r["yaw"])), 2.5)
+
     def test_one_picture_that_does_not_fit_is_refused_but_a_row_of_them_opens_the_filter(self):
         core = make_core()
         run(core, *stand(10, *FAR), seed=1)
