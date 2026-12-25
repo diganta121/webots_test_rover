@@ -15,6 +15,8 @@ ladder, whoever drives. `SafetySupervisor.filter` stays last and is not touched.
 - **S5 back-out:** the predicted 22 deg counts, from 18 deg real tilt; it leaves reverse budget for the escape at 25 deg; none while slip is reported at high roll.
 - `native_fallback` stays the switch, on in the scorer, which reports seconds per driver and the number of switches. `safety.py` as in 983a025, tested.
 
+- **State 2026-12-26:** S1-S4 are built (`native.py`, `explorer.py`, `brain_node.py`, `explorer.launch.py`, `explorer.handover` in `robot.yaml`), tested without Webots only. S5 is open. Files named below are the plan, not the result.
+
 ## What I found (36 runs of 983a025; tilt from 0.26 s samples; kinsim = kinematic simulator, no real slip)
 | Finding | Evidence |
 |---|---|
@@ -73,14 +75,3 @@ Same call, same limits, no new exception, no change in `safety.py`. The 2 m reve
 
 ## Left out on purpose
 New planners or an MPC; reversing as a way of driving; Nav2 parameters and its costmap layers (other agent); RTAB-Map fallback (needs the position agent first); gyro drift while stuck; deleting A* / ESCAPE; recovery above 25 deg.
-
-## Conflicts
-`brain_node.py`, `core.py`, `explorer.launch.py`, `params.py`, `zone_eval.py` are being edited in `work/speed` (clocks): rebase steps 1-3 on it and use its `self.now()`. `zone_eval.py`: I need `native_fallback` true and "seconds per driver"
-from its owner. `imu.py` (`work/heading`): I touch only `imu_motion.py`. Position filter: a jump clears `route.trail`; the bad-ground discs must move or go too. The local-costmap agent may cut the aborts: good, but re-measure before judging step 2.
-
-## Open questions (my answer first)
-1. Abort = switch at once, without a ladder rung? **Yes**: the ladder needed about 22 s and mostly ended at the same spot; our safety and the ladder still catch real ground.
-2. Look-ahead on the 22 deg back-out, so it may start at a real 19-21 deg on a steep climb? **Yes**, else 2 of 5 cases leave no time. The owner said 22-23, so please confirm.
-3. Remembered bad ground a real "closed" for the run? **Yes**, but only from tilt or a full failed round, never from an abort.
-4. Which driver is default? **Nav2** for now; decide after step 4 with 3 layouts x 3 native runs beside Nav2's.
-5. Attempts: steps 1-3 first and merged alone (GOAL 3); 5 and 6 together (GOAL 4); 7 and 8 only with time left.
