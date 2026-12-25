@@ -35,9 +35,11 @@
   - [x] easy2 layout 1, heading fix OFF: FAIL, 2 trips, touched a wall, dig 0.83 m off (fix ON: 3 trips, nothing touched). The fix stays on in the simulators
   - [x] medium layout 1, all errors, ff5a4d4 (hidden slopes avoided): FAIL, 0 trips. It avoided the hill, then slid into the crater at (6.05, 1.50) at 347 s and stayed wedged; 0.8 m wrong although it stood with up to 3 tags in view
   - [x] Why it stayed 0.8 m wrong: tags beyond 6 m were thrown away, only 1 of 3 was used. Now 8 m for the new heading method (1fed032): 0.58 -> 0.29 m typical in the replay without wheel motion. Webots run to come
-  - [ ] 🔴 Second half of it: spinning wheels counted 11 m of driving while the rover was wedged (being fixed)
-  - [ ] 🔴 Being looked at: why route and safety let it onto the crater rim
-  - [ ] Still running: easy3 layout 3 (all errors), medium layout 1 without errors; full test suite on ff5a4d4
+  - [x] Second half of it: spinning wheels counted 11 m of driving while the rover was wedged. The picture itself now tells standstill (b33d76d, `vo.still_check`): recording B 94 % recognised, 0 of 2620 wrong. Not in Webots yet
+  - [x] Why it drove onto the rim: a 1.55 m tag correction dropped the crater from the route map, the safety map forgets after 10 s. A measured crater is now remembered 60 s for safety (6ab9d42). Not in Webots yet
+  - [ ] 🟡 The route map still loses craters when the position is corrected by more than 1 m
+  - [x] easy3 layout 3, all errors, ff5a4d4: FAIL, 2 trips on the berm, touched a rock, 4 min blocked by false "steep terrain" (12 500 forbidden cells, about 6000 on layout 2)
+  - [ ] Still running: medium layout 1 without errors; then with all fixes (6ab9d42): medium, easy3 layout 3 with and without hidden ground, easy3 layout 2, easy2 layout 1 (`all_*`, `nohid_*`, `all2_*`); full test suite, to be repeated on the final code
   - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
 - [ ] 🟡 **Owner decision, yes or no:** `safety.reverse_tilt_m: 0.3`: 0.3 m more reverse, only while stopped for tilt, only on its own track of the last 60 s, 0.1 m/s, once per 60 s, never with something seen behind. Worst case 0.8 m backwards without a rear camera instead of 0.5 m (`docs/PLAN_BT.md` on `perf/terrain-step`). Nothing is changed until the owner says yes
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
