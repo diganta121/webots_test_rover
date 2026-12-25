@@ -444,6 +444,8 @@ ekf:                           # pose filter (the section keeps its old name)
     still_prior_deg_min: 1.5   # what the drift may be before anything was learned (the rover's recordings: 0, 0.3 and 4.1; NOT imu.yaw_drift_deg_per_min)
     still_noise_deg: 0.25      # heading noise while standing
     still_max_deg_min: 8.0     # more than this is no drift: somebody turns the rover
+    drift_from_tags: true      # tags that keep turning the heading back the same way also teach the drift (needed when the rover never stands still_min_s:
+                               # Webots medium 2, 2026-12-25). Checked on replays of three true paths only, NOT yet driven in Webots
   gate_chi2: 16.3              # 3 dof, p=0.999
   trusted_pos_std_m: 0.35
   tag_max_range_m: 6.0
@@ -2113,7 +2115,7 @@ profiles:
     camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, use_for_odometry: true, downscale: 2}          # the FRONT camera may move the position (needed by odometry.fuse.steer)
-    ekf: {tag_heading: {enabled: true}}        # Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
+    ekf: {tag_heading: {enabled: true, drift_from_tags: false}}        # drift_from_tags: off until Webots proves it. Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
     lanes: {enabled: false}    # driven lanes and reversing up to 2 m on the own track: OFF, Webots showed no time saved. UNVERIFIED on the rover
     odometry: {fuse: {steer: true}}            # camera (+ LiDAR when on) corrects the wheel distance (slip). false = measured and shown only
     runtime: {control_hz: 50}

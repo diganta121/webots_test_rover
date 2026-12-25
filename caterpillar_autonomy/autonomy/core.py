@@ -1437,6 +1437,7 @@ class AutonomyCore:
                                  f"(now +-{self.ekf.pos_std:.2f} m, heading +-{math.degrees(math.sqrt(self.ekf.P[2, 2])):.0f} deg)", "WARN", "ekf", 5.0)
             return
         self.imu.offset, self.imu.t_zero = wrap(float(self.ekf.x[2]) - self.imu.raw), t
+        self.imu.drift_rate = self.tagh.drift.rate                                   # what stops and tags say about the drift
         o = min((q for q, _ in tags), key=lambda q: q.range_m)
         x, y, yaw = (float(v) for v in self.ekf.x)
         for q, _ in tags:
@@ -1548,9 +1549,9 @@ class AutonomyCore:
         if not d or self.rear_trust is None or d["t"] <= self._rear_t:
             return
         t = self._rear_t = float(d["t"])
-        ec = self.cfg["ekf"]
+        far = self.tagh.c["max_range_m"] if self.start_fix is None and self.ekf.initialised and self._joint(t) else self.cfg["ekf"]["tag_max_range_m"]      # as in _use_tags
         raw = [o for o in (to_obs(q, t) for q in d["obs"]) if o.id in self.cfg["markers"]
-               and all(math.isfinite(v) for v in (*o.p_robot, o.normal_heading)) and 0.2 < o.range_m <= ec["tag_max_range_m"]]
+               and all(math.isfinite(v) for v in (*o.p_robot, o.normal_heading)) and 0.2 < o.range_m <= far]
         if not raw or (self.t_prev is not None and t < self.t_prev - 1.0):
             return
         delta = self.hist.delta(t)

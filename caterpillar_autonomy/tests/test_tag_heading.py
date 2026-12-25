@@ -3,6 +3,7 @@ python -m unittest tests.test_tag_heading -v"""
 import math
 import os
 import sys
+import types
 import unittest
 
 import numpy as np
@@ -58,6 +59,23 @@ class WrongHeadingTests(IsolatedTest):
             o = run(make_core(), *stand(120, 6.13, 1.83, math.radians(163)), seed=seed, start_err=(-0.45, -0.42, math.radians(-9)), start_sigma=(0.45, 0.06), rmax=8.0)
             self.assertLess(np.median(o[1200:, 1]), 0.3, seed)
             self.assertLess(abs(np.median(o[1200:, 2])), 3.0, seed)
+
+    def test_the_rear_camera_reaches_as_far_as_the_front_camera(self):
+        """_rear dropped everything beyond ekf.tag_max_range_m (6 m) before the filter, whose own limit is tag_heading.max_range_m (8 m)."""
+        core = make_core(camera_rear={"enabled": True, "verified": True})
+        x, y, yaw = 6.8, 2.6, -0.3                                                # driving away from the tag corner
+        run(core, *stand(1, x, y, yaw), seed=1, only=())
+        t = core.t_prev
+        for i in (0, 1):
+            m, n = core.cfg["markers"][i], core.ekf.accepted
+            dx, dy = m["x"] - x, m["y"] - y
+            r, b = math.hypot(dx, dy), math.atan2(dy, dx) - yaw
+            self.assertGreater(r, 6.0)
+            t += 0.05
+            o = dict(id=i, p_robot=(r * math.cos(b), r * math.sin(b)), normal_heading=m["normal_yaw"] - yaw, range_m=r, bearing=b, quality=60.0, err=0.2, view_angle=0.3, size_px=30.0)
+            core.imu.update(core.imu.raw, True, t)
+            core._rear(types.SimpleNamespace(aux={"rear_tags": dict(t=t, obs=[o])}))
+            self.assertEqual(core.ekf.accepted - n, 1, i)
 
     def test_a_shuttle_run_stays_honest_with_the_measured_drift(self):
         t = legs([(1.0, 3.0), (7.5, 2.8), (1.2, 2.2)] * 2, pause=15.0)
@@ -129,6 +147,26 @@ class DriftTests(IsolatedTest):
             core = make_core()
             run(core, *stand(60, 4.0, 2.5, 0.0), seed=1, drift_deg_min=d)         # no tag in view
             self.assertAlmostEqual(math.degrees(core.imu.drift_rate) * 60.0, d, delta=0.8)
+
+    def test_drift_is_learned_from_tags_when_the_rover_never_stands(self):
+        """Webots medium 2, 2026-12-25: -2.07 deg/min, no stop longer than 5.1 s before 366 s, the last tags at 174 s: heading > 10 deg off for 247 s."""
+        t = legs([(1.0, 3.0), (4.5, 2.8), (1.2, 2.2)] * 3 + [(7.5, 2.0)] + [(7.5, 3.5), (7.5, 2.0)] * 10)
+        end, rates = {True: [], False: []}, []
+        for on in (True, False):
+            for seed in (1, 2, 3):
+                core = make_core(ekf={"tag_heading": {"drift_from_tags": on}})
+                o = run(core, *t, seed=seed, drift_deg_min=-2.07)
+                end[on].append(abs(o[-200:, 2]).mean())
+                rates += [math.degrees(core.imu.drift_rate) * 60.0] if on else []
+        self.assertLess(np.mean(end[True]), 0.7 * np.mean(end[False]), (end, rates))
+        self.assertLess(np.mean(rates), -0.6, rates)                             # about 40 % of it: three tag visits, the prior says 1.5
+
+    def test_tags_teach_no_drift_that_is_not_there(self):
+        t = legs([(1.0, 3.0), (4.5, 2.8), (1.2, 2.2)] * 5)
+        for seed in (1, 2, 3):
+            core = make_core()
+            run(core, *t, seed=seed, drift_deg_min=0.0)
+            self.assertLess(abs(math.degrees(core.imu.drift_rate)) * 60.0, 0.8, seed)
 
     def test_being_turned_while_standing_is_no_drift(self):
         core = make_core()

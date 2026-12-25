@@ -20,7 +20,8 @@ from .mathutil import wrap
 GATE = {2: 13.8, 4: 18.5, 6: 22.5, 8: 26.1}      # chi-square, p = 0.999
 DEFAULTS = dict(enabled=True, bearing_deg=0.7, range_m=0.03, range_rel=0.03, lag_s=0.04, max_range_m=8.0, share_s=1.5, alone=4.0, floor_yaw_deg=0.7, near_sizes=8.0, near_yaw_deg=5.0,
                 far_yaw_deg=12.0, open_n=5, open_s=0.6, open_m=0.4, open_deg=8.0, turn_rel=0.01,
-                still_settle_s=1.5, still_min_s=4.0, still_prior_deg_min=1.5, still_noise_deg=0.25, still_max_deg_min=8.0)
+                still_settle_s=1.5, still_min_s=4.0, still_prior_deg_min=1.5, still_noise_deg=0.25, still_max_deg_min=8.0,
+                drift_from_tags=False)
 
 
 class DriftLearner:
@@ -66,6 +67,7 @@ class TagHeading:
         self.log = log or (lambda *a, **k: None)
         self.drift = DriftLearner(self.c, math.radians(float(self.c["still_prior_deg_min"])) / 60.0)
         self.age = 0.0                               # seconds of drift that are in the heading now
+        self.link = 0.0                              # covariance of (heading error, drift rate): what a tag that turns the heading says about the drift
         self.on = False                              # the heading variance in the filter is ours (else: the old yaw update squeezed it)
         self.t_tag, self.t_yaw = -math.inf, {}
         self.refused = collections.deque(maxlen=60)  # times of refused pictures since the last accepted one
@@ -82,6 +84,7 @@ class TagHeading:
             self.on, p22 = True, max(p22, math.radians(3.0) ** 2)
         q = (self.c["turn_rel"] * dth) ** 2 + self.drift_sigma ** 2 * (2.0 * self.age * dt + dt * dt)
         self.age += dt
+        self.link += self.drift.var * dt
         ekf.x[2] = yaw
         ekf.P[2, 2] = p22 + q
 
@@ -123,11 +126,25 @@ class TagHeading:
             P[i, i] = max(P[i, i], lim * lim)
         self.age *= math.sqrt(min(P[2, 2] / max(ekf.P[2, 2], 1e-12), 1.0))
         turn = wrap(x[2] - ekf.x[2])
+        self._learn(turn, float(P0[2, 2]), float(P[2, 2]))
         x[2] = wrap(x[2])
         ekf.x, ekf.P = x, 0.5 * (P + P.T)
         ekf.accepted += 1
         ekf.last_tag_t = t
         return dict(used=True, opened=False, yaw=turn)
+
+    def _learn(self, turn, before, after):
+        """A heading that tags keep turning back the same way drifts: the drift rate from that correction (the Kalman update of a fourth state). A rover that
+        never stands for `still_min_s` learned nothing before (Webots medium 2, 2026-12-25: 2.07 deg/min for 366 s, heading > 10 deg off for 247 s)."""
+        if not self.c["drift_from_tags"] or after >= before:
+            return
+        g = self.link / before
+        lim = math.radians(self.c["still_max_deg_min"]) / 60.0
+        d = self.drift
+        step = min(max(g * turn, -2.0 * math.sqrt(d.var)), 2.0 * math.sqrt(d.var))
+        d.rate = min(max(d.rate - step, -lim), lim)                                  # heading too far left (turn < 0) = the gyroscope drifts to the left
+        d.var = max(d.var - g * g * (before - after), (math.radians(0.2) / 60.0) ** 2)
+        self.link *= after / before
 
     def _model(self, x, tags, wz):
         h, H, z, R = [], [], [], []
@@ -172,5 +189,6 @@ class TagHeading:
             return dict(used=False, opened=False, yaw=0.0)
         self.refused.clear()
         self.opened += 1
+        self.link = 0.0                              # wrong for a reason we do not know (a jump, a slide): that says nothing about the drift
         ekf.P += np.diag([self.c["open_m"] ** 2] * 2 + [math.radians(self.c["open_deg"]) ** 2])
         return dict(used=False, opened=True, yaw=0.0)
