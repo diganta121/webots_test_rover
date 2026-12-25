@@ -4,7 +4,7 @@ What a new session needs that is not obvious from the code. Task list: top of `/
 Made on Windows + WSL until 2026-12-25, since then on native Ubuntu 24.04, with Webots. **Nothing of December 24/25 has been driven on the real rover.**
 
 ## Where things are
-- **`nav/realsense-explorer` on the Ubuntu computer is the current code, NOT pushed.** `main` on GitHub is ec93f4f (owner's order, 2026-12-25); it can crash in the tag detector (fixed by a6e063f). `perf/terrain-step` is the same as `main`. `update-main-2026-12-24` is not needed any more.
+- **`nav/realsense-explorer` is the current code (pushed 2026-12-25 night).** `jetson/realsense-fix` = `main` + only the RealSense fix. `main` on GitHub is ec93f4f (owner's order, 2026-12-25); it can crash in the tag detector (fixed by a6e063f). `perf/terrain-step` is the same as `main`. `update-main-2026-12-24` is not needed any more.
 - Only on the Windows PC, not in git: recordings of the real rover, `config/user_overrides.yaml`, all run logs (`webots_floor/caterpillar_autonomy/logs/eval`), pictures from the recordings (they show
   the lab: they stay local). `mechanism_esp32_v2.ino` has a spacing change there that is not ours: not committed.
 - Native Ubuntu works: build, check, simulators, Webots, tests. `scripts/install_ubuntu.sh` was only run with `--dry-run`. Jetson: RealSense by `rover.sh fix-realsense` (JETSON.md), never tried there.
