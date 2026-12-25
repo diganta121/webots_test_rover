@@ -60,6 +60,30 @@ class RearCameraTests(unittest.TestCase):
         self.assertAlmostEqual(y, pose[1], delta=0.15)
         self.assertAlmostEqual(yaw, pose[2], delta=math.radians(5))
 
+    def dim(self, x, tag=None, **vision):
+        """The rear camera's sightings of an 18 cm tag from (x, 1.0) in dim light (black and white 50 grey levels apart; the simulator's near margin of 28 is about 60)."""
+        cfg = load_config(profile="webots", overrides={"vision": {"tag_size_m": 0.18, **vision}})
+        tag = dict(tag or self.tag, size_m=0.18)
+        img = np.clip(picture(cfg, (x, tag["y"] - 0.6, 0.0), tag) * (50.0 / 255.0) + 90.0, 0, 255).astype(np.uint8)
+        return RearTags(cfg).find(img, 5.0)["obs"]
+
+    def test_a_dim_tag_near_the_dig_point_still_counts(self):
+        """Baseline 983a025: the last tag that counted was at x = 4.9 m, the dig point is at 8.25: its margin had fallen below min_decision_margin."""
+        old = self.dim(6.7, weak_margin=None)
+        self.assertEqual(old, [])
+        o, = self.dim(6.7)
+        self.assertEqual(o["id"], 1)
+        self.assertLess(o["quality"], 25.0)
+        self.assertAlmostEqual(o["range_m"], math.hypot(6.7 - self.tag["x"], 0.6), delta=0.25)
+
+    def test_a_dim_tag_that_is_not_in_the_map_or_has_a_wrong_bit_does_not_count(self):
+        self.assertEqual(self.dim(6.7, tag=dict(self.tag, id=77)), [])
+        det = RearTags(self.cfg).det
+        d = types.SimpleNamespace(decision_margin=15.0, hamming=0, tag_id=1)
+        self.assertTrue(det._weak_ok(d))
+        for k, v in (("hamming", 1), ("decision_margin", 7.0), ("tag_id", 77)):
+            self.assertFalse(det._weak_ok(types.SimpleNamespace(**{**vars(d), k: v})), k)
+
     def test_unmeasured_camera_counts_only_when_it_agrees(self):
         pose = (2.6, 1.0, 0.1)
         o = to_obs(RearTags(self.cfg).find(picture(self.cfg, pose, self.tag), 5.0)["obs"][0], 5.0)

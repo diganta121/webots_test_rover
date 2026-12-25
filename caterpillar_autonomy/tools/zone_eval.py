@@ -43,6 +43,7 @@ from autonomy.mathutil import wrap  # noqa: E402
 from autonomy import runinfo  # noqa: E402
 from autonomy.sim.sensor_errors import REAL_SWITCHES, RealWorld, real_mount, real_start  # noqa: E402
 from autonomy.sim.terrain import PRESETS, Terrain, deep_merge, lookup  # noqa: E402
+import arm_reach  # noqa: E402
 from make_terrain_world import build  # noqa: E402
 from terrain_eval import RTAB_DB_ENV, ROS_ENV_MAX, _api, _read, _wait_until, _wslenv, align_errors, footprint, plot_run, ros_cmd, win_to_wsl  # noqa: E402
 from webots_launch import WebotsRun, available_mb, run_config, stop_process_tree, tcp_ready  # noqa: E402
@@ -58,7 +59,7 @@ def zone_cfg():
     return ZONE_CFG
 
 
-ACCEPT_DIG, ACCEPT_DUMP = zone_cfg()["accept_dig_m"], zone_cfg()["accept_dump_m"]        # read by tools/sensor_tamper.py too
+ACCEPT_DIG, ACCEPT_DUMP = zone_cfg()["accept_dig_old_m"], zone_cfg()["accept_dump_m"]    # read by tools/sensor_tamper.py, which does not judge the arm: the old limit
 
 
 WEBOTS_BASE_PORT = 1234         # Webots' own default for --port; a run slot moves it by zone_eval.slot_webots_step per slot
@@ -293,7 +294,7 @@ def make_run(case, seed, tmp, salt=0):
         zero = told = (sx, H - sy, -math.pi / 4)                                   # the layout's start pose: only the point the zone offsets count from
     rover = deep_merge(base, {
         "start_pose": dict(x=told[0], y=told[1], yaw=told[2], sigma_m=0.1, sigma_yaw=0.08), "yolo": {"enabled": False}, "features": {"lidar": False},
-        "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - zero[0], y_m=dig[1] - zero[1], tol_m=zc["accept_dig_m"]),
+        "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - zero[0], y_m=dig[1] - zero[1], tol_m=zc["dig_tol_told_m"]),
                                               "dump": dict(x_m=dump[0] - zero[0], y_m=dump[1] - zero[1], tol_m=zc["accept_dump_m"])}}})
     if "tag18" in case["opts"]:
         rover = deep_merge(rover, {"vision": {"tag_size_m": 0.18}})         # else every tag looks 2.2 x as far away as it is
@@ -456,7 +457,8 @@ def score(rows, run, case, cycles):
                path_ratio=round(tot / sh, 2) if sh else None, dist_true_m=round(true_len, 2), dist_odo_m=round(odo, 2),
                dist_err_pct=round(100 * abs(odo - true_len) / max(true_len, 0.1), 1), time_s={k: round(v) for k, v in slot.items()},
                rock_touches=int(touches), **jam_stats(rows, zc))
-    fails = []
+    out["arm"] = arm_reach.check(rows, run["cfg"], T, *((case["W"], case["H"]) if case["walls"] else ()))
+    fails = arm_reach.fails(out["arm"])                          # before the dig limit: 1.0 m is allowed only because this is checked (owner 2026-12-26)
     scoops = int(run.get("scoops", 1))                           # excavate commands per cycle (mission.zones.dig, 2026-12-23)
     want_dig = 0 if "stuck" in case["opts"] else cycles * scoops
     if "stuck" not in case["opts"] and len(digs) != want_dig:
@@ -481,6 +483,13 @@ def score(rows, run, case, cycles):
         fails.append(f"path {out['path_ratio']} x the shortest")
     out["fails"] = fails
     return out
+
+
+def old_rule(fails, digs, zc=None):
+    """The fails by the rule before 2026-12-26 (a dig at most accept_dig_old_m off, the arm not judged), so that old and new runs can be compared."""
+    zc = zone_cfg() if zc is None else zc
+    lo, hi = zc["accept_dig_old_m"], zc["accept_dig_m"]
+    return [f for f in fails if not f.startswith(arm_reach.MARK)] + [f"dig {i + 1} is {d['err']} m off" for i, d in enumerate(digs) if lo < d["err"] <= hi]
 
 
 # ------------------------------------------------------------------------------------------------ what the brain believes
@@ -703,6 +712,7 @@ def run_one(case, seed, args, extra):
             fh.close()
         if wb is not None:
             wb.stop(cleanup=True)
+    rec["fails_old_rule"] = old_rule(rec["fails"], rec.get("digs") or [])
     rec["wall_s"] = round(time.time() - t_wall)
     rec["run"] = brain_run_info(tmp) or rec["run"]
     return rec
@@ -758,7 +768,8 @@ def main():
                 f.write(json.dumps(rec, default=str) + "\n")
             print(f"{'PASS' if not rec['fails'] else 'FAIL'} {c} {a.nav} s{seed}{a.label}: {rec.get('state')} t={rec.get('t')} digs={[d['err'] for d in rec.get('digs', [])]} "
                   f"dumps={[d['err'] for d in rec.get('dumps', [])]} wall={rec.get('wall_clear_m')} rock={rec.get('rock_clear_m')} path x{rec.get('path_ratio')} ellipse={rec.get('ellipse_in')} "
-                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} berm={[round(100 * d['share']) for d in (rec.get('berm') or {}).get('dumps', [])]} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {runinfo.code_text(rec['run'])} world {rec.get('world_sha')} {'; '.join(rec['fails'])}", flush=True)
+                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} berm={[round(100 * d['share']) for d in (rec.get('berm') or {}).get('dumps', [])]} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {runinfo.code_text(rec['run'])} world {rec.get('world_sha')} "
+                  f"digs<={zc['accept_dig_m']:g}m+arm={'FAIL' if rec['fails'] else 'PASS'} old-rule<={zc['accept_dig_old_m']:g}m={'FAIL' if rec['fails_old_rule'] else 'PASS'} {'; '.join(rec['fails'])}", flush=True)
             d = rec.get("detect")
             if isinstance(d, dict):
                 print(f"   learned by itself: rocks {d['rock']['found']}/{d['rock']['truth']}, craters {d['crater']['found']}/{d['crater']['truth']}, "

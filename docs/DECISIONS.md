@@ -20,6 +20,11 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 **Open for the owner:** may the rover respect a boundary computed from its own position and the drawn arena size? Ask the judges.
 
 ## Taken by the owner
+- 2026-12-26: **a dig may be up to 1.0 m off** (was 0.5 m), provided neither the rover nor its arm touches a wall or an obstacle and the rover enters no crater.
+  Built as: `tools/arm_reach.py` checks the area the arm would sweep at every dig and dump from the true pose (the arm does not move in the simulator; assumed are the arm of
+  `robot.yaml`, placeholders, as a rectangle on the ground from the body to `arm.dig.reach_x_m` / `arm.dump.x_m` with `zone_eval.arm_width_m` / `bucket_width_m`, AND the arm of the CAD model at the front right corner: a touch of either fails the run). Only with that check `zone_eval.accept_dig_m` is 1.0. The rover
+  itself is still told 0.5 m (`dig_tol_told_m`). Every result line gives both verdicts; old runs: `tools/run_analysis/rescore.py`. Baseline 983a025, 36 runs with the SLOW one:
+  4 pass by the new rule, 3 by the old; 3 runs newly fail the arm check (CAD arm over the east wall while digging northwards). **Undo:** `accept_dig_m: 0.5`. **Look again:** when the arm is measured.
 - 2026-12-26: **what is useful in the simulator is not switched off on the real rover.** `ekf.redraw_stuck_s` 60 s, `ekf.tag_heading.drift_from_tags` and `lanes` (reversing up to 2 m on its own track) on in `profiles.hardware`. All UNVERIFIED on the rover, and nothing looks behind while the rear camera is off. Undo: one key each.
 - 2026-12-25: **the real rover gets everything it needs on by default**, and everything goes to `main`. Switched on in `profiles.hardware`: `terrain.use.*` + `terrain.route`, `ekf.tag_heading`, `odometry.fuse.steer`
   + `vo.use_for_odometry`, `explorer.ladder.stand`, `safety.sweep`, the time bank; `memory.load_map` off. Our choice of "needed": what the good Webots runs used. Left off: `lanes` (no time saved), `rockmap`, `jam` (bad in

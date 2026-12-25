@@ -1584,6 +1584,7 @@ class AutonomyCore:
         far = self.tagh.c["max_range_m"] if self.start_fix is None and self.ekf.initialised and self._joint(t) else self.cfg["ekf"]["tag_max_range_m"]      # as in _use_tags
         raw = [o for o in (to_obs(q, t) for q in d["obs"]) if o.id in self.cfg["markers"]
                and all(math.isfinite(v) for v in (*o.p_robot, o.normal_heading)) and 0.2 < o.range_m <= far]
+        self.rear_obs = []                                          # until 2026-12-26 the last sighting stayed: the log showed tags in view for minutes after it
         if not raw or (self.t_prev is not None and t < self.t_prev - 1.0):
             return
         delta = self.hist.delta(t)
