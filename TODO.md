@@ -1,7 +1,7 @@
 # TODO
 
 ## Later (owner, 2026-12-25: noted, do not start yet)
-- [ ] 🟢 **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
+- [x] (started on the owner's word 2026-12-25, see "Lanes" below) **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
   faster on the next trips. Start points: `terrain/route.py own_track`, `terrain/safe_memory.py` (proven ground), speed table `terrain.speed_factor`. Keep: a
   thing that appears on the lane later must still stop the rover (live depth and safety outrank "proven")
 - [ ] 🟢 Skills: a subagent adapts the Antigravity skills for Claude, and writes one skill for working efficiently on this project with Webots (start, watch, score, replay, sync the simulator copy)
@@ -39,9 +39,14 @@
   - [x] Why it drove onto the rim: a 1.55 m tag correction dropped the crater from the route map, the safety map forgets after 10 s. A measured crater is now remembered 60 s for safety (6ab9d42). Not in Webots yet
   - [ ] 🟡 The route map still loses craters when the position is corrected by more than 1 m
   - [x] easy3 layout 3, all errors, ff5a4d4: FAIL, 2 trips on the berm, touched a rock, 4 min blocked by false "steep terrain" (12 500 forbidden cells, about 6000 on layout 2)
-  - [ ] Still running: medium layout 1 without errors; then with all fixes (6ab9d42): medium, easy3 layout 3 with and without hidden ground, easy3 layout 2, easy2 layout 1 (`all_*`, `nohid_*`, `all2_*`); full test suite, to be repeated on the final code
+  - [x] medium layout 1, no errors, ff5a4d4: 3 trips on the berm in 456 s (516 before), no forbidden ground touched; FAIL only by the metre counter (5.2 %, limit 5)
+  - [x] medium layout 1, all errors, 6ab9d42: FAIL, 0 trips, the same crater again: a 1.18 m correction dropped it from the route map. The route map must keep it (being fixed)
+  - [x] easy3 layout 3, all errors, 6ab9d42: FAIL, 2 trips on the berm in 422 s, then no time for a third by its own clock
+  - [ ] Running: easy3 layout 3 without hidden ground (`nohid`), easy3 layout 2 and easy2 layout 1 with all fixes (`all2`), then the same with lanes (`lane`); full test suite
+- [x] **Lanes** (owner 2026-12-25): ground driven before is preferred and faster, reversing up to 2 m on the own track (`autonomy/lanes.py`, `perf/terrain-step`). 25 new tests. On in the simulators, off on the rover. Webots runs queued
+- [ ] 🔴 **Sand pile:** no simulator leaves sand after a dump; the rover may take its own pile for a rock at dumps 2 and 3 (being built)
   - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
-- [ ] 🟡 **Owner decision, yes or no:** `safety.reverse_tilt_m: 0.3`: 0.3 m more reverse, only while stopped for tilt, only on its own track of the last 60 s, 0.1 m/s, once per 60 s, never with something seen behind. Worst case 0.8 m backwards without a rear camera instead of 0.5 m (`docs/PLAN_BT.md` on `perf/terrain-step`). Nothing is changed until the owner says yes
+- [x] Owner decision 2026-12-25: reversing up to 1 - 2 m, only on ground already travelled (replaces the 0.3 m question)
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
 
 ## Fault tests (2026-12-25, `caterpillar_autonomy/reports/FUZZ_RESULTS.md` sections 5, 6)
