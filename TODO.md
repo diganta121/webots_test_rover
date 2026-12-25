@@ -18,18 +18,21 @@
 ## Competition runs in Webots (2026-12-25, table in `caterpillar_autonomy/EXPLORER.md`)
 - [x] First run with berm dump, 600 s clock and no walls: easy3 3 trips in 377 s, all on the berm (01afd3e)
 - [x] With all measured rover errors on easy3: 3 trips in 547 s on the berm, but digs 0.75 m off and a rock missed by only 6 mm: not a pass
-- [ ] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock (being fixed, `perf/terrain-step`)
+- [ ] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock. Hidden ground is avoided now (c03de2c, d9dd988: offline 14.7 deg largest tilt instead of 22.9); Webots run queued
+- [ ] 🟡 A 4 cm dune crest can read 5.1 - 5.5 cm and count as an obstacle (limit 5 cm, `terrain/classes.py`): stops on easy ground, not changed
 - [ ] 🔴 Heading confirms itself: `core._tag_angle_misread` keeps the rover's own heading when a tag disagrees; without walls the error reached 0.6 - 1.1 m in the kinematic simulator (`docs/NO_WALLS.md`). Fix written (06a63a2, 3ae9a90): 1.3 -> 0.13 m in the replay of the fault, but in one full kinematic run the position was not better. ON in the simulators, OFF on the rover until Webots shows a gain
-- [ ] 🟡 Wheel slip fix (4a8ed47): the wheels counted 17 - 21 % too much, the depth camera is now followed when it measured clearly less. Offline: way error +13.5 -> +3.3 % (easy3, all errors). Slightly worse with exact wheels. Not driven in Webots yet
+- [ ] 🟡 Wheel slip fix (4a8ed47): the wheels counted 17 - 21 % too much, the depth camera is now followed when it measured clearly less. Offline: way error +13.5 -> +3.3 % (easy3, all errors). Slightly worse with exact wheels. **First Webots run: the distance was 19 % off, not 3 %: it does not work there as calculated, cause being looked for**
 - [ ] 🟢 Later: `odometry.fuse.late_imu` (off, not driven); distance scale learned too quickly from the first tag (`pose_error.py`)
 - [ ] 🟡 Cut the team appendix from `docs/NO_WALLS.md` before the judges get it (owner)
 - [ ] 🔴 Position drift 0.3 - 0.85 m with all errors (being worked on, `perf/terrain-step`)
 - [ ] 🟡 Repeat every course with 3 layouts on the merged code (`mrg_*` runs started 11:13)
   - [x] easy3 layout 2, all errors, 167dea7: FAIL, 2 trips, first dig 0.94 m off, heading up to 23 deg off
   - [x] easy2 layout 1, all errors, 167dea7: 3 trips on the berm in 517 s, but FAIL: heading up to 25 deg off, distance 9.9 %
-  - [ ] The same two courses on 3bfb42e (heading fix, slip fix), heading fix on (`new_*`) and off (`nohdg_*`): started 2026-12-25 noon
+  - [x] easy layout 2, all errors, 167dea7: 3 trips on the berm in 433 s, but FAIL: distance 13.1 % off
+  - [x] easy3 layout 2, all errors, 3bfb42e (heading + slip fix): 3 trips on the berm in 478 s (old code 2), but FAIL: digs 0.68 / 0.66 m off, heading 16 deg, distance 18 %
+  - [ ] Still running: easy2 on 3bfb42e, then both courses with the heading fix off (`nohdg_*`), then medium and easy3 layout 3 with the hidden-slope fix (`hid_*`)
   - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
-- [ ] 🟡 Owner decision: may the rover reverse further than today while it stands tilted on its own track? (no safety limit is changed without the owner)
+- [ ] 🟡 **Owner decision, yes or no:** `safety.reverse_tilt_m: 0.3`: 0.3 m more reverse, only while stopped for tilt, only on its own track of the last 60 s, 0.1 m/s, once per 60 s, never with something seen behind. Worst case 0.8 m backwards without a rear camera instead of 0.5 m (`docs/PLAN_BT.md` on `perf/terrain-step`). Nothing is changed until the owner says yes
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
 
 ## Fault tests (2026-12-25, `caterpillar_autonomy/reports/FUZZ_RESULTS.md` sections 5, 6)
