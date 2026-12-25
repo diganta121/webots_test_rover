@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from . import terrain_cfg
+from ..simspeed import speed_factor
 from . import hidden
 from .attitude import AttitudeTracker
 from .cloud import align_gravity, cloud_for_frame, depth_to_cloud
@@ -200,13 +201,14 @@ class TerrainRuntime:
             self._start_worker()
         w = self._worker
         if w is not None and w.ready and self._classify is classify and self.classes is not None:
-            busy = w.busy_s
+            busy = w.busy_s                                         # real seconds ...
             if busy is None:
                 e = self.emap
                 self._trav_t = t
                 self._job = (self._epoch, t, self._seen_now(), e.rev)
                 w.submit(_plain(self.trav.cfg_terrain), self.tc, self.risk, e.res, (e.ox, e.oy), {k: getattr(e, k).copy() for k in ("h", "var", "seen", "edge_n")})
                 return
+            busy *= speed_factor(self.cfg or {})                    # ... in the rover's time (Webots faster than real time)
             late = float(self.tc["judge"]["late_s"])
             if busy < late:
                 return                                          # asked again with the next picture
@@ -243,7 +245,7 @@ class TerrainRuntime:
         if r is None:
             return
         (epoch, t_map, seen_now, rev), self._job = self._job, None
-        self._judge_lag = float(lag)
+        self._judge_lag = float(lag) * speed_factor(self.cfg or {})
         if epoch != self._epoch:
             return
         self.trav.install(r[0])

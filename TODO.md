@@ -5,6 +5,8 @@
 - [ ] 🔴 **1. Heading steps in turns** (fail reason in 25 of 36 runs, the only one in 5): late IMU readings step it 8 - 19 deg and back within a second. `imu.py` guards only steps above 20 deg; catch smaller ones with the wheels
 - [ ] 🔴 **2. Position at the dig** (13 of 80 digs 0.51 - 0.88 m off, believed 0.17 - 0.29 m): rear camera corrects it there, honest error estimate, scorer 0.5 m and 1.0 m with the arm's reach checked
 - [ ] 🔴 **3. Bad ground and getting stuck** (easy3, medium; up to 324 s at one spot): the 8 cm step seen and forgotten, 603 of 624 Nav2 aborts are "collision ahead" in mid-route, rough-ground speed limit costs up to 94 s (easy3), learn gyro drift while stuck
+- [ ] 🟡 **Webots faster than real time** (`--speed-factor` of `zone_eval` / `sim_queue`, default 1.0 = as before): built and unit-tested, NOT measured. Trial at 2x on a quiet computer: easy 1 and easy2 1, 3 runs each, against the baseline
+  (trips, heading and position error, link losses) and in runs per hour against three at once at 1x. Until then every result is made at 1x. The one try (computer overloaded by other work) reached 1.07x and was thrown away
 
 ## Later (owner, 2026-12-25: noted, do not start yet)
 - [x] (started on the owner's word 2026-12-25, see "Lanes" below) **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it

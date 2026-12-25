@@ -49,6 +49,7 @@ from .safety import SOURCES, SafetySupervisor
 from .timeline import Timeline
 from .timing import Timing
 from .watchdog import Watchdog
+from .simspeed import speed_factor
 from .slam import Slam, detect_circles
 from .types import DriveCommand, LidarScan, SensorFrame
 from .vision import CameraModel, TagDetector, to_gray
@@ -2498,7 +2499,8 @@ class AutonomyCore:
         rover at zero (via safety.hold) and faults the mission; a stalled camera / vision worker just empties the tag list."""
         beats = dict(frame.aux.get("beats") or {})
         if self.vworker is not None and self.vworker.mode == "thread":
-            beats["vision"] = self.vworker.heartbeat_age()
+            age = self.vworker.heartbeat_age()
+            beats["vision"] = age if age is None else age * speed_factor(self.cfg)
         if beats.get("imu") is not None:                       # a stream of frozen or impossible readings is as good as silent
             beats["imu"] = max(beats["imu"], self._noimu_s)
         crit, soft = self.wd.check(beats)
