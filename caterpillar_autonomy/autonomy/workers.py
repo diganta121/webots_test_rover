@@ -8,11 +8,26 @@
 The AprilTag C library (ctypes) and OpenCV release the GIL while they work, so a thread really runs in parallel
 with the control loop; nothing big has to be copied between processes.
 """
+import atexit
 import threading
 import time
 import traceback
+import weakref
 
 from .channels import Mailbox
+
+_LIVE = weakref.WeakSet()           # workers with a thread, also those of cores that App.rebuild replaced
+
+
+@atexit.register
+def _end_all():
+    """Program end: stop every vision thread before Python shuts down. A thread that is still inside OpenCV then ends the program with
+    'terminate called without an active exception' and a core dump (exit code 134)."""
+    live = list(_LIVE)
+    for w in live:
+        w.close()
+    for w in live:
+        w.join()
 
 
 class VisionWorker:
@@ -34,6 +49,7 @@ class VisionWorker:
             self._run = True
             self._th = threading.Thread(target=self._loop, daemon=True, name=name)
             self._th.start()
+            _LIVE.add(self)
 
     def submit(self, job):
         if self.mode == "thread":
