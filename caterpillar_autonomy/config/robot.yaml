@@ -672,6 +672,8 @@ terrain:
     stop_slope_deg: 22.0       # with the route on, safety stops for a slope only from here (planner limit 18, imu.tilt_stop_deg 25); rocks, edges, holes: always
     clearance_m: 0.35          # optimal only: ground closer than this to an impassable cell (beyond the rover's own radius) costs more ...
     clearance_gain: 1.0        # ... up to this share extra, right at the edge
+    steep_gain: 3.0            # optimal only: a way whose body would reach over too steep ground (within its radius + steep_margin_m) costs up to this many
+    steep_margin_m: 0.10       # ... times clearance_gain extra. Dearer, never closed. 0 = off (before 2026-12-26). UNVERIFIED on the rover
   classes:                     # kinds of ground in the floor map (autonomy/terrain/classes.py). A SHARP edge above limits.max_step_m (5 cm) is an obstacle at once
     rough_slope_deg: 8.0       # from here ROUGH: drivable, slower
     harsh_slope_deg: 14.0      # from here HARSH: only when there is no better way (above limits.max_slope_deg = impassable)
@@ -681,6 +683,8 @@ terrain:
     footprint_m: 0.5
     min_cells: 3               # smaller patches are measuring noise
     edge_only_m: 0.075         # an edge where nothing stands up is an obstacle only from here (between max_step_m and this: HARD ground)
+    ledge_m: 0.055             # this much height within two cells (10 cm), shown by single pictures, counts as too steep: the route's centre keeps off it, no wall for the
+                               # body, no stop by itself. The map smears an 8 cm step over two cells and called it medium ground. 0 = off. UNVERIFIED on the rover
     crater_depth_m: 0.065      # a hole this deep is a crater (wheel radius 8.5 cm; the map reads holes 1-3 cm too shallow, seen from one side)
     crater_reach_m: 0.6        # a crater rises in every direction within this distance (largest radius that is found)
     crater_grow_m: 0.10        # safety ring round every crater: the outer rim slopes gently, but a wheel on it slides in
