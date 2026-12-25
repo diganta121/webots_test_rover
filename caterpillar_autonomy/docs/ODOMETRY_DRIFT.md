@@ -22,3 +22,39 @@ With tags in the start zone only, the core's pose (wheels + IMU + filter, tag fi
 
 ## Webots, wheel encoders REMOVED (2026-12-24, `easy:9x5` seed 1, `--overrides {"features":{"encoders":false}}`, visible, brain world ok)
 Odometry then comes from the IMU speed (stage 2 behaviour) plus camera VO where fresh, with tag fixes at the start only. Result: mission **DONE at 679.0 s, 8 of 8 digs** (errors 0.098-0.403 m), 4 dumps, no lethal entry; the ONLY failed check is the odometry distance: **7.9 % off** (with encoders in the same world and seed: 1.3 %). pos_err_max 0.73 m, yaw_err_max 3.9 deg, align mean 0.144 max 0.724, dist err 7.9 %, state DONE t 679.0, fails ['distance 7.9 % off']. So losing the wheels costs distance accuracy but this easy world is still finished: one seed, easy terrain, UNVERIFIED on sand. IMU-only-without-camera and commanded-only were not run in Webots.
+
+## Between tag sightings in the realistic Webots runs (2026-12-25)
+`python tools/drift_split.py <run log>`: only steps without a tag fix; error that grew per stretch without a tag (easy 3: 23-86 s), mean, m. The parts are vectors, they can cancel.
+
+| easy 3, switch | grown | heading | distance | sideways |
+|---|---|---|---|---|
+| none (acrylic) | 0.11 | 0.00 | 0.12 | 0.04 |
+| depth | 0.12 | 0.00 | 0.08 | 0.06 |
+| imu | 0.16 | 0.03 | 0.06 | 0.11 |
+| mount | 0.09 | 0.01 | 0.07 | 0.07 |
+| slip | 0.04 (it cancels out and back; way 5-8 % too long) | 0.01 | 0.05 | 0.03 |
+| start | 0.07 | 0.01 | 0.03 | 0.07 |
+| time | 0.14 | 0.01 | 0.11 | 0.14 |
+| **all** | **0.39** | 0.10 | **0.27** | 0.18 |
+| medium, all (473 s without a tag) | 0.52 | **0.52** | 0.34 | 0.15 |
+
+**Cause of the distance part:** the wheels counted 17-21 % too much, the front camera with depth was right (0.99-1.02 x the truth), but a difference below `agree_tol` (15 %) was given to the wheels,
+and noisy depth kept the camera's quality below `quality_overrule`. **Fix:** `OdomFuse._slips`: when the depth camera measured clearly less way than the wheels over the last `slip_way_m` (0.6 m), in both
+halves of it, the camera is followed. Never the other way round: wheels that slip count too much, not too little. `slip_way_m: 1.0e+9` switches it off.
+
+Way error without tags, all 12 logged runs rebuilt from their samples (about 4 per second: an approximation):
+
+| | wheels | before | after |
+|---|---|---|---|
+| easy 3, all | +16.7 % | +13.5 % | +3.3 % |
+| medium, all | +20.8 % | +15.7 % | +4.4 % |
+| easy 3, slip | +16.5 % | +7.4 % | -0.7 % |
+| mean error per 20 s, all 12 runs | 0.144 m | 0.095 m | 0.051 m |
+
+Worse: easy 3 depth, 0.033 -> 0.055 m per 20 s. Real recording B with synthetic wheels (IMU late, as recorded), m per 20 s: wheels 0.10 m/s too fast 0.911 -> 0.174, x1.67 0.124 -> 0.099,
+exact wheels 0.021 -> 0.042, 8 % too much 0.038 -> 0.072.
+Risk: a camera that itself reads more than about 6 % too little is now followed. Kinematic simulator with the colour picture tilted 2 deg against the depth picture (camera 0.87 x): error at the end 0.15 -> 0.57 m.
+NOT driven in Webots with this change; on the rover the fusion still only measures (`steer: false`).
+
+`odometry.fuse.late_imu` (OFF): IMU data used by their time stamps. On recording B it takes false sideways motion from 0.26 to 0.03 m per 20 s; a levelling attitude 0.34 s old costs 6-9 mm per picture, the flat-floor
+model used today instead 30-36 mm. Not driven yet.
