@@ -18,7 +18,8 @@ Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu.
   (`arm_dig_s: 60`), no Webots run was made with it. Time has to come from somewhere: speed, fewer stops, a quicker dig
 - [ ] 🔴 Camera now 0.60 m high and about 20 deg down (owner; entered, not by tape; sideways tilt unknown). Run 'Depth camera floor calibration' before driving. Simulators still use their own camera
 - [ ] 🔴 Position drift while turning on slopes: 0.27 m in 8 s let the rover drive into a remembered crater (medium), 0.3 m in one hard turn (easy3 layout 2)
-- [ ] 🟡 Webots runs not made: stuck check (17057fb) on easy3 layouts 2 and 3; crater memory (ef409cc) on medium and easy2; sand pile `easy3:9x5:pile:real`, seed 1
+- [x] Stuck check (17057fb), easy3 layout 2, all errors: FAIL, 2 trips in 487 s, no rock touched, 6 jams (34 s)
+- [ ] 🟡 Webots runs not made: stuck check on easy3 layout 3; crater memory (ef409cc) on medium and easy2; sand pile `easy3:9x5:pile:real`, seed 1
 - [ ] 🟡 Full test suite on the merged code (12 affected test files were run and pass)
 - [ ] 🟡 Sand pile: no problem in the kinematic simulator with 1.10 m reach (0.37 m free). With 0.60 m reach the rover touches the foot of its own pile: measure the reach
 

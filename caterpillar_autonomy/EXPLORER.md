@@ -27,7 +27,8 @@ Living document: plan, decisions, progress, failures. Updated while working. New
 
 Told to drive for 5 s, and the camera measured less than 25 % of that way = blocked, the ladder starts. Nav2 alone takes 15 s. Replayed on 29 recorded Webots runs (228 min):
 16 right alarms, 3 where the rover still crept, 1 wrong; it misses about a third of the long jams (no camera answer there). The limits were chosen on the same runs.
-**Not driven in Webots yet. Off on the rover, UNVERIFIED there.** Tests: `tests/test_ladder.py` (StandWatchTests).
+**First Webots run (17057fb, easy3 layout 2, all rover errors): FAIL, 2 trips on the berm in 487 s, then no time for a third.** It fired once; no rock was touched (1 trip and a touched rock
+the run before). Still 6 jams, 34 s together. One run is no proof. Off on the rover, UNVERIFIED there. Tests: `tests/test_ladder.py` (StandWatchTests).
 
 ## Competition run in Webots, 2026-12-25 (profile `cac10`, no walls used, clear walls; commit 01afd3e)
 
