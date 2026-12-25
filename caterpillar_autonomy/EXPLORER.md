@@ -733,7 +733,7 @@ distance more than 5 % off 13 (0 / 2 / 4 / 7); lethal ground 12 (0 / 0 / 3 / 9);
    The speed limit for rough ground costs 24 - 94 s per easy3 run and 38 - 173 s per medium run (against 0.3 m/s all the time: an upper bound). While stuck the gyro drift is not learned: heading more than 10 deg off for
    303 s (easy3 2), 231 s (easy3 2, round 3), 166 s (medium 1, round 2). The distance error comes with it (11 of 13 runs are easy3 or medium).
 
-**Next 3 tasks:** (1) late IMU readings: catch steps below 20 deg with the wheels, a loose board must still be caught; (2) position at the dig: correct it there with the rear camera, make the believed error honest;
+**Next 3 tasks:** (1) late IMU readings: catch steps below 20 deg with the wheels, a loose board must still be caught; (2) position at the dig: correct it with a tag on the way out (at the dig the rear camera sees the side wall), make the believed error honest;
 (3) bad ground: the 8 cm step seen and forgotten (medium), a way out after "collision ahead", drift learned while stuck. Plan: `docs/agents/PLAN_NEXT.md`.
 
 **Compare with this table only over 3 runs or more:** the same layout gives 0, 2 and 1 trips (easy3 2) or PASS and FAIL (easy 1, easy2 1).
