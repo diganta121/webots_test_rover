@@ -34,10 +34,12 @@ def collect(sa, dists=(1.6, 2.2, 2.8), per=14):
     return out
 
 
-def app(sim_extra, vision=None):
+def app(sim_extra, vision=None, pitch=None):
     ov = {"sim": dict(NOISE0, **sim_extra), "depth": {"enabled": True, "min_range_m": 0.2}}
     if vision:
         ov["vision"] = vision
+    if pitch is not None:
+        ov["camera"], ov["depth"]["pitch_deg"] = {"pitch_deg": pitch}, pitch
     return SimApp(stage=2, speed=30, start=front_of_cfg(1, 2.0), overrides=ov).start()
 
 
@@ -67,7 +69,8 @@ class TagDepthTests(IsolatedTest):
             sa.stop()
 
     def test_wrong_focal_length_is_blamed_on_the_focal_length_when_the_tag_is_trusted(self):
-        sa = app({"camera_true": {"hfov_rad": 0.80}})                         # the lens is narrower than the config's 1.05: PnP range too short? (fx_cfg smaller)
+        sa = app({"camera_true": {"hfov_rad": 0.80}}, pitch=12.0)       # the lens is narrower than the config's 1.05: PnP range too short?
+        # (fx_cfg smaller). Mount pinned: at 20 deg down this narrow picture cuts the tag off
         try:
             smp = collect(sa)
             cam = sa.core.cam

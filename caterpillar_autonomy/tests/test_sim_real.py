@@ -238,7 +238,8 @@ class CourseTests(unittest.TestCase):
         self.assertEqual(a["host"], {})
         self.assertEqual([(o["x"], o["y"]) for o in a["T"].rocks], [(o["x"], o["y"]) for o in b["T"].rocks])
         self.assertEqual((a["start"], a["dig"], a["dump"]), (b["start"], b["dig"], b["dump"]))
-        self.assertIn("rotation 0 1 0 0.209440", a["text"])
+        self.assertEqual(a["cfg"]["camera"]["pitch_deg"], 20.0)                  # as the rover: true mount (world file) = configured mount
+        self.assertIn("translation 0.2 0.16 0.6000\n      rotation 0 1 0 0.349066", a["text"])
         self.assertEqual(a["text"].count("maxTorque 100"), 4)
         c = self.make("easy3:9x5:real-imu")                                       # sensors only: the world file is the plain one
         self.assertEqual(re.sub(r"v7 terrain world \S+", "", a["text"]), re.sub(r"v7 terrain world \S+", "", c["text"]))
@@ -278,7 +279,7 @@ class CourseTests(unittest.TestCase):
         ax = [float(v) for v in re.search(r"rotation (\S+) (\S+) (\S+) (\S+)", r["text"][i:]).groups()]
         a, (x, y, zz) = ax[3], ax[:3]
         fwd_z = (1 - math.cos(a)) * x * zz - math.sin(a) * y                                     # z of the camera's forward axis
-        self.assertAlmostEqual(math.degrees(math.asin(-fwd_z)), 12.0 + r["hidden"]["mount"]["front"]["pitch_deg"], delta=0.05)
+        self.assertAlmostEqual(math.degrees(math.asin(-fwd_z)), 20.0 + r["hidden"]["mount"]["front"]["pitch_deg"], delta=0.05)
 
     def test_speed_cycles_time_limit_and_arm_time(self):
         import types
