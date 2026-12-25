@@ -1,11 +1,26 @@
 # TODO
 
 ## Later (owner, 2026-12-25: noted, do not start yet)
-- [ ] 🟢 **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
+- [x] (started on the owner's word 2026-12-25, see "Lanes" below) **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
   faster on the next trips. Start points: `terrain/route.py own_track`, `terrain/safe_memory.py` (proven ground), speed table `terrain.speed_factor`. Keep: a
   thing that appears on the lane later must still stop the rover (live depth and safety outrank "proven")
 - [ ] 🟢 Skills: a subagent adapts the Antigravity skills for Claude, and writes one skill for working efficiently on this project with Webots (start, watch, score, replay, sync the simulator copy)
 - [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
+
+## Paused by the owner, 2026-12-25 evening: start here
+Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu.
+- [ ] 🔴 **Owner: the 3D floor map must hold ONLY what the rover measured itself in this run.** In the competition nothing is known beforehand, so the fastest route may not come from a map of
+  an earlier run or of the arena file. Found so far (settings read only, not tested): the rover profile has `competition.no_walls: true`, which skips the saved maps (`core.py`, "saved maps not
+  loaded"; so did the cac10 Webots runs). The plain simulator profile has it off and DOES load `terrain.npz`, the saved grid and the saved layout. To do: (1) never load by default, in every
+  profile, with its own switch and not tied to the walls; (2) no rocks / craters of the arena file or a saved layout in the route; (3) empty map at Start, also after Stop and Start;
+  (4) a test: a planted old map and layout must change neither map nor route; (5) check `/mesh`: is "3D map (saved)" what was seen?
+- [ ] 🔴 **A dig takes about 60 s on the real rover (owner), not 24 s: +108 s for 3 trips.** The all-errors runs with 3 trips took 423 - 505 s, so 531 - 613 s with real digs. The setting is changed
+  (`arm_dig_s: 60`), no Webots run was made with it. Time has to come from somewhere: speed, fewer stops, a quicker dig
+- [ ] 🔴 Camera now 0.60 m high and about 20 deg down (owner; entered, not by tape; sideways tilt unknown). Run 'Depth camera floor calibration' before driving. Simulators still use their own camera
+- [ ] 🔴 Position drift while turning on slopes: 0.27 m in 8 s let the rover drive into a remembered crater (medium), 0.3 m in one hard turn (easy3 layout 2)
+- [ ] 🟡 Webots runs not made: stuck check (17057fb) on easy3 layouts 2 and 3; crater memory (ef409cc) on medium and easy2; sand pile `easy3:9x5:pile:real`, seed 1
+- [ ] 🟡 Full test suite on the merged code (12 affected test files were run and pass)
+- [ ] 🟡 Sand pile: no problem in the kinematic simulator with 1.10 m reach (0.37 m free). With 0.60 m reach the rover touches the foot of its own pile: measure the reach
 
 ## Next session: go on here
 - [x] Clear walls, wall fix off, 3 cycles / 600 s (2026-12-25): easy 355 s, easy3 352 s, easy2 297 s, medium 417 s, all PASS, one run each; virtual walls still on, up to 0.35 m/s, perfect sensors
@@ -15,8 +30,48 @@
 - [ ] 🟡 Agents were at work when the session ended, their files may be half done and are NOT committed: dump on the berm (`mission.py`, `zone_run.py`, `tools/berm_score.py`), no walls (`arena_edge.py`, `wall_fix.py`, `tools/no_wall_proof.py`), realistic simulator (`tools/zone_eval.py`, `sim_real:`), real recordings (`tools/replay_*.py`, `docs/REAL_DATA_*.md`), fault tables, `perf/terrain-step`
 - [ ] 🟡 Full test suite on the final code, then push (nothing of 2026-12-24/25 is pushed)
 
+## Competition runs in Webots (2026-12-25, table in `caterpillar_autonomy/EXPLORER.md`)
+- [x] First run with berm dump, 600 s clock and no walls: easy3 3 trips in 377 s, all on the berm (01afd3e)
+- [x] With all measured rover errors on easy3: 3 trips in 547 s on the berm, but digs 0.75 m off and a rock missed by only 6 mm: not a pass
+- [ ] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock. Hidden ground is avoided now (c03de2c, d9dd988: offline 14.7 deg largest tilt instead of 22.9); Webots run queued
+- [ ] 🟡 A 4 cm dune crest can read 5.1 - 5.5 cm and count as an obstacle (limit 5 cm, `terrain/classes.py`): stops on easy ground, not changed
+- [ ] 🔴 Heading confirms itself: `core._tag_angle_misread` keeps the rover's own heading when a tag disagrees; without walls the error reached 0.6 - 1.1 m in the kinematic simulator (`docs/NO_WALLS.md`). Fix written (06a63a2, 3ae9a90): 1.3 -> 0.13 m in the replay of the fault, but in one full kinematic run the position was not better. ON in the simulators, OFF on the rover until Webots shows a gain
+- [ ] 🟡 Wheel slip fix (4a8ed47): the wheels counted 17 - 21 % too much, the depth camera is now followed when it measured clearly less. Offline: way error +13.5 -> +3.3 % (easy3, all errors). Slightly worse with exact wheels. First Webots run (one layout): the way of the position is right to +1.8 % (old code +5.9 %). The 19 % came from the metre counter `dist_total`, which added every small correction as way: fixed in ff5a4d4, to be confirmed in the next run
+- [ ] 🟢 Later: `odometry.fuse.late_imu` (off, not driven); distance scale learned too quickly from the first tag (`pose_error.py`)
+- [ ] 🟡 Cut the team appendix from `docs/NO_WALLS.md` before the judges get it (owner)
+- [ ] 🔴 Position drift 0.3 - 0.85 m with all errors (being worked on, `perf/terrain-step`)
+- [ ] 🟡 Repeat every course with 3 layouts on the merged code (`mrg_*` runs started 11:13)
+  - [x] easy3 layout 2, all errors, 167dea7: FAIL, 2 trips, first dig 0.94 m off, heading up to 23 deg off
+  - [x] easy2 layout 1, all errors, 167dea7: 3 trips on the berm in 517 s, but FAIL: heading up to 25 deg off, distance 9.9 %
+  - [x] easy layout 2, all errors, 167dea7: 3 trips on the berm in 433 s, but FAIL: distance 13.1 % off
+  - [x] easy3 layout 2, all errors, 3bfb42e (heading + slip fix): 3 trips on the berm in 478 s (old code 2), but FAIL: digs 0.68 / 0.66 m off, heading 16 deg, distance 18 %
+  - [x] easy2 layout 1, all errors, 3bfb42e: 3 trips on the berm in 441 s (old code 517 s), but FAIL: dig 3 0.57 m off, distance 10 %, heading 11 deg
+  - [x] easy3 layout 2, same code, heading fix OFF: FAIL, 1 trip in 600 s, dig 1.45 m off, touched a wall and a rock, heading 24.5 deg (fix ON: 3 trips, nothing touched). One run each
+  - [x] easy2 layout 1, heading fix OFF: FAIL, 2 trips, touched a wall, dig 0.83 m off (fix ON: 3 trips, nothing touched). The fix stays on in the simulators
+  - [x] medium layout 1, all errors, ff5a4d4 (hidden slopes avoided): FAIL, 0 trips. It avoided the hill, then slid into the crater at (6.05, 1.50) at 347 s and stayed wedged; 0.8 m wrong although it stood with up to 3 tags in view
+  - [x] Why it stayed 0.8 m wrong: tags beyond 6 m were thrown away, only 1 of 3 was used. Now 8 m for the new heading method (1fed032): 0.58 -> 0.29 m typical in the replay without wheel motion. Webots run to come
+  - [x] Second half of it: spinning wheels counted 11 m of driving while the rover was wedged. The picture itself now tells standstill (b33d76d, `vo.still_check`): recording B 94 % recognised, 0 of 2620 wrong. Not in Webots yet
+  - [x] Why it drove onto the rim: a 1.55 m tag correction dropped the crater from the route map, the safety map forgets after 10 s. A measured crater is now remembered 60 s for safety (6ab9d42). Not in Webots yet
+  - [ ] 🟡 The route map still loses craters when the position is corrected by more than 1 m
+  - [x] easy3 layout 3, all errors, ff5a4d4: FAIL, 2 trips on the berm, touched a rock, 4 min blocked by false "steep terrain" (12 500 forbidden cells, about 6000 on layout 2)
+  - [x] medium layout 1, no errors, ff5a4d4: 3 trips on the berm in 456 s (516 before), no forbidden ground touched; FAIL only by the metre counter (5.2 %, limit 5)
+  - [x] medium layout 1, all errors, 6ab9d42: FAIL, 0 trips, the same crater again: a 1.18 m correction dropped it from the route map. The route map must keep it (being fixed)
+  - [x] easy3 layout 3, all errors, 6ab9d42: FAIL, 2 trips on the berm in 422 s, then no time for a third by its own clock
+  - [ ] Running: easy3 layout 3 without hidden ground (`nohid`), easy3 layout 2 and easy2 layout 1 with all fixes (`all2`), then the same with lanes (`lane`); full test suite
+- [x] **Lanes** (owner 2026-12-25): ground driven before is preferred and faster, reversing up to 2 m on the own track (`autonomy/lanes.py`, `perf/terrain-step`). 25 new tests. On in the simulators, off on the rover. Webots runs queued
+- [ ] 🔴 **Sand pile:** no simulator leaves sand after a dump; the rover may take its own pile for a rock at dumps 2 and 3 (being built)
+  - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
+- [x] Owner decision 2026-12-25: reversing up to 1 - 2 m, only on ground already travelled (replaces the 0.3 m question)
+- [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
+
+## Fault tests (2026-12-25, `caterpillar_autonomy/reports/FUZZ_RESULTS.md` sections 5, 6)
+- [x] A rock that leaves the picture under the camera is remembered (`stop_memory.py`): fuzz case 30 no longer touches it
+- [x] Depth camera blind for 20 s without a fresh LiDAR: the mission ends with a plain reason instead of waiting for ever
+- [ ] 🔴 Fuzz case 39 (camera only, no depth, no LiDAR) now touches a rock the camera never detected; clean before the change. Cause not proven (changed path or the change itself)
+- [ ] 🟡 `depth_dropout_90` WITH a LiDAR still waits without a reason; 10 % depth noise and depth scale 0.7 still lose the mission ("no path")
+
 ## Found in the real rover recordings (2026-12-25; `caterpillar_autonomy/docs/REAL_DATA_ODOMETRY.md`, `REAL_DATA_FLOOR_MAP.md`)
-- [ ] 🔴 **Owner, at the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
+- [ ] 🟡 (owner 2026-12-25: yes, all motors were rewired after that day; still do the check) **At the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
 - [ ] 🔴 Owner: camera bracket is loose (about 2 deg between days); stiffen, then measure height, pitch, roll and the sideways place (lens looks 0.24 m left of the turning centre)
 - [ ] 🔴 Owner: record raw wheel counts and a 2 m tape drive with a tag ahead: no recording holds usable encoder data, `counts_per_rev` is unproven; speed was 2.3 x the command
 - [ ] 🟡 Being fixed on `perf/terrain-step`: broken accelerometer believed (g/4 read, 42 deg false roll), gravity clock on the ROS path, attitude at picture time, one camera mount

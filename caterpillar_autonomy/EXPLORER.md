@@ -29,6 +29,29 @@ Told to drive for 5 s, and the camera measured less than 25 % of that way = bloc
 16 right alarms, 3 where the rover still crept, 1 wrong; it misses about a third of the long jams (no camera answer there). The limits were chosen on the same runs.
 **Not driven in Webots yet. Off on the rover, UNVERIFIED there.** Tests: `tests/test_ladder.py` (StandWatchTests).
 
+## Competition run in Webots, 2026-12-25 (profile `cac10`, no walls used, clear walls; commit 01afd3e)
+
+600 s limit, arm times 24 s dig / 12 s dump simulated, no sand simulated; "on the berm" = bucket place and heading from the TRUE pose (`tools/berm_score.py`).
+One run each: one good run is not proof. `real` = all errors measured on the rover (`sim_real:`), slip and arm times are guesses.
+
+| Course | Errors | Speed | Trips in 600 s | Time | Judge's complaints |
+|---|---|---|---|---|---|
+| easy3 | none | 0.35 | 3, all on the berm | 377 s | none: PASS |
+| medium | none | 0.35 | 3, all on the berm | 516 s | FAIL: touched too-steep ground (8 cm step) |
+| easy | clear walls, 18 cm tags | 0.3 | 3, all on the berm | 386 s | none: PASS |
+| easy3 | camera mount | 0.3 | 3, all on the berm | 382 s | none: PASS |
+| easy3 | depth noise | 0.3 | 3, all on the berm | 395 s | none: PASS |
+| easy3 | start place | 0.3 | 3, all on the berm | 428 s | none: PASS |
+| easy3 | IMU | 0.3 | 3, all on the berm | 397 s | FAIL: dig 3 0.52 m off (limit 0.5) |
+| easy3 | late data | 0.3 | 3, all on the berm | 404 s | FAIL: heading 11 deg off |
+| easy3 | wheel slip | 0.3 | 3, all on the berm | 456 s | FAIL: one touch of too-steep ground |
+| easy3 | **all** | 0.3 | 3, all on the berm | 547 s | FAIL: digs 0.75 m off, distance 16 %, heading 16 deg; rock missed by 6 mm |
+| easy3 | clear walls, 18 cm tags | 0.2 | **2** | 467 s | FAIL: 70 s blocked, no time for trip 3 |
+| medium | **all** | 0.3 | **0** | 600 s | FAIL: nose-down on a hidden 30 deg slope, then 5 min without a move |
+
+- All digs that happened were inside the dig strip.
+- Open: position drift with all errors (0.3 - 0.85 m between tag sightings), hidden slopes behind an edge, the tilt / reverse-limit deadlock, repeated "no path" at 0.2 m/s.
+
 ## Goal (owner, 2026-12-14)
 Take the **mapping and navigation** of [fazildgr8/realsense_explorer_bot](https://github.com/fazildgr8/realsense_explorer_bot)
 (and the ROS 2 pattern of [AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2](https://github.com/AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2)),

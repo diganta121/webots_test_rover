@@ -51,3 +51,30 @@ Maps saved in an earlier run can contain walls and rocks. With `competition.no_w
 ## Question for the judges
 May the rover's route planner prefer to stay inside a box, computed only from its own position and the published arena size? Nothing is sensed, and the
 box does not stop the rover. The setting `competition.keep_in_box` is ready and **off** until we have an answer.
+
+---
+
+## Appendix for the team: what it costs (cut this before handing the page over)
+Kinematic simulator, course `easy3:9x5`, 3 cycles asked, at most 900 s, seeds 1-3, one run each, 2026-12-25. Position error = where the rover believes it is
+minus where it is, over the whole run. `python tools/no_wall_proof.py --cost --cycles 3 --seeds 1 2 3`
+
+| | Largest error (m), seeds 1 / 2 / 3 | 95 % of the time below (mean) | At a dig, median / worst | At a dump, median / worst | Largest heading error | Closest to a wall (m) | Wall contacts |
+|---|---|---|---|---|---|---|---|
+| Solid walls, switch off | 0.24 / 0.20 / 0.22 | 0.14 | 0.03 / 0.08 | 0.05 / 0.11 | 3 deg | 0.27 | 0 |
+| Solid walls, switch on | 0.91 / 0.70 / 0.58 | 0.57 | 0.20 / 0.57 | 0.09 / 0.25 | 9 deg | 0.33 | 0 |
+| Clear walls, switch off | 0.19 / 0.29 / 0.70 | 0.29 | 0.16 / 0.33 | 0.05 / 0.17 | 8 deg | 0.22 | 0 |
+| Clear walls, switch on | 0.89 / 1.10 / 0.76 | 0.54 | 0.19 / 0.66 | 0.15 / 0.22 | 12 deg | **0.11** | 0 |
+
+- No run touched a wall, but with clear walls and the switch on the closest pass was 0.11 m. Three seeds do not show that contact is rare.
+- Digs and dumps are not compared: most runs of ALL four rows did not finish 3 cycles in this simulator (it has no Nav2). The Webots runs decide about that.
+- **Runs do not repeat exactly.** Seed 1 again (solid walls, switch on) gave 1.67 m instead of 0.91 m. Read the table as a size, not as exact values.
+
+**What limits it: the heading.**
+1. Between tags the gyroscope drifts. The simulator has 1.4 deg per minute; on the rover we have readings of 0, 0.3 and 4.1. After 160 s without a tag the
+   heading was 3 deg off and the position 0.2 m.
+2. The large errors came with a tag IN VIEW. In the traced run the rover stayed 5 to 6 m from the tags for over 4 minutes. Its heading error grew to 16 deg and its
+   position slid 1.5 m sideways, which is what turning round one far tag gives. It believed it was right to 0.03 m. No normal tag fix was accepted for up to 50 s at a
+   time, although tags were seen, at moments all three. This fits `core._tag_angle_misread`: it uses the tag's distance and direction with the rover's OWN heading and
+   drops the tag's angle, so a wrong heading confirms itself. Read from the trace and the code, not yet confirmed in a run log. Wall matching used to hide it.
+
+Not measured: the same runs with 0.3 deg per minute (stopped, the computer was short of memory), and anything on the rover.

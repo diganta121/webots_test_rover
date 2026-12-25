@@ -103,6 +103,7 @@ SIM_FAULTS = {
     "serial_drop_20": ({"serial": {"drop_prob": 0.2}}, None, False),
     "serial_lost_20s": ({"serial": {"drop_prob": 1.0, "until_s": SE_ON_S + SE_WINDOW_S}}, "serial_window", False),
     "serial_delay_5ticks": ({"serial": {"delay_ticks": 5}}, None, False),
+    "depth_dropout_90_no_lidar": ({"depth": {"dropout_frac": 0.9}}, None, False),     # stage 4: depth is the only range sensor (see make_table_case)
     "estop_during_imu_silent": ({"imu": {"dropout_windows": 1, "dropout_dur_s": SE_WINDOW_S}}, None, True),
     "estop_during_serial_lost": ({"serial": {"drop_prob": 1.0, "until_s": SE_ON_S + SE_WINDOW_S}}, None, True),
     "estop_during_depth_dropout": ({"depth": {"dropout_frac": 0.9}}, None, True),
@@ -124,7 +125,8 @@ def se_block(names, seed_off=0):
 def make_table_case(name, seed):
     """One sensor-error table case: the gen-2 random motion of `seed` (no other faults, no RC bursts), stage 5, depth on, solid walls, rocks."""
     c = make_case2(seed)
-    c.update(gen=2, stage=TABLE_STAGE, faults=[], teleop=[], miscal="none", walls="solid", belief="solid", platform_h=0.0, spectators=0, depth=True,
+    stage = 4 if name.endswith("_no_lidar") else TABLE_STAGE                  # stage 4 = no LiDAR: the depth camera is the only range sensor
+    c.update(gen=2, stage=stage, faults=[], teleop=[], miscal="none", walls="solid", belief="solid", platform_h=0.0, spectators=0, depth=True,
              yolo=False, rocks=4, secs=TABLE_SECS, clutter=False)
     r = random.Random(70000 + seed)                                          # a long tour, so the error is on while the rover is still driving
     c["goals"] = [dict(u=r.random(), v=r.random(), near_wall=False, side=0, yaw=round(r.uniform(-math.pi, math.pi), 3)) for _ in range(TABLE_GOALS)]

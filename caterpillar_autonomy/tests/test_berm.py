@@ -89,6 +89,7 @@ class Rover:
 class ScorerTests(unittest.TestCase):
     def setUp(self):
         self.p = B.params(cfg_of(), 9.0, 5.0)
+        self.p.update(arm_dig_s=24.0, arm_dump_s=12.0)         # the made-up runs below are written for these times
 
     def rows(self, cycles, pose=(1.0, 1.85, DOWN), t_cycle=100.0, arm=(24.0, 12.0)):
         out, t = [dict(t=0.0, state="STOPPED", truth=(1, 4, 0)), dict(t=5.0, state="GOTO", truth=(1, 4, 0))], 5.0
@@ -227,7 +228,7 @@ class CycleTests(IsolatedTest):
 
     def test_the_simulated_arm_takes_its_time_the_real_one_is_not_held(self):
         r = Rover(cfg_of())
-        self.assertEqual((r.m.zone.arm_min_s("dig"), r.m.zone.arm_min_s("dump")), (24.0, 12.0))
+        self.assertEqual((r.m.zone.arm_min_s("dig"), r.m.zone.arm_min_s("dump")), (60.0, 12.0))
         r.m.hw = True
         self.assertEqual((r.m.zone.arm_min_s("dig"), r.m.zone.arm_min_s("dump")), (0.0, 0.0))
 
