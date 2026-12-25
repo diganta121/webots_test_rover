@@ -263,8 +263,8 @@ class RedrawStuckTests(Base):
 
 
 class ProfileTests(Base):
-    def test_off_on_the_rover(self):
-        self.assertFalse(load_config(profile="hardware")["lanes"]["enabled"])
+    def test_on_on_the_rover(self):
+        self.assertTrue(load_config(profile="hardware")["lanes"]["enabled"])       # owner 2026-12-26: what is useful in the simulator is on
 
 
 if __name__ == "__main__":

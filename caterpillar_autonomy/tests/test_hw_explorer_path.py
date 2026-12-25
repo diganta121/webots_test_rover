@@ -111,14 +111,14 @@ class DefaultOnHardwareTests(HwConfigCase):
         self.assertEqual(cfg["explorer"]["odom_source"], "fused")
         self.assertFalse(cfg["rockmap"]["enabled"])                                # bad results in Webots: stay off
         self.assertFalse(cfg["jam"]["enabled"])
-        self.assertFalse(cfg["lanes"]["enabled"])
         self.assertFalse(cfg["features"]["mechanism"])                              # the arm stays off
         self.assertEqual(cfg["robot"]["v_max_mps"], 0.15)
 
     def test_what_the_webots_runs_needed_is_on(self):
         cfg = self.load()
         for on in (cfg["ekf"]["tag_heading"]["enabled"], cfg["odometry"]["fuse"]["steer"], cfg["vo"]["use_for_odometry"],
-                   cfg["explorer"]["ladder"]["stand"]["enabled"], cfg["safety"]["sweep"]["enabled"], cfg["mission"]["zones"]["limits"]["bank"]):
+                   cfg["explorer"]["ladder"]["stand"]["enabled"], cfg["safety"]["sweep"]["enabled"], cfg["mission"]["zones"]["limits"]["bank"],
+                   cfg["lanes"]["enabled"], cfg["ekf"]["redraw_stuck_s"], cfg["ekf"]["tag_heading"]["drift_from_tags"]):      # owner 2026-12-26: useful in the simulator = on
             self.assertTrue(on)
 
     def test_blocks_and_rendered_nav2_file_are_smac_and_pure_pursuit_on_the_floor_layer(self):

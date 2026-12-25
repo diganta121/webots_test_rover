@@ -20,13 +20,14 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 **Open for the owner:** may the rover respect a boundary computed from its own position and the drawn arena size? Ask the judges.
 
 ## Taken by the owner
+- 2026-12-26: **what is useful in the simulator is not switched off on the real rover.** `ekf.redraw_stuck_s` 60 s, `ekf.tag_heading.drift_from_tags` and `lanes` (reversing up to 2 m on its own track) on in `profiles.hardware`. All UNVERIFIED on the rover, and nothing looks behind while the rear camera is off. Undo: one key each.
 - 2026-12-25: **the real rover gets everything it needs on by default**, and everything goes to `main`. Switched on in `profiles.hardware`: `terrain.use.*` + `terrain.route`, `ekf.tag_heading`, `odometry.fuse.steer`
   + `vo.use_for_odometry`, `explorer.ladder.stand`, `safety.sweep`, the time bank; `memory.load_map` off. Our choice of "needed": what the good Webots runs used. Left off: `lanes` (no time saved), `rockmap`, `jam` (bad in
   Webots), rear camera (not measured), arm (limits not confirmed), speed stays 0.15 m/s (it drove 2.3 x too fast). Replaces "off on the rover until Webots proves it". All UNVERIFIED on the rover. Undo: one key each.
 - 2026-12-25: **the 3D floor map may only hold what the rover measured itself in this run**; no map of an earlier run, no arena file knowledge. In TODO, not finished.
 - 2026-12-25: all work paused; goes on in Ubuntu. Rover facts (motors rewired, camera 60 cm / 20 deg down, dig one minute): `HANDOVER.md`.
 - 2026-12-25: a cost map of the ways already travelled (safe, preferred, faster), and **reversing up to 1 - 2 m, only within that region** (`lanes.*`). Built as: the whole tail must stay on the
-  rover's own fresh track by odometry; anything seen behind, the tilt stop and E-STOP still stop it. Our caution, not the owner's wish: off on the real rover until Webots proves it.
+  rover's own fresh track by odometry; anything seen behind, the tilt stop and E-STOP still stop it. (Was off on the real rover by our caution until 2026-12-26.)
 - 2026-12-25: the target is **3 full cycles in 10 minutes** (replaces 4 cycles in 1800 s); keep tuning until it works. Runs over 600 s are failures.
 - 2026-12-25: Nav2 (Smac 2D + Regulated Pure Pursuit) on the 3D floor map is the default; 1-3 simulators at a time instead of one.
 - 2026-12-14: no LiDAR in the explorer setup; lost = spin and look for a marker; failed targets are queued again, never given up; no blind reverse.
