@@ -147,12 +147,12 @@ class Course:
         left = (w[0.19, 0.21] + w[-0.19, 0.21] - w[0.19, -0.21] - w[-0.19, -0.21]) / (4 * 0.21)
         return math.atan(left), math.atan(up)
 
-    def drive(self, legs, limit_s=400.0, dt=0.25):
-        """Follow the route from leg to leg. -> dict of what happened."""
+    def drive(self, legs, limit_s=400.0, dt=0.25, scan=2 * math.pi):
+        """Follow the route from leg to leg, after a turn of `scan` rad on the spot (the mission begins with one). -> dict of what happened."""
         v, wmax = float(self.cfg["robot"]["v_max_mps"]) * 0.8, 0.9
         x, y, yaw = self.made["start"]
         out = dict(reached=0, legs=len(legs), t=0.0, tilt_max=0.0, tilt_at=None, wheel_drop_max=0.0, over_stop_s=0.0, steps=[], stands=0, no_way=0, len_m=0.0)
-        t, k, still, look, hw, track, scan = 0.0, 0, 0.0, 0.0, 0.33, [], 2 * math.pi
+        t, k, still, look, hw, track = 0.0, 0, 0.0, 0.0, 0.33, []
         while t < limit_s and k < len(legs):
             roll, pitch = self.tilt(x, y, yaw)
             s = dict(t=t, truth=[x, y, yaw], pose=[x, y, yaw], std=0.03, roll=roll + self.bias[0], pitch=pitch + self.bias[1], goal=legs[k])
@@ -168,7 +168,7 @@ class Course:
                 self.route.clear()
                 continue
             t += dt
-            if scan > 0:                                         # the mission begins with one full turn
+            if scan > 0:
                 yaw, scan = yaw + wmax * dt, scan - wmax * dt
                 continue
             r = self.plan(s)
