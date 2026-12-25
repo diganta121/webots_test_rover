@@ -24,7 +24,8 @@ DEFAULTS = {
     "range_m": 2.5,       # edges farther from the camera are not judged
     "mark_m": 0.20,       # this much of the hidden ground behind the edge is marked (enough to be in every way that crosses it)
     "looks": 2,           # pictures that must agree
-    "keep_s": 60.0,       # the safety map (odometry frame) forgets an edge after this long; the map of the arena keeps it until the ground is measured
+    "keep_s": 60.0,       # the safety map (odometry frame) forgets an edge, and a crater it has measured, after this long (plain ground after local.keep_s);
+                          # the map of the arena keeps an edge until the ground is measured
     "face_deg": 35.0,     # A is the top of a thing (stone, wall) when within 0.5 m in front of it faces steeper than this ...
     "face_m": 0.05,       # ... rise at least this much together,
     "thing_w_m": 0.50,    # ... or when its top is narrower than this: it falls that much on BOTH sides (close by, the face is below the picture: easy3 seed 3)

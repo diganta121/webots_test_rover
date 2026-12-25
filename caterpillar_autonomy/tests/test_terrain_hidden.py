@@ -144,6 +144,40 @@ class MapTests(IsolatedTest):
         self.assertEqual(int(rt.emap.hid[iy, ix].max()), 0)
 
 
+class CraterMemoryTests(IsolatedTest):
+    """Webots medium 2026-12-25, 334 - 348 s: a tag fix moved the position 1.5 m, so the map of the arena dropped the crater it had just measured; the
+    safety map forgot it 10 s later while the rover turned on the spot; then the rover drove into it."""
+    runtime, drive, at = MapTests.runtime, MapTests.drive, staticmethod(MapTests.at)
+
+    def ahead(self, pts, y0=-0.33, y1=0.33):
+        return pts[(pts[:, 0] > 0.2) & (pts[:, 0] < 0.8) & (pts[:, 1] > y0) & (pts[:, 1] < y1)] if len(pts) else pts
+
+    def measured(self, rt):
+        """The safety map as if all ground had just been measured at t = 10, with a crater (r 0.35, 0.12 deep) 0.8 m ahead. -> (map, x, y of its cells)."""
+        m = rt.local.map
+        yy, xx = np.mgrid[0:m.ny, 0:m.nx]
+        x, y = m.cell_to_world(xx, yy)
+        d = np.hypot(x - 0.8, y)
+        m.seen[:], m.var[:], m.last_t[:], m.z0 = True, 1e-4, 10.0, 0.0
+        m.h[:] = np.where(d < 0.35, -0.12 * (1.0 - (d / 0.35) ** 2), 0.0)
+        rt._classify = K.classify
+        return m, x, y
+
+    @staticmethod
+    def judge(rt, t):
+        rt.trav_local._key = None
+        return rt._local_lethal(NS(hist=NS(pose_at=lambda t: (0.0, 0.0, 0.0))), t)
+
+    def test_a_crater_is_remembered_longer_than_plain_ground(self):
+        cfg, rt = self.runtime(enabled=True)
+        self.measured(rt)
+        self.assertGreater(len(self.ahead(self.judge(rt, 10.0))), 5)
+        for t, there in ((25.0, True), (60.0, True), (75.0, False)):     # local.keep_s is 10 s, hidden.keep_s 60 s
+            rt.local.expire(t)
+            self.assertFalse(rt.local.map.seen.any())
+            self.assertEqual(len(self.ahead(self.judge(rt, t))) > 5, there, t)
+
+
 class LadderTests(IsolatedTest):
     def setUp(self):
         super().setUp()

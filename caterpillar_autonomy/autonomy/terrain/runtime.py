@@ -386,6 +386,18 @@ class TerrainRuntime:
             self.classes = np.where(m, np.uint8(self._class_consts().OBSTACLE), self.classes)
             self.seen_now = self.seen_now | m
 
+    def _remember_craters(self, craters, c, odo, t):
+        """Craters of the robot-frame crop `c` into the edge layer of the local map: it goes on when the measured cells are forgotten (local.keep_s)."""
+        iy, ix = np.nonzero(craters)
+        if not len(ix) or odo is None:
+            return
+        x, y = c.cell_to_world(ix, iy)
+        co, si, m = math.cos(odo[2]), math.sin(odo[2]), self.local.map
+        jx, jy = m.world_to_cell(odo[0] + co * x - si * y, odo[1] + si * x + co * y)
+        k = (jx >= 0) & (jy >= 0) & (jx < m.nx) & (jy < m.ny)
+        m.hid[jy[k], jx[k]] = 5
+        m.hid_t[jy[k], jx[k]] = float(t)
+
     def _class_consts(self):
         from . import classes as C
         return C
@@ -631,6 +643,7 @@ class TerrainRuntime:
         """Lethal cells of the robot-frame local map near the robot, as robot-frame points for the safety corridor."""
         half = float(self.tc.get("safety_half_m", 1.5))
         odo = core.hist.pose_at(t) if core.hist is not None else None
+        holes = None                                            # craters seen now (judge of the route only)
         c = self.local.crop(odo, half, ("h", "var", "seen", "last_t", "terr", "hid", "hid_t"))
         if self.trav_local is not None:
             c = c.despeckled()
@@ -649,6 +662,7 @@ class TerrainRuntime:
                 if doubt is not None:
                     thing &= ~doubt
                 m = c.seen & (thing | (slope > math.radians(float(self.tc["route"]["stop_slope_deg"]))))
+                holes = c.seen & thing & (cls == K.CRATER)
             else:
                 m = self.trav_local.lethal & c.seen
                 r = getattr(self.trav_local, "reason", None)
@@ -662,6 +676,8 @@ class TerrainRuntime:
             m = c.seen & ((h > float(self.limits["max_step_m"])) | (h < -float(self.limits["max_drop_m"])))
         if self.tc["hidden"]["enabled"]:
             m = m | c.hidden(self.tc["hidden"]["looks"], t, self.tc["hidden"]["keep_s"])
+            if holes is not None:
+                self._remember_craters(holes, c, odo, t)
         iy, ix = np.nonzero(m)
         if len(ix) == 0:
             return np.zeros((0, 2))
