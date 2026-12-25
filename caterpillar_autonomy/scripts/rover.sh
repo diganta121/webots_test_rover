@@ -563,6 +563,7 @@ cmd_up() {
       --floor-map) floor_map="${2:-}"; shift 2 ;;     # record | steer, one run only (needs --nav explorer)
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
+      --bot) export CATERPILLAR_BOT="${2:-}"; shift 2 ;;     # hw: another robot of robot.yaml bots:, e.g. testbot
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
       *) die "unknown option: $1" ;;
     esac
@@ -718,13 +719,15 @@ cmd_calibrate() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --stage) stage="${2:-}"; shift 2 ;;
-      *) die "usage: rover.sh calibrate [--stage N]" ;;
+      --bot) export CATERPILLAR_BOT="${2:-}"; stage=5; shift 2 ;;
+      *) die "usage: rover.sh calibrate [--stage N] [--bot testbot]" ;;
     esac
   done
   [ -d "$PYLIB" ] && export PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}"
   cmd_down || die "ROS is still running and holds the boards: not starting the calibration"
   green "Calibration: http://127.0.0.1:8765, Self-test tab. Wheels raised, power cut-off in reach."
   warn "Press 'Save fixes' before you stop this with Ctrl-C: values that are not saved are lost. Then: bash scripts/rover.sh up hw --nav native"
+  if [ -n "${CATERPILLAR_BOT:-}" ]; then exec python3 main_real.py --stage "$stage" --mode debug; fi      # its own sensors, from robot.yaml bots:
   exec python3 main_real.py --stage "$stage" --mode debug --camera-source realsense --depth
 }
 

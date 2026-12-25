@@ -23,6 +23,12 @@ def user_config_dir():
     return os.environ.get("CATERPILLAR_CONFIG_DIR") or os.path.join(ROOT, "config")
 
 
+def bot_name(profile="hardware"):
+    """Another robot on the hardware profile (env CATERPILLAR_BOT, set by `--bot`): its block `bots.<name>` of robot.yaml, its own block in
+    user_overrides.yaml. None = the rover. cfg["profile"] stays "hardware", so every rule for a real machine applies to it too."""
+    return (os.environ.get("CATERPILLAR_BOT") or "").strip() or None if profile == "hardware" else None
+
+
 class Cfg(dict):
     """dict with attribute access (read only convenience)."""
     def __getattr__(self, k):
@@ -191,14 +197,19 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     prof = profile or raw.get("profile", "webots")
     raw = deep_merge(raw, raw.get("profiles", {}).get(prof, {}))
     overlays = raw.pop("profiles", None) or {}
-    raw["profile"] = prof
+    bots, bot = raw.pop("bots", None) or {}, bot_name(prof)
+    if bot:
+        if bot not in bots:
+            raise ValueError(f"unknown bot {bot!r} (--bot / CATERPILLAR_BOT): robot.yaml has {sorted(bots)}")
+        raw = deep_merge(raw, bots[bot])
+    raw["profile"], raw["bot"] = prof, bot or ""
     if stage is not None:
         raw["stage"] = int(stage)
     uo = os.path.join(user_config_dir(), "user_overrides.yaml")   # written by the dashboard, one block per profile
     user = {}
     if os.path.exists(uo):
         with open(uo, "r", encoding="utf-8") as f:
-            user = (yaml.safe_load(f) or {}).get(prof, {}) or {}
+            user = (yaml.safe_load(f) or {}).get(bot or prof, {}) or {}
     if prof == "hardware":                                  # this computer (laptop / Jetson): platforms.<name>, BEFORE the user's settings
         from .hostinfo import host_name, overlay
         plat = deep_merge(deep_merge(dict(raw.get("platform") or {}), dict(user.get("platform") or {})),

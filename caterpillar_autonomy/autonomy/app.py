@@ -642,6 +642,9 @@ class App:
     def command(self, name, arg=None):
         with self.lock:
             c = self.core
+            if name == "start" and c.estop:              # before 2026-12-26 Start released the E-stop without a word
+                c._event("start refused: E-stop is on, release it first", "WARN", "safety")
+                return False
             if name == "start":
                 c.start(c.t_prev or 0.0)
             elif name == "stop":
@@ -783,7 +786,7 @@ class App:
         if os.path.exists(f):
             with open(f, "r", encoding="utf-8") as fh:
                 data = yaml.safe_load(fh) or {}
-            cur = data.get(self.profile, {})
+            cur = data.get(self.cfg.get("bot") or self.profile, {})
             ks = path.split(".")
             node = cur
             for k in ks[:-1]:
@@ -809,7 +812,7 @@ class App:
                 data = yaml.safe_load(fh) or {}
         if hasattr(value, "tolist"):
             value = value.tolist()
-        set_path(data.setdefault(self.profile, {}), path, copy.deepcopy(value))
+        set_path(data.setdefault(self.cfg.get("bot") or self.profile, {}), path, copy.deepcopy(value))
         with open(f, "w", encoding="utf-8") as fh:
             fh.write("# written by the dashboard; one block per profile. Delete a line to go back to robot.yaml defaults.\n")
             yaml.safe_dump(data, fh, sort_keys=True)
