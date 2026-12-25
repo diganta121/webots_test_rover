@@ -95,3 +95,22 @@ Change (config + params only, safety supervisor untouched): new `explorer.footpr
 Tests: 3 new in `ros2_ws/src/caterpillar_ros/test/test_smoke.py` (padding 0 = old polygon and radius; 0.10 = grown polygon, unchanged total, floor, negative refused; explorer template carries the padded polygon in both costmaps). pytest / rclpy are not installed on this Windows Python, so the three were run with a stand-in harness against the real `params.py`: 3 OK. `tests.test_roslink` + `tests.test_hostinfo`: 34 tests OK. The existing `test_templates_fill_to_valid_yaml` fails on Windows only (the RTAB database path `C:\...` breaks a YAML double-quoted string; it runs in WSL). UNVERIFIED in Webots / on the rover: needs an easy3 run.
 
 Risks: a 0.57 x 0.61 Nav2 footprint (inscribed 0.355 m) leaves 0.39 m clearance per side in a 1.1 m passage, but the global costmap inflation (0.657 m) already overlaps there, so the cost gradient is unchanged; the lethal zone is what grows, and a rock 0.35 m beside a passage centreline can now make Nav2 refuse or detour (NO_PATH / max_fails / native fallback). Watch the top-wall corridor and start cell: a start pose within 0.355 m of a wall is inside lethal cost. If legs fail, lower the padding to 0.05.
+
+## Group H native Ubuntu, full run on b14df1c - 2026-12-25
+
+| Test | Root cause | Test or code | Result |
+|---|---|---|---|
+| segmentation faults (rc 139 / 134) in test_arena_reset, ai_panel, record_replay, search, tagdepth, vision_models, recovery | two memory errors of the package pupil_apriltags 1.0.4.post11: the destructor frees the tag family before the detector reads it; the first search of a detector with threads reads a task list that is still growing | CODE `autonomy/pupil_safe.py` | fixed |
+| test_rates rc 134 | Python ended while the vision thread was inside OpenCV (program end only) | CODE `autonomy/workers.py` | fixed |
+| test_rates `..._reaches_the_rate`, `..._is_cheap...` | time limits; fail on a loaded machine (also on ec93f4f), pass alone | none | load dependent |
+| test_fuzz_stop_memory case 30 | a rock box cut off by the picture replaced the exact earlier reading by one up to 0.2 m too far | CODE `autonomy/stop_memory.py`; TEST: only the first burst of manual driving | fixed |
+| test_arena known crater | written for the 0.50 m planner radius; with `lidar.footprint_mode: real` there is a way round | TEST (mode pinned) | fixed |
+| test_arena unknown craters | `passable_layout()` has no crater on the way driven | TEST (full layout again) | fixed |
+| test_perception real pit | `depth.target_rows` overrides the `stride: 1` of the test | TEST | fixed |
+| test_camera_model tag size | the tape is measured from the lens since 4c57de7 | TEST | fixed |
+| test_tools depth floor | `sim.depth_true` was lost in a merge | TEST | fixed |
+| test_imu_fused_health x2, test_real_log_faults `which_tag` | the camera looks 20 deg down since 60c4338 | TEST | fixed |
+| test_real_log_faults faster than commanded / detour | odometry fusion needs time stamps on the camera motion; the time bank is on (ec93f4f) | TEST | fixed |
+
+Open: with `pitch_deg: 20`, `z_m: 0.60` and `hfov_rad: 1.05` the top edge of the picture looks 2 deg DOWN, so the top of a start tag (centre 0.45 m, 0.18-0.2 m wide) is cut off beyond about 1.5-1.8 m (by calculation) and
+`ZoneRun.first_tag` always returns None on the hardware profile. Measure pitch and field of view on the rover.
