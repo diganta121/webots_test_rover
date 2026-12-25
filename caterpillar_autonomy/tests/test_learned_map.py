@@ -17,6 +17,7 @@ import tests  # noqa: F401,E402
 from tests import IsolatedTest
 from autonomy.config import load_config
 from autonomy.core import AutonomyCore
+from tests.harness import wide_garage
 from tools.map_eval import garage_overrides, map_accuracy, run_garage, truth_cells
 
 
@@ -122,32 +123,36 @@ class MapSafetyTests(IsolatedTest):
 
 
 class GarageRunTests(IsolatedTest):
+    def setUp(self):
+        super().setUp()
+        self.room = {"world": {"arena_file": wide_garage()}}                 # the 0.51 m wide rover needs more than the 1.1 m passage
+
     def test_run2_loads_run1_map_and_drives_collision_free_with_lidar(self):
         mem = tempfile.mkdtemp(prefix="cat_garage_")
-        r1 = run_garage(mem, True, False, secs=200)
+        r1 = run_garage(mem, True, False, secs=200, extra=self.room)
         self.assertEqual(r1["state"], "DONE", r1["reason"])
         self.assertFalse(r1["collided"])
         self.assertGreater(r1["accuracy"]["precision"], 0.9)
         self.assertGreater(r1["accuracy"]["recall"], 0.85)
-        r2 = run_garage(mem, True, True, secs=200, save=False)
+        r2 = run_garage(mem, True, True, secs=200, save=False, extra=self.room)
         self.assertEqual(r2["state"], "DONE", r2["reason"])
         self.assertFalse(r2["collided"])
         self.assertTrue(any("occupancy map loaded" in str(e) for e in [m for _, m in []]) or r2["core"].grid.scans > 0)
 
     def test_depth_only_run2_with_the_saved_map_never_collides(self):
         mem = tempfile.mkdtemp(prefix="cat_garage_")
-        r1 = run_garage(mem, False, False, secs=250)
+        r1 = run_garage(mem, False, False, secs=250, extra=self.room)
         self.assertFalse(r1["collided"])
         self.assertGreater(r1["accuracy"]["precision"], 0.85)
-        r2 = run_garage(mem, False, True, secs=250, save=False, extra={"slam": {"enabled": False}})
+        r2 = run_garage(mem, False, True, secs=250, save=False, extra=dict(self.room, slam={"enabled": False}))
         self.assertFalse(r2["collided"])
         self.assertEqual(r2["state"], "DONE", r2["reason"])
 
     def test_depth_only_run2_with_slam_on_finishes_without_smearing_the_map(self):
         """MAPFIX: this FAULTed 'no path around obstacle' (false loop closures along a wall moved the pose 0.9-2.9 m, map precision 0.69)."""
         mem = tempfile.mkdtemp(prefix="cat_garage_")
-        run_garage(mem, False, False, secs=250)
-        r2 = run_garage(mem, False, True, secs=250, save=False)
+        run_garage(mem, False, False, secs=250, extra=self.room)
+        r2 = run_garage(mem, False, True, secs=250, save=False, extra=self.room)
         self.assertEqual(r2["state"], "DONE", r2["reason"])
         self.assertFalse(r2["collided"])
         self.assertGreater(r2["accuracy"]["precision"], 0.9)

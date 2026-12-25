@@ -93,16 +93,19 @@ class GroundProjector:
         """The box touches the bottom of the image: where the object meets the floor is NOT visible, it is somewhere
         closer than the nearest floor the camera sees. Projecting the cut edge would put it too far (a person at 1 m read
         2.9 m with the camera tilted up 10 deg: tools/vision_accuracy.py). Range = the box width against the nominal size
-        (2 r0), never farther than the bottom edge of the view; the result is marked det.cut."""
+        (2 r0), never farther than the bottom edge of the view; the result is marked det.cut.
+        Range and bearing are the CAMERA's: its place on the rover is added (without it a rock straight ahead of a camera 16 cm left of
+        the middle was put 16 cm to the right, 2026-12-23)."""
+        cx_, cy_ = self.geom[:2]
         x1, y1, x2, y2 = det.box
         u = (x1 + x2) / 2
         edge = self.ground_point(u, self.cam.height - 1)
         xc, _ = self.cam.normalize(u, self.cam.cy)
         bearing = math.atan2(-xc, 1.0) + math.radians(self.cfg["camera"].get("yaw_deg", 0.0))
         w_rng = self.cam.fx * 2.0 * r0 / max(x2 - x1, 1.0)                  # range at which 2 r0 looks this wide
-        rng = w_rng if edge is None else min(w_rng, math.hypot(*edge))
-        rng = max(rng, self.cfg["camera"]["x_m"] + r0)
-        return rng * math.cos(bearing), rng * math.sin(bearing), float(r0)
+        rng = w_rng if edge is None else min(w_rng, math.hypot(edge[0] - cx_, edge[1] - cy_))
+        rng = max(rng, r0)
+        return cx_ + rng * math.cos(bearing), cy_ + rng * math.sin(bearing), float(r0)
 
     def project_disc(self, det, nominal, drop=0.0):
         """Detection box -> (x, y, r) in the robot frame (None if above the horizon).

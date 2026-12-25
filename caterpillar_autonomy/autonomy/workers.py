@@ -80,3 +80,9 @@ class VisionWorker:
 
     def close(self):
         self._run = False
+
+    def join(self, timeout=1.0):
+        """Wait for the thread to end (after close()). Python that exits while the thread is inside the tag detector or OpenCV aborts with
+        "FATAL: exception not rethrown" and a core dump."""
+        if self.mode == "thread" and self._th is not threading.current_thread():
+            self._th.join(timeout)

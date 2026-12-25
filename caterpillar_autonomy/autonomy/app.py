@@ -610,6 +610,8 @@ class App:
             self.dashboard.stop()
         if self.telemetry:
             self.telemetry.stop()
+        if self.core.vworker is not None:                   # last: the motors are stopped and nothing waits for this any more
+            self.core.vworker.join()
 
     def start_telemetry(self):
         """Listen for ground stations (config telemetry.*). Off by default; costs nothing while no ground station is connected."""

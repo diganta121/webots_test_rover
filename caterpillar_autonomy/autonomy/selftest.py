@@ -981,7 +981,9 @@ class SelfTest:
                        "(needs the tag to stay in view). Press Pivot or Skip.", ("Pivot", "Skip"))
         if piv == "Pivot":
             u0 = [o.center_px[0] for o in core.obs_all][:1]
-            tr1 = self._pivot(20.0)
+            # towards the tag's side, so that it crosses the picture: with the camera 16 cm left of the middle the tag stands right of the picture's
+            # centre, always turning left pushed it out of view and the check was left out without a word
+            tr1 = self._pivot(-20.0 if u0 and u0[0] > cam.cx else 20.0)
             self.sleep(0.6)
             o1 = [o.center_px[0] for o in core.obs_all][:1]
             self._pivot(-math.degrees(tr1["turned"]))
@@ -995,6 +997,8 @@ class SelfTest:
             dev = abs(fx_rot / cam.fx - 1.0)
             info["fov_check_pct"] = round(dev * 100, 1)
             r["text"] += f". Pivot check: focal length {fx_rot:.0f} px vs {cam.fx:.0f} px in use ({dev * 100:+.1f} %)" + ("" if dev < 0.04 else " - the field of view IS off")
+        elif piv == "Pivot":
+            r["text"] += ". The field-of-view turn gave no result: the tag left the picture, the turn failed or it was too small"
         for path, val in r["fix"].items():
             if path == "vision.tag_size_m" and not self.readonly:       # a printed tag has the size it has: never changed without a person saying so
                 a = ("Keep" if getattr(self._tl, "batch", False) else
@@ -1379,11 +1383,16 @@ class SelfTest:
             return SKIPPED, "depth camera off (turn it on in Sensors on / off)"
         self.ask("Clear the floor 0.5-3 m in front of the depth camera (flat, nothing standing on it). Press Ready.", ("Ready",))
         fits = []
+        dc, cal = self.app.cfg["depth"], self.app.cfg.get("calibration") or {}
+        # Only planes that would be accepted below are looked for: seen from 0.6 m up, a wall 2 m ahead fills more of the picture than the floor before
+        # it, and the step failed on the wall although the floor was in plain view (2026-12-23).
+        near = dict(prior_pitch_deg=float(dc.get("pitch_deg", 0.0)), max_angle_deg=float(cal.get("floor_max_pitch_change_deg", 25.0)),
+                    prior_z_m=float(dc["z_m"]) if dc.get("z_m") is not None else None, max_z_dev_m=float(cal.get("floor_max_z_change_m", 0.3)))
         for _ in range(6):
             self.sleep(0.3)
             d = c.last_depth
             if d is not None:
-                r = DepthProcessor(self.app.cfg).fit_floor(d)
+                r = DepthProcessor(self.app.cfg).fit_floor(d, **near)
                 if r:
                     fits.append(r)
         if len(fits) < 3:
@@ -1392,13 +1401,11 @@ class SelfTest:
         p = round(float(np.median([f["pitch_deg"] for f in fits])), 2)
         rms = float(np.median([f["rms"] for f in fits]))
         spread = float(np.ptp([f["z_m"] for f in fits]))
-        cal = self.app.cfg.get("calibration") or {}
         info = dict(fits=fits, rms_m=round(rms, 4), z_spread_m=round(spread, 4))
         self.plot("floor rms mm", rms * 1000.0)
         if rms > float(cal.get("floor_rms_fail_m", 0.03)):
             return FAIL, (f"the floor is not flat enough to fit a plane (RMS {rms * 1000:.0f} mm): clear objects, cables and sand ridges from the "
                           "0.5-3 m in front of the camera and repeat. Not applied"), info
-        dc = self.app.cfg["depth"]
         if abs(p - float(dc.get("pitch_deg", 0.0))) > float(cal.get("floor_max_pitch_change_deg", 25.0)) or abs(z - float(dc.get("z_m", z))) > float(cal.get("floor_max_z_change_m", 0.3)):
             return FAIL, (f"the plane found (height {z} m, pitch {p} deg) is far from the mounted depth camera (depth.z_m {dc.get('z_m')}, depth.pitch_deg {dc.get('pitch_deg')}): "
                           "it is probably a wall or a large object, not the floor. Aim the rover at open floor (no wall in the lower half of the image) or correct "
@@ -1592,13 +1599,13 @@ class SelfTest:
                 cand = [o for o in core.obs_all if (tid is None or o.id == tid) and o.size_px > 0]
                 if cand:
                     o = min(cand, key=lambda o: o.range_m)
-                    rows.append((o.size_px, math.atan2(o.p_robot[1], o.p_robot[0]), o.range_m, o.id))
+                    rows.append((o.size_px, math.atan2(o.p_robot[1], o.p_robot[0]), o.range_m, math.hypot(o.center_px[0] - core.cam.cx, o.center_px[1] - core.cam.cy), o.id))
             self.sleep(0.02)
         if len(rows) < max(5, n // 3):
             return None
-        a = np.array([r[:3] for r in rows])
-        return dict(size_px=float(np.median(a[:, 0])), bearing=float(np.median(a[:, 1])), range=float(np.median(a[:, 2])), n=len(rows),
-                    id=int(rows[-1][3]), spread_pct=round(100.0 * float(np.std(a[:, 0]) / max(np.median(a[:, 0]), 1e-6)), 2))
+        a = np.array([r[:4] for r in rows])
+        return dict(size_px=float(np.median(a[:, 0])), bearing=float(np.median(a[:, 1])), range=float(np.median(a[:, 2])), off_px=float(np.median(a[:, 3])), n=len(rows),
+                    id=int(rows[-1][4]), spread_pct=round(100.0 * float(np.std(a[:, 0]) / max(np.median(a[:, 0]), 1e-6)), 2))
 
     def _number(self, text, default=None):
         a = self.ask(text, ("Submit", "Skip"), number=True)
@@ -1641,8 +1648,16 @@ class SelfTest:
             return FAIL, (f"need the tag at 2-3 clearly different measured distances: they span {spread:.2f} m, at least {need:.1f} m is needed "
                           "(did the rover or the tag really move?). Nothing changed"), dict(points=pts)
         d = np.array([p["d"] for p in pts])
-        side = np.array([p["size_px"] for p in pts])
-        a_, b_ = np.polyfit(d, 1.0 / side, 1)                      # 1/side = (d + c) / (fx * size)
+        side, away = np.array([p["size_px"] for p in pts]), np.array([p["off_px"] for p in pts])
+        # A tag beside the image centre looks bigger than in it (flat picture plane: 1/cos across, 1/cos^2 along the way out). A camera tilted down 12 deg
+        # sees every tag there: the focal length came out 3 % too long (2026-12-23). So the size is first turned into the size at the centre.
+        for _ in range(4):
+            a_, b_ = np.polyfit(d, 1.0 / side, 1)                  # 1/side = (d + c) / (fx * size)
+            if a_ <= 0:
+                break
+            sec = np.hypot(1.0, away * a_ * size)                  # 1/cos of the angle off the centre, with the focal length found so far
+            side = np.array([p["size_px"] for p in pts]) * 2.0 / (sec + sec ** 2)
+        a_, b_ = np.polyfit(d, 1.0 / side, 1)
         fx0 = float(np.median(side * d / size))                      # no offset: side = fx * size / d
         off = float(b_ / a_) if a_ > 0 else None
         if off is None or abs(off) > 0.60:

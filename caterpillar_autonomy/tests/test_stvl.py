@@ -181,10 +181,11 @@ class CoreWiringTests(tests.IsolatedTest):
 
     def test_garage_run_marks_voxels_gives_a_planner_layer_and_stays_collision_free(self):
         from tools.map_eval import garage_overrides
-        from tests.harness import run_mission
+        from tests.harness import run_mission, wide_garage
         import tempfile
         ov = garage_overrides(tempfile.mkdtemp(prefix="cat_stvl_"), True, False,
-                              extra={"stvl": {"enabled": True, "decay_s": 0.0}, "mission": {"tour": ["p:west", "p:east"], "mode": "tour"}})
+                              extra={"stvl": {"enabled": True, "decay_s": 0.0}, "mission": {"tour": ["p:west", "p:east"], "mode": "tour"},
+                                     "world": {"arena_file": wide_garage()}})       # the 0.51 m wide rover needs more than the 1.1 m passage
         r = run_mission(6, seed=1, secs=150, start=dict(x=1.0, y=1.0, yaw=0.0), overrides=ov)
         c = r["core"]
         self.assertIsNotNone(c.stvl)

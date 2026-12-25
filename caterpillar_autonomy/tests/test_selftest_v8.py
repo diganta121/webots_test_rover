@@ -147,7 +147,8 @@ class FrameworkTests(IsolatedTest):
             sa.stop()
 
     def test_quick_check_reports_a_setting_that_drifted_without_changing_it(self):
-        sa = app({"camera_true": {}})
+        # depth_true: the simulator took the mount from the same setting, so nothing drifted; the test only passed because the step saw the wall
+        sa = app({"camera_true": {}, "depth_true": {"z_m": 0.6}})
         try:
             sa.wait_sim(1.0)
             # STALE (2026-12-24): the simulator renders the depth image from cfg["depth"] unless sim.depth_true is set, and set_param changes that

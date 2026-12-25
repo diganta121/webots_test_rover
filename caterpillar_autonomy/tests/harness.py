@@ -10,6 +10,38 @@ from autonomy.sim.kinsim import SimIO
 from autonomy.mathutil import wrap
 
 
+# The small stock rover the webots profile described until 2026-12-23 (since then: the owner's, 0.47 x 0.51 m). For tests about one exact place
+# in the full test layout: its gaps (0.37 m from the middle of the route to the nearest edge) are too narrow for the real rover.
+SMALL_ROVER = {"robot": {"wheel_radius_m": 0.043, "track_width_m": 0.14, "length_m": 0.24, "width_m": 0.20, "max_wheel_rad_s": 26.0},
+               "camera": {"x_m": 0.0, "y_m": 0.011, "z_m": 0.199, "pitch_deg": 0.0},
+               "depth": {"min_range_m": 0.6, "x_m": 0.0, "y_m": 0.048, "z_m": 0.199, "pitch_deg": 0.0}}
+
+
+def passable_layout():
+    """sim.obstacles / craters the 0.51 m wide rover can get through: the rocks and craters of the competition drawing (arena.yaml, first block) and
+    of the extra ones only the crater ON the straight way (0.25 m further north, or it closes the way past the next one). The crater 0.3 m from the stand-off of tag 2 (nearer than the rover's corners) is moved 0.7 m."""
+    sim = load_config(profile="webots", stage=5)["sim"]
+    craters = [dict(c, y=1.6) if c["x"] > 8.0 else dict(c) for c in sim["craters"][:3]] + [dict(c, y=3.75) for c in sim["craters"][3:] if abs(c["x"] - 3.3) < 0.01]
+    assert len(craters) == 4 and len(sim["obstacles"]) == 13, "config/arena.yaml changed: choose the rocks and craters again"
+    return {"obstacles": [dict(o) for o in sim["obstacles"][:9]], "craters": craters}
+
+
+def wide_garage():
+    """A copy of config/arena_garage.yaml whose passage is 1.4 m wide instead of 1.1 m: the planner keeps 0.5 m from the rover's middle to each side
+    (half diagonal 0.35 + margin 0.12, whole cells), so 1.1 m was open or shut by one map cell. Returns the file's path."""
+    import tempfile
+    import yaml
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "arena_garage.yaml")) as f:
+        a = yaml.safe_load(f)
+    south = a["boxes"][1]
+    assert (south["y"], south["h"]) == (4.55, 2.9), "config/arena_garage.yaml changed: widen the passage again"
+    south.update(y=4.7, h=2.6)
+    path = os.path.join(tempfile.mkdtemp(prefix="cat_garage_"), "arena_garage_wide.yaml")
+    with open(path, "w") as f:
+        yaml.safe_dump(a, f)
+    return path
+
+
 def standoff_world(cfg, tid, markers=None):
     m, off = (markers or cfg["markers"])[tid], cfg["mission"]["offsets"][tid]
     n = (math.cos(m["normal_yaw"]), math.sin(m["normal_yaw"]))

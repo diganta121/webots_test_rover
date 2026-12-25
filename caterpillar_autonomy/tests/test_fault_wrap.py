@@ -151,7 +151,9 @@ class Faults(IsolatedTest):
         self.assertEqual(core.mission.state, "DONE", core.mission.reason)
 
     def test_wrong_way_turn_glitch_recovers_in_competition_faults_in_debug(self):
-        start = dict(self.START, yaw=self.START["yaw"] + 2.0)               # a big turn is needed right away
+        # a big turn is needed right away; 1.5 m further from the side wall than START: after the glitch the rover may only turn on an arc of 0.5 m
+        # radius for a while, and nose to the wall 0.75 m away that took 104 s (small rover) to 123 s (0.51 m wide) of the 120 s
+        start = front_of_cfg(1, 5.0, off=1.5, yaw_err=2.0)
         f = [dict(kind="turn_overshoot", t=0, dur=4, factor=-1.0)]
         core, _, _ = run_faults(f, start=start, secs=120)
         self.assertEqual(core.mission.state, "DONE", core.mission.reason)

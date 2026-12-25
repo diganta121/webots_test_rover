@@ -20,11 +20,14 @@ PART = {"x": 0.32, "y": 0.0, "r": 0.04, "z0": 0.0, "z1": 0.4}          # 0.2 m b
 MID = (4.5, 2.5, 0.0)                                                    # open space: the nearest wall is 2.5 m away
 
 
-def make(parts, depth=False, obstacles=None, extra=None):
+LOW = {"x_m": 0.0, "y_m": 0.048, "z_m": 0.199, "pitch_deg": 0.0}         # the small rover's camera: it sees the floor closer than the self range
+
+
+def make(parts, depth=False, obstacles=None, mount=None):
     sim_ov = {"obstacles": obstacles or [], "craters": [], "self_parts": parts}
     ov = dict(test_overrides(front_of_cfg(1, 2.5)), sim=sim_ov)
     if depth:
-        ov["depth"] = {"enabled": True, "min_range_m": 0.2}
+        ov["depth"] = {"enabled": True, "min_range_m": 0.2, **(mount or {})}
     cfg = load_config(profile="webots", stage=5, overrides=ov)
     io = SimIO(cfg, start=front_of_cfg(1, 2.5))
     io.sim.x, io.sim.y, io.sim.yaw = MID
@@ -125,6 +128,19 @@ class LidarMaskTests(IsolatedTest):
 
 
 class DepthMaskTests(IsolatedTest):
+    def test_depth_mask_covers_an_arm_seen_by_the_tilted_camera_on_the_post(self):
+        part = {"x": 0.60, "y": 0.16, "r": 0.05, "z0": 0.08, "z1": 0.40}     # 0.4 m ahead of the lens: below that the arm is under the picture
+        cfg, io = make([part], depth=True)
+        fr = [io.sim.render_depth() for _ in range(20)]
+        f, d0 = fr[0], fr[0].depth
+        arm = (d0 > 0) & (d0 < 0.9)                                          # the floor starts at 1.04 m in this view
+        self.assertGreater(arm.sum(), 20)
+        sm = SelfMask(cfg)
+        self.assertGreater(sm.calibrate_depth([x.depth for x in fr], intr=(f.fx, f.fy, f.cx, f.cy), mount=cfg["depth"]), 0)
+        out = sm.apply_depth(d0)
+        self.assertLessEqual(int(((out > 0) & arm).sum()), 0.1 * int(arm.sum()))
+        self.assertLess(int(((d0 > 0) & (out == 0)).sum()), 2.5 * int(arm.sum()))
+
     def test_depth_mask_covers_the_part_and_never_the_floor(self):
         # the webots camera / depth mount is now x 0.2, y 0.16, z 0.6 m, pitch 12 deg down: the old arm (x 0.45, z 0.08-0.30) is 0.25 m ahead and 0.3-0.5 m BELOW
         # the lens, outside its field of view (the "arm" pixels were only floor noise). Put the part in view, 0.5 m in front of the lens, on its axis.

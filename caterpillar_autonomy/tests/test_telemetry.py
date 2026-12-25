@@ -87,6 +87,9 @@ class _StuckSock:
         self.release.wait(5)
         raise OSError("gone")
 
+    def shutdown(self, how):
+        pass
+
     def close(self):
         pass
 

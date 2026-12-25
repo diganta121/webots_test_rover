@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402  (keeps your real settings and data/ out of the tests)
-from tests.harness import assert_median_and_worst, cad_clutter, run_mission
+from tests.harness import assert_median_and_worst, cad_clutter, passable_layout, run_mission
 
 
 def pose_errors():
@@ -41,6 +41,14 @@ class ArenaTests(unittest.TestCase):
             max_err[seed] = round(max(errs), 4)
         assert_median_and_worst(self, max_err, 0.2, 0.34, "max pose error (m)")
 
+    def test_a_known_crater_with_no_way_round_is_not_driven_through(self):
+        """0.25 m further south the crater on the straight way shuts the passage. The rover drove straight on through it, in full knowledge of it."""
+        lay = passable_layout()
+        lay["craters"][-1]["y"] -= 0.25
+        r = run_mission(5, seed=1, secs=100, clutter=True, overrides={"mission": {"tour": [2, 0]}, "sim": lay})
+        self.assertEqual((r["state"], r["reason"]), ("FAULT", "no path around obstacle"))
+        self.assertEqual(r["craters"], 0)
+
     def test_depth_and_yolo_find_unknown_craters(self):
         """No obstacle prior at all: rocks come from the LiDAR, craters only from the depth camera and YOLO."""
         errs, hook = pose_errors()
@@ -56,7 +64,7 @@ class ArenaTests(unittest.TestCase):
     def test_without_depth_or_yolo_unknown_craters_are_hit(self):
         """Control for the test above: the 2D LiDAR alone cannot see craters."""
         r = run_mission(5, seed=3, secs=300, clutter=True, overrides={"mission": {"tour": [2, 0]}, "yolo": {"use_layout_prior": False},
-                                                                     "slam": {"use_prior_map": False}})
+                                                                     "slam": {"use_prior_map": False}, "sim": passable_layout()})
         self.assertGreater(r["craters"], 0)
 
     def test_full_cycle_with_mechanism_in_cluttered_arena(self):

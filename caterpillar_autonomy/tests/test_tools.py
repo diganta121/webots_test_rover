@@ -213,6 +213,7 @@ class SelfTestCalibrationTests(IsolatedTest):
             sa.app.cfg["depth"]["pitch_deg"] = 0.0                       # processor believes the wrong pitch; the sim keeps rendering at 6
             s = self._run_step(sa, "depth_floor")
             self.assertEqual(s["status"], "pass", s["msg"])
+            self.assertAlmostEqual(sa.app.selftest.fixes["depth.pitch_deg"], 6.0, delta=0.5)     # (depth_true keeps the simulated mount at 6: without it the sim followed the setting)
         finally:
             sa.stop()
 

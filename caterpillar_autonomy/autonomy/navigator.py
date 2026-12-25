@@ -623,6 +623,8 @@ class Navigator:
             return self._escape(c)
         if self.mode == AVOID:
             return self._avoid(c)
+        if self.nopath_t0 is not None and self._hole_ahead(c):
+            return 0.0, 0.0                                        # no way round it: wait (the no-path clock runs), never through it
 
         if self.pass_through and self.kind == "point" and (d < self.tol or (tr.S[0] < 0.0 and d < max(3.0 * self.tol, 0.6))):
             self.arrived_by = "pass-through"                              # no stop: the mission switches to the next waypoint at once
@@ -1007,6 +1009,20 @@ class Navigator:
         self.nopath_t0 = None
         self.follower.set_path(path)
         return True
+
+    def _hole_ahead(self, c, reach=0.5):
+        """A crater or lethal ground the MAP knows lies in the rover's lane, up to `reach` ahead of the bumper. The safety corridor stops only for what a
+        sensor sees; with no way round, the rover drove straight on through a crater of the layout, twice in one run (tests/test_arena.py, 2026-12-23)."""
+        g, p, rb = c.grid, c.pose, self.cfg["robot"]
+        if g is None or p is None:
+            return False
+        x, y = np.meshgrid(np.arange(0.5 * rb["length_m"], 0.5 * rb["length_m"] + reach, 0.5 * g.res),
+                           np.linspace(-0.5 * rb["width_m"], 0.5 * rb["width_m"], max(3, int(2.0 * rb["width_m"] / g.res) + 1)))
+        cy, sy = math.cos(p.yaw), math.sin(p.yaw)
+        ix = np.floor((p.x + cy * x - sy * y - g.ox) / g.res).astype(int)
+        iy = np.floor((p.y + sy * x + cy * y - g.oy) / g.res).astype(int)
+        ok = (ix >= 0) & (ix < g.nx) & (iy >= 0) & (iy < g.ny)
+        return bool((g.blind | g.terrain)[iy[ok], ix[ok]].any())
 
     def _blocked_cycle(self, c, S_w):
         """Owner report 2026-12-06 (obstacle in the way + tag visible -> forward / back in place for ever): the stand-off point lay in a

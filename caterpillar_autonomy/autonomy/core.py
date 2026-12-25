@@ -68,7 +68,10 @@ def camera_stall_check(cs, T, min_expect_m=0.3, min_fraction=0.25):
     A tag in view in both the first and the last quarter must have changed its range by at least `min_fraction` of the travel
     commanded BETWEEN those two groups of samples (a tag that drifts out of view early leaves its last samples well before the
     window end, so the whole-window travel would over-state what the range should have done). Whether the rover drove enough to
-    judge (`min_expect_m`) still uses the whole-window travel. Returns the fault text, or None."""
+    judge (`min_expect_m`) still uses the whole-window travel. Returns the fault text, or None.
+    EVERY tag that can be judged must stand still: a tag leaving the picture gave two last ranges 0.5 m too long and stopped a rover
+    whose other tag came closer all the time (tests/test_arena.py seed 1, 2026-12-23)."""
+    stuck = None
     cum = [0.0]                                      # commanded travel up to each sample
     for a, b in zip(cs, cs[1:]):
         cum.append(cum[-1] + abs(b[1]) * (b[0] - a[0]))
@@ -84,10 +87,14 @@ def camera_stall_check(cs, T, min_expect_m=0.3, min_fraction=0.25):
         cosb = abs(math.cos(float(np.median([b for _, b in r0]))))
         expect = travel * cosb
         span = float(np.interp(np.mean(i1), range(len(cum)), cum) - np.interp(np.mean(i0), range(len(cum)), cum)) * cosb
-        if expect > min_expect_m and abs(rb - ra) < min_fraction * span:
-            return (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
-                    f"(expected ~{span:.2f} m change). Pushing a rock / wall or dug in: stopped (safety.camera_stall_s)")
-    return None
+        if expect <= min_expect_m:
+            continue
+        if abs(rb - ra) >= min_fraction * span:
+            return None
+        if stuck is None:
+            stuck = (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
+                     f"(expected ~{span:.2f} m change). Pushing a rock / wall or dug in: stopped (safety.camera_stall_s)")
+    return stuck
 
 
 class AutonomyCore:

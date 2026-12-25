@@ -63,6 +63,14 @@ class CameraStallDecisionTests(unittest.TestCase):
     def test_stuck_rover_with_early_lost_tag_still_faults(self):
         self.assertIsNotNone(camera_stall_check(window(0.2, tag_until=25, gain=0.0), 3.0))
 
+    def test_one_tag_with_bad_last_ranges_is_not_a_stall_while_another_comes_closer(self):
+        """Measured in tests/test_arena.py (seed 1): tag 1 left the picture and its last two ranges were 0.5 m too long; tag 0 closed 0.8 m."""
+        good, stuck = window(0.3, r0=6.95, bearing=-0.2), window(0.3, r0=6.92, gain=0.0, bearing=0.4)
+        both = [(t, v, {**a, 1: b[0]}) for (t, v, a), (_, _, b) in zip(good, stuck)]
+        self.assertIsNone(camera_stall_check(both, 3.0))
+        still = window(0.3, r0=6.95, gain=0.0, bearing=-0.2)
+        self.assertIsNotNone(camera_stall_check([(t, v, {**a, 1: b[0]}) for (t, v, a), (_, _, b) in zip(still, stuck)], 3.0))      # both stand still: stuck
+
     def test_normal_closing_does_not_fault(self):
         self.assertIsNone(camera_stall_check(window(0.2), 3.0))
 
