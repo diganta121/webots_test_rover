@@ -23,6 +23,7 @@
 - [ ] 🟡 Cut the team appendix from `docs/NO_WALLS.md` before the judges get it (owner)
 - [ ] 🔴 Position drift 0.3 - 0.85 m with all errors (being worked on, `perf/terrain-step`)
 - [ ] 🟡 Repeat every course with 3 layouts on the merged code (`mrg_*` runs started 11:13)
+  - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
 - [ ] 🟡 Owner decision: may the rover reverse further than today while it stands tilted on its own track? (no safety limit is changed without the owner)
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
 
