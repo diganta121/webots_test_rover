@@ -228,6 +228,11 @@ class Terrain:
             self.features.append(f)
         self._raster = None
         self._grad = None
+        self.piles = []                                    # sand dumped during the run (autonomy/sim/pile.py): cones [dict(x, y, r, h)] on top of the ground
+
+    def set_piles(self, piles):
+        self.piles = [dict(p) for p in piles]
+        self._raster = self._grad = None
 
     # ------------------------------------------------------------------ construction from the config
     @classmethod
@@ -324,6 +329,8 @@ class Terrain:
         for f in self.features:
             h = h + self._feature(f, x, y)
         h = h * self._fmask(x, y)
+        for p in self.piles:
+            h = h + p["h"] * np.maximum(0.0, 1.0 - np.hypot(x - p["x"], y - p["y"]) / p["r"])
         if self.outside_h != 0.0:
             out = (x < self.x0) | (x > self.x1) | (y < self.y0) | (y > self.y1)
             h = np.where(out, self.outside_h, h)

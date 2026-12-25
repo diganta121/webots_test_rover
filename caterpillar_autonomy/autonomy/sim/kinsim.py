@@ -14,6 +14,7 @@ from ..mathutil import wrap
 from ..imu import G
 from ..types import DepthFrame, DriveCommand, ImuSample, LidarScan, MechStatus, SensorFrame
 from ..vision import CameraModel, render_tag_image
+from .pile import DumpWatch
 
 
 class KinSim:
@@ -368,6 +369,7 @@ class SimIO:
         self.cfg = cfg
         self.sim = KinSim(cfg, seed, start)
         self.mech = SimMechanism(cfg) if mechanism else None
+        self.dumps = DumpWatch(cfg)                                        # sim.pile: the sand every dump leaves behind (needs sim.terrain)
         s = cfg["sim"]
         self._next_cam = 0.0
         self._next_lidar = 0.0
@@ -405,6 +407,8 @@ class SimIO:
     def advance(self, dt):
         cmd = DriveCommand() if self.manual else self.last_cmd
         self.sim.step(dt, cmd)
+        if self.dumps.update(self.mech, (self.sim.x, self.sim.y, self.sim.yaw)) and self.sim.terrain is not None:
+            self.sim.terrain.set_piles(self.dumps.piles)
         if self.dual is not None:
             self.dual.step(self.sim, dt)
 

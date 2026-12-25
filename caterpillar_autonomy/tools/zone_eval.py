@@ -134,7 +134,7 @@ def parse_case(text):
             real.add(o[5:])
     opts = {o for o in opts if not o.startswith("real")} | ({"acrylic"} if "walls" in real else set()) | ({"tag18"} if "tags" in real else set())
     # the course (rocks, craters, start heading) is drawn from the name WITHOUT the real options: the same course as the plain case, so runs can be compared
-    same = "_".join(o for o in p if not o.startswith("real"))
+    same = "_".join(o for o in p if not o.startswith("real") and o != "pile")
     return dict(name=text.replace(":", "_"), rng_name=same, terrain=p[0], W=W, H=H, walls=p[1] != "open", opts=opts, real=real, speed=speed)
 
 
@@ -304,6 +304,8 @@ def make_run(case, seed, tmp, salt=0):
     if "slow" in real:
         rover = deep_merge(rover, field_speed(case.get("speed")))
     host, hidden = {}, {}                                                   # host: only the Webots controller gets this; hidden: for the run record
+    if "pile" in case["opts"]:                                              # every dump leaves sand on the ground (sim.pile): a judge's matter, the rover is not told
+        host["sim"] = {"pile": {"enabled": True}}
     if real:
         c = cfg["sim_real"]
         host = {"sim_real": {"enabled": True, "seed": int(seed), "switches": sorted(real)}}

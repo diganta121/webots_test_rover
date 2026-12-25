@@ -19,6 +19,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from autonomy.sim.pile import add as add_pile, pile_cfg  # noqa: E402
 from autonomy.zone_run import BERM, CLOCK, bucket_xy, share_on  # noqa: E402
 
 DIG_STATES = ("EXC_ARM_DOWN", "EXC_ADVANCE", "EXC_ARM_UP", "EXC_RETREAT")
@@ -31,6 +32,7 @@ def params(cfg, W, H):
     b, c, a = {**BERM, **(z.get("berm") or {})}, {**CLOCK, **(z.get("clock") or {})}, cfg["arm"]
     return dict(rect=(float(b["x_m"]), H - float(b["y_m"]), 0.5 * float(b["w_m"]), 0.5 * float(b["h_m"])), W=W, H=H, spread=float(b["spread_m"]), min_share=float(b["min_share"]),
                 dump=(float(a["dump"]["x_m"]), float(a["dump"]["y_m"])), dig=(float(a["dig"]["reach_x_m"]), float(a["dig"]["reach_y_m"])),
+                body=(0.5 * float(cfg["robot"]["length_m"]), 0.5 * float(cfg["robot"]["width_m"])), pile=(float(pile_cfg(cfg)["h_m"]), float(pile_cfg(cfg)["r_m"])),
                 arm_dig_s=float(c["arm_dig_s"]), arm_dump_s=float(c["arm_dump_s"]))
 
 
@@ -47,6 +49,22 @@ def events(rows):
             cur = cur or dict(kind=kind, t0=r["t"], t1=r["t"])
             cur.update(t1=r["t"], pose=tuple(float(v) for v in r["truth"][:3]))
     return out + ([cur] if cur else [])
+
+
+def pile_clear(rows, p):
+    """Metres between the rover's body and the sand of its own dumps (cones of sim.pile, a GUESS), the least after the first dump; < 0 = drove into it. None: no dump."""
+    piles, best, todo = [], None, [e for e in events(rows) if e["kind"] == "dump"]
+    for r in rows:
+        while todo and r["t"] >= todo[0]["t1"]:
+            piles = add_pile(piles, *bucket_xy(todo.pop(0)["pose"], *p["dump"]), *p["pile"])
+        if not r.get("truth"):
+            continue
+        x, y, c, s = r["truth"][0], r["truth"][1], math.cos(r["truth"][2]), math.sin(r["truth"][2])
+        for q in piles:
+            dx, dy = q["x"] - x, q["y"] - y
+            d = math.hypot(max(0.0, abs(c * dx + s * dy) - p["body"][0]), max(0.0, abs(-s * dx + c * dy) - p["body"][1])) - q["r"]
+            best = d if best is None else min(best, d)
+    return None if best is None else round(best, 2)
 
 
 def score(rows, p, run_s=600.0, want=3):
@@ -85,7 +103,7 @@ def score(rows, p, run_s=600.0, want=3):
         fails.insert(0, f"{n} full cycles inside {run_s:g} s, wanted {want}{k}")
     if math.isfinite(stop):
         fails.append(f"not hands-free: manual or fault after {stop - t0:.0f} s")
-    return dict(ok=not fails, fails=fails, cycles=n, cycles_any=len(full), dumps=dumps, digs=digs, end_s=round(rows[-1]["t"] - t0 + late, 1))
+    return dict(ok=not fails, fails=fails, cycles=n, cycles_any=len(full), dumps=dumps, digs=digs, pile_clear_m=pile_clear(rows, p), end_s=round(rows[-1]["t"] - t0 + late, 1))
 
 
 PARTS = ("search at the start", "drive out", "dig", "drive back", "tag check", "final turn", "dump", "turns on the spot", "standing / blocked", "recovery")

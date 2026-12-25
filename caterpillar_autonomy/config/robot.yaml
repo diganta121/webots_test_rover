@@ -1805,6 +1805,8 @@ sim:
   boxes: []                    # furniture of a simulated garage: [{x, y, w, h, height}] axis-aligned boxes (centre, size, height in m); the arena
                                # file may carry a `boxes:` list in the layout frame instead. Seen by the simulated LiDAR / depth, counted as collisions
   collide_walls: false         # the room's own walls count as a collision (tests: a garage run must not touch them)
+  pile: {enabled: false, h_m: 0.15, r_m: 0.30}   # GUESS: every dump leaves a cone of sand this high / this radius where the bucket really was (autonomy/sim/pile.py); more dumps
+                               # on it make it grow. Kinematic simulator (needs sim.terrain) and Webots (`tools/zone_eval.py --case easy3:9x5:pile`). The rover is never told
   platform_h_m: 0.0            # the arena floor is this much above the hall floor (the depth camera sees the drop beyond the walls)
   spectators: 0                # people walking outside the arena (seen by the LiDAR through acrylic, by the depth camera and simulated YOLO)
   marker_noise_m: 0.02         # the TRUE tag positions differ this much from the map (setup variance)

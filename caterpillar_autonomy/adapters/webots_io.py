@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autonomy.mathutil import quat_to_yaw, wrap
 from autonomy.sim.kinsim import SimMechanism
+from autonomy.sim.pile import DumpWatch, cone_node
 from autonomy.sim.simdetect import TruthView, sim_detections
 from autonomy.types import DepthFrame, ImuSample, LidarScan, MechStatus, SensorFrame
 from autonomy.vision import CameraModel
@@ -53,6 +54,7 @@ class WebotsIO:
         self.kb = robot.getKeyboard()
         self.kb.enable(ts)
         self.mech = SimMechanism(cfg)
+        self.dumps = DumpWatch(cfg)            # sim.pile: the sand every dump leaves behind
         self.imu_off = math.radians(cfg["webots"]["imu_yaw_offset_deg"])
         self._next = 0.0
         self.truth = None
@@ -60,6 +62,7 @@ class WebotsIO:
         self.last_key = 0
         self.keys = []
         self.me_error = ""
+        self._pile_nodes = []
         try:
             self.me = robot.getSelf()          # only works if the Robot node has supervisor TRUE
         except Exception as e:
@@ -168,11 +171,28 @@ class WebotsIO:
                 f.truth = (pos[0], pos[1], math.atan2(rot[3], rot[0]))
             except Exception:
                 pass
+        if self.dumps.update(self.mech, f.truth):
+            self._place_piles()
         if f.truth is not None and self.cfg["yolo"]["enabled"] and self.cfg["yolo"]["backend"] == "sim":
             self.view.set_pose(*f.truth)                               # simulated YOLO needs the supervisor's true pose
             sd = self.cfg["yolo"]["sim"]
             f.aux["detect"] = lambda: sim_detections(self.view, drop=sd["drop"], px_noise=sd["px_noise"], false_pos=sd["false_pos"])
         return f
+
+    def _place_piles(self):
+        """The sand cones of autonomy/sim/pile.py as Webots objects (supervisor): the old ones go, the new ones come."""
+        try:
+            while self._pile_nodes:
+                node = self.robot.getFromDef(self._pile_nodes.pop())
+                if node is not None:
+                    node.remove()
+            kids = self.robot.getRoot().getField("children")
+            for i, p in enumerate(self.dumps.piles):
+                kids.importMFNodeFromString(-1, cone_node(i, p))
+                self._pile_nodes.append(f"SAND_PILE_{i}")
+            self.log("sand on the ground: " + ", ".join(f"({p['x']:.2f}, {p['y']:.2f}) {p['h']:.2f} m high, {2 * p['r']:.2f} m wide" for p in self.dumps.piles))
+        except Exception as e:                                     # no supervisor: the run goes on without sand, and says so
+            self.log(f"could not place the sand pile: {e!r}")
 
     def apply(self, cmd):
         rb = self.cfg["robot"]
