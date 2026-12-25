@@ -282,6 +282,12 @@ class BrainNode(Node):
         self._handles = {}               # send_id -> goal handle (accepted goals)
         self._clear_clients = {}         # service name -> client (_clear_costmaps)
         self._once = set()               # messages logged once (a stale / missing route or costs never repeats a warning)
+        self._nav2_vw = (0.0, 0.0)       # Nav2's last command that moved: the arc of a "collision ahead" (_why_collision)
+        self._costs_wall = None          # (n, 2) lethal cells of the last /terrain/costs, frame odom
+        self._local_map = None           # the last local costmap as Nav2 publishes it
+        self.create_subscription(OccupancyGrid, "/local_costmap/costmap", lambda m: setattr(self, "_local_map", m), MAP_QOS)
+        from autonomy.costmap_why import clearing_ring
+        self._ring = clearing_ring(z=HAZARD_Z_M) if self.cfg["explorer"].get("hazard_clear", True) else None
         self._costs_key = None           # (classes rev, elevation rev) of the last /terrain/costs published
         self.pub_costs = None
         self._pose_epoch = 0             # core.pose_epoch the maps belong to
@@ -421,6 +427,8 @@ class BrainNode(Node):
     # ------------------------------------------------------------------ explorer: Nav2 velocity in, goals out
     def _on_explorer_cmd_vel(self, m):
         """Nav2's velocity (after the smoother) becomes the core's outside command. The core's SafetySupervisor still filters it."""
+        if abs(m.linear.x) > 0.05 or abs(m.angular.z) > 0.1:
+            self._nav2_vw = (float(m.linear.x), float(m.angular.z))
         with self.app.lock:
             self.app.core.ext_cmd(float(m.linear.x), float(m.angular.z))
 
@@ -520,7 +528,29 @@ class BrainNode(Node):
                     self._clear_clients[n] = self.create_client(ClearEntireCostmap, n)
                 self._clear_clients[n].call_async(ClearEntireCostmap.Request())
                 done += 1
-        self.get_logger().info(f"explorer: a try failed, {done} costmaps cleared; in front: {self._what_is_in_front()}")
+        self.get_logger().info(f"explorer: a try failed, {done} costmaps cleared; in front: {self._what_is_in_front()}; under the footprint: {self._why_collision()}")
+
+    def _why_collision(self):
+        """For the log: which layer of the local costmap is lethal on the arc Nav2 was driving, and where (autonomy/costmap_why.py). Never raises."""
+        try:
+            from autonomy.costmap_why import first_hits, text as why_text
+            with self.app.lock:
+                core = self.app.core
+                now, pose = core.t_prev or 0.0, [float(q) for q in core.ekf.x[:3]]
+                L = {f"hazard_layer {k}": np.asarray(p, float).reshape(-1, 2) for k, (t, p) in core.safety.extra.items()
+                     if k.startswith(self.hazard_prefixes) and len(p) and now - t < 1.0}
+            if self._costs_wall is not None:
+                L["terrain_layer"] = to_robot_points(pose, self._costs_wall)
+            m = self._local_map
+            if m is not None:                                 # what the layers together really hold; alone = raw depth (obstacle_layer) or an old mark
+                iy, ix = np.nonzero(np.asarray(m.data, np.int16).reshape(m.info.height, m.info.width) >= 100)
+                o = m.info.origin.position
+                L["costmap"] = to_robot_points(pose, np.column_stack([o.x + (ix + 0.5) * m.info.resolution, o.y + (iy + 0.5) * m.info.resolution]))
+            pad = float(self.cfg["explorer"].get("footprint_padding_m", 0.0))
+            hl, hw = (0.5 * float(self.cfg["robot"][k]) + pad for k in ("length_m", "width_m"))
+            return why_text(first_hits(L, *self._nav2_vw, hl, hw), *self._nav2_vw)
+        except Exception as e:                           # noqa: BLE001  a log line only
+            return f"unknown ({e!r})"
 
     def _what_is_in_front(self):
         """For the log: what each source holds in the 1.2 m ahead of the nose, so that a failed try says which layer stopped it. Never raises."""
@@ -707,6 +737,8 @@ class BrainNode(Node):
                 own = own_track(trail, cls.shape, res, (ox, oy), float((self.cfg["terrain"].get("route") or {}).get("trail_m", 0.18)))
                 cls[own & np.isin(cls, K.IMPASSABLE)] = K.HARSH
             data = terrain_cost_grid(cls, seen, suspect, terrain_cost_table(self.cfg), solid)
+            iy, ix = np.nonzero(data >= 100)
+            self._costs_wall = np.column_stack([ox + (ix + 0.5) * res, oy + (iy + 0.5) * res])
             m = OccupancyGrid()
             m.header = Header(frame_id="odom", stamp=self.get_clock().now().to_msg())
             m.info.resolution = res
@@ -941,6 +973,8 @@ class BrainNode(Node):
                 continue
             flat = np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in part]) if part else np.zeros((0, 2), np.float32)
             arr = np.column_stack([flat, np.full(len(flat), HAZARD_Z_M, np.float32)]) if len(flat) else np.zeros((0, 3), np.float32)
+            if explorer and pub is self.pub_hazards and self._ring is not None:        # what is gone is taken out of Nav2's hazard_layer again
+                arr = np.vstack([arr, self._ring])
             pub.publish(common.make_cloud(hdr, ("x", "y", "z"), arr))
 
     # ------------------------------------------------------------------ GUI topics (as ros/wrapper_node.py)
