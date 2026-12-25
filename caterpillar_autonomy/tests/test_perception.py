@@ -100,7 +100,7 @@ class LiveFloorFitTests(unittest.TestCase):
         self.assertAlmostEqual(r.floor_fit["dpitch_deg"], -self.TILT_ERROR_DEG, delta=0.7)    # and reports how wrong the config was
 
     def test_a_real_pit_is_still_found_with_the_fit_on(self):
-        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.30)]
+        self.sim.craters = [dict(x=4.6, y=1.4, r=0.3, depth=0.10)]          # 0.10 belongs to the 0.2 m high mount of setUp: it cannot see into a 0.30 m deep pit
         r = self.believing(True).process(self.sim.render_depth())
         self.assertGreater(len(r.craters), 3)
 

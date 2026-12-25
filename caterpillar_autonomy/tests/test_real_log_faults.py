@@ -229,7 +229,7 @@ def feed(c, n, step, v=0.0, w=0.0, vo=None, t0=0.0, raw=(0, 0, 17189, -41146), c
             f.wheels = tuple(x * 2 * math.pi / cpr for x in raw)
             f.wheel_pos = ((f.wheels[0] + f.wheels[2]) / 2, (f.wheels[1] + f.wheels[3]) / 2)
         if vo is not None:
-            c._vo_new = dict(ok=True, speed=vo, dx=0.0, dy=0.0, dth=0.0, inliers=50, n=60, ratio=0.9, reason="ok", _fresh=True)
+            c._vo_new = dict(ok=True, speed=vo, dx=vo * 0.02, dy=0.0, dth=0.0, inliers=50, n=60, ratio=0.9, reason="ok", _fresh=True, t=t, t_prev=t - 0.02)
             if c.vo is not None:
                 c.vo.last, c.vo.prev_t = c._vo_new, t
         c.v_prev, c.w_prev = v, w
@@ -312,7 +312,7 @@ class FirstLook(RefusedTurns):
         self.assertIn("no tag seen", notes[-1])
 
     def test_which_tag(self):
-        c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
+        c = core(realsense_mount={"pitch_deg": 0.0}, mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
         c.cfg["markers"] = {0: dict(x=0.0, y=1.0, normal_yaw=0.0), 1: dict(x=6.0, y=1.0, normal_yaw=math.pi)}
         c.ekf.x[:3], c.ekf.initialised = (2.0, 1.0, math.radians(60)), True
         z = c.mission.zone
@@ -341,7 +341,7 @@ class GivingUp(unittest.TestCase):
     def test_a_detour_far_from_the_dig_gets_more_time(self):
         """Webots, easy ground 18x10 and open: gave the dig up after a 60 s detour while still 14 m away. In a 9x5 arena it stays 60 s."""
         for dist, want in ((6.0, 60.0), (16.0, 108.0)):
-            c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False, "limits": {"find_start": False}}}, autonomy={"mode": "competition"})
+            c = core(mission={"plan": None, "zones": {"enabled": True, "need_heading": False, "limits": {"find_start": False, "bank": False}}}, autonomy={"mode": "competition"})      # the per-cycle rule; with the time bank the leg clock decides
             c.t_prev = 1.0
             c.start(1.0)
             m, t = c.mission, 0.0
