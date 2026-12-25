@@ -61,7 +61,10 @@ export CATERPILLAR_SLOT="$SLOT"                   # every child inherits it: tha
 PYLIB="${CATERPILLAR_PYLIB:-$HOME/.local/share/caterpillar-pylib}"
 YOLO_ENV="${CATERPILLAR_YOLO_ENV:-$HOME/.local/share/caterpillar-yolo}"
 OPENCV_VERSION="4.10.0.84"                       # numpy 1.x compatible (Ubuntu 24.04 ships numpy 1.26)
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$((42 + SLOT))}"   # 42 = robot.yaml ros.domain_id: the same number on every machine that should talk; +slot keeps runs apart
+# 42 = robot.yaml ros.domain_id: the same number on every machine that should talk; + slot keeps runs apart. A shell that exports the plain 42 (~/.bashrc)
+# means "the normal domain", not "every slot in one domain".
+[ "${ROS_DOMAIN_ID:-42}" = 42 ] && ROS_DOMAIN_ID=$((42 + SLOT))
+export ROS_DOMAIN_ID
 export CATERPILLAR_STACK="$STACK_DIR"
 RUN_DIR="$HOME/.cache/caterpillar_ros$SLOT_SUFFIX"
 PIDS_FILE="$RUN_DIR/pids"
@@ -101,10 +104,16 @@ slot_of_pid() {   # prints the CATERPILLAR_SLOT in the environment of a process 
   printf '%s\n' "$raw" | sed -n 's/^CATERPILLAR_SLOT=//p' | head -n 1 | grep . || echo 0
 }
 
+own_ancestors() {   # this script and every process above it: a shell or terminal whose command line mentions one of the names is not a ROS run
+  local p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do echo "$p"; p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; done
+}
+
 slot_pids() {   # pids of the processes that match ALIVE_PATTERN and belong to THIS slot (another slot's and unreadable ones are left alone)
-  local pid s
+  local pid s own
+  own=" $(own_ancestors | tr '\n' ' ')"
   for pid in $(pgrep -f -- "$ALIVE_PATTERN" 2>/dev/null); do
-    [ "$pid" = "$$" ] && continue
+    case "$own" in *" $pid "*) continue ;; esac
     s="$(slot_of_pid "$pid")"
     [ -n "$s" ] && [ $((10#$s)) -eq "$SLOT" ] && echo "$pid"
   done
@@ -305,8 +314,29 @@ cmd_check() {
 }
 
 # ------------------------------------------------------------------ build
+# Prints why the generated folder ros2_ws/build cannot be built on; nothing = fine. Two known cases, both after copying a work tree with old build
+# output or changing the way of building: CMake remembers another source folder; or it remembers a build with links, but the link is a real
+# folder now ("failed to create symbolic link ... existing path cannot be removed: Is a directory", first native Ubuntu build 2026-12-25).
+build_leftovers() {   # args: build_dir src_dir
+  local c pkg home py
+  for c in "$1"/*/CMakeCache.txt; do
+    [ -f "$c" ] || continue
+    pkg="$(basename "$(dirname "$c")")"
+    home="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$c")"
+    [ "$home" = "$2/$pkg" ] || echo "$c was made for $home"
+    py="$1/$pkg/ament_cmake_python/$pkg/$pkg"
+    if grep -Eqi '^AMENT_CMAKE_SYMLINK_INSTALL:[A-Z]+=(ON|1|TRUE|YES)$' "$c" && [ -d "$py" ] && [ ! -L "$py" ]; then echo "$py is a folder, a link is expected"; fi
+  done
+  return 0
+}
+
 cmd_build() {
   [ -d "$WS/src" ] || die "no workspace at $WS (the packages are written in ros2_ws/src)"
+  local old; old="$(build_leftovers "$WS/build" "$WS/src")"
+  if [ -n "$old" ]; then
+    warn "left over from another build, removing the generated folders $WS/build and $WS/install first:"; printf '  %s\n' "$old"
+    rm -rf -- "$WS/build" "$WS/install"
+  fi
   source_ros
   cd "$WS" || die "cannot enter $WS"
   colcon build || die "colcon build failed"

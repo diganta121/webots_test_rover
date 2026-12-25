@@ -285,7 +285,7 @@ class CourseTests(unittest.TestCase):
         r = self.make("easy3:9x5:real:real-v0.25")
         self.assertEqual((r["rover"]["robot"]["v_max_mps"], r["rover"]["approach"]["v_max_mps"]), (0.25, 0.25))
         self.assertEqual(r["rover"]["safety"], {"margin_m": 0.08, "cmd_delay_s": 0.25})
-        self.assertEqual(r["host"]["mechanism"], {"sim_arm_s": 24.0, "sim_dump_s": 11.5})
+        self.assertEqual(r["host"]["mechanism"], {"sim_arm_s": 60.0, "sim_dump_s": 11.5})
         self.assertNotIn("mechanism", r["rover"])
         self.assertEqual(r["rover"]["mission"]["zones"]["limits"]["run_s"], 600.0)
         none, own = types.SimpleNamespace(cycles=None, sim_limit=None), types.SimpleNamespace(cycles=2, sim_limit=900.0)
@@ -295,11 +295,15 @@ class CourseTests(unittest.TestCase):
         self.assertEqual(Z.run_length(Z.parse_case("easy3:9x5"), none), (zc["cycles"], zc["sim_limit_s"]))
         self.assertNotIn("mechanism", self.make("easy3:9x5:real-v0.2")["host"])
 
-    def test_the_arm_seconds_are_those_of_our_arm_simulation(self):
+    def test_the_arm_seconds(self):
+        """The dig as the owner timed it (2026-12-25), the same number the rover plans with, and never quicker than our arm simulation; the dump as simulated."""
         from tests.test_arm import run_dig
         c = load_config(profile="webots")
-        for task, key in (("dig", "dig_s"), ("dump", "dump_s")):
-            self.assertAlmostEqual(run_dig(c, task)[3], c["sim_real"]["arm"][key], delta=1.0)
+        arm, z = c["sim_real"]["arm"], c["mission"]["zones"]
+        self.assertEqual(arm["dig_s"], z["clock"]["arm_dig_s"])
+        self.assertGreaterEqual(arm["dig_s"], run_dig(c, "dig")[3])
+        self.assertAlmostEqual(run_dig(c, "dump")[3], arm["dump_s"], delta=1.0)
+        self.assertGreaterEqual(z["dig"]["timeout_s"], 1.25 * arm["dig_s"])          # else the mission gives up a healthy dig: at 60 s of 60 s it did
 
     def test_a_wrong_switch_is_refused(self):
         with self.assertRaises(SystemExit):

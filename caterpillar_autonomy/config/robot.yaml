@@ -46,7 +46,7 @@ mission:
       keep_in_m: 0.15          # planned spots stay this far inside excavation.tol_m (room for arrival and position error)
       arrive_m: 0.12
       action: EXCAVATE         # ACTION,<seq>,EXCAVATE to the mechanism board, DONE when the arm is stowed again. NOT in the firmware yet: see ARM_FIRMWARE_NOTES.md
-      timeout_s: 60.0
+      timeout_s: 90.0          # an arm that has not answered DONE by then failed. Must be well above clock.arm_dig_s: at 60 s it cut off a dig of a minute
       hold_s: 3.0              # mechanism off: stand still this long instead
       seed: null               # a number = the same "random" spots every run
     dig_shift_m: 0.15          # small enough that shift + arrival + pose error stays inside excavation.tol_m
@@ -713,7 +713,7 @@ terrain:
   slope_clear_logodds: -0.4    # log-odds those cells get (weakly free). Rocks / steps stay lethal in the 3D map and are never cleared
   # --- the floor map is kept between runs, survives pose corrections and may act (2026-12-24; tests/test_terrain_map.py). UNVERIFIED on the rover.
   save: true                   # write the floor map to <memory dir>/terrain.npz (on a thread, atomic, one previous copy terrain.prev.npz) with the memory autosave
-  load: true                   # read it back before the rover moves (a corrupt file / another arena / moved tags = ignored). Cells loaded from a file are REMEMBERED until seen again
+  load: false                  # read it back before the rover moves (a corrupt file / another arena / moved tags = ignored). Cells loaded from a file are REMEMBERED until seen again
   max_std_m: 0.0               # frames are written into the map only while the position std is within this (m); 0 = no limit. A zone mission never writes before its position is found
   use:                         # what the map may DO (all off = it only records and shows). Nothing here bypasses the safety supervisor
     planner: true              # impassable ground (rock, crater, too steep) blocks the planner's grid (remembered-only ground = a high cost, not a wall)
@@ -879,7 +879,7 @@ route:                         # proven route (S3): drive a leg that arrived aga
   keep: 3
 map3d:
   enabled: false            # field settings switch it on. false = nothing is built, loaded or saved (behaviour as before)
-  load: true                # read the saved map at start
+  load: false               # read the saved map at start
   save: true                # write it with memory.autosave (on a thread) and at shutdown / rebuild
   res_m: 0.05               # voxel edge
   hz: 5.0                   # depth frames used per second
@@ -1164,8 +1164,8 @@ sim_real:                      # REALISTIC WEBOTS MODE (2026-12-25): healthy but
   cycles: 3                    # what a real-... case runs unless told otherwise (owner 2026-12-25: 3 full cycles in 600 s) ...
   limit_s: 600.0               # ... the rover's own time bank (mission.zones.limits.run_s) gets the same number
   arm:                         # standing still while the arm works, per scoop and per dump; from our own arm simulation with the speeds of `arm.dig` / `arm.dump`
-    dig_s: 24.0                # (tests/test_arm.run_dig: 24.0 s and 11.5 s; the arm lengths there are placeholders, never timed on the rover: GUESS)
-    dump_s: 11.5
+    dig_s: 60.0                # owner 2026-12-25: a dig takes about a minute on the real rover (= mission.zones.clock.arm_dig_s; before: 24.0 from our arm simulation)
+    dump_s: 11.5               # GUESS: tests/test_arm.run_dig; the arm lengths there are placeholders, never timed on the rover
   mount:                       # true mount minus configured mount, front and rear camera each; size from .. to, random sign
     pitch_deg: [1.0, 2.0]      # [real] 2 deg between two days
     roll_deg: [0.5, 1.6]       # [real] 1.6 deg after a bump, 0.2-2.5 deg while the config knows no roll at all
@@ -1393,10 +1393,14 @@ calib_pattern:
     tags: [[10, -0.40, 0.20], [11, 0.0, 0.20], [12, 0.40, 0.20], [13, -0.40, 0.55], [14, 0.0, 0.55], [15, 0.40, 0.55]]
 memory:
   dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
-  use_saved_layout: true       # load data/layout.json over config/arena.yaml
+  # Owner 2026-12-25: the map holds ONLY what the rover measured in this run. So nothing saved is loaded, in every profile; saving goes on (for looking at a run).
+  use_saved_layout: false      # true = load data/layout.json (Setup edits of an earlier session) over the arena file. Edits of THIS session always stay, also when
+                               # the core is rebuilt; what has to last belongs into the arena file (config/arena_*.yaml). The start says when edits lie there unused
+  clear_at_start: true         # Start (also after Stop) begins with an empty map and route. Kept: tags, position, and the short memory of what is right at the
+                               # rover (safety: the camera cannot see it again). Retry keeps the map. Not done when a saved map was loaded on purpose
   per_arena: true              # another world.arena_file keeps its own folder <dir>/arena_<file name> (layout, learned tags, map),
                                # so a layout saved for the old arena never replaces the tags of the new one
-  load_map: true               # load the saved occupancy map + learned obstacles at start (same arena only)
+  load_map: false              # load the saved occupancy map + learned obstacles at start (same arena only)
   autosave: true
   autosave_s: 15.0
   resume_pose: false           # start from the last saved pose instead of the layout start pose (restart mid-run)
@@ -1476,8 +1480,8 @@ zone_eval:
   jam_cmd_w: 0.1
   slot_port_step: 20           # parallel runs (--slot N): dashboard and link ports + N * this
   slot_webots_step: 10
-  parallel_max: 3              # tools/sim_queue.py: 1 to 3 simulators at a time (owner 2026-12-25) ...
-  parallel_free_mb: 3000       # ... the 2nd / 3rd starts only with this much memory free ...
+  parallel_max: 4              # tools/sim_queue.py: 1 to 4 simulators at a time (owner 2026-12-25, Ubuntu computer) ...
+  parallel_free_mb: 3000       # ... the next one starts only with this much memory free ...
   parallel_cpu_pct: 75         # ... and the CPU below this load; an overloaded computer makes false failures
   parallel_settle_s: 150       # ... and this long after the last start
   slot_min_free_mb: 1200       # refuse to start another run below this

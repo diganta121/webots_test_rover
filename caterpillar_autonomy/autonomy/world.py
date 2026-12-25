@@ -75,7 +75,10 @@ class WorldMap:
         mem = cfg.get("memory", {})
         L = cls.default_layout(os.path.join(ROOT, cfg.get("world", {}).get("arena_file", "config/arena.yaml")))
         p = os.path.join(cls.data_dir(cfg), "layout.json")
-        if mem.get("use_saved_layout", True) and os.path.exists(p):
+        here = os.path.abspath(p) in (mem.get("session_layouts") or ())            # edited in this session (App): a rebuild must not lose it
+        if not mem.get("use_saved_layout", False) and not here and os.path.exists(p):
+            print(f"[world] {p} (Setup edits of an earlier session) is NOT used (memory.use_saved_layout); the arena file counts")
+        if (mem.get("use_saved_layout", False) or here) and os.path.exists(p):
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     saved = json.load(f)
