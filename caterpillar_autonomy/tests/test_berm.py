@@ -210,6 +210,13 @@ class CycleTests(IsolatedTest):
         self.assertIn("no time for cycle 3", r.m.reason)
         self.assertIn("2 full cycle(s)", r.m.reason)
 
+    def test_the_third_trip_is_tried_while_there_is_hope(self):
+        """Webots 2026-12-25: with 178 - 184 s left the rover stopped, because its own trips took 220 s; a clean one takes 166 - 175 s."""
+        r = Rover(cfg_of(), leg=65.0).run()
+        self.assertNotIn("no time for cycle 3", r.m.reason)
+        self.assertEqual(len([1 for q in r.m.zone.summary if q["dug"]]), 3)
+        self.assertLessEqual(r.t, 600.2)
+
     def test_the_run_ends_at_run_s_and_says_so(self):
         c = cfg_of()
         r = Rover(c, leg=5000.0).run()

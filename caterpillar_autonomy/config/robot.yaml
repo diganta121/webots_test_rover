@@ -118,7 +118,7 @@ mission:
       zones:
         dig_point: {x_m: 8.25, y_m: 2.0}      # 9 x 5 m arena; EDIT on the day
         berm: {enabled: true}
-        clock: {enabled: true}
+        clock: {enabled: true, min_cycles: 3}        # all 3 are tried while there is hope: ending at 416 - 459 s with 141 - 184 s left gains nothing (3 of 12 runs, 2026-12-25)
         dig: {scoops: 1}
         limits: {run_s: 600.0, far_stall_s: 40.0, stuck_s: 45.0}
     final15:                   # finale: 15 min
