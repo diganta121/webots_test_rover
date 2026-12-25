@@ -33,12 +33,12 @@ import sys
 import time
 from types import SimpleNamespace
 
-import cv2
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from autonomy.channels import PoseHistory  # noqa: E402
+import cv2  # noqa: E402  (after autonomy: it picks the OpenCV that works on Ubuntu)
 from autonomy.config import deep_merge  # noqa: E402
 from autonomy.recorder import RecordingReader  # noqa: E402
 from autonomy.terrain import classes as K  # noqa: E402

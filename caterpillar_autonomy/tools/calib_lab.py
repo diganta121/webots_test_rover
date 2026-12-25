@@ -31,10 +31,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
-import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from autonomy.config import load_config  # noqa: E402
+import cv2  # noqa: E402
 from autonomy.extrinsics import solve_mount, to_robot_frame  # noqa: E402
 
 CHESS = dict(cols=9, rows=6, square_m=0.03)                  # inner corners 9 x 6 = 10 x 7 squares, 0.30 x 0.21 m

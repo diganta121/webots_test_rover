@@ -10,10 +10,10 @@ import zlib
 from collections import deque
 from types import SimpleNamespace
 
-import cv2
 import numpy as np
 
 from autonomy import auth
+import cv2  # noqa: E402  (after autonomy: it picks the OpenCV that works on Ubuntu)
 from autonomy.app import flatten_status
 from autonomy.lidar_proc import OccupancyGrid
 from autonomy.logger import SeriesBuffer

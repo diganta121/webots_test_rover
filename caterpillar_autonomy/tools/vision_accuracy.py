@@ -27,10 +27,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
-import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from autonomy.config import load_config  # noqa: E402
+import cv2  # noqa: E402
 from autonomy.core import AutonomyCore  # noqa: E402
 from autonomy.yolo import GroundProjector  # noqa: E402
 from bench_vision import Scene  # noqa: E402

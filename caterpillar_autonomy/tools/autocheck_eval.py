@@ -20,10 +20,10 @@ sys.path.insert(0, ROOT)
 if __name__ == "__main__":                                              # an evaluation must never touch the rover's own settings
     os.environ["CATERPILLAR_CONFIG_DIR"] = tempfile.mkdtemp(prefix="cat_cfg_")
     os.environ["CATERPILLAR_DATA_DIR"] = tempfile.mkdtemp(prefix="cat_data_")
-import cv2  # noqa: E402
 
-cv2.setNumThreads(1)
 from autonomy.app import App  # noqa: E402
+import cv2  # noqa: E402
+cv2.setNumThreads(1)
 from autonomy.config import deep_merge, load_config  # noqa: E402
 from autonomy.sim.miswired import FAULTS, MiswiredIO  # noqa: E402
 from tests.apprun import SimApp  # noqa: E402

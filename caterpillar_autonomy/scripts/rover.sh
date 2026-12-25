@@ -235,6 +235,8 @@ blob = urllib.request.urlopen(whl["url"], timeout=600).read()
 zipfile.ZipFile(io.BytesIO(blob)).extractall(dest)
 print("unpacked", whl["filename"])
 PY
+  # the tag detector: finds tags at 4 - 6 m that OpenCV's own misses (docs/TAG_BACKEND_COMPARE.md). --no-deps: numpy stays the one of Ubuntu
+  python3 -m pip install --quiet --no-deps --upgrade --target "$PYLIB" pupil-apriltags || warn "pupil-apriltags could not be installed: the slower OpenCV tag detector is used"
   local cvv cvs
   # the new cv2 lives in $PYLIB, which only source_ros puts on PYTHONPATH: add it for this re-test
   export PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}"

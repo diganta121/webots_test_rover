@@ -4,6 +4,8 @@ import os
 import tempfile
 import unittest
 
+import autonomy  # noqa: F401  (first of all: it picks the OpenCV that works on Ubuntu, see autonomy/__init__.py)
+
 os.environ.setdefault("CATERPILLAR_CONFIG_DIR", tempfile.mkdtemp(prefix="cat_cfg_"))
 os.environ.setdefault("CATERPILLAR_DATA_DIR", tempfile.mkdtemp(prefix="cat_data_"))
 os.environ.setdefault("CATERPILLAR_REC_DIR", tempfile.mkdtemp(prefix="cat_rec_"))

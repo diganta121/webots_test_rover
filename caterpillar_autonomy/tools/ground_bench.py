@@ -22,10 +22,10 @@ from multiprocessing import get_context
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import cv2  # noqa: E402
 
-cv2.setNumThreads(1)                 # one process per core here: forked or nested cv2 threads hang
 from autonomy.config import load_config  # noqa: E402
+import cv2  # noqa: E402
+cv2.setNumThreads(1)                 # one process per core here: forked or nested cv2 threads hang
 from autonomy.depth import DepthProcessor  # noqa: E402
 from autonomy.sim.kinsim import KinSim  # noqa: E402
 

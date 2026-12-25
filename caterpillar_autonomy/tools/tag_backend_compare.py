@@ -13,9 +13,9 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import cv2  # noqa: E402
 import tests  # noqa: F401,E402
 from autonomy.config import load_config  # noqa: E402
+import cv2  # noqa: E402
 from autonomy.vision import CameraModel, TagDetector  # noqa: E402
 
 

@@ -204,8 +204,8 @@ class BankTests(IsolatedTest):
         zr.tick(CTX, 1800.0 - 419.0)                                 # only now: the time is needed for the four dumps
         self.assertEqual(m.plan[m.idx]["phase"], "dump")
 
-    def test_the_shipped_settings_are_bank_on_lanes_off_and_both_off_on_hardware(self):
-        for profile, bank in (("webots", True), ("hardware", False)):
+    def test_the_shipped_settings_are_bank_on_and_lanes_off_everywhere(self):
+        for profile, bank in (("webots", True), ("hardware", True)):          # hardware: on since 2026-12-25 (owner), UNVERIFIED there
             z = load_config(profile=profile, stage=6, overrides=test_overrides(START))["mission"]["zones"]
             self.assertEqual((z["limits"]["bank"], z["lanes"]["enabled"]), (bank, False), profile)
 

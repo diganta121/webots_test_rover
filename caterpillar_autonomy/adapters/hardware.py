@@ -7,12 +7,12 @@ import sys
 import threading
 import time
 
-import cv2
 import numpy as np
 
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from autonomy.bno085 import Bno085Imu
+import cv2  # noqa: E402  (after autonomy: it picks the OpenCV that works on Ubuntu)
 from autonomy.delta2c import Delta2CStream
 from autonomy.rplidar import RPLidarDevice, RPLidarStream
 from autonomy.linetap import LineTap

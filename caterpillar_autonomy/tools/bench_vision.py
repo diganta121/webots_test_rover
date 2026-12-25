@@ -39,10 +39,10 @@ os.environ.setdefault("CATERPILLAR_CONFIG_DIR", tempfile.mkdtemp(prefix="bench_c
 os.environ.setdefault("CATERPILLAR_DATA_DIR", tempfile.mkdtemp(prefix="bench_data_"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from autonomy.config import deep_merge, load_config  # noqa: E402
+import cv2  # noqa: E402
 from autonomy.core import AutonomyCore  # noqa: E402
 from autonomy.vision import CameraModel, render_tag_image  # noqa: E402
 
