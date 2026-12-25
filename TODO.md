@@ -30,7 +30,9 @@
   - [x] easy2 layout 1, all errors, 167dea7: 3 trips on the berm in 517 s, but FAIL: heading up to 25 deg off, distance 9.9 %
   - [x] easy layout 2, all errors, 167dea7: 3 trips on the berm in 433 s, but FAIL: distance 13.1 % off
   - [x] easy3 layout 2, all errors, 3bfb42e (heading + slip fix): 3 trips on the berm in 478 s (old code 2), but FAIL: digs 0.68 / 0.66 m off, heading 16 deg, distance 18 %
-  - [ ] Still running: easy2 on 3bfb42e, then both courses with the heading fix off (`nohdg_*`), then medium and easy3 layout 3 with the hidden-slope fix (`hid_*`)
+  - [x] easy2 layout 1, all errors, 3bfb42e: 3 trips on the berm in 441 s (old code 517 s), but FAIL: dig 3 0.57 m off, distance 10 %, heading 11 deg
+  - [x] easy3 layout 2, same code, heading fix OFF: FAIL, 1 trip in 600 s, dig 1.45 m off, touched a wall and a rock, heading 24.5 deg (fix ON: 3 trips, nothing touched). One run each
+  - [ ] Still running: easy2 with the heading fix off, then medium and easy3 layout 3 with the hidden-slope fix (`hid_*`); full test suite on ff5a4d4
   - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
 - [ ] 🟡 **Owner decision, yes or no:** `safety.reverse_tilt_m: 0.3`: 0.3 m more reverse, only while stopped for tilt, only on its own track of the last 60 s, 0.1 m/s, once per 60 s, never with something seen behind. Worst case 0.8 m backwards without a rear camera instead of 0.5 m (`docs/PLAN_BT.md` on `perf/terrain-step`). Nothing is changed until the owner says yes
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
