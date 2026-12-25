@@ -1,4 +1,4 @@
-"""tools/sim_queue.py: 1 to 3 simulators at a time, more than one only when the computer has room."""
+"""tools/sim_queue.py: 1 to 4 simulators at a time, more than one only when the computer has room."""
 import os
 import sys
 import unittest
@@ -29,6 +29,12 @@ class MayStartTests(unittest.TestCase):
 
     def test_unknown_load_does_not_block(self):
         self.assertTrue(self.ask(1, free=None, cpu=None))
+
+    def test_worthless_runs_are_marked(self):
+        self.assertEqual(Q.marks("PASS easy3:9x5 ... speed=0.95 berm=[]", 0, 0.9), "")
+        self.assertIn("SLOW", Q.marks("FAIL easy3:9x5 ... speed=0.58 berm=[]", 0, 0.9))
+        self.assertIn("OVERLOADED", Q.marks("FAIL ... speed=0.95", 11, 0.9))
+        self.assertEqual(Q.marks("no result line", 0, 0.9), "")                      # a run that broke off has no speed
 
     def test_the_probes_answer(self):
         self.assertGreater(Q.free_mb(), 10.0)

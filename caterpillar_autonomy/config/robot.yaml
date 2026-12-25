@@ -1483,6 +1483,7 @@ zone_eval:
   parallel_max: 4              # tools/sim_queue.py: 1 to 4 simulators at a time (owner 2026-12-25, Ubuntu computer) ...
   parallel_free_mb: 2500       # ... the next one starts only with this much memory free: one run peaks at 1.6 GB (Webots, controller, ROS nodes, brain;
                                # native Ubuntu 2026-12-25, 527 s run) + 0.1 GB that each run beside it still grows + 0.5 GB spare ...
+  parallel_min_speed: 0.9      # simulated / real seconds of a run; below it the result line says SLOW. Measured 2026-12-25 (16 cores): 0.93-1.00 with 1-3 at once, 0.65-0.85 with 4
   parallel_cpu_pct: 75         # ... and the CPU below this load; an overloaded computer makes false failures
   parallel_settle_s: 150       # ... and this long after the last start
   slot_min_free_mb: 1200       # refuse to start another run below this
