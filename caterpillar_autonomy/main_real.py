@@ -24,6 +24,7 @@ from autonomy.app import App  # noqa: E402
 from autonomy.auth import get_token, is_loopback, token_env_name  # noqa: E402
 from autonomy.cli_overrides import add_config_args, overrides_from_args  # noqa: E402
 from autonomy.config import headless_overrides, load_config  # noqa: E402
+from autonomy.runinfo import start_lines  # noqa: E402
 
 MODE_TEXT = {"debug": "DEBUG: a fault stops the rover and waits for you (recommended for first runs)",
              "competition": "COMPETITION: bounded self-recovery, carries on without a human"}
@@ -82,6 +83,7 @@ def main():
         print("[main] headless rover: telemetry on, no dashboard; open the views with python ground_station.py --rover <host>:<telemetry port>", flush=True)
     cfg = load_config(profile=a.profile, stage=a.stage, overrides=ov)
     print("\n".join(startup_banner(cfg, a, mode_from_flag=bool(a.mode))), flush=True)
+    print("\n".join(start_lines(cfg)), flush=True)
     print(f"[main] stage {cfg['stage']}, profile {cfg['profile']}, features {cfg['features']}", flush=True)
     io = HardwareIO(cfg).connect()
     for p in io.problems:

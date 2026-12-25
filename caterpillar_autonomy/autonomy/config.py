@@ -3,6 +3,8 @@ import os
 
 import yaml
 
+from .runinfo import changes
+
 STAGE_FEATURES = {
     0: dict(camera=False, imu=False, encoders=False, ekf=False, lidar=False, mechanism=False, motion=False),
     1: dict(camera=True, imu=False, encoders=False, ekf=False, lidar=False, mechanism=False, motion=True),
@@ -207,6 +209,7 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     user, dropped = _sanitize_user(user, raw)
     if dropped:                                            # shown as config warnings (dashboard problems list + console), never fatal
         print("[config] user_overrides.yaml entries IGNORED (wrong type): " + "; ".join(dropped))
+    changed = {"user": changes(raw, user)}                 # for the run log and the start-up lines (runinfo.py), nothing reads it to decide
     raw = deep_merge(raw, user)
     if stage is not None:                                  # an explicit stage (main_real.py --stage N) beats the stage the dashboard saved:
         raw["stage"] = int(stage)                          # before, `--stage 0` silently ran stage 6 when user_overrides.yaml said stage: 6
@@ -215,6 +218,8 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
     from .world import inject_world
+    changed["code"] = changes(raw, overrides)
+    raw["_changes"] = changed
     raw = deep_merge(raw, overrides or {})        # first: so world.flip_* and memory.* overrides reach the world builder
     _arena_memory_dir(raw, overrides)
     inject_world(raw)

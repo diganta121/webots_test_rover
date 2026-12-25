@@ -17,6 +17,7 @@ import time
 import numpy as np
 
 from . import navigator as nv
+from . import runinfo
 from .config import ROOT, world_kind
 from .arena_edge import ArenaEdge, box_marks, search_cfg, walls_allowed
 from .wall_fix import WallFix, one_line
@@ -381,7 +382,7 @@ class AutonomyCore:
             self._event_once("role:" + w[:40], w, "WARN", "mission", 3600.0)
         if self.logger:
             try:
-                self.logger.world(self.t_prev or 0.0 if t is None else t, self.world_snapshot())
+                self.logger.world(self.t_prev or 0.0 if t is None else t, dict(self.world_snapshot(), run=runinfo.collect(self.cfg)))
             except Exception as e:                       # logging must never stop the rover
                 self._event(f"world snapshot for the log failed: {e!r}", "WARN", "core")
 

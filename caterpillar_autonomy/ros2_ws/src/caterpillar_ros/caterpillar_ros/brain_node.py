@@ -187,6 +187,9 @@ class BrainNode(Node):
         self.io = RosIO(cfg, self._publish_cmd, estop_state=self._estop, state_timeout_s=self.state_timeout,
                         stream_timeouts=lc["stream_timeout_s"], log=lambda m: self.get_logger().info(m),
                         real_rover=self.source == "hw")
+        from autonomy.runinfo import start_lines
+        for line in start_lines(cfg):
+            self.get_logger().info(line)
         self.app = App(cfg, self.io, profile=cfg["profile"], overrides=ov)
         self._wire()
         self._start_dashboard(web)
