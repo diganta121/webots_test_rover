@@ -167,7 +167,8 @@ class IoServer:
 
     def _state(self, f):
         m = f.mech
-        aux = {k: f.aux[k] for k in ("beats", "enc", "ch5", "imu_src", "cam_gravity", "rear_tags", "rear_vo", "rear_jpg") if k in f.aux}
+        aux = {k: f.aux[k] for k in ("beats", "enc", "ch5", "imu_src", "cam_gravity", "cam_acc", "rear_tags", "rear_vo", "rear_jpg") if k in f.aux}
+        aux["clock"] = float(f.t)                          # the clock of the times inside aux: ros_io.shift_aux moves them to ROS time
         st = dict(ch="state", t=float(f.t), seq=self.seq, manual=bool(f.manual), link_ok=bool(f.link_ok),
                   estop=bool(f.estop or self.gate.estop_local), imu_ok=bool(f.imu_ok), imu_yaw=f.imu_yaw,
                   imu=None if f.imu is None else pack_imu(f.imu),

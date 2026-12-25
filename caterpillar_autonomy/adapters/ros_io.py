@@ -14,6 +14,21 @@ import numpy as np
 from autonomy.types import DriveCommand, MechStatus, SensorFrame
 
 
+def shift_aux(aux, t):
+    """aux of a state message stamped t here: the times INSIDE it (gravity of the camera, rear camera) are still on the clock of the hardware host.
+    aux["clock"] is the time of that state on the host's clock. Until 2026-12-25 they were not moved: the gravity was thrown away as too old."""
+    if aux.get("clock") is None:
+        return aux
+    off = float(t) - float(aux["clock"])
+    out = {k: v for k, v in aux.items() if k != "clock"}
+    if out.get("cam_gravity") is not None:
+        out["cam_gravity"] = [float(out["cam_gravity"][0]) + off, *out["cam_gravity"][1:]]
+    for k in ("rear_tags", "rear_vo"):
+        if isinstance(out.get(k), dict):
+            out[k] = dict(out[k], **{q: float(out[k][q]) + off for q in ("t", "t_prev") if out[k].get(q) is not None})
+    return out
+
+
 class RosIO:
     def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print, stream_timeouts=None,
                  real_rover=False):
@@ -56,7 +71,8 @@ class RosIO:
     def on_state(self, t, state):
         """state: dict with manual, link_ok, estop, imu_ok, imu_yaw, wheels, wheel_pos, mech, aux, truth, imu, health (optional)."""
         with self.cond:
-            aux = state.get("aux") or {}
+            aux = shift_aux(state.get("aux") or {}, t)
+            state = dict(state, aux=aux)
             if "rear_jpg" in aux:                         # travels in one state message only, and most states are never read: keep it here
                 self._rear_jpg = aux["rear_jpg"]
                 state = dict(state, aux={k: v for k, v in aux.items() if k != "rear_jpg"})
