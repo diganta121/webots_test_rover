@@ -280,7 +280,7 @@ class OneMountTests(IsolatedTest):
 
     def test_the_old_camera_height_is_refused_loudly(self):
         c, w = self.load(camera={"z_m": 0.366})
-        self.assertEqual((c["camera"]["z_m"], c["depth"]["z_m"]), (0.66, 0.66))
+        self.assertEqual((c["camera"]["z_m"], c["depth"]["z_m"]), (0.6, 0.6))
         self.assertEqual(len(w), 1)
         self.assertIn("camera.z_m = 0.366 contradicts", w[0])
 
@@ -297,7 +297,7 @@ class OneMountTests(IsolatedTest):
 
     def test_other_cameras_keep_their_own(self):
         c = load_config(profile="hardware", overrides={"camera": {"source": "webcam", "z_m": 0.4}})
-        self.assertEqual((c["camera"]["z_m"], c["depth"]["z_m"]), (0.4, 0.66))
+        self.assertEqual((c["camera"]["z_m"], c["depth"]["z_m"]), (0.4, 0.6))
 
 
 if __name__ == "__main__":

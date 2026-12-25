@@ -12,10 +12,10 @@ except the old `main_real.py` start (section 7). One person keeps a hand on the 
   `swap_sides`, `invert_turn`, `invert_forward` must be the ones you check next.
 - **DIRECTION CHECK, before anything else drives. Wheels raised, hand on the power cut-off:** in the dashboard give a short forward, then a short left turn. Forward: all
   wheels roll forward. **Left turn: right wheels forward, left wheels backward.** On 2026-12-16 the rover turned the WRONG way in every turn (recording), and the settings
-  of today flip the turn the same way; they are only right if the motor wiring was changed after that day. Wrong: change `invert_turn` (or `invert_forward`), restart, check again.
+  of today flip the turn the same way; they are right because the motors were rewired after that day (owner 2026-12-25), but check all the same. Wrong: change `invert_turn` (or `invert_forward`), restart, check again.
   Without it the motors can run the wrong way round, and `rover.sh up hw` refuses to start.
 
-- **Camera by tape** (tighten the bracket first): lens height, forward distance from the middle of the wheelbase, sideways distance. Enter them under `realsense_mount:`
+- **Camera by tape** (entered from the owner's word on 2026-12-25: 0.60 m high, about 20 deg down; not measured by tape yet, run 'Depth camera floor calibration' first): lens height, forward distance from the middle of the wheelbase, sideways distance. Enter them under `realsense_mount:`
   in `config/user_overrides.yaml` (`z_m`, `x_m`, `y_m`), then `x_verified: true`. Until then obstacles count as 20 cm nearer (stops earlier). Delete old `camera.z_m` lines.
 
 ## 2. Build (after every `git pull` or checkout)

@@ -59,7 +59,7 @@ class HardwareProfileLandsTests(unittest.TestCase):
 
     def test_measured_tag_size_and_depth_height_reach_the_hardware_profile_only(self):
         self.assertEqual(self.hw["vision"]["tag_size_m"], 0.18)
-        self.assertEqual(self.hw["depth"]["z_m"], 0.66)                        # recordings of 2026-12-12 / 12-16 (docs/REAL_DATA_FLOOR_MAP.md)
+        self.assertEqual((self.hw["depth"]["z_m"], self.hw["depth"]["pitch_deg"]), (0.6, 20.0))      # owner 2026-12-25
         self.assertEqual(self.hw["depth"]["crater_max_range_m"], 1.5)
         self.assertNotEqual(self.sim["vision"]["tag_size_m"], 0.18)
 

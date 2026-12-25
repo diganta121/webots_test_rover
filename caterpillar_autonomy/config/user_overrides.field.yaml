@@ -32,9 +32,9 @@ hardware:
   camera:
     source: realsense
   realsense_mount:             # CALIBRATE: one block for camera and depth (never set camera.z_m / depth.z_m beside it). Self-test 'Depth camera floor calibration'
-    z_m: 0.66                  # floor in the recordings: 0.656 m (2026-12-12), 0.661 - 0.679 m (2026-12-16). A note says about 0.60 on 2026-12-22
-    pitch_deg: -1.0            # + = DOWN. +0.7 (2026-12-12), -0.6 .. -1.6 (2026-12-16), a note says -5.6 on 2026-12-22
-    roll_deg: 2.3              # + = left side up. -0.4 (2026-12-12), +0.7 then +2.0 .. +2.5 (2026-12-16, after a bump): the mount is loose, tighten it first
+    z_m: 0.60                  # owner 2026-12-25: 60 cm. Tape measurement still to come
+    pitch_deg: 20.0            # + = DOWN. Owner 2026-12-25: about 20 deg down. Run the floor calibration before driving
+    roll_deg: 0.0              # + = left side up. MEASURE: not known for the new mount
     y_m: 0.0                   # MEASURE: CAD says 0.16 (left)
     x_verified: false          # true ONLY after measuring x_m by tape (lens ahead of the middle of the wheelbase; CAD says 0.20). false = depth obstacles count as nearer
   depth:
@@ -49,7 +49,7 @@ hardware:
     camera_index: 0
     invert_left: false
     invert_right: false
-    invert_turn: true          # checked on the recording of 2026-12-22: with this and invert_forward left is left and forward is forward
+    invert_turn: true          # motors rewired after 2026-12-16 (owner 2026-12-25); checked on the recording of 2026-12-22: with this and invert_forward left is left and forward is forward
     lidar_baud: 921600
     lidar_port: auto
     motor_port: auto
