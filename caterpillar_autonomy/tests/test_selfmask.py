@@ -130,7 +130,7 @@ class LidarMaskTests(IsolatedTest):
 class DepthMaskTests(IsolatedTest):
     def test_depth_mask_covers_an_arm_seen_by_the_tilted_camera_on_the_post(self):
         part = {"x": 0.60, "y": 0.16, "r": 0.05, "z0": 0.08, "z1": 0.40}     # 0.4 m ahead of the lens: below that the arm is under the picture
-        cfg, io = make([part], depth=True)
+        cfg, io = make([part], depth=True, mount={"z_m": 0.6, "pitch_deg": 12.0})      # the 0.9 m below separates arm and floor only at this tilt
         fr = [io.sim.render_depth() for _ in range(20)]
         f, d0 = fr[0], fr[0].depth
         arm = (d0 > 0) & (d0 < 0.9)                                          # the floor starts at 1.04 m in this view

@@ -118,7 +118,9 @@ class CamFocalTests(IsolatedTest):
             sa.stop()
 
     def test_camera_step_offers_the_focal_fix_not_only_the_tag_size(self):
-        sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0, camera_true={"hfov_rad": 0.80})}).start()
+        # about the focal length: at 20 deg down the narrow 0.80 rad picture cuts the tag off, so the mount is pinned to 12 deg
+        sa = SimApp(stage=2, speed=40, start=front_of_cfg(1, 2.0), overrides={"sim": dict(NOISE0, camera_true={"hfov_rad": 0.80}),
+                                                                              "camera": {"pitch_deg": 12.0}, "depth": {"pitch_deg": 12.0}}).start()
         try:
             sa.wait_sim(1.0)
             seen = {}

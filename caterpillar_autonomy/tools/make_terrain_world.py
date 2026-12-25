@@ -167,7 +167,8 @@ def build(name, src_text, res=0.05, seed=None, cam_pitch_deg=None, cam_z=None, a
                    f"  rotation 0 0 1 {sp['yaw']:.5f}\n", robot, count=1)
     if "supervisor TRUE" not in robot:
         robot = robot.replace('controller "caterpillar_controller"', 'controller "caterpillar_controller"\n  supervisor TRUE', 1)
-    robot = d435_robot(robot, cam_pitch_deg, cam_z)
+    mount = cfg["camera"]                                                # one place for the simulated mount: profiles.webots.camera in robot.yaml
+    robot = d435_robot(robot, mount["pitch_deg"] if cam_pitch_deg is None else cam_pitch_deg, mount["z_m"] if cam_z is None else cam_z)
     head = src_text[:src_text.index("WorldInfo {")]
     head = "\n".join(ln for ln in head.splitlines() if "Rosbot.proto" not in ln and "RectangleArena.proto" not in ln
                      and "AdvertisingBoard.proto" not in ln) + "\n"
