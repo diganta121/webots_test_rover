@@ -18,6 +18,8 @@ from autonomy.sim.kinsim import SimIO
 from autonomy.sim.terrain import Terrain
 from autonomy.types import DepthFrame
 
+MOUNT = {k: {"z_m": 0.6, "pitch_deg": 12.0} for k in ("camera", "depth")}      # the mount the pictures below are drawn with (the simulated rover has 20 deg now)
+
 
 def floor_picture(seed, z=0.6, pitch=12.0, rock=None, scale=1.0, noise=0.006, slope=0.0, w=160, h=120, f=110.0):
     """What a camera z m above a floor sees, tilted down by pitch; rock: (first row, last row, distance); slope: the ground falls away by so many degrees."""
@@ -34,7 +36,7 @@ def floor_picture(seed, z=0.6, pitch=12.0, rock=None, scale=1.0, noise=0.006, sl
 
 class WrongDistances(unittest.TestCase):
     def setUp(self):
-        self.cfg = load_config(profile="webots", stage=6)
+        self.cfg = load_config(profile="webots", stage=6, overrides=MOUNT)
         self.proc, self.g, self.t = DepthProcessor(self.cfg), SensorGuard(self.cfg), 0.0
 
     def look(self, n=1, tag=None, **k):
@@ -89,7 +91,7 @@ class OnAHill(unittest.TestCase):
     """Webots easy3, 2026-12-25: on a 0.18 m hill the floor ahead was 0.82 m below the camera instead of 0.60 (1.4 x). The rover stood there for good."""
 
     def setUp(self):
-        self.cfg = load_config(profile="webots", stage=6)
+        self.cfg = load_config(profile="webots", stage=6, overrides=MOUNT)
         self.proc, self.g, self.t, self.x = DepthProcessor(self.cfg), SensorGuard(self.cfg), 0.0, 2.0
         self.seen, self.seen_x = (0.0, 0.0), self.x
         self.hill = Terrain([{"type": "hill", "x": 4.6, "y": 2.5, "yaw_deg": 90, "height": 0.2, "angle_deg": 9, "top_m": 0.5, "width_m": 1.0, "side_deg": 9}], jitter=False)
