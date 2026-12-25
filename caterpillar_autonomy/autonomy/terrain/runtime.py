@@ -33,7 +33,7 @@ USE_DEFAULTS = {"planner": True, "safety": True, "speed": False}        # the co
 EXTRA_DEFAULTS = {
     "use": dict(USE_DEFAULTS),
     "max_std_m": 0.0,
-    "anchor": {"max_jump_m": 1.0, "sigma_k": 1.0},
+    "anchor": {"max_jump_m": 1.0, "sigma_k": 1.0, "keep_grow_m": 0.1},
     "planner": {"gain": 4.0, "remembered": 1.0},
     # things in the zone where the camera does not see the floor: shown by fewer than `looks` pictures (0.25 s apart) and by none for after_s = forgotten; 0 = off
     "blind": {"looks": 4, "after_s": 3.0, "min_h_m": 0.05},
@@ -82,6 +82,7 @@ class TerrainRuntime:
         self.emap = ElevationMap(cfg)
         self.local = LocalMap(cfg)
         self.att = AttitudeTracker(self.tc.get("attitude"), self.log)      # which roll / pitch belongs to a picture, and may it be believed
+        self._pic_t = self._fix_t = -math.inf  # time of the last picture in the map / of the last picture before the last fix
         self.forgotten = 0                     # cells dropped by _forget_blind
         self.trav = self.trav_local = None
         self.limits = dict(LIMIT_DEFAULTS)
@@ -166,6 +167,7 @@ class TerrainRuntime:
             self.local.add(cloud, odo, t=fr.t)
         if self.trusted(core):
             pose_cap = _compose_inv(tuple(float(v) for v in core.ekf.x[:3]), core.hist.delta(fr.t))
+            self._pic_t = float(fr.t)
             self.emap.integrate(cloud, pose_cap, float(core.ekf.pos_std), fr.t, dist=self._dist(odo))
             self._forget_blind(self.emap, pose_cap, cloud, fr)
         if self.use("safety"):
@@ -304,6 +306,8 @@ class TerrainRuntime:
             return
         down = math.radians(float(self.cfg["depth"].get("pitch_deg", 0.0) or 0.0)) - cloud.att[1] + math.atan2(fr.depth.shape[0] - fr.cy, fr.fy)
         r = float(cloud.origin[0]) + float(cloud.origin[2]) / math.tan(min(max(down, 0.1), 1.5))       # from here on the floor is in the picture
+        if m is self.emap:
+            m.forget_kept(pose, min(r, 3.0), fr.t - float(self.tc["hidden"]["keep_s"]))
         self.forgotten += m.forget_unconfirmed(pose, min(r, 3.0), int(c["looks"]), float(c["after_s"]), float(c["min_h_m"]), fr.t)
 
     def hold(self, t):
@@ -332,7 +336,16 @@ class TerrainRuntime:
         """A tag / wall / start fix was accepted (pose `pre` before, `post` now): move the cells measured since the previous fix by their share."""
         odo = core.hist.pose_at(float("inf")) if core.hist is not None else None
         a = self.tc.get("anchor") or {}
-        r = self.emap.anchor(pre, post, self._dist(odo) if odo is not None else self._dist_total,
+        dist, e, pts = self._dist(odo) if odo is not None else self._dist_total, self.emap, None
+        big = math.hypot(float(post[0]) - float(pre[0]), float(post[1]) - float(pre[1])) > float(a.get("max_jump_m", 1.0))
+        if big and self.tc["hidden"]["enabled"] and self.classes is not None and self.classes.shape == e.seen.shape:
+            # the just measured cells are dropped, but not what was dangerous in them (medium 2026-12-25: 6131 cells, a crater with them, and the next route led in)
+            bad = np.isfinite(e.ds) & np.isin(self.classes, self._class_consts().IMPASSABLE)
+            edges = e.hidden(self.tc["hidden"]["looks"]) & (e.hid_t > self._fix_t)
+            pts = e.moved_by_fix(bad | edges, pre, post, dist)
+            e.hid[edges] = 0
+        self._fix_t = self._pic_t
+        r = self.emap.anchor(pre, post, dist,
                              float(a.get("max_jump_m", 1.0)), float(a.get("sigma_k", 1.0)),
                              float(a.get("min_move_m", 0.04)), math.radians(float(a.get("min_move_deg", 1.0))))
         st = self.anchor_stats
@@ -341,8 +354,10 @@ class TerrainRuntime:
         st["dropped"] += r["dropped"]
         if self._job is not None and (r["moved"] or r["dropped"]):
             self._map_moved()
+        kept = e.keep_marks(pts, float(a.get("keep_grow_m", 0.1)), self._pic_t) if pts is not None and len(pts) else 0
         if r["dropped"]:
-            core._event(f"terrain: pose jumped {r['jump']:.2f} m at a fix, {r['dropped']} just-measured cells dropped", "WARN", "terrain")
+            core._event(f"terrain: pose jumped {r['jump']:.2f} m at a fix, {r['dropped']} just-measured cells dropped, dangerous ground kept as {kept} moved cells",
+                        "WARN", "terrain")
         return r
 
     def restart(self):

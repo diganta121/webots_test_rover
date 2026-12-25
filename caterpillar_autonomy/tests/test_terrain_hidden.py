@@ -178,6 +178,95 @@ class CraterMemoryTests(IsolatedTest):
             self.assertEqual(len(self.ahead(self.judge(rt, t))) > 5, there, t)
 
 
+class BigCorrectionTests(IsolatedTest):
+    """Webots medium 2026-12-25, 268 s: a tag moved the position 1.18 m, 6131 cells were dropped and a crater with them; 25 s later the route led into it."""
+    PRE, POST = (2.0, 0.0, 0.0), (2.6, 1.0, math.radians(20.0))          # what the filter said, what the tag said: 1.17 m apart
+
+    def mapped(self):
+        """A flat floor with a crater (r 0.35, 0.12 deep) 1 m ahead of PRE and a 30 deg side at its left, measured since the last fix."""
+        cfg = load_config(profile="webots", overrides={
+            "terrain": {"enabled": True, "route": {"enabled": True}, "use": {"planner": True, "safety": True, "speed": False}},
+            "depth": dict(MOUNT, enabled=True), "lidar": {"grid_origin": [-1.0, -3.0], "grid_size_m": [8.0, 6.0]}})
+        rt = TerrainRuntime(cfg)
+        e = rt.emap
+        yy, xx = np.mgrid[0:e.ny, 0:e.nx]
+        x, y = e.cell_to_world(xx, yy)
+        d = np.hypot(x - 3.0, y)
+        e.seen[:] = (np.abs(x - 3.0) < 1.5) & (np.abs(y) < 1.8)
+        e.h[:] = np.where(d < 0.35, -0.12 * (1.0 - (d / 0.35) ** 2), 0.0) + np.clip((y - 1.0) * math.tan(math.radians(30.0)), 0.0, 0.5)
+        e.var[:], e.last_t[:], e.close[:], e.z0 = np.where(e.seen, 1e-4, np.inf), np.where(e.seen, 10.0, -np.inf), True, 0.0
+        e.ds[:], e.anchor_dist = np.where(e.seen, 5.0, np.nan), 0.0
+        e._dirty()
+        rt._dist_total = 5.0
+        rt.trav.update(e.despeckled(), None, rt.risk)
+        rt._update_classes()
+        return cfg, rt
+
+    def fix(self, rt):
+        rt.anchor(self.PRE, self.POST, NS(hist=None, _event=lambda *a, **k: None))
+        rt.trav.update(rt.emap.despeckled(), None, rt.risk)
+        rt._update_classes()
+
+    def at(self, rt, ahead, left=0.0):
+        """Class at a place given relative to the rover as corrected."""
+        c, s = math.cos(self.POST[2]), math.sin(self.POST[2])
+        ix, iy = rt.emap.world_to_cell(self.POST[0] + c * ahead - s * left, self.POST[1] + s * ahead + c * left)
+        return int(rt.classes[iy, ix])
+
+    def test_dangerous_ground_moves_with_the_correction_plain_ground_is_dropped(self):
+        cfg, rt = self.mapped()
+        self.assertEqual(int(rt.classes[tuple(np.array(rt.emap.world_to_cell(3.0, 0.0))[::-1])]), K.CRATER)
+        self.fix(rt)
+        for ahead in (0.75, 1.0, 1.25):
+            self.assertIn(self.at(rt, ahead), K.IMPASSABLE, ahead)
+        self.assertIn(self.at(rt, 1.0, 1.2), K.IMPASSABLE)                # the steep side
+        self.assertEqual(self.at(rt, 0.3), K.UNKNOWN)
+        self.assertFalse(rt.emap.seen.any())
+        c = dict(terrain=_plain(cfg["terrain"]), robot=dict(v_max_mps=0.3))
+        a = self.POST[2]
+        goal = (self.POST[0] + 2.0 * math.cos(a), self.POST[1] + 2.0 * math.sin(a))
+        r = solve(c, ["optimal"], 0.0, rt.classes, None, rt.emap.res, (rt.emap.ox, rt.emap.oy), None, self.POST[:2], goal, 0.335)
+        P = np.array(r["path"])
+        self.assertTrue(r["ok"])                                         # round it, not through it
+        self.assertGreater(np.hypot(P[:, 0] - self.POST[0] - math.cos(a), P[:, 1] - self.POST[1] - math.sin(a)).min(), 0.5)
+
+    def test_measured_again_it_is_what_it_is(self):
+        """The kept mark was wrong (or the crater is elsewhere): new pictures of plain ground there take it away."""
+        cfg, rt = self.mapped()
+        self.fix(rt)
+        flat = synth.Scene()
+        MapTests.drive(self, rt, flat, [(1.6, 0.6, math.radians(20.0))] * 6, 100)
+        rt.trav.update(rt.emap.despeckled(), None, rt.risk)
+        rt._update_classes()
+        self.assertNotIn(self.at(rt, 1.0), K.IMPASSABLE)
+
+    def test_wrong_marks_cannot_shut_the_rover_in_for_good(self):
+        """A closed ring of wrong marks, 0.5 - 0.8 m round the rover, where the camera never sees the floor: gone after hidden.keep_s. A mark farther away stays."""
+        cfg, rt = self.mapped()
+        e = rt.emap
+        e.clear()
+        yy, xx = np.mgrid[0:e.ny, 0:e.nx]
+        x, y = e.cell_to_world(xx, yy)
+        d = np.hypot(x - 2.0, y)
+        ring, far = (d > 0.5) & (d < 0.8), np.hypot(x - 2.0, y + 2.5) < 0.2
+        e.keep_marks(np.stack([x[ring | far], y[ring | far]], 1), 0.1, 0.0)
+        for k0, left in ((20, True), (260, False)):                      # 5 s and 65 s later, still standing there
+            MapTests.drive(self, rt, synth.Scene(), [(2.0, 0.0, 0.0)] * 3, k0)
+            self.assertEqual(bool(e.hidden(2)[ring & (x < 2.0)].any()), left, k0)
+            self.assertTrue(e.hidden(2)[far].any())
+
+    def test_the_next_fix_neither_doubles_nor_loses_a_mark(self):
+        """As every cell from before the previous fix it stays where that fix put it."""
+        cfg, rt = self.mapped()
+        self.fix(rt)
+        before = rt.classes.copy()
+        rt._dist_total = 6.0
+        rt.anchor(self.POST, (4.0, 1.0, math.radians(20.0)), NS(hist=None, _event=lambda *a, **k: None))
+        rt._cls_key = None
+        rt._update_classes()
+        np.testing.assert_array_equal(rt.classes, before)
+
+
 class LadderTests(IsolatedTest):
     def setUp(self):
         super().setUp()

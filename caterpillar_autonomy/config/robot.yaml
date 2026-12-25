@@ -719,6 +719,7 @@ terrain:
     min_move_m: 0.04           # a correction smaller than this (and min_move_deg) moves nothing: the cells already lie right to within one cell
     min_move_deg: 1.0
     max_jump_m: 1.0            # a pose fix that moved the position farther than this = the old position was nonsense: the cells measured since the previous fix are dropped, nothing else
+    keep_grow_m: 0.10          # ... but what was dangerous in them (stone, crater, too steep) is moved by the correction and kept, this much larger, until the ground is measured
     sigma_k: 1.0               # the moved cells' variance grows by (sigma_k * share * jump)^2 so that later frames overwrite them easily
 
 # ---------------------------------------------------------------- explorer mode (autonomy/explorer.py, EXPLORER.md; ROS nav:=explorer only)

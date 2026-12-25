@@ -95,6 +95,7 @@ class ElevationMap:
         # not measured, but pictures looked over an edge here (hidden.py): how many, and when last. A measured cell has none.
         self.hid = np.zeros(shp, np.int8)
         self.hid_t = np.full(shp, -np.inf, np.float64)
+        self.kept = np.zeros(shp, bool)          # ... of these: moved here by a big position fix (keep_marks), so it may be wrong
 
     # working state, class-level so that blank() / copy() have it too
     _att_last, _att_rate = None, 0.0            # _tilt_sigma: (t, roll, pitch) of the last picture, tilt rate (rad/s)
@@ -580,6 +581,7 @@ class ElevationMap:
         down = np.setdiff1d(down, up, assume_unique=True)
         hid[down] = np.maximum(hid[down] - 1, 0)
         hid[up] = np.minimum(hid[up] + 1, 5)
+        self.kept.reshape(-1)[up] = False                       # seen by itself now
         self.hid_t.reshape(-1)[up] = float(t)
 
     def hidden(self, looks, t=None, keep_s=math.inf):
@@ -591,6 +593,43 @@ class ElevationMap:
             return m
         near = cv2.filter2D(m.astype(np.uint8), -1, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT)
         return m & (near >= 2)
+
+    def moved_by_fix(self, mask, p_pre, p_post, dist):
+        """World points (N, 2) where the cells of `mask` belong after a fix that moved the pose p_pre -> p_post: each by its share of the correction, as anchor()
+        moves cells (a cell without a stamp: all of it). Call it BEFORE anchor()."""
+        iy, ix = np.nonzero(mask)
+        x, y = self.cell_to_world(ix, iy)
+        span = float(dist) - self.anchor_dist if self.anchor_dist is not None else 0.0
+        w = np.nan_to_num(np.clip((self.ds[iy, ix].astype(np.float64) - self.anchor_dist) / span, 0.0, 1.0), nan=1.0) if span >= 0.05 else np.ones(len(ix))
+        a = w * math.atan2(math.sin(float(p_post[2]) - float(p_pre[2])), math.cos(float(p_post[2]) - float(p_pre[2])))
+        dx, dy, c, s = x - float(p_pre[0]), y - float(p_pre[1]), np.cos(a), np.sin(a)
+        return np.stack([float(p_pre[0]) + w * (float(p_post[0]) - float(p_pre[0])) + c * dx - s * dy,
+                         float(p_pre[1]) + w * (float(p_post[1]) - float(p_pre[1])) + s * dx + c * dy], 1)
+
+    def keep_marks(self, pts, grow_m, t):
+        """Dangerous ground whose cells were dropped: remembered at `pts` (and grow_m round them) like a hidden edge, on unmeasured cells only, until the ground is
+        measured. Returns the number of cells."""
+        ix, iy = self.world_to_cell(pts[:, 0], pts[:, 1])
+        k = (ix >= 0) & (iy >= 0) & (ix < self.nx) & (iy < self.ny)
+        m = np.zeros(self.seen.shape, np.uint8)
+        m[iy[k], ix[k]] = 1
+        n = int(math.ceil(float(grow_m) / self.res))
+        m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * n + 1, 2 * n + 1))).astype(bool) & ~self.seen
+        self.hid[m], self.hid_t[m], self.kept[m] = 5, float(t), True
+        self._dirty()
+        return int(m.sum())
+
+    def forget_kept(self, pose, radius_m, before_t):
+        """Kept marks from before `before_t` within radius_m of the rover: the camera cannot measure the ground there, so nothing would ever take a wrong one away and
+        a ring of them would shut the rover in for good."""
+        iy, ix = np.nonzero(self.kept & (self.hid > 0) & (self.hid_t < float(before_t)))
+        if not len(ix):
+            return
+        x, y = self.cell_to_world(ix, iy)
+        k = np.hypot(x - float(pose[0]), y - float(pose[1])) <= float(radius_m)
+        if k.any():
+            self.hid[iy[k], ix[k]], self.kept[iy[k], ix[k]] = 0, False
+            self._dirty()
 
     def forget_unconfirmed(self, pose, radius_m, looks, after_s, min_h_m, t):
         """Drop cells within radius_m of the rover (where the camera does not see the floor) that hold a thing (min_h_m above or below the ground under
@@ -632,7 +671,8 @@ class ElevationMap:
         """An accepted tag / wall / start fix: the pose is now `p_post` where the filter said `p_pre` (x, y, yaw, world). The cells measured
         since the previous fix (stamped by integrate(dist=...)) are moved by the share w of the correction that belongs to them: w = the path
         driven since the previous fix up to their measurement / the path between the two fixes (as Map3D.anchor). Cells from before the
-        previous fix do not move. A jump above max_jump_m drops those cells (the old position was nonsense) and nothing else.
+        previous fix do not move. A jump above max_jump_m drops those cells (the old position was nonsense) and nothing else (what was dangerous in
+        them: runtime.anchor, keep_marks).
         The move is an INVERSE resample: every destination cell reads its source cell (nearest), so no hole and no doubled ridge is made by
         the rotation / sub-cell shift. Where a moved cell lands on a committed one the two are fused (agree) or the newer measurement wins.
         A correction below min_move_m and min_move_rad moves nothing. The cells' variance grows by (sigma_k w jump)^2.
