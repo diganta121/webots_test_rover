@@ -51,6 +51,14 @@ class WrongHeadingTests(IsolatedTest):
             self.assertLess(abs(o[400:, 2]).max(), 4.0, only)
             self.assertLess(o[400:, 1].max(), 0.4, only)
 
+    def test_tags_beyond_six_metres_pull_a_wrong_heading_back(self):
+        """Webots medium, 2026-12-25: wedged at (6.13, 1.83), heading 9 deg off, three tags in view at 5.5, 6.3 and 6.6 m for 250 s, but only the one nearer
+        than ekf.tag_max_range_m (6 m) was used: 0.7 m off to the end."""
+        for seed in (1, 2, 3):
+            o = run(make_core(), *stand(120, 6.13, 1.83, math.radians(163)), seed=seed, start_err=(-0.45, -0.42, math.radians(-9)), start_sigma=(0.45, 0.06), rmax=8.0)
+            self.assertLess(np.median(o[1200:, 1]), 0.3, seed)
+            self.assertLess(abs(np.median(o[1200:, 2])), 3.0, seed)
+
     def test_a_shuttle_run_stays_honest_with_the_measured_drift(self):
         t = legs([(1.0, 3.0), (7.5, 2.8), (1.2, 2.2)] * 2, pause=15.0)
         new, old = [], []

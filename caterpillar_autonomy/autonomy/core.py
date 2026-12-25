@@ -1413,7 +1413,7 @@ class AutonomyCore:
             if m is None:
                 self._event_once(f"unk{o.id}", f"tag {o.id} is not in the map (add it in the Setup tab)", "WARN", "vision", 30.0)
                 continue
-            if o.range_m > ec["tag_max_range_m"] or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
+            if o.range_m > (self.tagh.c["max_range_m"] if joint else ec["tag_max_range_m"]) or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
                 continue
             if self.start_fix is not None:                          # looking for the start position: collect, believe nothing yet
                 self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t))

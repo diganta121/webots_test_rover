@@ -421,6 +421,7 @@ ekf:                           # pose filter (the section keeps its old name)
     bearing_deg: 0.7           # direction to a tag: scatter 0.5 deg + mount error
     range_m: 0.03              # distance error: this ...
     range_rel: 0.03            # ... + this share of the distance
+    max_range_m: 8.0           # tags up to here are used (instead of ekf.tag_max_range_m): direction and distance were measured good to 8 m
     lag_s: 0.04                # what is left in the picture's time stamp: x turn rate = more bearing error
     share_s: 1.5               # pictures within this time share their errors and count as one
     alone: 4.0                 # a single picture after a gap counts 1 / this: one bad look (rover turning, late time stamp) must not turn the heading
