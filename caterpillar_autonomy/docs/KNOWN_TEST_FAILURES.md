@@ -95,3 +95,32 @@ Change (config + params only, safety supervisor untouched): new `explorer.footpr
 Tests: 3 new in `ros2_ws/src/caterpillar_ros/test/test_smoke.py` (padding 0 = old polygon and radius; 0.10 = grown polygon, unchanged total, floor, negative refused; explorer template carries the padded polygon in both costmaps). pytest / rclpy are not installed on this Windows Python, so the three were run with a stand-in harness against the real `params.py`: 3 OK. `tests.test_roslink` + `tests.test_hostinfo`: 34 tests OK. The existing `test_templates_fill_to_valid_yaml` fails on Windows only (the RTAB database path `C:\...` breaks a YAML double-quoted string; it runs in WSL). UNVERIFIED in Webots / on the rover: needs an easy3 run.
 
 Risks: a 0.57 x 0.61 Nav2 footprint (inscribed 0.355 m) leaves 0.39 m clearance per side in a 1.1 m passage, but the global costmap inflation (0.657 m) already overlaps there, so the cost gradient is unchanged; the lethal zone is what grows, and a rock 0.35 m beside a passage centreline can now make Nav2 refuse or detour (NO_PATH / max_fails / native fallback). Watch the top-wall corridor and start cell: a start pose within 0.355 m of a wall is inside lethal cost. If legs fail, lower the padding to 0.05.
+
+## Group H native Ubuntu, full run on b14df1c - 2026-12-25
+
+| Test | Root cause | Test or code | Result |
+|---|---|---|---|
+| segmentation faults (rc 139 / 134) in test_arena_reset, ai_panel, record_replay, search, tagdepth, vision_models, recovery | two memory errors of the package pupil_apriltags 1.0.4.post11: the destructor frees the tag family before the detector reads it; the first search of a detector with threads reads a task list that is still growing | CODE `autonomy/pupil_safe.py` | fixed |
+| test_rates rc 134 | Python ended while the vision thread was inside OpenCV (program end only) | CODE `autonomy/workers.py` | fixed |
+| test_rates `..._reaches_the_rate`, `..._is_cheap...` | time limits; fail on a loaded machine (also on ec93f4f), pass alone | none | load dependent |
+| test_fuzz_stop_memory case 30, first rock | a rock box cut off by the picture replaced the exact earlier reading by one up to 0.2 m too far: the rover stopped with its nose beside the rock | CODE `autonomy/stop_memory.py`; new test `test_case_30_first_rock_only` | fixed |
+| test_fuzz_stop_memory `test_case_30_rover_stops_before_the_rock_it_saw` | contact in the third burst of manual driving, see below | none | **open, fails** |
+| test_arena known crater | written for the 0.50 m planner radius; with `lidar.footprint_mode: real` there is a way round | TEST (mode pinned) | fixed |
+| test_arena unknown craters | `passable_layout()` has no crater on the way driven | TEST (full layout again) | fixed |
+| test_perception real pit | `depth.target_rows` overrides the `stride: 1` of the test | TEST | fixed |
+| test_camera_model tag size | the tape is measured from the lens since 4c57de7 | TEST | fixed |
+| test_tools depth floor | `sim.depth_true` was lost in a merge | TEST | fixed |
+| test_imu_fused_health x2, test_real_log_faults `which_tag` | the camera looks 20 deg down since 60c4338 | TEST | fixed |
+| test_real_log_faults faster than commanded / detour | odometry fusion needs time stamps on the camera motion; the time bank is on (ec93f4f) | TEST | fixed |
+| test_sim_missions stage 1 stand-off, hidden tag | (also on ec93f4f) without encoders two answers of tracking noise on a plain floor set the slip factor to 0.03 and stopped the position for 1.5 m | CODE `autonomy/odomfuse.py` | fixed (9 of 9) |
+| test_filters `test_fuse_lies_between...` | random: the particle filter has no seed (3 of 40 on b14df1c) and a weighted mean of correlated estimates need not lie between them on each axis | none | open |
+
+Open: with `pitch_deg: 20`, `z_m: 0.60` and `hfov_rad: 1.05` the top edge of the picture looks 2 deg DOWN, so the top of a start tag (centre 0.45 m, 0.18-0.2 m wide) is cut off beyond about 1.5-1.8 m (by calculation) and
+`ZoneRun.first_tag` always returns None on the hardware profile. Measure pitch and field of view on the rover.
+
+**Case 30, third burst of manual driving (57.2 - 62.9 s), open.** The simulated person reverses at 0.21 m/s while turning and touches the rock at (6.61, 2.13) at 58.5 s. It
+is the same rock the rover stopped for at 11 s. It was seen (0.1 - 8.8 s) and is still remembered: just before the burst the rover stands with the rock 0.37 m behind its middle
+and refuses to turn ("pivot blocked", source `yolo:rocks`). No rule on the laptop can stop this: in manual the supervisor answers zero and the radio drives the motors
+through the ESP32 (`motor_esp32.ino`: CH5 > 1500 = `drive(rcL, rcR)`); the harness copies that. So the reverse limit (0.5 m) and the remembered rocks do not act.
+b14df1c does the same and comes closer in this burst (0.04 m from the middle to the rock's surface, now 0.15 m); its report names only the first contact, at 13.4 s. A stop would
+mean limiting manual driving in the motor firmware: the owner's decision.

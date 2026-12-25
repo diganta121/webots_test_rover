@@ -66,6 +66,16 @@ class YoloMemoryTests(tests.IsolatedTest):
         self.assertEqual(len(out), 1)
         self.assertLess(out[0]["x"], 0.0)
         self.assertEqual(self.m.update("rocks", [], (2.5, 0.0, 0.0), 21.0), [])              # driven on: 1.6 m behind, farther than memory_radius_m
+
+    def test_a_box_cut_off_by_the_picture_does_not_move_a_known_rock_away(self):
+        """It says "at most 1.06 m" in every frame while the rover drives 0.24 m nearer: the rock measured whole before that stays where it is."""
+        self.m.update("rocks", [disc(1.1, -0.1)], (0, 0, 0), 1.0)
+        for k in range(1, 5):
+            out = self.m.update("rocks", [dict(disc(1.06, -0.1), cut=True)], (0.06 * k, 0.0, 0.0), 1.0 + 0.4 * k)
+            self.assertAlmostEqual(min(d["x"] for d in out), min(1.1 - 0.06 * k, 1.06), places=3)
+        self.m.update("rocks", [disc(1.0, -0.1)], (0.24, 0, 0), 3.0)                         # seen whole again: that reading counts
+        self.assertAlmostEqual(self.m.update("rocks", [], (0.24, 0, 0), 3.1)[0]["x"], 1.0, places=3)
+
     def test_same_rock_seen_again_replaces_the_old_reading(self):
         self.m.update("rocks", [disc(1.0, 0.0)], (0, 0, 0), 1.0)
         out = self.m.update("rocks", [disc(1.05, 0.02)], (0, 0, 0), 1.4)
@@ -120,6 +130,15 @@ class FuzzCaseReplayTests(tests.IsolatedTest):
     def test_case_30_rover_stops_before_the_rock_it_saw(self):
         f = _fuzz()
         r = f.run_case(f.make_case(30, 3))
+        codes = [x["code"] for x in r["findings"] if x["code"] not in ("I7", "H1")]
+        self.assertNotIn("S1", codes, r["findings"])
+
+    def test_case_30_first_rock_only(self):
+        """Case 30 with only the first of its three bursts of manual driving: the stop before the first rock, whatever a person does later."""
+        f = _fuzz()
+        case = f.make_case(30, 3)
+        case["teleop"] = case["teleop"][:1]
+        r = f.run_case(case)
         codes = [x["code"] for x in r["findings"] if x["code"] not in ("I7", "H1")]
         self.assertNotIn("S1", codes, r["findings"])
 

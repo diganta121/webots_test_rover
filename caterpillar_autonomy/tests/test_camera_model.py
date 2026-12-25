@@ -124,8 +124,8 @@ class CamFocalTests(IsolatedTest):
             seen = {}
 
             def answers(text, opts):
-                if "Optional range check" in text:
-                    return "2.0"
+                if "Optional range check" in text:                      # the tape starts at the lens, 0.2 m ahead of the middle (4c57de7)
+                    return str(2.0 - sa.cfg["camera"]["x_m"])
                 if "Which?" in text:
                     seen["opts"] = opts
                     return "Fix the focal length"

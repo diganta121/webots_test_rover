@@ -45,7 +45,8 @@ class ArenaTests(unittest.TestCase):
         """0.25 m further south the crater on the straight way shuts the passage. The rover drove straight on through it, in full knowledge of it."""
         lay = passable_layout()
         lay["craters"][-1]["y"] -= 0.25
-        r = run_mission(5, seed=1, secs=100, clutter=True, overrides={"mission": {"tour": [2, 0]}, "sim": lay})
+        r = run_mission(5, seed=1, secs=100, clutter=True, overrides={"mission": {"tour": [2, 0]}, "sim": lay,
+                        "lidar": {"footprint_mode": "circumscribed"}})      # shut only for this planner radius (0.50 m); with "real" (0.40 m) there is a way round
         self.assertEqual((r["state"], r["reason"]), ("FAULT", "no path around obstacle"))
         self.assertEqual(r["craters"], 0)
 
@@ -64,7 +65,7 @@ class ArenaTests(unittest.TestCase):
     def test_without_depth_or_yolo_unknown_craters_are_hit(self):
         """Control for the test above: the 2D LiDAR alone cannot see craters."""
         r = run_mission(5, seed=3, secs=300, clutter=True, overrides={"mission": {"tour": [2, 0]}, "yolo": {"use_layout_prior": False},
-                                                                     "slam": {"use_prior_map": False}, "sim": passable_layout()})
+                                                                     "slam": {"use_prior_map": False}})      # the full layout: in passable_layout() no crater lies on the way driven
         self.assertGreater(r["craters"], 0)
 
     def test_full_cycle_with_mechanism_in_cluttered_arena(self):

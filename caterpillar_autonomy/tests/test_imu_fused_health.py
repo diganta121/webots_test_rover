@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from adapters.hardware import HardwareIO
+from adapters.realsense import rs_imu_mount
 from autonomy.config import load_config
 from autonomy.delta2c import Delta2CStream
 from autonomy.types import ImuSample, SensorFrame
@@ -18,10 +19,11 @@ from autonomy.watchdog import Watchdog
 RATE_HZ = 100.0
 
 
-def sample(t, w, phase=0.0):
+def sample(t, w, phase=0.0, R=None):
     """A gyro sample with a little deterministic noise: identical samples would be a FROZEN sensor to the fuser (correctly dropped)."""
     wn = w + 0.004 * math.sin(913.0 * t + phase)
-    return ImuSample(t=t, q=(1.0, 0.0, 0.0, 0.0), gyro=(0.0, 0.0, wn), acc=(0.0, 0.0, 9.80665), lin=(0.0, 0.0, 0.0), cal=(3, 3, 3, 0))
+    gyro = (0.0, 0.0, wn) if R is None else tuple(float(v) for v in R.T @ (0.0, 0.0, wn))       # R: sensor -> robot, the turn as THAT sensor feels it
+    return ImuSample(t=t, q=(1.0, 0.0, 0.0, 0.0), gyro=gyro, acc=(0.0, 0.0, 9.80665), lin=(0.0, 0.0, 0.0), cal=(3, 3, 3, 0))
 
 
 class FakeRealSense:
@@ -80,6 +82,7 @@ class Feed:
 
     def __init__(self, hw):
         self.hw, self.t = hw, 0.0
+        self.R_rs = rs_imu_mount(hw.cfg)          # the RealSense looks 20 deg down (60c4338): fed as if it stood level, the two gyros really disagreed
         self.rs_on, self.bno_on = True, True
         self.frame = None
 
@@ -87,7 +90,7 @@ class Feed:
         for _ in range(int(round(seconds * RATE_HZ))):
             self.t += 1.0 / RATE_HZ
             if self.rs_on:
-                self.hw.cam.batch.append(sample(self.t, 0.2, phase=1.7))
+                self.hw.cam.batch.append(sample(self.t, 0.2, phase=1.7, R=self.R_rs))
                 self.hw.cam.imu_last_t = self.t
             if self.bno_on:
                 self.hw.stream.batch.append(sample(self.t, 0.2))

@@ -207,7 +207,7 @@ class SelfTestCalibrationTests(IsolatedTest):
         # up to ~1.4 m while the fit range is 0.4-3 m, so a wall 2 m ahead filled most of them and the step (rightly) refused the wall plane
         # ("probably a wall"). Stand 3.6 m from the wall so the wall is beyond the fit range and the floor is what the step measures.
         st = front_of_cfg(1, 3.6)
-        sa = SimApp(stage=5, speed=25, start=st, overrides={"depth": {"enabled": True, "pitch_deg": 6.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0}}).start()
+        sa = SimApp(stage=5, speed=25, start=st, overrides={"depth": {"enabled": True, "pitch_deg": 6.0}, "sim": {"marker_noise_m": 0.0, "marker_noise_deg": 0.0, "depth_true": {"pitch_deg": 6.0}}}).start()
         try:
             sa.wait_sim(1.5)
             sa.app.cfg["depth"]["pitch_deg"] = 0.0                       # processor believes the wrong pitch; the sim keeps rendering at 6
