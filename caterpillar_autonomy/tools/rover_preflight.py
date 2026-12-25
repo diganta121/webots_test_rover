@@ -361,6 +361,8 @@ class Preflight:
                  ("; ".join(problems)) if problems else f"effective '{cfg['profile']}' profile loads; {n} limits hold; "
                  f"{len(flatten(self.user))} user_overrides.yaml value(s) accepted",
                  "fix the value in config/robot.yaml or delete the line from config/user_overrides.yaml" if problems else "")
+        for note in cfg.get("_config_notes") or []:
+            self.add("measure by tape", WARN, note, "FIELD_TEST.md, measure list")
 
     def check_stage(self):
         st, uo = int(self.cfg["stage"]), get_path(self.user, "stage")

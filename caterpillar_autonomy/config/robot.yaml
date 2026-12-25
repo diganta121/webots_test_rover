@@ -81,6 +81,49 @@ mission:
       dump_tries: 4
       reloc_std_m: 0.30        # expected position error above this after the dig -> pass the start tags before the dump
       max_std_m: 2.5           # a waypoint leg keeps driving with a pose up to this bad (no tag is visible there, spinning does not help)
+    # Points in ARENA coordinates, as the rules give them: metres from the top-left corner of the start zone, x right, y DOWN. Editing the start pose does not move them.
+    dig_point: null            # {x_m: 8.25, y_m: 2.0} replaces excavation.x_m / y_m (excavation.tol_m stays). null = the offsets above
+    berm:                      # the dump as a POSE in front of the berm target. enabled replaces dump.x_m / y_m. The reach is arm.dump.x_m / y_m (CALIBRATE)
+      enabled: false           # switched on by the mission profiles below
+      x_m: 1.0                 # middle of the berm target (rules: approximate, exact values on the day)
+      y_m: 4.25
+      w_m: 1.25                # its size along x ...
+      h_m: 0.9                 # ... and along y
+      spread_m: 0.20           # GUESS: the sand falls as an even disc of this radius. Measure with one real dump
+      min_share: 0.8           # a dump counts when this share of the sand lands on the target; also sets how exact position and heading must be
+      run_up_m: 0.6            # straight drive before the dump pose, so that the turn at the end is small ...
+      run_up_skip_deg: 35.0    # ... left out when the rover already comes from there (within this angle)
+      body_gap_m: 0.05         # the front of the rover stays this far off the berm target
+      redo_max: 2              # not good enough for min_share on arrival: drive there again this often, then every other side once, then dump anyway
+      check_s: 30.0            # position check at the start tags: given up this long after the drive there should be over
+      check_look_s: 2.0        # ... and standing in front of a tag at most this long
+    clock:                     # cycles against the run time (limits.run_s). A cycle, or a further scoop, begins only when the time left covers it
+      enabled: false           # switched on by the mission profiles below
+      min_cycles: 2            # these are tried as long as there is any hope; a later one only with margin_s to spare
+      margin_s: 20.0
+      leg_s: 0.0               # one way out or back; 0 = from the distance and approach.v_max_mps, then as measured in the run
+      arm_dig_s: 24.0          # GUESS: autonomy/arm run on the simulated arm with the arm.* placeholders took 24.1 s for a scoop ...
+      arm_dump_s: 12.0         # GUESS: ... and 11.5 s for a dump
+      hold_sim: true           # simulators only: a scoop / dump takes at least this long (their arm answers after 2 - 4 s). Never on the rover
+  # MISSION PROFILES: `use` names one block, which is laid over `mission:` when the mission is built (it wins over user_overrides.yaml: change the block, or use: null).
+  profiles:
+    use: null                  # null | cac10 | final15
+    cac10:                     # CAC 2027 preliminary run: 10 min, 3 cycles of at most 200 s, one scoop each (a second scoop takes about 33 s)
+      cycles_total: 3
+      zones:
+        dig_point: {x_m: 8.25, y_m: 2.0}      # 9 x 5 m arena; EDIT on the day
+        berm: {enabled: true}
+        clock: {enabled: true}
+        dig: {scoops: 1}
+        limits: {run_s: 600.0, far_stall_s: 40.0, stuck_s: 45.0}
+    final15:                   # finale: 15 min
+      cycles_total: 5
+      zones:
+        dig_point: {x_m: 8.25, y_m: 2.0}      # EDIT on the day, as above
+        berm: {enabled: true}
+        clock: {enabled: true}
+        dig: {scoops: 1}
+        limits: {run_s: 900.0, far_stall_s: 40.0, stuck_s: 45.0}
   arrival_tol_m: 0.12
   point_arrival_tol_m: 0.20     # map-point targets (no tag to refine against)
   heading_tol_deg: 6.0
@@ -643,6 +686,8 @@ explorer:
   retry_s: 2.0                 # wait after a Nav2 abort / "succeeded" short of OUR tolerance before sending the goal again
   max_fails: 3                 # aborts / short arrivals on one leg before the navigator gives up (NO_PATH: the mission faults, Retry continues)
   native_fallback: true        # after max_fails / silence / blocked on one leg, our own A* + follower drives that leg instead of NO_PATH (new leg = Nav2 again)
+  nav2_start_s: 45.0           # Nav2 not active after this long: its lifecycle manager gave up, it is reset and started again ...
+  nav2_restart_s: 40.0         # ... and again after this long. The rover stands until Nav2 is active
   silent_s: 6.0               # goal sent but no Nav2 velocity for this long = NO_PATH (Nav2 not driving)
   blocked_s: 4.0             # our safety stopped Nav2's velocity this long on one leg = a failure + a new goal (Nav2 replans)
   inflation_margin_m: 0.25     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.63 m, was a fixed 0.45). 0.15 -> 0.25 (2026-12-16): profiling showed our safety stopping Nav2 "obstacle ahead" ~110 s per run and 6 legs given up; wider keeps its paths outside our corridor. UNVERIFIED until the next easy run
@@ -1038,6 +1083,75 @@ faults: []                     # fault injection for the self-fix proof (adapter
                                #   - {kind: tilt, t: 25, dur: 4, deg: 35}      turn_overshoot: {t, factor: 3.0 (negative = wrong way), dur optional}
                                #   - {kind: estop, t: 25}                      must never clear by itself (clear_after: s = an operator pressing Clear)
                                #   - {kind: blocked_standoff, tag: 1, r_m: 0.25}   rock on that tag's stand-off (kinematic sim; Webots: tools/webots_selffix.py)
+sim_real:                      # REALISTIC WEBOTS MODE (2026-12-25): healthy but imperfect sensors, wheels and mounts, so that a pass in Webots says something about the
+                               # rover. Used by `tools/zone_eval.py --case easy3:9x5:real` (all) or `:real-imu`, `:real-slip` ... (one cause). OFF everywhere else.
+                               # Only the simulator host applies it (autonomy/sim/sensor_errors.RealWorld); the rover is never told and no autonomy code may read this block.
+                               # Sources: [real] = docs/REAL_DATA_FLOOR_MAP.md (rover recordings of 2026-12-12 and -16), [datasheet] from memory of the maker's data, [formula], [field] our own notes, GUESS = nobody measured it on our rover.
+  enabled: false
+  seed: 0                      # zone_eval sets it to the seed of the course
+  switches: []                 # set by zone_eval: walls tags slow imu depth mount slip grip time start arm
+  cycles: 3                    # what a real-... case runs unless told otherwise (owner 2026-12-25: 3 full cycles in 600 s) ...
+  limit_s: 600.0               # ... the rover's own time bank (mission.zones.limits.run_s) gets the same number
+  arm:                         # standing still while the arm works, per scoop and per dump; from our own arm simulation with the speeds of `arm.dig` / `arm.dump`
+    dig_s: 24.0                # (tests/test_arm.run_dig: 24.0 s and 11.5 s; the arm lengths there are placeholders, never timed on the rover: GUESS)
+    dump_s: 11.5
+  mount:                       # true mount minus configured mount, front and rear camera each; size from .. to, random sign
+    pitch_deg: [1.0, 2.0]      # [real] 2 deg between two days
+    roll_deg: [0.5, 1.6]       # [real] 1.6 deg after a bump, 0.2-2.5 deg while the config knows no roll at all
+    yaw_deg: [0.0, 1.0]        # GUESS
+    z_m: [0.005, 0.02]         # [real] 0.656-0.673 m within two days
+  start:                       # the start pose the team types in is this wrong
+    dist_m: [0.10, 0.15]       # GUESS: placed by hand on sand
+    yaw_deg: [5.0, 8.0]        # GUESS: by eye
+  imu:
+    pitch_bias_deg: [1.6, 2.0] # [real] floor and gravity disagree by 1.74-1.99 deg in pitch, constant; random sign here
+    roll_bias_deg: [0.15, 0.4] # [real]
+    move_err_deg: [0.61, 0.46] # [real] roll, pitch error while driving (standard deviation; 95 %: 1.12 / 0.86) ...
+    move_err_tau_s: 3.0        # [real] ... a wander of 2-5 s, not white
+    still_err_deg: 0.015       # [real] standing: 0.01-0.02 deg
+    yaw_drift_deg_per_min: [0.0, 4.1]   # [real] 4.1 in one recording (bias not learned), 0 in the other; 0.3 in user_overrides.field.yaml
+    gyro_noise_rad_s: 0.003    # [real] 0.002-0.004 per sample
+    acc_noise: 0.02            # [real] m/s^2
+  depth:                       # RealSense D435i on a glossy indoor floor ([real]); sand is not measured
+    flicker_z2: 0.005          # [real] noise that is new in every picture: standard deviation = this x range^2 (5 mm at 1.0 m, 16 at 1.8, 45 at 3.0)
+    fixed_z: [1.0, 1.8, 3.0]   # [real] error that stays in every picture of a run (averaging does not help): standard deviation at these ranges ...
+    fixed_k: [0.007, 0.008, 0.014]   # ... = this x range^2 (7 mm at 1.0 m, 26 at 1.8, 126 at 3.0)
+    fixed_corr_px: 1.5         # ... alike over about this many pixels. GUESS
+    scale_err: 0.01            # constant range error up to this share. [datasheet]
+    min_range_m: 0.3           # [datasheet] 0.28 m at full resolution
+    miss_z: [2.5, 3.0, 3.5, 4.0]       # [real] missing floor pixels at these ranges ...
+    miss_frac: [0.003, 0.02, 0.04, 0.10]   # ... 0.1-0.3 % near, 3-4 % at 3.5-4 m standing, up to 10 % driving
+    blob_px: 1.5               # missing pixels come in clumps of about this size. GUESS
+    blind_left: 0.05           # [real] the left 8 of 160 columns ...
+    blind_left_frac: 0.68      # ... miss this share of their pixels
+    edge_rel: 0.08             # a jump of this share of the range between neighbours (beyond what a flat surface does) is an edge ...
+    edge_px: 1                 # ... half of the pixels this near to it are missing. GUESS
+    graze_deg: 84.0            # half of the pixels are missing where the ray meets the ground flatter than this. GUESS (at 80.6 deg = 4 m [real] says 10 %)
+    patches: 6                 # dark / shiny places on the ground that never give depth ... GUESS
+    patch_r_m: [0.05, 0.2]
+  slip:                        # share of the wheel turn that does not move the rover (the encoders count the wheel). Added to what Webots' own friction (0.45) already loses.
+                               # Modelled at the command: Webots gets speed x (1 - slip), the encoders are divided by it. NOT physics: no digging in, no sideways slide of its own.
+    base: 0.08                 # GUESS, straight on level sand
+    turn: 0.15                 # more in turns, full at turn_full_rad_s. GUESS
+    turn_full_rad_s: 0.5
+    uphill_per_deg: 0.012      # more uphill: +0.12 on 10 deg. GUESS
+    sigma: 0.05                # changes all the time, left and right on their own ... GUESS
+    tau_s: 2.0
+    max: 0.6
+  grip:                        # in the generated world file
+    motor_torque_nm: 4.0       # GUESS per wheel (no data of the 50 RPM motors in the repo; Webots has 100). 15.2 kg on 20 deg needs 1.1 Nm per wheel, skidding round 1.4 Nm
+    joint_damping: 0.2         # Nm s/rad; the world's 5 would eat 9 Nm at 0.15 m/s, more than a real motor has
+    sand_friction: 0.45        # as today; lower it to test loose sand
+  time:                        # colour, depth, IMU and encoders are not from the same instant. [median, 95 %]; a new delay is drawn for every picture.
+                               # [real] age at the tick: depth 0.15 / 0.31 s, colour 0.10 / 0.20 s, less half a picture interval (0.05 s), which Webots has by itself
+    depth_s: [0.10, 0.26]
+    colour_s: [0.05, 0.15]
+    imu_s: [0.01, 0.13]        # [real] gravity: this much older than its stamp says ...
+    imu_every_s: 0.5           # ... and a new value this often. GUESS
+    encoder_s: [0.02, 0.06]    # GUESS (no encoders in the recordings)
+    stamp_colour_s: [0.01, 0.03]   # [real] stamp of a picture minus the true moment, constant per run
+    stamp_depth_s: [0.02, 0.04]    # [real]
+
 sim_errors:                    # seeded SENSOR ERROR MODELS for the kinematic simulator only (autonomy/sim/sensor_errors.py, docs/SENSOR_FAULT_TABLE.md).
                                # Everything is simulated: UNVERIFIED on the real rover. enabled false = SimIO is untouched (same frames, same random streams).
                                # Each model has its own random stream (seed = sim seed + sim_errors.seed), so switching one on never changes another.
@@ -1581,6 +1695,15 @@ arm:
     supply_mV: 6000.0
 
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
+# ---------------------------------------------------------------- competition rules (docs/NO_WALLS.md; tools/no_wall_proof.py shows what is off)
+competition:
+  no_walls: false              # true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
+                               # in front of the safety check. The rules forbid it. true in profiles.hardware; false in the simulators for now.
+                               # A wall the depth camera really sees still stops the rover, like any rock.
+  keep_in_box: false           # the route planner prefers to stay inside the drawn arena size, judged only by the rover's own position. No sensing, no stop.
+                               # OFF until the judges have said that this is allowed
+  box_margin_m: 0.4            # how near to the edge of that box driving gets dearer (none from 1.5 x this)
+
 # ---------------------------------------------------------------- arena edge (autonomy/arena_edge.py)
 # Competition 2026: clear ACRYLIC walls on a RAISED platform, spectators outside. A LiDAR mostly sees THROUGH clear acrylic (and sees
 # the people behind it); a depth camera sees the floor drop away beyond the edge (depth.edge_*). A wall bump is -50 points.
@@ -1843,6 +1966,7 @@ profiles:
       control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
+    competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)
     # New on 2026-12-24 and NOT yet proven on the real rover: OFF here (the simulators run them). Switch on one at a time, after a good run without.
     rockmap: {enabled: false}  # rock memory: one more source that STOPS the rover, never driven closed-loop
     jam: {enabled: false}
@@ -1872,6 +1996,7 @@ profiles:
     #   2026-12-16 until 110 s          0.661 m [0.655..0.668]   pitch -1.0 [-1.8..-0.1]  roll +0.7 [0.4..1.0]
     #   2026-12-16 after 120 s          0.667 m [0.655..0.688]   pitch -1.1 [-2.1..-0.2]  roll +2.3 [1.5..2.7]     <- the values below; the mount is LOOSE
     # Later note, not confirmed by a recording: about 0.60 m and 5.6 deg up on 2026-12-22. Measure again with 'Depth camera floor calibration'.
+    # x_verified: true (in user_overrides realsense_mount) once x_m is measured by tape; until then depth.x_m = 0 (obstacles count as nearer: stops earlier)
     realsense_mount: &rs_mount
       x_m: 0.2                 # MEASURE: CAD 0.2 (camera.x_m said 0.2, depth.x_m 0.0: things were taken for 20 cm nearer than they are)
       y_m: 0.0                 # MEASURE: CAD 0.16 (left), the settings always said 0
@@ -1879,6 +2004,7 @@ profiles:
       pitch_deg: -1.0          # + = looking DOWN
       roll_deg: 2.3            # + = left side up
       yaw_deg: 0.0
+      x_verified: false
     camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, downscale: 2}          # measured and shown; vo.use_for_odometry (user_overrides) lets the FRONT camera move the position, as before

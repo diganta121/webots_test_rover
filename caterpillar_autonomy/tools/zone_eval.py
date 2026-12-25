@@ -11,12 +11,18 @@ Options: untold (the rover is not told where the walls are), stuck (an unannounc
 is 0.3 m from the wall), acrylic, tag18 (18 cm tags as on the real field instead of 40 cm). A generated world per run: the layout of config/arena_2026.yaml (tags in the start corner), excavation beside
 the far wall with no rock within 1.2 m, rocks and start heading drawn from the seed. The rover gets the arena size, the tags, a rough start pose and
 the two zone offsets. It never gets rocks, terrain, world names or the truth: `rover_overrides` is all it knows; truth is read back only for scoring.
+
+REALISTIC MODE: `easy3:9x5:real` = the same course as `easy3:9x5` with the errors of a healthy real rover: clear walls, 18 cm tags, 0.15 m/s, imperfect IMU, depth
+picture, camera mounts, wheels, motors, clocks and start pose (config `sim_real:`). One cause alone: real-walls real-tags real-slow real-imu real-depth real-mount
+real-slip real-grip real-time real-start real-arm; a speed: real-v0.25 (real-slow = 0.15, the field setting); they combine (`easy3:9x5:real-imu:real-mount`). What the rover was not told: sim_real_hidden.json in the run folder.
+A real case runs 3 cycles in 600 s (config sim_real.cycles / limit_s) unless --cycles / --sim-limit say otherwise.
 """
 import argparse
 import heapq
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +39,7 @@ import yaml  # noqa: E402
 
 from autonomy.config import load_config  # noqa: E402
 from autonomy.mathutil import wrap  # noqa: E402
+from autonomy.sim.sensor_errors import REAL_SWITCHES, RealWorld, real_mount, real_start  # noqa: E402
 from autonomy.sim.terrain import PRESETS, Terrain, deep_merge, lookup  # noqa: E402
 from make_terrain_world import build  # noqa: E402
 from terrain_eval import RTAB_DB_ENV, ROS_ENV_MAX, _api, _read, _wait_until, _wslenv, align_errors, footprint, plot_run, ros_cmd, win_to_wsl  # noqa: E402
@@ -114,7 +121,69 @@ def parse_case(text):
     if p[0] not in PRESETS or len(p) < 2:
         raise SystemExit(f"case {text!r}: need terrain:size, terrain one of {sorted(PRESETS)}")
     W, H = (18.0, 10.0) if p[1] == "open" else (float(v) for v in p[1].split("x"))
-    return dict(name=text.replace(":", "_"), terrain=p[0], W=W, H=H, walls=p[1] != "open", opts=set(p[2:]) | ({"untold"} if p[1] == "open" else set()))
+    real, speed, opts = set(), None, set(p[2:]) | ({"untold"} if p[1] == "open" else set())
+    for o in sorted(opts):                                                  # `real` = everything, `real-imu`, `real-slip` ... = that cause alone
+        if o == "real":
+            real |= set(REAL_SWITCHES)
+        elif re.fullmatch(r"real-v0?\.\d+", o):                               # real-v0.25: the field settings, but this fast (0.15 = real-slow)
+            real.add("slow")
+            speed = float(o[6:])
+        elif o.startswith("real"):
+            if o[5:] not in REAL_SWITCHES or o[4] != "-":
+                raise SystemExit(f"case {text!r}: {o!r} is not one of real, " + ", ".join("real-" + s for s in REAL_SWITCHES) + ", real-v0.25 (a speed in m/s)")
+            real.add(o[5:])
+    opts = {o for o in opts if not o.startswith("real")} | ({"acrylic"} if "walls" in real else set()) | ({"tag18"} if "tags" in real else set())
+    # the course (rocks, craters, start heading) is drawn from the name WITHOUT the real options: the same course as the plain case, so runs can be compared
+    same = "_".join(o for o in p if not o.startswith("real"))
+    return dict(name=text.replace(":", "_"), rng_name=same, terrain=p[0], W=W, H=H, walls=p[1] != "open", opts=opts, real=real, speed=speed)
+
+
+# ------------------------------------------------------------------------------------------------ the realistic mode (config `sim_real:`)
+def _axis_angle(R):
+    """3x3 rotation matrix -> "x y z angle" for a Webots rotation field."""
+    a = math.acos(max(-1.0, min(1.0, (np.trace(R) - 1.0) / 2.0)))
+    if a < 1e-9:
+        return "0 1 0 0"
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2.0 * math.sin(a))
+    return f"{v[0]:.6f} {v[1]:.6f} {v[2]:.6f} {a:.6f}"
+
+
+def _tilt_matrix(pitch, roll, yaw):
+    cy, sy, cp, sp, cr, sr = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch), math.cos(roll), math.sin(roll)
+    return np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1.0]]) @ np.array([[cp, 0, sp], [0, 1.0, 0], [-sp, 0, cp]]) @ np.array([[1.0, 0, 0], [0, cr, -sr], [0, sr, cr]])
+
+
+def shift_mounts(text, off):
+    """Tilt and lift both cameras of a generated world by `off` (sensor_errors.real_mount). The config keeps the old numbers: that is the point."""
+    num = r"[-\d.e]+"
+    for key, slot in (("front", "DEF CAMERA_SLOT Pose {"), ("rear", "DEF REAR_CAMERA_SLOT Pose {")):
+        i = text.index(slot)
+        m = re.compile(rf"translation ({num}) ({num}) ({num})").search(text, i)
+        o = off[key]
+        text = text[:m.start()] + f"translation {m.group(1)} {m.group(2)} {float(m.group(3)) + o['z']:.4f}" + text[m.end():]
+        m = re.compile(rf"rotation 0 1 0 ({num})").search(text, i)          # the slot's tilt (front) / the inner pose's (rear, behind the 180 deg turn)
+        if m is None or m.start() - i > 400:
+            raise RuntimeError(f"no camera tilt found in {slot}")
+        text = text[:m.start()] + "rotation " + _axis_angle(_tilt_matrix(float(m.group(1)) + o["pitch"], o["roll"], o["yaw"])) + text[m.end():]
+    return text
+
+
+def set_grip(text, g):
+    """Motor torque, joint friction and sand friction of a generated world."""
+    for pat, new, n in ((r"maxTorque 100\b", f"maxTorque {float(g['motor_torque_nm']):g}", 4), (r"dampingConstant 5\b", f"dampingConstant {float(g['joint_damping']):g}", 4),
+                        (r"coulombFriction \[ 0\.45 \]", f"coulombFriction [ {float(g['sand_friction']):g} ]", 1)):
+        text, k = re.subn(pat, new, text)
+        if k != n:
+            raise RuntimeError(f"world file: {pat} found {k} times, expected {n}")
+    return text
+
+
+def field_speed(v=None):
+    """What the rover drives with in the field, or the same with another top speed v (profiles.hardware of robot.yaml + 0.15 m/s of user_overrides.field.yaml): speed caps and safety distances."""
+    hw = yaml.safe_load(open(os.path.join(ROOT, "config", "robot.yaml"), encoding="utf-8"))["profiles"]["hardware"]
+    fld = yaml.safe_load(open(os.path.join(ROOT, "config", "user_overrides.field.yaml"), encoding="utf-8"))["hardware"]
+    return {"robot": {"v_max_mps": float(v or fld["robot"]["v_max_mps"])}, "approach": {"v_max_mps": float(v or fld["approach"]["v_max_mps"])},
+            "safety": {k: float(hw["safety"][k]) for k in ("margin_m", "cmd_delay_s")}}
 
 
 def make_features(case, rng, keep):
@@ -164,7 +233,8 @@ def clutter(case, rng, keep, feats, n_rocks, n_craters):
 
 def make_run(case, seed, tmp, salt=0):
     """-> dict(text = the world file, truth, rover = what the rover is told, start, dig, dump)."""
-    rng = np.random.default_rng([int(seed), *[ord(ch) for ch in case["name"]]])
+    rng = np.random.default_rng([int(seed), *[ord(ch) for ch in case.get("rng_name", case["name"])]])
+    real = case.get("real") or set()
     W, H = case["W"], case["H"]
     L = yaml.safe_load(open(os.path.join(ROOT, "config", "arena_2026.yaml"), encoding="utf-8"))
     sx, sy = 0.8, 0.8                                                       # layout frame: y down from the start corner
@@ -212,19 +282,46 @@ def make_run(case, seed, tmp, salt=0):
             return make_run(case, seed, tmp, salt + 1)
     # what the team would type in: start pose to within a hand's width and a few degrees, zone offsets from it as given
     told = (start[0] + float(rng.normal(0, 0.05)), start[1] + float(rng.normal(0, 0.05)), wrap(start[2] + float(rng.normal(0, math.radians(3)))))
+    zero = told                                                             # the point the zone offsets count from
+    if "start" in real:
+        ex_, ey_, ea_ = real_start(cfg["sim_real"], seed)
+        told = (start[0] + ex_, start[1] + ey_, wrap(start[2] + ea_))
+        zero = told                                                         # (the organisers give the zones in the arena, not from where the rover really stands)
     if "random" in case["opts"]:
-        told = (sx, H - sy, -math.pi / 4)                                   # the layout's start pose: only the point the zone offsets count from
+        zero = told = (sx, H - sy, -math.pi / 4)                                   # the layout's start pose: only the point the zone offsets count from
     rover = deep_merge(base, {
         "start_pose": dict(x=told[0], y=told[1], yaw=told[2], sigma_m=0.1, sigma_yaw=0.08), "yolo": {"enabled": False}, "features": {"lidar": False},
-        "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - told[0], y_m=dig[1] - told[1], tol_m=zc["accept_dig_m"]),
-                                              "dump": dict(x_m=dump[0] - told[0], y_m=dump[1] - told[1], tol_m=zc["accept_dump_m"])}}})
+        "mission": {"mode": "auto", "zones": {"enabled": True, "excavation": dict(x_m=dig[0] - zero[0], y_m=dig[1] - zero[1], tol_m=zc["accept_dig_m"]),
+                                              "dump": dict(x_m=dump[0] - zero[0], y_m=dump[1] - zero[1], tol_m=zc["accept_dump_m"])}}})
     if "tag18" in case["opts"]:
         rover = deep_merge(rover, {"vision": {"tag_size_m": 0.18}})         # else every tag looks 2.2 x as far away as it is
     if "untold" in case["opts"]:
         rover = deep_merge(rover, {"world": {"kind": "learned", "learned": {"box": [-4.0, -4.0, W + 8.0, H + 8.0]}}})
     else:
         rover = deep_merge(rover, {"lidar": {"grid_origin": [-0.5, -0.5], "grid_size_m": [W + 1.0, H + 1.0]}})
-    return dict(text=text, T=T, layers=T.truth_layers(), rover=rover, start=start, dig=dig, dump=dump, cfg=cfg,
+    if "walls" in real:
+        rover = deep_merge(rover, {"arena_edge": {"walls": "acrylic"}})     # as user_overrides.field.yaml: no position fixes from walls
+    if "slow" in real:
+        rover = deep_merge(rover, field_speed(case.get("speed")))
+    host, hidden = {}, {}                                                   # host: only the Webots controller gets this; hidden: for the run record
+    if real:
+        c = cfg["sim_real"]
+        host = {"sim_real": {"enabled": True, "seed": int(seed), "switches": sorted(real)}}
+        if "arm" in real:
+            host["mechanism"] = {"sim_arm_s": float(c["arm"]["dig_s"]), "sim_dump_s": float(c["arm"]["dump_s"])}
+        rover = deep_merge(rover, {"mission": {"zones": {"limits": {"run_s": float(c["limit_s"])}}}})
+        if "mount" in real:
+            off = real_mount(c, seed)
+            text = shift_mounts(text, off)
+            hidden["mount"] = {k: dict(pitch_deg=round(math.degrees(o["pitch"]), 2), roll_deg=round(math.degrees(o["roll"]), 2), yaw_deg=round(math.degrees(o["yaw"]), 2),
+                                       z_m=round(o["z"], 3)) for k, o in off.items()}
+        if "grip" in real:
+            text = set_grip(text, c["grip"])
+            hidden["grip"] = dict(c["grip"])
+        if "start" in real:
+            hidden["start_told_wrong_by"] = dict(m=round(math.hypot(ex_, ey_), 3), deg=round(math.degrees(ea_), 1))
+        hidden.update(RealWorld(deep_merge(json.loads(json.dumps({k: cfg[k] for k in ("sim_real", "robot", "camera")})), host)).constants())
+    return dict(text=text, host=host, hidden=hidden, T=T, layers=T.truth_layers(), rover=rover, start=start, dig=dig, dump=dump, cfg=cfg,
                 scoops=int((cfg["mission"]["zones"].get("dig") or {}).get("scoops", 1)))
 
 
@@ -445,6 +542,37 @@ STEER = {"explorer": {"controller": "pursuit", "odom_source": "fused"},
          "terrain": {"enabled": True, "use": {"planner": True, "safety": True, "speed": True}, "route": {"enabled": True}}}
 
 
+def run_length(case, args):
+    """(cycles, time limit s) of a run: the command line, else 3 cycles in 600 s for a realistic case (sim_real.cycles / limit_s), else zone_eval's defaults."""
+    zc, sr = zone_cfg(), base_cfg()["sim_real"]
+    c, lim = getattr(args, "cycles", None), getattr(args, "sim_limit", None)
+    if case.get("real"):
+        return int(c or sr["cycles"]), float(lim or sr["limit_s"])
+    return int(c or zc["cycles"]), float(lim or zc["sim_limit_s"])
+
+
+def more_scores(rows, run, case, rec, tmp):
+    """Judges a run driven with a mission profile (mission.profiles.use, e.g. cac10) by what counts in the competition: how much of every dump lands on the berm
+    target, from the TRUE pose (tools/berm_score.py). It replaces the older distance rule for dumps, which knew nothing about the heading."""
+    f = os.path.join(tmp, "rover_overrides.json")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            ov = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not ((ov.get("mission") or {}).get("profiles") or {}).get("use"):
+        return {}
+    import berm_score
+    from autonomy.mission import apply_profile
+    cfg = load_config(profile="webots", overrides=ov)
+    apply_profile(cfg)
+    b = berm_score.score(rows, berm_score.params(cfg, case["W"], case["H"]), float(rec.get("limit_s") or cfg["mission"]["zones"]["limits"]["run_s"]), int(cfg["mission"]["cycles_total"]))
+    scoops = int((cfg["mission"]["zones"].get("dig") or {}).get("scoops", 1))
+    old = [x for x in rec["fails"] if not (x.startswith("dump ") and x.endswith(" m off"))
+           and not (" digs, planned " in x and len(rec.get("digs") or []) == int(cfg["mission"]["cycles_total"]) * scoops)]
+    return dict(berm=b, fails=old + b["fails"])
+
+
 def run_one(case, seed, args, extra):
     slot = getattr(args, "slot", None)                                      # other tools (moved_rocks.py) build their own args
     cfg0 = base_cfg()
@@ -456,7 +584,11 @@ def run_one(case, seed, args, extra):
     tag = f"{case['name']}_{args.nav}_s{seed}{args.label}"
     rec = dict(case=case["name"], seed=seed, nav=args.nav, label=args.label, dir=tmp)
     run = make_run(case, seed, tmp)
-    ov = deep_merge(run["rover"], {"mission": {"cycles_total": args.cycles}, "explorer": {"odom_source": "fused", "native_fallback": False}})
+    cycles, limit_s = run_length(case, args)
+    rec.update(cycles=cycles, limit_s=limit_s)
+    if case.get("real"):
+        run["rover"]["mission"]["zones"]["limits"]["run_s"] = limit_s       # the rover knows how long an attempt lasts
+    ov = deep_merge(run["rover"], {"mission": {"cycles_total": cycles}, "explorer": {"odom_source": "fused", "native_fallback": False}})
     if args.nav == "explorer":
         ov = deep_merge(ov, STEER)
     ov = deep_merge(deep_merge(ov, extra), slot_overrides(plan))
@@ -466,13 +598,16 @@ def run_one(case, seed, args, extra):
     text = json.dumps(brain_ov)
     assert len(text) < ROS_ENV_MAX
     json.dump(ov, open(os.path.join(tmp, "rover_overrides.json"), "w"), indent=1)
+    if run["host"]:                                                         # what the rover is NOT told
+        rec["real"] = run["hidden"]
+        json.dump(run["hidden"], open(os.path.join(tmp, "sim_real_hidden.json"), "w"), indent=1)
     log = os.path.join(tmp, "ros.log")
     zc = run["cfg"]["zone_eval"]
     port, rows, st, wb, ros, fh, note = plan["dashboard"], [], {}, None, None, None, ""
     env = brain_env(text, tmp, plan if slot is not None else None)     # up AND down get the same one
     t_wall = time.time()
     try:
-        wb = WebotsRun("zone", world_text=run["text"], overrides=ov, dashboard=False, realtime=True, autostart=False, stage=6, render=args.render,
+        wb = WebotsRun("zone", world_text=run["text"], overrides=deep_merge(ov, run["host"]), dashboard=False, realtime=True, autostart=False, stage=6, render=args.render,
                        env={"CATERPILLAR_IO_SERVER": "1"}, rc=slot_run_config(plan))
         shutil.copytree(os.path.join(ROOT, "worlds", "textures"), os.path.join(wb.dir, "worlds", "textures"), dirs_exist_ok=True)
         wb.start(ready=lambda: True)
@@ -509,14 +644,15 @@ def run_one(case, seed, args, extra):
                 rows.append(dict(t=t - t0, truth=[float(v) for v in st["truth"][:3]], pose=[p["x"], p["y"], p["yaw"]] if p else None, err=p.get("err"),
                                  state=st.get("mission"), step=st.get("step"), nav=st.get("nav"), dist=float(st.get("dist_total") or 0.0), cmd=st.get("cmd"),
                                  lim=(st.get("safety") or {}).get("limit") if isinstance(st.get("safety"), dict) else None))
-            if st.get("mission") in ("DONE", "FAULT") or t - t0 > args.sim_limit:
+            if st.get("mission") in ("DONE", "FAULT") or t - t0 > limit_s:
                 break
             time.sleep(args.poll)
         rec.update(state=st.get("mission"), reason=(note or st.get("reason") or "")[:160], t=round(rows[-1]["t"], 1) if rows else None, zone=st.get("zone_log"),
                    speed=round(rows[-1]["t"] / max(time.time() - (w0 or t_wall), 1), 2) if rows else None)
         with open(os.path.join(tmp, "rows.jsonl"), "w") as f:
             f.writelines(json.dumps(r) + "\n" for r in rows)
-        rec.update(score(rows, run, case, args.cycles))
+        rec.update(score(rows, run, case, cycles))
+        rec.update(more_scores(rows, run, case, rec, tmp))
         if st.get("mission") != "DONE":
             rec["fails"].insert(0, f"ended in {st.get('mission')}: {rec['reason']}")
         rec.update(align_errors(_read(log).splitlines()) if args.nav == "explorer" else {})
@@ -559,9 +695,9 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--case", nargs="+", default=["flat:9x5"])
     ap.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
-    ap.add_argument("--cycles", type=int, default=zc["cycles"])
+    ap.add_argument("--cycles", type=int, default=None)
     ap.add_argument("--nav", default="explorer", choices=("explorer", "native", "nav2"))
-    ap.add_argument("--sim-limit", type=float, default=zc["sim_limit_s"])
+    ap.add_argument("--sim-limit", type=float, default=None)
     ap.add_argument("--wall", type=float, default=zc["wall_s"])
     ap.add_argument("--poll", type=float, default=zc["poll_s"])
     ap.add_argument("--render", action="store_true")
@@ -589,7 +725,7 @@ def main():
                 f.write(json.dumps(rec, default=str) + "\n")
             print(f"{'PASS' if not rec['fails'] else 'FAIL'} {c} {a.nav} s{seed}{a.label}: {rec.get('state')} t={rec.get('t')} digs={[d['err'] for d in rec.get('digs', [])]} "
                   f"dumps={[d['err'] for d in rec.get('dumps', [])]} wall={rec.get('wall_clear_m')} rock={rec.get('rock_clear_m')} path x{rec.get('path_ratio')} ellipse={rec.get('ellipse_in')} "
-                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {'; '.join(rec['fails'])}", flush=True)
+                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} berm={[round(100 * d['share']) for d in (rec.get('berm') or {}).get('dumps', [])]} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {'; '.join(rec['fails'])}", flush=True)
             d = rec.get("detect")
             if isinstance(d, dict):
                 print(f"   learned by itself: rocks {d['rock']['found']}/{d['rock']['truth']}, craters {d['crater']['found']}/{d['crater']['truth']}, "

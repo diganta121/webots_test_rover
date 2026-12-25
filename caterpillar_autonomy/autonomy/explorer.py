@@ -34,6 +34,7 @@ class ExternalDrive:
         self.goal = None              # dict(seq, x, y, yaw, key, world) of the goal to drive to (robot frame at time t)
         self.sent = None              # dict of the goal last handed to brain_node (pending() returns it once)
         self._pending = False
+        self.ready = True                # False while Nav2 is not active (NavWatch): stand, count nothing, send the goal when it is back
         self.partial = False             # the route being driven ends before the goal (set by brain_node from core.route.result)
         self.fails = 0                # aborts / short arrivals on this leg
         self.retry_at = None          # time to send the goal again after a failure
@@ -77,6 +78,9 @@ class ExternalDrive:
         self.results = (self.results + [(round(t, 2), int(seq), ("succeeded " if ok else "failed ") + text)])[-10:]
         if self.goal is None or seq != self.goal["seq"]:
             return                                    # an old goal's result
+        if not self.ready:                               # Nav2 is not up: no failure of this way
+            self._cmd, self.retry_at = None, float(t) + float(self.c["retry_s"])
+            return
         self._cmd = None
         if self.lad is not None:
             if not self.lad.active:                      # one failure is enough: Pure Pursuit cannot steer round anything, trying the same path again cannot help
@@ -103,6 +107,9 @@ class ExternalDrive:
         Returns ((v, w), failure text or None)."""
         self._active_t = float(t)
         self.cancel_wanted = False
+        if not self.ready:                              # Nav2 is not active: stand. The goal is new again when it is back
+            self.goal, self._cmd, self._pending = None, None, False
+            return (0.0, 0.0), None
         world = pose.to_world(S) if pose is not None else None
         new_leg = self.goal is None or self.goal["key"] != key
         if new_leg:
@@ -315,6 +322,33 @@ def path_yaws(path):
 
 
 NAVIGATE, FOLLOW = "navigate", "follow"          # the two Nav2 actions: NavigateToPose (Smac plans) | FollowPath (OUR route)
+
+
+class NavWatch:
+    """Is Nav2 really active? Its lifecycle manager gives up for good when one node is late at the start (Webots 2026-12-25: the controller was, and the
+    rover crept about for minutes with every goal rejected). Pure logic: update(now, active) -> "restart" when the manager must be asked again."""
+
+    def __init__(self, cfg):
+        c = cfg["explorer"]
+        self.start_s, self.again_s = float(c.get("nav2_start_s", 45.0)), float(c.get("nav2_restart_s", 40.0))
+        self.active, self.since, self.asked, self.restarts = False, None, None, 0
+
+    def update(self, now, active):
+        """active: True / False = the manager's answer, None = no answer (yet)."""
+        if self.since is None:
+            self.since = now
+        if active is True:
+            self.active, self.since, self.asked = True, now, None
+            return None
+        if active is False and self.active:                  # was up, went down: the clock starts now
+            self.active, self.since = False, now
+        if self.active:
+            return None                                      # a missing answer alone is not a failure
+        if now - self.since >= self.start_s and (self.asked is None or now - self.asked >= self.again_s):
+            self.asked = now
+            self.restarts += 1
+            return "restart"
+        return None
 
 
 class ActionChooser:

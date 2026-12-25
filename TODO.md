@@ -1,5 +1,32 @@
 # TODO
 
+## Later (owner, 2026-12-25: noted, do not start yet)
+- [ ] 🟢 **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
+  faster on the next trips. Start points: `terrain/route.py own_track`, `terrain/safe_memory.py` (proven ground), speed table `terrain.speed_factor`. Keep: a
+  thing that appears on the lane later must still stop the rover (live depth and safety outrank "proven")
+- [ ] 🟢 Skills: a subagent adapts the Antigravity skills for Claude, and writes one skill for working efficiently on this project with Webots (start, watch, score, replay, sync the simulator copy)
+- [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
+
+## Next session: go on here
+- [x] Clear walls, wall fix off, 3 cycles / 600 s (2026-12-25): easy 355 s, easy3 352 s, easy2 297 s, medium 417 s, all PASS, one run each; virtual walls still on, up to 0.35 m/s, perfect sensors
+- [x] `nw_*` runs: clear walls, wall fix and virtual walls off, but scan matching STILL ON (it can lock onto walls): not a no-wall proof
+- [ ] 🔴 The same with `competition.no_walls: true` (virtual walls off too), then `:real`, then 0.15 / 0.20 / 0.25 m/s, 3 layouts each
+- [ ] 🟡 Nav2 watch (`autonomy/explorer.py NavWatch`, `brain_node._tick_navwatch`): Nav2 that failed to start is started again, the rover stands until then; check in Webots (`explorer.nav2_start_s / nav2_restart_s` still have to be committed in `config/robot.yaml`, defaults are in the code)
+- [ ] 🟡 Agents were at work when the session ended, their files may be half done and are NOT committed: dump on the berm (`mission.py`, `zone_run.py`, `tools/berm_score.py`), no walls (`arena_edge.py`, `wall_fix.py`, `tools/no_wall_proof.py`), realistic simulator (`tools/zone_eval.py`, `sim_real:`), real recordings (`tools/replay_*.py`, `docs/REAL_DATA_*.md`), fault tables, `perf/terrain-step`
+- [ ] 🟡 Full test suite on the final code, then push (nothing of 2026-12-24/25 is pushed)
+
+## Found in the real rover recordings (2026-12-25; `caterpillar_autonomy/docs/REAL_DATA_ODOMETRY.md`, `REAL_DATA_FLOOR_MAP.md`)
+- [ ] 🔴 **Owner, at the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
+- [ ] 🔴 Owner: camera bracket is loose (about 2 deg between days); stiffen, then measure height, pitch, roll and the sideways place (lens looks 0.24 m left of the turning centre)
+- [ ] 🔴 Owner: record raw wheel counts and a 2 m tape drive with a tag ahead: no recording holds usable encoder data, `counts_per_rev` is unproven; speed was 2.3 x the command
+- [ ] 🟡 Being fixed on `perf/terrain-step`: broken accelerometer believed (g/4 read, 42 deg false roll), gravity clock on the ROS path, attitude at picture time, one camera mount
+- [ ] 🟡 After that merge: camera odometry drops to the floor model when the IMU is 0.1 s late (84 % of real pictures); `creep_mps` 0.05 and `quality_overrule` 0.4 only after the smooth-wall case passes in Webots
+
+## Competition rules against the code (2026-12-25, found in the review)
+- [ ] 🔴 **Walls may not be used** (CAC 2027): `ekf.wall_fix`, `arena_edge.virtual_walls` and walls in the maps. Make the rover pass with both off and `:acrylic`; write the proof for the judges
+- [ ] 🔴 **3 full cycles inside 600 s** (owner 2026-12-25) at a speed the real rover can drive (field setting today: 0.15 m/s), with arm times counted
+- [ ] 🔴 `medium`: still drives into the small crater in some runs (fin2 layout 1, 2026-12-25): -30 each in the competition
+
 ## Nav2 on the 3D floor map is the default (2026-12-25; branch `nav/realsense-explorer`, results in `caterpillar_autonomy/EXPLORER.md`)
 - [x] `--nav explorer` is the default start (`rover.sh`, `rover.ps1`, `bringup.launch.py`); Smac 2D + Regulated Pure Pursuit; floor map steers in the simulators, records only on `hw` — aec770e
 - [x] One ladder for a blocked way, routes that always have a next move (`full / steep / tight / partial`), own route process, `brain_fast` thread for IMU and state, camera odometry fusion, crater ring, quality of every camera answer — aec770e, c7bcdd8

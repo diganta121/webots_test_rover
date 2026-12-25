@@ -311,7 +311,33 @@ class FaultWrap:
         return self._fw_io.apply(cmd)
 
 
+class RealWrap:
+    """Healthy but imperfect sensors and wheels around the Webots adapter (config `sim_real:`, autonomy/sim/sensor_errors.RealWorld). Everything else of the
+    adapter is forwarded, also assignments."""
+
+    def __init__(self, io, cfg):
+        from autonomy.sim.sensor_errors import RealWorld
+        object.__setattr__(self, "_rw_io", io)
+        object.__setattr__(self, "real", RealWorld(cfg))
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_rw_io"), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._rw_io, name, value)
+
+    def read_frame(self):
+        return self.real.frame(self._rw_io.read_frame())
+
+    def apply(self, cmd):
+        return self._rw_io.apply(self.real.command(cmd))
+
+
 def maybe_wrap(io, cfg, log=None):
-    """The adapter itself when `cfg["faults"]` is empty / missing (no behaviour change at all), else a FaultWrap around it."""
+    """The adapter itself when `cfg["faults"]` is empty / missing (no behaviour change at all), else a FaultWrap around it. The realistic mode (`sim_real:`,
+    off by default) sits inside: an injected fault hits the already imperfect sensor."""
+    r = cfg.get("sim_real") or {}
+    if r.get("enabled", False) and r.get("switches"):
+        io = RealWrap(io, cfg)
     items = cfg.get("faults") or []
     return FaultWrap(io, parse_schedule(items), log) if items else io

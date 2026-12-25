@@ -266,10 +266,17 @@ class OneMountTests(IsolatedTest):
 
     def test_one_block_for_both(self):
         c, w = self.load()
-        for k in ("x_m", "y_m", "z_m", "pitch_deg", "roll_deg"):
+        for k in ("y_m", "z_m", "pitch_deg", "roll_deg"):
             self.assertEqual(c["camera"][k], c["depth"][k], k)
             self.assertEqual(c["camera"][k], c["realsense_mount"][k], k)
         self.assertEqual(w, [])
+
+    def test_depth_stays_cautious_until_the_forward_place_is_measured(self):
+        c, _ = self.load()
+        self.assertEqual((c["depth"]["x_m"], c["camera"]["x_m"]), (0.0, 0.2))       # obstacles count as 20 cm nearer: the rover stops earlier, never later
+        self.assertTrue(any("not measured" in w for w in c["_config_notes"]))
+        c, _ = self.load(realsense_mount={"x_verified": True})
+        self.assertEqual(c["depth"]["x_m"], 0.2)
 
     def test_the_old_camera_height_is_refused_loudly(self):
         c, w = self.load(camera={"z_m": 0.366})

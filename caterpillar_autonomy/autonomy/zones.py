@@ -6,7 +6,8 @@ PoseCheck  a cross-check of the pose against what the sensors SEE, so a wrong po
              * tags: a tag that is seen must be where the map says it should be (position error against a gate that grows with the filter
                uncertainty and the range); tags that should be in view (in front of the camera, close enough, facing it) must show up
                within a few seconds
-             * LiDAR walls: the ranges the arena walls would give from this pose against the measured ones (measured beyond the wall = impossible)
+             * LiDAR walls: the ranges the arena walls would give from this pose against the measured ones (measured beyond the wall = impossible);
+               off with competition.no_walls
            It only warns ("pose doubtful") and says why; it never drives anything.
 Frames: everything here is the internal frame (x right, y up, yaw CCW); the layout zones are converted once per call from the display frame.
 """
@@ -15,6 +16,7 @@ from collections import deque
 
 import numpy as np
 
+from .arena_edge import arena_rect, walls_allowed
 from .mathutil import wrap
 
 
@@ -31,7 +33,8 @@ class ZoneMap:
         self.cfg = cfg
 
     def rects(self):
-        """{key: (label, x0, x1, y0, y1)} in the internal frame, plus the arena as key '_arena'. Empty when there is no layout."""
+        """{key: (label, x0, x1, y0, y1)} in the internal frame, plus the arena as key '_arena' (not with competition.no_walls). Empty when there
+        is no layout."""
         w = self.cfg.get("_world")
         out = {}
         if w is not None:
@@ -39,17 +42,19 @@ class ZoneMap:
                 H = w.H
                 for k, z in w.zones_display().items():
                     out[k] = (z["label"], z["x"], z["x"] + z["w"], H - (z["y"] + z["h"]), H - z["y"])
-                out["_arena"] = ("arena", 0.0, w.W, 0.0, H)
+                if walls_allowed(self.cfg):
+                    out["_arena"] = ("arena", 0.0, w.W, 0.0, H)
                 return out
             except Exception:
                 out = {}
-        a = (self.cfg.get("sim") or {}).get("arena")
-        if a:
-            out["_arena"] = ("arena", a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2)
+        r = arena_rect(self.cfg) if walls_allowed(self.cfg) else None
+        if r is not None:
+            out["_arena"] = ("arena", *r)
         return out
 
     def probs(self, x, y, sigma):
-        """{zone key: probability the true position is in it}, plus 'between' (arena floor outside every zone) and 'outside' (beyond the walls)."""
+        """{zone key: probability the true position is in it}, plus 'between' (arena floor outside every zone) and 'outside' (beyond the walls).
+        Without the walls (competition.no_walls) 'between' is everything outside the zones."""
         sd = max(float(sigma), 0.03)
         rs = self.rects()
         p = {}
@@ -61,6 +66,8 @@ class ZoneMap:
             inside = _mass(x0, x1, x, sd) * _mass(y0, y1, y, sd)
             p["between"] = max(inside - sum(p.values()), 0.0)
             p["outside"] = max(1.0 - inside, 0.0)
+        elif p:
+            p["between"] = max(1.0 - sum(p.values()), 0.0)
         return p
 
     def readout(self, pose, std):
@@ -143,12 +150,11 @@ class PoseCheck:
 
     def lidar(self, t, xy, pose, std):
         """xy: scan points in the robot frame (N, 2) at the pose `pose`. Updates the wall-consistency score."""
-        if not self.c.get("lidar_walls", True) or xy is None or len(xy) < 20:
+        if not self.c.get("lidar_walls", True) or not walls_allowed(self.cfg) or xy is None or len(xy) < 20:
             return
-        a = (self.cfg.get("sim") or {}).get("arena")
-        if not a:
+        rect = arena_rect(self.cfg)
+        if rect is None:
             return
-        rect = (a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2)
         step = max(1, len(xy) // 180)
         p = np.asarray(xy)[::step]
         rng = np.hypot(p[:, 0], p[:, 1])

@@ -13,7 +13,7 @@ from autonomy.types import DriveCommand, SensorFrame
 
 
 def cfg(**over):
-    return load_config(profile="hardware", stage=6, overrides=dict({"features": {"lidar": False}}, **over))
+    return load_config(profile="hardware", stage=6, overrides=dict({"features": {"lidar": False}, "competition": {"no_walls": False}}, **over))
 
 
 def drive(s, pts, v=0.0, w=0.0, n=30, src="depth"):

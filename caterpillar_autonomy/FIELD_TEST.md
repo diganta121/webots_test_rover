@@ -8,7 +8,15 @@ except the old `main_real.py` start (section 7). One person keeps a hand on the 
 - Turn the RC transmitter on only to test the stop in section 6 (CH5 up = manual = the program sends zero).
 - Write down the version you are leaving: `git log --oneline -1` (needed to go back, section 7).
 - Settings file (once): `cd ~/webots_test_rover/caterpillar_autonomy && cp -n config/user_overrides.field.yaml config/user_overrides.yaml`.
+- **An older settings file is NOT replaced by that command.** Look at the difference: `diff config/user_overrides.field.yaml config/user_overrides.yaml`. The lines
+  `swap_sides`, `invert_turn`, `invert_forward` must be the ones you check next.
+- **DIRECTION CHECK, before anything else drives. Wheels raised, hand on the power cut-off:** in the dashboard give a short forward, then a short left turn. Forward: all
+  wheels roll forward. **Left turn: right wheels forward, left wheels backward.** On 2026-12-16 the rover turned the WRONG way in every turn (recording), and the settings
+  of today flip the turn the same way; they are only right if the motor wiring was changed after that day. Wrong: change `invert_turn` (or `invert_forward`), restart, check again.
   Without it the motors can run the wrong way round, and `rover.sh up hw` refuses to start.
+
+- **Camera by tape** (tighten the bracket first): lens height, forward distance from the middle of the wheelbase, sideways distance. Enter them under `realsense_mount:`
+  in `config/user_overrides.yaml` (`z_m`, `x_m`, `y_m`), then `x_verified: true`. Until then obstacles count as 20 cm nearer (stops earlier). Delete old `camera.z_m` lines.
 
 ## 2. Build (after every `git pull` or checkout)
 ```bash

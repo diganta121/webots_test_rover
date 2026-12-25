@@ -7,6 +7,7 @@ import math
 import cv2
 import numpy as np
 
+from .arena_edge import arena_rect, walls_allowed
 from .mathutil import clamp, wrap
 from .types import LidarScan
 
@@ -219,11 +220,10 @@ class OccupancyGrid:
                     mask[iy, ix] = True
 
     def set_prior(self, cfg, rocks=True, poles=True):
-        """Prior map from the arena layout (internal frame): outer walls, rocks, tag poles."""
+        """Prior map from the arena layout (internal frame): outer walls (never with competition.no_walls), rocks, tag poles."""
         self.prior[:] = False
-        a = cfg["sim"]["arena"]
-        x0, x1, y0, y1 = a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
-        for (xa, ya, xb, yb) in ((x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)):
+        x0, x1, y0, y1 = arena_rect(cfg) if walls_allowed(cfg) else (0.0,) * 4
+        for (xa, ya, xb, yb) in ((x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)) if x1 > x0 else ():
             n = int(max(abs(xb - xa), abs(yb - ya)) / (self.res * 0.5)) + 1
             for k in range(n + 1):
                 ix, iy = self.world_to_cell(xa + (xb - xa) * k / n, ya + (yb - ya) * k / n)

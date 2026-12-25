@@ -36,6 +36,7 @@ hardware:
     pitch_deg: -1.0            # + = DOWN. +0.7 (2026-12-12), -0.6 .. -1.6 (2026-12-16), a note says -5.6 on 2026-12-22
     roll_deg: 2.3              # + = left side up. -0.4 (2026-12-12), +0.7 then +2.0 .. +2.5 (2026-12-16, after a bump): the mount is loose, tighten it first
     y_m: 0.0                   # MEASURE: CAD says 0.16 (left)
+    x_verified: false          # true ONLY after measuring x_m by tape (lens ahead of the middle of the wheelbase; CAD says 0.20). false = depth obstacles count as nearer
   depth:
     enabled: true
   features:

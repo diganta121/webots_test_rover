@@ -18,7 +18,7 @@ import numpy as np
 
 from . import navigator as nv
 from .config import ROOT, world_kind
-from .arena_edge import ArenaEdge
+from .arena_edge import ArenaEdge, box_marks, search_cfg, walls_allowed
 from .wall_fix import WallFix, one_line
 from .pose_error import PoseError
 from .depth import DepthProcessor
@@ -190,13 +190,15 @@ class AutonomyCore:
         if self.yolo:
             self.yolo.map = self.obstacles
         self.edge = ArenaEdge(cfg)                                  # virtual walls + 'outside the arena' filter (acrylic walls, people)
-        self.wall_fix = None if (self.learned or self.edge.acrylic or not cfg["ekf"].get("wall_fix", True)) else \
+        self.wall_fix = None if (not walls_allowed(cfg) or self.learned or self.edge.acrylic or not cfg["ekf"].get("wall_fix", True)) else \
             WallFix(cfg["sim"]["arena"]["w"], cfg["sim"]["arena"]["h"])       # zone missions: x / y from the known outer walls
         self.edge_stats = dict(lidar_out=0, yolo_out=0, fence=0)
+        if not walls_allowed(cfg):
+            self._event("arena walls are not used (competition.no_walls): no position fix, map, route or stop comes from them", "INFO", "core")
         self.zonemap, self.pcheck = ZoneMap(cfg), PoseCheck(cfg)    # where we are in the arena + is the pose believable (dashboard, narrative)
         try:
             self.role_warnings = role_problems(cfg)        # mission roles in the wrong zone (2026 rules): health panel + run log
-            self.role_warnings += list(cfg.get("_config_warnings") or [])     # user_overrides.yaml entries dropped (wrong type)
+            self.role_warnings += list(cfg.get("_config_warnings") or []) + list(cfg.get("_config_notes") or [])     # user_overrides.yaml entries dropped (wrong type)
         except Exception as e:                             # advisory only: never stops the rover from starting
             self.role_warnings = [f"mission role check failed: {e!r}"]
         self.zone, self.plaus, self._zone_key = None, None, None
@@ -210,7 +212,7 @@ class AutonomyCore:
         self.vo = GroundVO(cfg, self.cam) if (self.f["vo"] and self.f["camera"]) else None
         fu = cfg["odometry"].get("fuse") or {}
         self.fuse = OdomFuse(cfg, self._event) if fu.get("enabled") else None      # cameras + LiDAR correct the wheel distance (odomfuse.py)
-        self.lodo = LidarOdom(fu) if self.fuse is not None and self.f["lidar"] and fu.get("lidar", True) else None
+        self.lodo = LidarOdom(fu) if self.fuse is not None and self.f["lidar"] and fu.get("lidar", True) and walls_allowed(cfg) else None      # scans of the walls
         self._lodo_base, self._dl, self.fuse_error = None, 0.0, ""
         self._att_log = collections.deque(maxlen=300)          # (t, roll, pitch) of every control step: the attitude of a picture taken a little earlier
         self._vo_depth = collections.deque(maxlen=6)           # the last depth frames, for the picture of the same moment
@@ -249,7 +251,7 @@ class AutonomyCore:
             from .ai.monodepth import MonoDepthRunner
             self.md = MonoDepthRunner(cfg["ai"]["monodepth"], self.cam, cfg["camera"], self._event, lockstep=(vmode == "inline"))
         self.markers_mem = MarkerMemory(cfg)
-        self.coverage = CoverageMap(cfg)
+        self.coverage = CoverageMap(search_cfg(cfg))
         self.planner = SearchPlanner(cfg, self.coverage, lambda: self.grid,
                                      lambda: [o for o in self.obstacles.confirmed() if o["src"] != "layout"])
         self.lat = dict(camera_ms=0.0, lidar_ms=0.0)
@@ -321,10 +323,14 @@ class AutonomyCore:
         if cfg["memory"]["load_map"]:
             for line in self.memory.load(self):
                 self._event(line, "INFO", "memory")
-        if self.map3d is not None and cfg["map3d"].get("load", True):     # its own switch: the 2-D grid may stay unloaded; the 3-D map is there before the rover moves
+        want = [k for k, m in (("map3d", self.map3d), ("terrain", self.terrain)) if m is not None and (cfg.get(k) or {}).get("load", True)]
+        if want and not walls_allowed(cfg):                         # a map of an earlier run can hold walls (and rocks)
+            self._event("saved maps not loaded (competition.no_walls): " + ", ".join(want), "INFO", "memory")
+            want = []
+        if "map3d" in want:     # its own switch: the 2-D grid may stay unloaded; the 3-D map is there before the rover moves
             for line in self.memory.load_map3d(self):
                 self._event(line, "INFO", "memory")
-        if self.terrain is not None and (cfg.get("terrain") or {}).get("load", True):      # the floor map: its own switch, also before the rover moves
+        if "terrain" in want:      # the floor map: its own switch, also before the rover moves
             for line in self.memory.load_terrain(self):
                 self._event(line, "INFO", "memory")
         if cfg["memory"]["resume_pose"]:
@@ -442,12 +448,17 @@ class AutonomyCore:
                     known = tr.drivable_cells()          # where the floor map has measured the ground from near, it decides (medium, 2026-12-25: a way of
                     if known is not None:                # 6 m home existed, the old grid had closed it). A LiDAR hit is other evidence and stays.
                         occ &= ~known
-                occ |= sample_mask(g.prior, g, emap)  # the arena walls always
-            if flat:
-                blank = np.zeros((emap.ny, emap.nx), np.uint8)               # class 0 = unknown: slower than easy ground, never a wall
-                return self.route.update(t, emap, blank, None, occ, (pose.x, pose.y), self.nav.goal_w, self.grid.body_radius_m() - float(self.grid.extra))
-            return self.route.update(t, tr.emap, tr.classes, tr.seen_now, occ, (pose.x, pose.y), self.nav.goal_w,
-                                     self.grid.body_radius_m() - float(self.grid.extra), tr.suspect(), tr.trav.slope)       # extra: swelling while stuck, not the body
+                occ |= sample_mask(g.prior, g, emap)  # the arena walls always (none in it with competition.no_walls)
+            ladder = self.route.marks
+            self.route.marks = list(ladder) + ([] if self.learned else box_marks(self.cfg))       # competition.keep_in_box: dearer near the edge of the box
+            try:
+                if flat:
+                    blank = np.zeros((emap.ny, emap.nx), np.uint8)           # class 0 = unknown: slower than easy ground, never a wall
+                    return self.route.update(t, emap, blank, None, occ, (pose.x, pose.y), self.nav.goal_w, self.grid.body_radius_m() - float(self.grid.extra))
+                return self.route.update(t, tr.emap, tr.classes, tr.seen_now, occ, (pose.x, pose.y), self.nav.goal_w,
+                                         self.grid.body_radius_m() - float(self.grid.extra), tr.suspect(), tr.trav.slope)       # extra: swelling while stuck, not the body
+            finally:
+                self.route.marks = ladder
         except Exception as e:                                              # noqa: BLE001
             self._event_once("route", f"route over the floor map failed, driving without it: {e!r}", "ERROR", "nav", 30.0)
             return None
@@ -1635,7 +1646,7 @@ class AutonomyCore:
 
     def _wall_update(self, xy, t):
         """Zone mission (tags only in the start zone): correct x or y from an arena wall in view (wall_fix.py)."""
-        if self.wall_fix is None or self.start_fix is not None or not self.mission.zone.active or not self.ekf.initialised or hasattr(self.ekf, "members"):
+        if self.wall_fix is None or not walls_allowed(self.cfg) or self.start_fix is not None or not self.mission.zone.active or not self.ekf.initialised or hasattr(self.ekf, "members"):
             return
         pre = self.ekf.x.copy()
         r = self.wall_fix.update(xy, self.ekf, self.pose_error, t)
@@ -1724,7 +1735,8 @@ class AutonomyCore:
         if self.slam is not None:
             if sc["landmarks"] and self.ekf.pos_std < 0.8:                    # (a) rocks / poles as landmarks
                 self._landmark_update(scan.xy)
-            if self._scan_n % every == 0 and self.ekf.pos_std < 1.0:   # (b) scan-to-map match
+            walls = walls_allowed(self.cfg)                            # a match fits whatever is in view, mostly walls: competition.no_walls = no match, no loop
+            if walls and self._scan_n % every == 0 and self.ekf.pos_std < 1.0:   # (b) scan-to-map match
                 sp = max(self.ekf.pos_std / math.sqrt(2), 0.03)
                 sy = math.sqrt(max(self.ekf.P[2, 2], 1e-4))
                 r = self.slam.match_scan(t, self.ekf.x, sp, sy, scan.xy, self.grid, lxy, min_points=min_points)
@@ -1744,7 +1756,7 @@ class AutonomyCore:
             if self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy, min_points=min_points):           # (c) keyframes, loops, optimisation
                 self._kf_since_opt += 1
                 # zone mission: tags and walls are absolute; a look-alike corner of a small arena (score 0.6) moved the pose 0.45 m
-                loop = self.slam.find_loop() if not self.mission.zone.active else None
+                loop = self.slam.find_loop() if walls and not self.mission.zone.active else None
                 if loop is not None:
                     self.ekf.apply_correction(loop["T"], loop["sigma"])
                     self._event(f"LOOP CLOSURE keyframe {loop['k']} <-> {loop['j']}, score {loop['score']:.2f}", "INFO", "slam",

@@ -175,6 +175,10 @@ def one_mount(raw, user, over):
                 out.append(f"{name}.{k} = {w:g} contradicts {src}.{k} = {v:g}: the RealSense is one device, {v:g} is used for both. "
                            f"Measure it, set realsense_mount.{k} and delete {name}.{k}")
         block[k] = raw["depth"][k] = raw["camera"][k] = v
+    if not block.get("x_verified") and "x_m" not in mine["depth"] and raw["depth"]["x_m"] > 0.0:
+        raw["_config_notes"].append(f"realsense_mount.x_m = {raw['depth']['x_m']:g} is not measured: depth obstacles are taken as that much NEARER (depth.x_m 0) until you measure it and set "
+                   "realsense_mount.x_verified: true")
+        raw["depth"]["x_m"] = 0.0
     return out
 
 
@@ -207,6 +211,7 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     if stage is not None:                                  # an explicit stage (main_real.py --stage N) beats the stage the dashboard saved:
         raw["stage"] = int(stage)                          # before, `--stage 0` silently ran stage 6 when user_overrides.yaml said stage: 6
     raw["_config_warnings"] = ["user_overrides.yaml entry ignored: " + d for d in dropped]
+    raw["_config_notes"] = []                              # true but not a fault: shown (preflight WARN, health panel), never a NO-GO
     if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
     from .world import inject_world
@@ -223,8 +228,10 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     raw = deep_merge(raw, overrides or {})        # again: explicit overrides (tests) win over the layout products
     clash = one_mount(raw, user, overrides)
     if clash:
-        print("[config] CAMERA MOUNT CONTRADICTION: " + "; ".join(clash))
+        print("[config] CAMERA MOUNT: " + "; ".join(clash))
         raw["_config_warnings"] += clash
+    if raw["_config_notes"]:
+        print("[config] " + "; ".join(raw["_config_notes"]))
     if world_kind(raw) == "learned":
         apply_learned(raw)
     feats = dict(STAGE_FEATURES[int(raw["stage"])])
