@@ -134,3 +134,15 @@ mean limiting manual driving in the motor firmware: the owner's decision.
 | test_telemetry `..._gets_stvl_voxels_...` | stale: Start empties the map since 7c37127 (owner's order), the test takes the first message after Start, which rightly holds 0 voxels. Proof: passes with `memory.clear_at_start: false` | TEST: wait for a message that holds voxels | open, not changed after the freeze |
 
 `test_filters` `fuse_lies_between` (random) and `test_rates` (load) passed in this run.
+
+## Group J full run on the frozen commit 983a025 - 2026-12-25, native Ubuntu
+177 files, 8 at a time, no Webots beside it: **173 files pass, no crash.**
+
+| Test | Root cause | Test or code | Result |
+|---|---|---|---|
+| test_fuzz_stop_memory `test_case_30_...` | a person reverses into the rock by hand (Group H) | none | open, owner decides |
+| test_sim_missions `test_does_not_give_up_and_sit_...` seed 4 | false "not moving" stop on a tag 6.3 m away. DONE on 91fbe1e, dfeed36 and bad7cda, FAULT since the merge of the 20 deg simulator camera (567df2c). The guard against far tags in `core._camera_stall` is for zone missions only | code | open |
+| test_review_fixes `test_changing_yaw_scale_back_to_one_does_not_jump` | its made-up IMU sample has no `gyro` field, `imu._judge` reads it since ee2fc3c; `ImuSample` always has it | test | open, harmless |
+| test_auth `test_wrong_token_is_closed_...` | time limit on a loaded machine | none | passes alone, 3 of 3 |
+
+`test_filters` `fuse_lies_between` passed here, but fails for 6 of 40 seeds (at most 0.64 mm): weighting with full matrices need not stay between the members on each axis. The claim needs other words, not a seed.

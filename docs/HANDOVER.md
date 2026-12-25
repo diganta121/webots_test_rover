@@ -15,7 +15,11 @@ A command: `python tools/sim_queue.py --label NAME --cycles 3 --sim-limit 600 --
 `:real` = all measured rover errors, `:real-v0.3` = 0.3 m/s, `:pile` = sand after each dump). Results: `logs/results_NAME.txt`. A run takes about 8 - 12 min and needs 2.5 - 3 GB of free memory.
 Analysis scripts: `caterpillar_autonomy/tools/run_analysis/README.md`.
 
-## Where it stands: frozen commit 91fbe1e, all rover errors, digs of 60 s, one run each
+## Newest: frozen commit 983a025 (2026-12-25, 23:26)
+1 of 6 Webots runs PASS so far (36 planned), 173 of 177 test files pass, no-wall proof passes. Table: last section of `EXPLORER.md`; failures: Group J in `KNOWN_TEST_FAILURES.md`; next: top of `TODO.md`.
+Not pushed. Off on the real rover until proven: `ekf.redraw_stuck_s`, `ekf.tag_heading.drift_from_tags`. **Real camera at 20 deg down: may read no tag beyond 1.5 m, check first.**
+
+## Before that: frozen commit 91fbe1e, all rover errors, digs of 60 s, one run each
 **0 of 12 PASS; 3 of 12 make three trips.** Details and causes: last section of `EXPLORER.md`.
 
 | Course | Layout | Trips | Time | Why it is a FAIL (`zone_eval`) |

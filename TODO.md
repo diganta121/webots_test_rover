@@ -28,14 +28,19 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [ ] 🟢 `test_telemetry` stvl: take a message after the map has filled again (stale since 7c37127)
 - [ ] 🟡 Rocks: found / missed / invented and place error, by size and distance, separately for depth obstacles, YOLO and the Nav2 costmap (`zone_eval.detection_report` reads the brain's `learned` list only)
 
-**Found by the runs of 2026-12-25 on 91fbe1e, do these first**
-- [ ] 🔴 `imu.py` `update_frame`: a heading jump > 20 deg is dropped for good. Keep it pending for about 1 s, cancel it with the opposite step, take it when gyro or wheels confirm the turn. Then easy3 1 + 3 and medium 1 again
-- [ ] 🔴 Stuck for good at one spot although nothing touches (easy3 1 and 2): what stops the turn, and is it really there? A rover that has not moved for 60 s needs another way out, without weakening the safety
-- [ ] 🔴 Time for the third trip: 525 - 551 s when it works, so 50 s to spare; see where easy 3 and easy2 1 + 3 lose it
-- [ ] 🟡 medium 2: heading > 10 deg off for 247 s without a jump; easy3 1 without errors: tag fixes at 5 m pulled the position 1.4 m off while the rover hardly moved
-- [ ] 🟡 Sensor guard: a wrong depth scale that starts in a picture gap, no tag in view, is found only after about 2 m at 0.1 m/s
+**Found by the runs of 2026-12-25 on 91fbe1e: state after the evening (frozen commit 983a025, proof = series in EXPLORER.md)**
+- [ ] 🔴 [R] **Which tags does the real camera see at 20 deg down?** At 1280x720 with hfov 1.05 rad (our config) none from 2 m on; with 69 deg (D435i data sheet) up to 6 m, 2 deg to spare. Read a tag from 3 m; if not: tilt 18 deg or less. Measure the field of view
+- [ ] 🔴 `zone_run.first_tag` (real rover, 1280x720): at 20 deg it says "no tag can be seen" also from 0.7 to 1.76 m, where the tag is whole in the picture (formula takes tags to be above the lens). Does not show in the simulator (4:3 picture)
+- [ ] 🔴 Medium 1 + 2: first bad ground is an 8 cm STEP the rover had seen; its safety points went from 84 to 17 in a turn on the spot and it drove on. Suspect, not proven: `terrain/runtime.py _tilt_doubt` may excuse up to 11 cm. Log the local map there with `tilt_doubt_k` 0 and 1 first
+- [x] A heading jump is held 1.2 s and put back when it was a late reading (ee2fc3c). Replay with the simulator's delays: 14 of 440 still dropped wrongly (30 with slip, 65 without wheels)
+- [ ] 🟡 Medium 1 stands on a 30 deg slope for the rest of the run (series 983a025, 230 s): the tilt rules rightly allow no move; it got there with the position 0.5 m off. The way there must be avoided, not the rule
+- [x] Stuck: the map starts again after 60 s without moving when small corrections add up to 0.15 m (2a252be, `ekf.redraw_stuck_s`, off on the rover). Owner's choice, not merged: 03e0506 (map points inside the rover's own fresh track are no stop), `retrace` reversing in the ladder
+- [x] Third trip is tried while there is hope (df37972). Open: seconds lost to "Nav2 aborted" at the dig point and on the way back
+- [x] IMU drift is also learned from tags (53b9359, `ekf.tag_heading.drift_from_tags`, off on the rover); medium 2 drifted 2.07 deg/min unnoticed for 366 s. Open: why no rear tag was read from 174 to 296 s
+- [x] Depth scale too long is found after 0.4 m on level ground (74fbdef). Too short, or on slopes: still about 2 m
+- [ ] 🟡 `test_sim_missions` seed 4 (not a zone mission): false "not moving" stop on a tag 6.3 m away since the simulator camera looks 20 deg down (567df2c). The guard against far tags exists only for zone missions
+- [ ] 🟢 `test_review_fixes` yaw scale: its made-up IMU sample has no `gyro` field (real ones always have). `test_filters fuse_lies_between`: the claim is wrong (6 of 40 seeds, 0.64 mm), needs other words, not a seed
 - [ ] 🟡 Fuzz case 30: driving by hand (CH5) the laptop cannot stop the rover before a rock it knows; only the motor firmware could. Owner decides
-- [ ] 🟢 `test_filters` `fuse_lies_between`: random (3 of 40), the particle filter has no seed
 - [ ] 🔴 [R] How old is the real IMU heading in a turn (`sim_real.lag.imu_s` is partly a guess)? One recording with fast turns
 
 **P2, reliability**

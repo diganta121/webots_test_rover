@@ -692,3 +692,21 @@ What the logs say:
 
 Short heading errors of 11 - 13 deg (easy, easy2) last at most 1 s; the likely cause is the same late IMU in turns. The scorer looks at the largest error of the run.
 Logs: `logs/eval/frozen_*`, `logs/results_frozen.txt` (this computer, not in git).
+
+## Frozen commit 983a025: series, first part (2026-12-25, 23:26)
+Same settings as the table above, camera now 20 deg down. 0 link losses, 0.97 x real time. **1 of 6 PASS so far; the plan is 36 runs (12 layouts x 3)**, the rest was still running. One run each: a first look, not a rate.
+
+| Course | Layout | Result | Trips 91fbe1e -> now | Time | Gap wall / rock | Longest standstill | Heading, largest error | Why it is a FAIL (`zone_eval`) |
+|---|---|---|---|---|---|---|---|---|
+| easy3 | 1 | FAIL | 0 -> 2 | 580 s | 0.405 / 0.084 m | 19 s | 8 deg | 2 digs, planned 6; 2 dumps, planned 3; dig 1 is 0.568 m off; ellipse holds the truth in only 80 %; distance 13.1 % off; 2 full cycles inside 600 s, wanted 3 |
+| medium | 1 | FAIL | 0 -> 0 | 600 s | 0.094 / 0.395 m | 360 s | 7 deg | 0 digs, planned 6; 0 dumps, planned 3; 5 entries into lethal ground; 0 full cycles inside 600 s, wanted 3 |
+| easy | 1 | FAIL | 3 -> 3 | 527 s | 0.143 / 1.339 m | 7 s | 12 deg | dig 2 is 0.513 m off; heading up to 12 deg off |
+| easy2 | 1 | **PASS** | 2 -> 3 | 514 s | 0.222 / 0.218 m | 8 s | 8 deg | - |
+| easy3 | 3 | FAIL | 1 -> 2 | 600 s | 0.248 / 0.139 m | 8 s | 14 deg | 2 dumps, planned 3; heading up to 14 deg off; 2 full cycles inside 600 s, wanted 3 |
+| easy | 3 | FAIL | 2 -> 3 | 593 s | 0.136 / 0.399 m | 12 s | 8 deg | dig 2 is 0.538 m off |
+
+- Heading: more than 10 deg off for at most 0.5 s in all of them (before: 469, 307 and 87 s in easy3 1, medium 1 and easy3 3).
+- Medium 1: slid onto a real 30 deg slope at 230 s with the position 0.5 m off; the tilt rules rightly allowed no move for the rest of the run.
+- What is left: digs just over 0.5 m off, the time, the slope.
+- Changes since 91fbe1e: ee2fc3c heading jump, 2a252be map restart when stuck, df37972 third trip, 53b9359 drift from tags, 74fbdef depth scale, 567df2c camera 20 deg.
+Logs: `logs/eval/series1_*`, `logs/results_series1.txt` in the worktree of the frozen commit (this computer, not in git).
