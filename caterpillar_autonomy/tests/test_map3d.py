@@ -394,7 +394,7 @@ class Map3DCoreTests(IsolatedTest):
     def sim(self, enabled=True, mem=None, rocks=True, **extra):
         st = front_of_cfg(1, 2.0)
         rx, ry = st["x"] + 1.2 * math.cos(st["yaw"]), st["y"] + 1.2 * math.sin(st["yaw"])
-        ov = {"depth": {"enabled": True}, "map3d": dict({"enabled": enabled}, **extra),
+        ov = {"depth": {"enabled": True}, "map3d": dict({"enabled": enabled, "load": True}, **extra),
               "sim": {"obstacles": [dict(x=rx, y=ry, r=0.12, h=0.2)] if rocks else [], "craters": []}}
         if mem:
             ov["memory"] = {"dir": mem}

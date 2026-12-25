@@ -126,13 +126,15 @@ class TerrainRuntime:
         u = ((self.cfg.get("terrain") if self.cfg is not None else None) or {}).get("use") or {}     # live: a dashboard switch acts at once
         return bool(u.get(name, USE_DEFAULTS[name]))
 
-    def clear(self):
+    def clear(self, keep_local=False):
         """Forget the terrain memory (global elevation map and the robot-centric local map). Called by the Arena reset: the next
-        depth frames rebuild it from scratch, and the cached traversability is recomputed at once."""
+        depth frames rebuild it from scratch, and the cached traversability is recomputed at once.
+        keep_local: the local map and the stop points stay (they need no position): a crater at the bumper is out of the camera's view."""
         with self._wlock:                                      # a write in progress finishes first, so it cannot bring the old map back
             self.emap.clear()
-        self.local = LocalMap(self.cfg)
-        self.safety_pts = np.zeros((0, 2))
+        if not keep_local:
+            self.local = LocalMap(self.cfg)
+            self.safety_pts = np.zeros((0, 2))
         self.lethal_world = None
         self.classes, self._cls_key, self._layers = None, None, (None, None, None)
         self.cls_rev += 1

@@ -7,6 +7,42 @@
 - [ ] 🟢 Skills: a subagent adapts the Antigravity skills for Claude, and writes one skill for working efficiently on this project with Webots (start, watch, score, replay, sync the simulator copy)
 - [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
 
+## Audit of 2026-12-25 (another agent, commit ec93f4f; checked against the code the same evening)
+Full text: `docs/archive/AUDIT_2026-12-25.md`. Its verdict: no more features; close the gap between simulator and rover. Working prompt: `docs/agents/GOAL_AUDIT.md`.
+Only points that were not in this file, or are wider than what is here. **[R]** = needs the real rover and the owner.
+
+**P0, before the rover drives by itself**
+- [ ] 🔴 [R] Direction check, each encoder alone, 2 m tape drive in both directions and under load (`counts_per_rev` 4096, speed was 2.3 x the command)
+- [ ] 🔴 [R] Camera bracket stiff, then height, pitch, roll, x, y by tape; put it back once and measure again; tags readable from the start zone and from 4 - 8 m
+- [ ] 🔴 [R] IMU: units of the accelerometer, six resting positions, a known tilt, age of the samples at picture time
+- [ ] 🔴 [R] E-STOP, CH5, power cut-off, USB pulled out, board reset, each tried once with raised wheels
+- [ ] 🔴 [R] Stop test at a real hole and a low rock, with `--floor-map record` until it is passed
+- [ ] 🔴 [R] Arm stays off: overload hold keeps pushing, RELAX lets it fall, joint limits and current sensors are not the built arm's (`ARM_FIRMWARE_NOTES.md`, 8 findings, 9 questions for the owner)
+
+**P1, before anybody says "ready for the competition"**
+- [ ] 🔴 3 trips in 600 s with 60 s digs (the simulated arm still takes 24 s: `sim_real.arm.dig_s`), all rover errors, 3 layouts x 3 runs per course
+- [ ] 🔴 `medium` with all errors: no lethal ground, no crater
+- [ ] 🔴 No-walls proof on the frozen code: `tools/no_wall_proof.py` + a log line of every source that may move the position or the map (the switches exist: `arena_edge.walls_allowed`)
+- [ ] 🔴 Map only from this run: `memory.load_map` and `memory.use_saved_layout` are still `true` by default (off on the rover); test with a planted old map and layout (details in the section below)
+- [ ] 🔴 Whole test suite on one exact commit; every failure fixed or explained (first complete run on native Ubuntu started 2026-12-25)
+- [ ] 🟡 Rocks: found / missed / invented and place error, by size and distance, separately for depth obstacles, YOLO and the Nav2 costmap (`zone_eval.detection_report` reads the brain's `learned` list only)
+
+**P2, reliability**
+- [ ] 🟡 Every run says what it was: commit, dirty or not, resolved config + hash, active overrides, seed, world, Webots version, build time. Today only `recorder.py` writes the commit
+- [ ] 🟡 The rover start prints every setting that `user_overrides.yaml` changes against `robot.yaml`, and warns when it is older than the defaults. Real case 2026-12-25: old camera values (0.583 m, 14 deg UP) won over 0.60 m / 20 deg down without a word
+- [ ] 🟡 Fault table again: `depth_dropout_90` with LiDAR waits without a reason, 10 % depth noise, depth scale 0.7, fuzz case 39
+- [ ] 🟡 Every recovery (back-off, look round, retry, skip, Nav2 restart): fault injected, share that worked, false alarms, longest time, no new contact
+- [ ] 🟡 Time and memory: worst control cycle, age of the sensor data, memory per node, route planner killed in mid-run; here and on the Jetson
+- [ ] 🟡 Route, safety and Nav2 agree about the same ground after a position correction: one test over all three maps
+- [ ] 🟢 Tests on every push (CI): there is none; first the files without simulator
+
+**P3, later**
+- [ ] 🟢 One table "which mode uses which planner and which map"; the same acceptance tests for `native` and `explorer`
+- [ ] 🟢 One status page; old result pages carry the commit they were made with; dead links found by a script
+- [ ] [R] Sand: volume per scoop, dig and dump time, how far it spreads, pile size, arm reach
+
+**Already done when the audit was written:** an old ROS build is refused (`rover.sh up`), route planner in its own process, stuck check by camera, crater memory kept over big corrections (written, not driven in Webots).
+
 ## Paused by the owner, 2026-12-25 evening: start here
 `main` is the current code (2026-12-25). Work goes on in Ubuntu. **Read `docs/HANDOVER.md` first.**
 - [ ] 🔴 Camera 20 deg down: can it still see the tags? (calculated: only just, not with the nose down; `docs/HANDOVER.md`). Simulator camera looks 12 deg down: make a run with 20

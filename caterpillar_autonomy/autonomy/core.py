@@ -341,6 +341,7 @@ class AutonomyCore:
         if want and not walls_allowed(cfg) and not self.learned:                         # a map of an earlier run can hold walls (and rocks)
             self._event("saved maps not loaded (competition.no_walls): " + ", ".join(want), "INFO", "memory")
             want = []
+        self._map_from_file = bool(want)                     # asked for: then Start does not throw it away either (_new_map)
         if "map" in want:
             for line in self.memory.load(self):
                 self._event(line, "INFO", "memory")
@@ -578,7 +579,7 @@ class AutonomyCore:
             self.stvl.clear_all()
         self._event(f"map started again: the position was {jump:.2f} m wrong ({why})", "WARN", "ekf")
 
-    def clear_arena_memory(self, level, keep_rocks=False, keep_terrain=False):
+    def clear_arena_memory(self, level, keep_rocks=False, keep_terrain=False, keep_near=False):
         """Forget what the rover has learned about the arena (the Dashboard 'Arena' card). Returns the counts of what was cleared.
         level "map": LiDAR occupancy grid, learned obstacles (the layout's own obstacles stay), STVL voxels, terrain memory, camera
         coverage, breadcrumbs / retrace path, the drawn trail. level "all": also the remembered tag sightings and the marker memory.
@@ -593,7 +594,7 @@ class AutonomyCore:
         if self.grid is not None:
             self.grid = self._fresh_grid()
             self._refresh_blind()
-        if self.near_mem is not None:                  # 2026-12-22: it kept stop points 1-12 cm ahead through a "clear all" and the next start
+        if self.near_mem is not None and not keep_near:      # 2026-12-22: it kept stop points 1-12 cm ahead through a "clear all" and the next start
             self.near_mem = type(self.near_mem)(self.cfg)
             self.safety.extra.pop("depth_mem", None)
             self.safety.extra.pop("depth_blind", None)
@@ -605,7 +606,7 @@ class AutonomyCore:
             cleared["voxels"] = int(len(self.stvl.keys))
             self.stvl.clear_all()
         if self.terrain is not None and not keep_terrain:
-            self.terrain.clear()
+            self.terrain.clear(keep_local=keep_near)
         if self.lanes is not None and not keep_terrain:
             self.lanes.clear()
         self.coverage.clear()
@@ -803,8 +804,24 @@ class AutonomyCore:
             self.mission.fault(why, self.t_prev)
             self._event("mission start refused: " + why, "ERROR", "mission")
             return
+        if not self.mission.running:
+            self._new_map()
         self.mission.start(self.t_prev or 0.0 if t is None else t)
         self._event("mission start", "INFO", "mission")
+
+    def _new_map(self):
+        """Start: the map and the route hold only what is measured from now on (owner 2026-12-25; memory.clear_at_start). What lies right at the rover stays in
+        the safety memory: the camera cannot see it again from here."""
+        if not self.cfg["memory"].get("clear_at_start", True) or self._map_from_file or self.learned:
+            return
+        self.clear_arena_memory("map", keep_rocks=True, keep_near=True)
+        if self.map3d is not None:
+            self.map3d.clear()
+        if self.slam is not None:
+            self.slam = Slam(self.cfg, self._event)
+        if self.route is not None:
+            self.route.clear()
+        self._event("map empty: only what this run measures counts", "INFO", "memory")
 
     def stop(self):
         self.mission.stop()

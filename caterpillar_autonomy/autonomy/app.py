@@ -11,7 +11,7 @@ import time
 import numpy as np
 import yaml
 
-from .config import ROOT, load_config, user_config_dir
+from .config import ROOT, deep_merge, load_config, user_config_dir
 from .core import AutonomyCore
 from .ai import control as aictl
 from .linetap import LineTap
@@ -349,6 +349,7 @@ class App:
         self.cfg, self.io = cfg, io
         self.overrides = overrides or {}          # command-line / test overrides, re-applied on every rebuild
         self.profile = profile or cfg["profile"]
+        self.session_layouts = set()              # layout.json files written by Setup edits of this session: a rebuild loads them again
         self.lock = threading.RLock()
         self.log_dir = log_dir or os.environ.get("CATERPILLAR_LOG_DIR") or os.path.join(ROOT, "logs")
         self.logger = self._new_logger()
@@ -821,7 +822,8 @@ class App:
             if stage is not None:
                 self.cfg["stage"] = int(stage)
                 self._persist("stage", int(stage))
-            new = load_config(profile=self.profile, stage=self.cfg["stage"], overrides=self.overrides)
+            new = load_config(profile=self.profile, stage=self.cfg["stage"],
+                              overrides=deep_merge(self.overrides or {}, {"memory": {"session_layouts": sorted(self.session_layouts)}}))
             self.cfg.clear()
             self.cfg.update(new)
             if hasattr(self.io, "rebind"):
@@ -866,6 +868,10 @@ class App:
         if hasattr(self.io, "world_changed"):
             self.io.world_changed(self.cfg)
         c.log_world()
+
+    def _save_layout(self, w):
+        w.save(self.cfg)
+        self.session_layouts.add(os.path.abspath(os.path.join(w.data_dir(self.cfg), "layout.json")))
 
     def world_edit(self, a):
         """a = dict(op=..., ...) with positions in the DISPLAY frame (what the Setup map shows)."""
@@ -923,7 +929,7 @@ class App:
             return self.capture_marker(int(a["id"]), a.get("use", "start"))
         else:
             return False
-        w.save(self.cfg)
+        self._save_layout(w)
         self.refresh_world()
         c._event(f"layout edit: {op} " + ", ".join(f"{k}={round(v, 3) if isinstance(v, float) else v}" for k, v in a.items() if k != "op" and v is not None),
                  "INFO", "config")
@@ -943,7 +949,7 @@ class App:
         nyaw = wrap(pose[2] + obs.normal_heading)
         dx, dy = w.i2d(wx, wy)
         w.set_marker(mid, dx, dy, w.display_heading_from_yaw(nyaw))
-        w.save(self.cfg)
+        self._save_layout(w)
         self.refresh_world()
         c._event(f"tag {mid} captured at ({dx:.2f}, {dy:.2f}) facing {w.display_heading_from_yaw(nyaw):.0f} deg "
                  f"(seen at {obs.range_m:.2f} m; rover assumed at {use})", "INFO", "config")
@@ -1060,7 +1066,7 @@ class App:
             w.set_marker(m["id"], dx, dy, w.display_heading_from_yaw(m["normal_yaw"]))
             n += 1
         if n:
-            w.save(self.cfg)
+            self._save_layout(w)
             self.refresh_world()
         c._event(f"layout: {n} tag position(s) taken from the marker memory" if n else "no confirmed remembered tags to apply",
                  "INFO" if n else "WARN", "config")
