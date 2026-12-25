@@ -92,6 +92,9 @@ class ElevationMap:
         self.terr = np.zeros(shp, np.float32)
         # how many pictures (at most one per fuse.low_every_s) agreed on the present height: forget_unconfirmed()
         self.looks = np.zeros(shp, np.int16)
+        # not measured, but pictures looked over an edge here (hidden.py): how many, and when last. A measured cell has none.
+        self.hid = np.zeros(shp, np.int8)
+        self.hid_t = np.full(shp, -np.inf, np.float64)
 
     # working state, class-level so that blank() / copy() have it too
     _att_last, _att_rate = None, 0.0            # _tilt_sigma: (t, roll, pitch) of the last picture, tilt rate (rad/s)
@@ -100,7 +103,7 @@ class ElevationMap:
     skip_bad = True                             # a picture that does not fit the map is not written (the safety layer's local map takes every one)
     _z_pose = _z_dist = None                    # _ground_height: where / at which path length z0 was last updated
     _z_var, _z_since = 0.0, 0.0                 # ... its variance, the way driven since the last match
-    LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n", "terr", "looks")
+    LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n", "terr", "looks", "hid", "hid_t")
     track_tilt = False                          # LocalMap switches it on: integrate() then keeps the `terr` layer
     _fit_off = 0.0                              # this picture was written although it did not fit the map: by how much (m); set by _ground_height
 
@@ -466,6 +469,7 @@ class ElevationMap:
         self.frames += 1
         looks_ = self.looks.reshape(-1)
         looks_[cells] = np.where(replace, 1, np.minimum(looks_[cells] + (1 if look else 0), 1000))
+        self.hid.reshape(-1)[cells] = 0
         every = int(tc["clear"]["every"])
         self.stats["cleared"] = 0
         if every > 0 and self.frames % every == 0:
@@ -559,6 +563,34 @@ class ElevationMap:
                 nb = np.where(np.isnan(nb), r, nb)
             v = np.where(nan, nb, v)
         return v
+
+    def add_hidden(self, edge, open_, pose, t):
+        """One picture's points (hidden.find, robot frame) into the unmeasured cells: +1 where it looked over an edge, -1 where it saw there is none."""
+        x, y, yaw = (float(v) for v in pose[:3])
+        c, s = math.cos(yaw), math.sin(yaw)
+
+        def cells(P):
+            ix = np.floor((x + c * P[:, 0] - s * P[:, 1] - self.ox) / self.res).astype(int)
+            iy = np.floor((y + s * P[:, 0] + c * P[:, 1] - self.oy) / self.res).astype(int)
+            k = (ix >= 0) & (iy >= 0) & (ix < self.nx) & (iy < self.ny)
+            q = np.unique(iy[k] * self.nx + ix[k])
+            return q[~self.seen.reshape(-1)[q]]
+        hid = self.hid.reshape(-1)
+        up, down = cells(edge), cells(open_)
+        down = np.setdiff1d(down, up, assume_unique=True)
+        hid[down] = np.maximum(hid[down] - 1, 0)
+        hid[up] = np.minimum(hid[up] + 1, 5)
+        self.hid_t.reshape(-1)[up] = float(t)
+
+    def hidden(self, looks, t=None, keep_s=math.inf):
+        """Cells nobody has measured behind an edge that at least `looks` pictures looked over (bool); lone cells are left out."""
+        m = (self.hid >= int(looks)) & ~self.seen
+        if t is not None:
+            m &= self.hid_t >= float(t) - float(keep_s)
+        if not m.any():
+            return m
+        near = cv2.filter2D(m.astype(np.uint8), -1, np.ones((3, 3), np.uint8), borderType=cv2.BORDER_CONSTANT)
+        return m & (near >= 2)
 
     def forget_unconfirmed(self, pose, radius_m, looks, after_s, min_h_m, t):
         """Drop cells within radius_m of the rover (where the camera does not see the floor) that hold a thing (min_h_m above or below the ground under
@@ -806,7 +838,7 @@ class LocalMap:
         for k in ElevationMap.LAYERS:
             a = getattr(m, k)
             b = np.empty_like(a)
-            fill = {"var": np.inf, "last_t": -np.inf, "seen": False}.get(k, 0)
+            fill = {"var": np.inf, "last_t": -np.inf, "hid_t": -np.inf, "seen": False}.get(k, 0)
             b[...] = fill
             ys, yd = (slice(sy, None), slice(0, m.ny - sy)) if sy >= 0 else (slice(0, m.ny + sy), slice(-sy, None))
             xs, xd = (slice(sx, None), slice(0, m.nx - sx)) if sx >= 0 else (slice(0, m.nx + sx), slice(-sx, None))

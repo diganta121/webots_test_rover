@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from . import terrain_cfg
+from . import hidden
 from .attitude import AttitudeTracker
 from .cloud import align_gravity, cloud_for_frame, depth_to_cloud
 from .elevation import ElevationMap, LocalMap
@@ -36,6 +37,7 @@ EXTRA_DEFAULTS = {
     "planner": {"gain": 4.0, "remembered": 1.0},
     # things in the zone where the camera does not see the floor: shown by fewer than `looks` pictures (0.25 s apart) and by none for after_s = forgotten; 0 = off
     "blind": {"looks": 4, "after_s": 3.0, "min_h_m": 0.05},
+    "hidden": dict(hidden.DEFAULTS),                       # ground that falls away behind an edge (hidden.py)
     "judge": {"own_process": True, "late_s": 1.0},         # traversability + classes of the whole map in a worker process (judge.py)
     # local (safety) map: a step or hole within what the rocking of the rover / a picture that did not fit the map could fake is not judged as a thing
     "local": {"tilt_doubt_k": 1.0, "tilt_doubt_max_m": 0.03, "tilt_doubt_seam_s": 0.05},
@@ -168,6 +170,13 @@ class TerrainRuntime:
             self._forget_blind(self.emap, pose_cap, cloud, fr)
         if self.use("safety"):
             self._forget_blind(self.local.map, odo or self.local.odo, cloud, fr)
+        if self.tc["hidden"]["enabled"]:
+            limits = (float(self.limits["max_slope_deg"]), float((self.tc.get("route") or {}).get("stop_slope_deg", 22.0)))
+            for_route, for_stop = hidden.find(fr, self.cfg["depth"], cloud.att, self.tc["hidden"], limits, float(self.tc["min_range_m"]))
+            if self.trusted(core):
+                self.emap.add_hidden(*for_route, pose_cap, fr.t)
+            if self.use("safety"):
+                self.local.map.add_hidden(*for_stop, odo or self.local.odo, fr.t)
         self.n += 1
         self.safety_pts = self._local_lethal(core, t) if self.use("safety") else np.zeros((0, 2))
         period = 1.0 / max(float(self.tc.get("trav_hz", 2.0)), 0.1)
@@ -236,6 +245,7 @@ class TerrainRuntime:
         self.trav.install(r[0])
         self.lethal_world = self.trav.lethal
         self.classes, self.seen_now, self.cls_t = r[1], seen_now, t_map
+        self._mark_hidden()
         self._cls_key = (rev, self.trav.rev)
         self.cls_rev += 1
 
@@ -366,7 +376,15 @@ class TerrainRuntime:
         self._cls_key = key
         self.classes = np.asarray(self._classify(self.emap.despeckled(), self.trav, self.tc), np.uint8)
         self.seen_now = self._seen_now()
+        self._mark_hidden()
         self.cls_rev += 1
+
+    def _mark_hidden(self):
+        """Edges that pictures looked over, on ground nobody has measured: impassable for the route, as evidence of this run."""
+        m = self.emap.hidden(self.tc["hidden"]["looks"]) if self.tc["hidden"]["enabled"] else None
+        if m is not None and m.any():
+            self.classes = np.where(m, np.uint8(self._class_consts().OBSTACLE), self.classes)
+            self.seen_now = self.seen_now | m
 
     def _class_consts(self):
         from . import classes as C
@@ -613,7 +631,7 @@ class TerrainRuntime:
         """Lethal cells of the robot-frame local map near the robot, as robot-frame points for the safety corridor."""
         half = float(self.tc.get("safety_half_m", 1.5))
         odo = core.hist.pose_at(t) if core.hist is not None else None
-        c = self.local.crop(odo, half, ("h", "var", "seen", "last_t", "terr"))
+        c = self.local.crop(odo, half, ("h", "var", "seen", "last_t", "terr", "hid", "hid_t"))
         if self.trav_local is not None:
             c = c.despeckled()
             by_class = bool((self.tc.get("route") or {}).get("enabled", False) and self._classify)
@@ -642,6 +660,8 @@ class TerrainRuntime:
         else:
             h = np.where(c.seen, c.h, 0.0)
             m = c.seen & ((h > float(self.limits["max_step_m"])) | (h < -float(self.limits["max_drop_m"])))
+        if self.tc["hidden"]["enabled"]:
+            m = m | c.hidden(self.tc["hidden"]["looks"], t, self.tc["hidden"]["keep_s"])
         iy, ix = np.nonzero(m)
         if len(ix) == 0:
             return np.zeros((0, 2))

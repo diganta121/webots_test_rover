@@ -4,7 +4,7 @@
     through the present one: classes, heights, variances, planner masks, safety points and depth obstacles must be EQUAL, bit for bit
   * the rewritten pieces on random maps with holes, against the old ones
   * the worker process for the whole map (judge.py): same answer as in the control loop, a late, broken or outdated answer is never used silently
-The attitude tracker and the forgetting in the blind zone (2026-12-25, tests/test_terrain_attitude.py) change results ON PURPOSE: they are switched off here
+The attitude tracker, the forgetting in the blind zone (2026-12-25, tests/test_terrain_attitude.py) and the hidden edges (tests/test_terrain_hidden.py) change results ON PURPOSE: they are switched off here
 (NEW_RULES_OFF), everything else is still compared.
 When another rule of the floor map is changed ON PURPOSE, move OLD to that commit. Without the git history the comparisons are skipped.
 python -m unittest tests.test_terrain_speed -v"""
@@ -32,7 +32,7 @@ from tests.harness import test_overrides as sim_overrides  # noqa: E402
 
 OLD = "c7bcdd8"
 FRAMES = 60
-NEW_RULES_OFF = {"attitude": {"tracker": False}, "blind": {"looks": 0}}
+NEW_RULES_OFF = {"attitude": {"tracker": False}, "blind": {"looks": 0}, "hidden": {"enabled": False}}
 OLD_PACKAGE = "autonomy_before"
 
 
