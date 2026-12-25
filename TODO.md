@@ -45,7 +45,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [x] IMU drift is also learned from tags (53b9359, `ekf.tag_heading.drift_from_tags`, also on the rover); medium 2 drifted 2.07 deg/min unnoticed for 366 s. Open: why no rear tag was read from 174 to 296 s
 - [x] Depth scale too long is found after 0.4 m on level ground (74fbdef). Too short, or on slopes: still about 2 m
 - [ ] 🟡 `test_sim_missions` seed 4 (not a zone mission): false "not moving" stop on a tag 6.3 m away since the simulator camera looks 20 deg down (567df2c). The guard against far tags exists only for zone missions
-- [ ] 🟢 `test_filters fuse_lies_between`: the claim is wrong (6 of 40 seeds, 0.64 mm), needs other words, not a seed
+- [x] `test_filters fuse_lies_between`: claim replaced 2026-12-26 by two true ones: the fused pose has the smallest weighted distance to all members, and no direction is more certain than the most certain direction of any member (6 filter seeds each run, 48 of 48 good)
 - [ ] 🟡 Fuzz case 30: driving by hand (CH5) the laptop cannot stop the rover before a rock it knows; only the motor firmware could. Owner decides
 - [ ] 🔴 [R] How old is the real IMU heading in a turn (`sim_real.lag.imu_s` is partly a guess)? One recording with fast turns
 
