@@ -1,6 +1,6 @@
 # easy3:9x5 seed 1, Explorer, real-footprint defaults: log analysis (read-only, one seed)
 
-Data: `logs/eval/z_easy3_real_1224/{runs.jsonl, zeval_ck48q2u5/{rows.jsonl, ros.log, rover_overrides.json}}`. Earlier: `EASY3_RUN_ANALYSIS_2026-12-24.md`, `EASY3_AFTER_FIXES_ANALYSIS.md`.
+Data: `logs/eval/z_easy3_real_1224/{runs.jsonl, zeval_ck48q2u5/{rows.jsonl, ros.log, rover_overrides.json}}`. Earlier: `reports/EASY3_RUN_ANALYSIS_2026-12-24.md`, `reports/EASY3_AFTER_FIXES_ANALYSIS.md`.
 Method as before: truth layers rebuilt with `zone_eval.make_run`, rows re-scored (footprint 0.47 x 0.51), sim time from rows; ros.log wall time mapped via ALIGN truth poses. Rocks: #3 (4.52,3.59) #4 (2.26,3.65) #5 (5.58,4.13) #6 (5.73,1.94); #4 and #6 were never learned (detect: 3 of 8 found).
 
 ## Who drove: Nav2 every time

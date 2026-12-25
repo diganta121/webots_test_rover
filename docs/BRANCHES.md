@@ -93,3 +93,18 @@ Four had unsaved work from earlier sessions; it was committed to local branches 
 `main` (`20883de`) is an ancestor of `nav/realsense-explorer`: a merge is a fast-forward, `git merge-tree` reports no conflict. `integration/2026-12-10`, `origin/v7-realsense-3d`, `origin/v9/viz`, `origin/klm-work`, `origin/ai-vlm`, `origin/cac-*` are all ancestors of `nav/realsense-explorer` (history only).
 Branches with work NOT in it (1 commit each): `nav/nav2-3d-terrain` (alternate nav route), `trial/floor-nav` (floor map in Nav2, local), `origin/wip/mission-timing` (time bank / lanes, simulator batch runner), `wip/main-2026-12-09`, `rescue/2026-12-10-{planner,sim,v9viz,vio}` (rescued uncommitted work). Do not delete these without the owner.
 Cleanup of this date: scratch output (`caterpillar_autonomy/data_v7/`) and a settings backup untracked (`.gitignore`); finished plans `PLAN_v5..v9.md`, `PLAN_AI.md`, `docs/PLAN_2026-12-10.md` moved to `docs/archive/`. Nothing deleted.
+
+## Branch state 2026-12-25 (after the night of the Nav2 default)
+
+| Branch | Tip | State |
+|---|---|---|
+| `nav/realsense-explorer` | `c7bcdd8` (local; `git branch -vv` showed the origin copy 8 commits behind) | The working branch: Nav2 on the 3D floor map is the default start; `main` (`20883de`) is an ancestor, so a merge is a fast-forward (117 commits) |
+| `perf/terrain-step` | `c7bcdd8` (worktree `webots_test_perf`) | Same tip as `nav/realsense-explorer`; nothing of its own. **Waiting for a pull request** together with it |
+| `update-main-2026-12-24` | `4573cc4` (on origin, worktree `webots_test_cleanup`) | 111 commits ahead of `main`: the field-test work (saved 3D map, field doctor, Ubuntu installer, odometry watch) and the same clean-up as `chore/repo-cleanup` under other hashes. Not an ancestor of `nav/realsense-explorer`; whether it is contained in it as content was not checked. **Waiting for a pull request** |
+| `main` | `20883de` | Not changed. Never pushed to directly: pull request only |
+Unchanged from 2026-12-24: `nav/nav2-3d-terrain`, `trial/floor-nav`, `wip/main-2026-12-09`, `rescue/2026-12-10-*`, `origin/wip/mission-timing` hold work that is NOT in `nav/realsense-explorer`. Do not delete them without the owner.
+Personal state (`config/user_overrides.yaml`, `data/*`) is untracked since 2026-12-10; only `data/.keep` is tracked. The Webots results of the night live in a separate copy (`webots_floor`) and are summarised in `caterpillar_autonomy/EXPLORER.md`.
+
+## State on 2026-12-25
+
+The sections above are the record of 2026-12-03. Since then: `v7-realsense-3d` (carrying `rules-2026` and `calib-lab`), `v9/viz`, `integration/2026-12-10` and the rescue branches were built, and work moved to **`nav/realsense-explorer`** (current, on GitHub, 117 commits ahead of `main`; it contains `chore/repo-cleanup` and `perf/terrain-step`). `main` has not moved since 2026-12-11. `update-main-2026-12-24`, `trial/floor-nav` and `nav/nav2-3d-terrain` are not contained in the current branch. The table and timeline are in the root `README.md` (section "Branches (2026-12-25)"). Still to do: a PR of the current branch into `main` after the regression list in `TODO.md` is closed.

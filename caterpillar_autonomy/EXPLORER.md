@@ -516,3 +516,82 @@ Nav2 now drives on the floor map (`explorer.controller: pursuit`, `terrain.use.*
 
 Replaying the recorded depth pictures of floor1, floor2 and floor5 through the final code: height error median 0.9-2.3 cm, false obstacle cells 11-79 (up to 2,900 before), a way home in every case. Replays are not runs: the Webots table below counts.
 Known risk: safety and route planner now share the rules for "hole / stone / too steep". A real hazard that these rules call drivable is objected to by neither; depth obstacles and walls are still checked separately.
+
+## Nav2 on the 3D floor map is the default (2026-12-25)
+Everything here was seen in Webots (R2025a, ROS 2 Jazzy, native Linux) or in the simulators. **Nothing is verified on the real rover.** Sources: `logs/results_q1..q10.txt` and `results_final.txt` of the Webots copy (`webots_floor`), the commits `e158215`, `70a7a93`, `aec770e`, `c7bcdd8`, and the plans `docs/PLAN_NAV.md`, `docs/PLAN_BT.md`, `docs/PLAN_ODOM.md`. `q1` .. `q10` are earlier states of the code (the logs do not say which commit each was); `final` is the frozen copy of the last code.
+
+### What runs now
+| Part | What | Where |
+|---|---|---|
+| Start | `rover.sh up ...` / `rover.ps1 up ...` start `--nav explorer` unless told otherwise (`--nav native` = our own navigator, `--nav nav2` = Nav2 for tag goals only). In `sim` and `webots` the floor map steers; on `hw` it only records (`--floor-map record`, the default) until `--floor-map steer` is typed for one run | `scripts/rover.sh`, `scripts/rover.ps1`, `bringup.launch.py` |
+| Nav2 | Smac 2D planner + Regulated Pure Pursuit (`explorer.controller: pursuit`). Numbers from github.com/sharon169961/autonomous-docking-and-self-docking, used with the author's permission. `explorer.controller: dwb` brings NavFn + DWB back | `nav2_explorer.yaml`, `params.py` |
+| Floor map | Heights from the depth camera, saved per arena, classed as easy / medium / hard / obstacle / crater / too steep. A step counts as an obstacle only when ONE picture shows it (two visits that disagree make a seam, not a wall). Craters get a 10 cm ring | `terrain/elevation.py`, `terrain/classes.py` |
+| Route planner | Travel-time (eikonal) routes over the classes, in its own process. Level `full`; if none: `steep` (over the steepest allowed ground), `tight` (gaps the body just fits), `partial` (to the nearest reachable point, look, plan again). Our route goes to Nav2 as `FollowPath` when fresh, else `NavigateToPose` (`ActionChooser`) | `terrain/fastpath.py`, `terrain/route.py`, `explorer.py` |
+| Blocked way | One ladder: mark the spot, reroute, back 0.35 m, look 35 deg, back 0.6 m, creep, look the other way; the target is never given up there | `ladder.py`, `docs/PLAN_BT.md` |
+| Odometry | Wheels (or IMU / commanded speed) corrected by the front camera with depth, the rear camera and, with a LiDAR, LiDAR odometry; EKF without a LiDAR, UKF with one. On hardware it measures and shows only (`odometry.fuse.steer: false`) | `odomfuse.py`, `vo.py`, `docs/PLAN_ODOM.md` |
+| Brain | IMU and rover state have their own node `brain_fast` and thread | `brain_node.py` |
+
+### Old setup, the friend's numbers, now
+| | Old (DWB, until 2026-12-24) | Friend's repo as it is | Now |
+|---|---|---|---|
+| Planner | NavFn, unknown space allowed | Smac 2D, tolerance 0.125 m | same numbers; floor map as the global layer |
+| Controller | rotation shim + DWB | Regulated Pure Pursuit: lookahead 0.6 m (0.3-0.9), 1.5 s, slows to 0.25 m/s in bends under 0.9 m radius, inflation 0.55 m | same; our route sent as the path; reversing off |
+| Fits | rover 0.47 x 0.51 m, inflation computed from the rover's size (0.63 m in a `robot.yaml` comment) | 0.27 m robot, LiDAR and a ready-made map, flat floor, reverses blind: not usable as is | rover footprint, floor map, ladder instead of retries; Nav2 never reverses, the ladder backs out only over known ground |
+| easy3 seed 1 | PASS 302 s, 8/8 digs (fresh build, one run) | not run | PASS 395.6 s, 8/8 (`final`) |
+| easy3 seed 2 | FAIL 677 s, 4/8, wall + rock touched; another run without rock memory: 8/8, 622 s, 2 rock touches | with our numbers: 465 s, 6/8, wall touched by 1 cm; with the original numbers: no result recorded | PASS 413.9 s, 8/8, 0 touches |
+| easy3 seed 3 | FAIL 720 s, 6/8, wall + rock touched | no result recorded | PASS 384.8 s, 8/8 |
+| easy2 seed 1 | PASS 383 s | not run | PASS 381.9 s |
+| easy2 seeds 2, 3 / easy seeds 1-3 | no run recorded in this file | not run | PASS (336.7 / 400.7 s; 360.6 / 351.7 / 391.4 s) |
+
+The old column is a mix of code states (stale build, rock memory on / off), so differences are not all the controller. Layouts have the same names and seeds; I did not check that the worlds are identical.
+
+### `final`: nine runs, nine PASS (frozen code, Webots, 9 x 5 m, visible)
+| Course | Seeds | Time (s) | Digs off by (m, worst) | Distance error | Rock / wall touches | Jams |
+|---|---|---|---|---|---|---|
+| easy | 1, 2, 3 | 360.6 / 351.7 / 391.4 | 0.376 / 0.29 / 0.384 | 1.1 / 0.2 / 0.2 % | 0 | 0 |
+| easy2 | 1, 2, 3 | 381.9 / 336.7 / 400.7 | 0.357 / 0.317 / 0.379 | 0.4 / 0.2 / 0.3 % | 0 | 0 |
+| easy3 | 1, 2, 3 | 395.6 / 413.9 / 384.8 | 0.335 / 0.326 / 0.339 | 0.8 / 0.7 / 0.8 % | 0 | 0 |
+Every run: 8 digs, 4 dumps, "RECOVER" 4-12 s, still 6-11 s. No `medium` run is in `final`.
+
+### All runs before `final` (same queue, earlier code)
+12 PASS, 4 FAIL with a result, 6 stopped by hand, 2 runs with no result line (`q9_medium_1`, `q10_easy3_3`), 1 run that is "not a result" (`q8_medium_1`).
+| Run | Result | What the logs say |
+|---|---|---|
+| q1, easy3 x3, easy2 x3, easy seed 1 | 7 PASS | `q1_easy3_1` took 563 s (RECOVER 71 s, standing 75 s, 2.7 % distance error, heading up to 7.7 deg) |
+| q1_easy_2 | FAIL, stopped by hand at ~1150 s | parked nose-in at the wall, 1 cycle dug. Fix: may back out over ground the floor map measured (`70a7a93`) |
+| q2_easy_2 | PASS 389 s | |
+| q2_easy_3 | FAIL | heading up to 31 deg off, 1 jam of 6.1 s, standing 64 s |
+| q2_medium_1 | stopped at ~1010 s | 2 digs, no way home: the older obstacle grid closed the route the floor map had |
+| q3_medium_1 | stopped at ~600 s | brain overloaded (route planner in the control process), IMU stream late, rover held |
+| q4_medium_1 | stopped at ~740 s | 1 full cycle in 176 s, then a seam in the map closed the way |
+| q5_medium_1 | stopped at ~500 s | 1 cycle, 160 s standing on old depth memories (near memory had no limit); visual odometry wrong on hills |
+| q6_medium_1 | stopped | IMU queue never drained, rover held 88 s |
+| q7_medium_1 | FAIL, DONE at 1305 s | 8/8 digs but 30 entries into lethal ground, 11 jams (112.7 s), distance 9.6 % off, path 1.59 x |
+| q8_medium_1 | not a result | stopped by hand at ~500 s to test the hill odometry |
+| q9_medium_1 | no result line | |
+| q10_medium_1 | FAIL, DONE at 727.8 s | 8/8 digs, 1 entry into lethal ground, 4 jams (22.3 s), path 1.44 x |
+| q10_medium_2 | PASS 851.7 s | 0 jams, path 1.49 x, 83 s standing |
+| q10_easy3_2 / easy3_1 / easy2_1 | PASS 402 / 503 / 457 s | easy3_1: 2 jams (10.4 s) |
+| q10_easy_3 | FAIL | dig 8 was 0.526 m off. Not explained |
+
+### The failures of the night and their causes
+| Failure | Seen in | Cause (as found) | Change |
+|---|---|---|---|
+| A seam read as a wall | q4 | two visits to the same ground disagree by a few cm: a "step" no single picture shows | a step counts only when one picture shows it (`classes.py`, `edge_looks`) |
+| The old obstacle grid closed the route | q2 | the grid kept marks the floor map did not have | route and safety take ground from the floor map; Nav2's global map = floor map + hard hazards |
+| Route planner starved the control loop | q3 | the log says only "brain overloaded"; the route work shared the brain's CPU | route planner in its own process (`route.py`) |
+| IMU queue never drained: 88 s hold | q6 | one executor handled 11 of 31 IMU messages per second, the IMU counted as silent | `brain_fast`: own node, executor and thread for rover state and IMU |
+| Near memory without a limit | q5 | old depth points kept; the rover stood 160 s in front of them | near memory merges points and forgets measured plain floor |
+| Flat-floor visual odometry on hills | q5, q7, first fusion run on `medium` | 1 deg of pitch looks like 1 cm of driving; position error up to 0.98 m against 0.05-0.15 m from the wheels alone | features get 3D points from depth; the floor model only below 4 deg tilt; wheels first (`PLAN_ODOM.md`) |
+| Weak camera answer in front of a smooth wall | easy3 t = 372-389 | 34-53 features instead of ~100 moved the position 14 cm off sound wheels | quality 0..1 per answer (`c7bcdd8`) |
+| Crater rim | q7 (30 lethal entries) | (comment in `robot.yaml`, not from a log) the outer rim slopes gently, a wheel on it slides in | 10 cm ring round every crater, reversing needs 10 cm extra width (`c7bcdd8`). That the ring alone brought q10 down to 1 entry is NOT shown: the hill odometry changed in between |
+| Parked nose-in at the wall | q1 | no way back out over measured ground | `70a7a93` |
+
+### What failed or is open
+- **`medium` is not on the final code.** Its last two results (q10): one FAIL (4 jams, 1 lethal entry), one PASS; both 730-850 s against 340-410 s on the easy courses, routes 1.4-1.5 x the shortest. Layout 1 still touched too steep ground once (`c7bcdd8`). In the earlier `medium` runs (q2 to q7) 1 of 6 reached DONE.
+- Only 3 layouts of the easy courses and 2 of `medium` exist in these logs. `clutterN` (random rocks and craters, `tools/zone_eval.py`) is written and unit-tested but not run in Webots.
+- `q10_easy_3` (dig 0.526 m off) and the 563 s `q1_easy3_1` were not explained; later runs of the same cases passed. That may be luck.
+- 10-30 s are still lost on hill crests per run (TODO.md). The jam detector is off (`jam.enabled: false`).
+- `final` was frozen at a time the logs do not state; whether it equals `c7bcdd8` is not recorded.
+- The ladder, the route levels and the camera odometry fusion have unit tests (`test_ladder.py`, `test_fastpath.py`, `test_odom_fusion.py`) and Webots runs only through this queue.
+- Real rover: **everything above is UNVERIFIED.** On the rover the floor map records only; before `--floor-map steer` do the stop test at a real hole and a low rock (`FIELD_TEST.md`).

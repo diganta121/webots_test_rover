@@ -81,14 +81,14 @@ Sizes below are line counts on `v7-realsense-3d`, 2026-12-06. All files are in `
 | Document | Content | Lines |
 |---|---|---|
 | `docs/archive/PLAN_v7.md` | RealSense D435i as the range sensor: 3D terrain map, depth SLAM, VIO, terrain navigation. | 196 |
-| `V7_PROGRESS.md`, `V7_RESULTS.md` | What happened in the v7 session; numbers and decisions for the owner. | 31 / 23 |
+| `caterpillar_autonomy/reports/V7_PROGRESS.md`, `caterpillar_autonomy/reports/V7_RESULTS.md` | What happened in the v7 session; numbers and decisions for the owner. | 31 / 23 |
 | `V7_AGENT_BRIEF.md`, `PROMPT_v7_AUTONOMOUS.md` | Agent rules and the session prompt for v7. | 58 / 296 |
 | `CALIB_LAB.md` | Calibration lab: every camera calibration checked against the Webots truth. | 83 |
 | `FINDINGS_FUZZ.md` | Fuzzing + calibration lab bug hunt: 16 bugs fixed, decisions. | 92 |
 | `RL_NOTES.md` | Should the next stage use reinforcement learning? | 57 |
 
-Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7.md` (`TERRAIN.md` was written 2026-12-07). The RealSense desk numbers are in `V7_RESULTS.md` /
-`V7_PROGRESS.md`; the terrain defaults are commented in `autonomy/terrain/__init__.py` (`DEFAULTS`) and `traversability.py`; how to switch it on: `TERRAIN.md`, USAGE.md 20.5, MAPPING.md.
+Planned in PLAN_v7 / PROMPT_v7 but **never written**: `REALSENSE.md`, `REVIEW_v7.md` (`TERRAIN.md` was written 2026-12-07). The RealSense desk numbers are in `caterpillar_autonomy/reports/V7_RESULTS.md` /
+`caterpillar_autonomy/reports/V7_PROGRESS.md`; the terrain defaults are commented in `autonomy/terrain/__init__.py` (`DEFAULTS`) and `traversability.py`; how to switch it on: `TERRAIN.md`, USAGE.md 20.5, MAPPING.md.
 
 ## Older plans and reviews
 
@@ -177,5 +177,16 @@ This review covers every README-named file in the repository, including the vend
 - `ODOMETRY_AUDIT.md`: what feeds the pose, what each dead input does, gaps. `ODOMETRY_DRIFT.md`: drift per 10 m per source (kinsim, UNVERIFIED on the rover).
 - `SENSOR_FAULT_TABLE.md`: fault -> behaviour -> pass/fail from the seeded sensor error models and fuzz runs (written by Track C).
 - Tools: `tools/field_doctor.py` (read-only GO / NO-GO), `tools/odom_drift.py`, `scripts/install_ubuntu.sh`.
-- Also (stack `docs/`): `ODOMETRY_DRIFT.md`, `SENSOR_FAULT_TABLE.md`, `TAG_BACKEND_COMPARE.md`, `EXPLORER_COMPARISON.md` (partial), `DECISION_TREE_PROPOSAL.md` (proposal only), `RVIZ_DROPOUTS.md`, `LITERALS_AUDIT.md`, `EASY3_RUN_ANALYSIS_2026-12-24.md` (why the easy3 zone run failed its checks). Tools: `tools/ekf_tune.py` (proposes EKF / UKF values from drift), `tools/odom_drift.py`, `tools/tag_backend_compare.py`, `tools/fuzz_core.py --sim-errors-table`.
-- Stack `docs/`: `PLAN_NAV.md` (navigation on the floor map, sensor modes), `FUZZ_RESULTS.md` (40 random cases with sensor errors, findings), `WEBOTS_FAULT_TABLE.md` (written by `tools/webots_faults.py`).
+- Also (stack `docs/`): `ODOMETRY_DRIFT.md`, `SENSOR_FAULT_TABLE.md`, `TAG_BACKEND_COMPARE.md`, `reports/EXPLORER_COMPARISON.md` (partial), `DECISION_TREE_PROPOSAL.md` (proposal only), `reports/RVIZ_DROPOUTS.md`, `reports/LITERALS_AUDIT.md`, `reports/EASY3_RUN_ANALYSIS_2026-12-24.md` (why the easy3 zone run failed its checks). Tools: `tools/ekf_tune.py` (proposes EKF / UKF values from drift), `tools/odom_drift.py`, `tools/tag_backend_compare.py`, `tools/fuzz_core.py --sim-errors-table`.
+- Stack `docs/`: `PLAN_NAV.md` (navigation on the floor map, sensor modes), `reports/FUZZ_RESULTS.md` (40 random cases with sensor errors, findings), `WEBOTS_FAULT_TABLE.md` (written by `tools/webots_faults.py`).
+- Stack `docs/` (2026-12-25): `PLAN_BT.md` (what the rover does when the way is blocked: the ladder, better routes, seconds per run), `PLAN_ODOM.md` (odometry from both cameras, wheels and LiDAR: fusion, hills, quality of an answer). Results of the Webots queue of the night 2026-12-24/25 and the comparison old setup / friend's numbers / now: `../caterpillar_autonomy/EXPLORER.md`, section "Nav2 on the 3D floor map is the default (2026-12-25)". How to start (`--nav explorer` is the default, `--floor-map`, `clutterN`): `../caterpillar_autonomy/ROS_HOWTO.md` section 3a.
+- `caterpillar_autonomy/reports/`: finished reports moved out of the stack root and `docs/` on 2026-12-24 (`EASY3_*`, `EXPLORER_COMPARISON`, `FUZZ_RESULTS`, `LITERALS_AUDIT`, `RVIZ_DROPOUTS`, `V7_PROGRESS`, `V7_RESULTS`); see its `README.md`.
+
+## Added 2026-12-25
+
+| Where | Content |
+|---|---|
+| `caterpillar_autonomy/reports/` | Finished analysis and result reports (`README.md` there says what was moved and what stayed). |
+| `archive/readmes/` | Old READMEs: the root README of 2026-12-06 and the single-node ROS wrapper README of 2026-12-07. |
+| Root `README.md` | Current branch, branch table and the timeline of what has happened. |
+| `caterpillar_autonomy/START_HERE.md`, `FIELD_TEST.md`, `FIELD_TEST_DETAILS.md`, `OPEN_ITEMS.md`, `EXPLORER.md`, `ROS_HOWTO.md` | The rover-day and Nav2 explorer documents of 2026-12-13 to 12-25. |

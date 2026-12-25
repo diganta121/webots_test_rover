@@ -145,7 +145,24 @@ def make_features(case, rng, keep):
     return out
 
 
-def make_run(case, seed, tmp):
+def clutter(case, rng, keep, feats, n_rocks, n_craters):
+    """Case option `clutter` / `clutterN`: N more rocks (default 10) of random size and place plus N // 4 craters, a new layout for every seed. Gaps between
+    two things are at least 0.85 m, so the rover (0.51 m wide) fits everywhere. The rover is told nothing about them."""
+    out = [f for f in feats if f["type"] in ("rock", "crater")]
+    new = []
+    for k in range(n_rocks + n_craters):
+        rock = k >= n_craters                               # the craters first: they need the most room
+        r = float(rng.uniform(0.07, 0.20) if rock else rng.uniform(0.20, 0.35))
+        for _ in range(300):
+            x, y = float(rng.uniform(1.7, case["W"] - 0.6)), float(rng.uniform(0.5, case["H"] - 0.5))
+            if all(math.hypot(x - kx, y - ky) > kr + r for kx, ky, kr in keep) and all(math.hypot(x - o["x"], y - o["y"]) > o["r"] + r + 0.85 for o in out + new):
+                new.append(dict(type="rock", x=x, y=y, r=r, h=float(rng.uniform(0.08, 0.30))) if rock
+                           else dict(type="crater", x=x, y=y, r=r, depth=float(rng.uniform(0.08, 0.15)), rim_h=0.02))
+                break
+    return new
+
+
+def make_run(case, seed, tmp, salt=0):
     """-> dict(text = the world file, truth, rover = what the rover is told, start, dig, dump)."""
     rng = np.random.default_rng([int(seed), *[ord(ch) for ch in case["name"]]])
     W, H = case["W"], case["H"]
@@ -177,6 +194,10 @@ def make_run(case, seed, tmp):
             x, y = dig[0] + 0.75 * math.cos(math.radians(a)), dig[1] + 0.75 * math.sin(math.radians(a))
             if x < W - 0.12:
                 feats.append(dict(type="rock", x=x, y=y, r=0.17, h=0.35))
+    dense = [o for o in case["opts"] if o.startswith("clutter")]
+    if dense:
+        n = int(dense[0][7:] or 10)
+        feats += clutter(case, np.random.default_rng([99, int(seed), int(salt)]), keep, feats, n, n // 4)
     base = dict(world={"arena_file": lay}, memory={"use_saved_layout": False, "load_map": False, "autosave": False})
     sim_ov = deep_merge(base, {"sim": {"terrain": {"enabled": True, "preset": "flat", "features": feats, "seed": int(seed), "clear_start_m": 0.0,
                                                    "clear": [dict(x=start[0], y=start[1], r=0.7), dict(x=dig[0], y=dig[1], r=0.7), dict(x=dump[0], y=dump[1], r=0.7)]}},
@@ -185,6 +206,10 @@ def make_run(case, seed, tmp):
     zc = cfg["zone_eval"]
     text, T, cfg = build(case["name"], open(os.path.join(ROOT, "worlds", "lunar_arena.wbt"), encoding="utf-8").read(), cfg=cfg,
                          acrylic="acrylic" in case["opts"], with_walls=case["walls"])
+    if dense and salt < 40:                                                 # only layouts with a real way: the rover's half width + 5 cm, both legs
+        lay_t = T.truth_layers()
+        if any(shortest(lay_t, T.rocks, a, b, 0.31, W, H) is None for a, b in ((start, dig), (dig, dump))):
+            return make_run(case, seed, tmp, salt + 1)
     # what the team would type in: start pose to within a hand's width and a few degrees, zone offsets from it as given
     told = (start[0] + float(rng.normal(0, 0.05)), start[1] + float(rng.normal(0, 0.05)), wrap(start[2] + float(rng.normal(0, math.radians(3)))))
     if "random" in case["opts"]:

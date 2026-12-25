@@ -19,7 +19,7 @@ from tests.harness import test_overrides
 EXPLORER = {"cmd_ttl_s": 0.4, "goal_resend_m": 0.3, "retry_s": 2.0, "max_fails": 3, "silent_s": 6.0, "blocked_s": 8.0}
 
 
-COSTS = {"easy": 0, "unknown": 15, "medium": 30, "hard": 60, "suspect": 60, "remembered": 60, "impassable": 100, "hz": 2.0}
+COSTS = {"easy": 0, "unknown": 15, "medium": 30, "hard": 60, "suspect": 60, "remembered": 60, "impassable": 100, "steep": 90, "hz": 2.0}
 
 
 def _cfg():
@@ -277,7 +277,7 @@ class TerrainCostTests(unittest.TestCase):
 
     def test_value_of_every_class(self):
         # classes: 0 unknown, 1 easy, 2 medium, 3 hard, 4 obstacle, 5 crater, 6 too steep (all seen in this run)
-        self.assertEqual(self._grid([0, 1, 2, 3, 4, 5, 6]).tolist(), [15, 0, 30, 60, 100, 100, 100])
+        self.assertEqual(self._grid([0, 1, 2, 3, 4, 5, 6]).tolist(), [15, 0, 30, 60, 100, 100, 90])        # too steep: dear, no solid
 
     def test_remembered_impassable_ground_is_a_cost_not_a_wall(self):
         self.assertEqual(self._grid([4, 5, 6, 4], seen=[False, False, False, True]).tolist(), [60, 60, 60, 100])
@@ -292,7 +292,7 @@ class TerrainCostTests(unittest.TestCase):
         self.assertEqual(out[0], LETHAL_COST - 1)                # unknown, however it is configured: at most 99
         self.assertEqual(out[2], LETHAL_COST - 1)
         self.assertEqual(out[3], LETHAL_COST - 1)
-        self.assertEqual([int(v) for v in out[4:]], [100, 100, 100])
+        self.assertEqual([int(v) for v in out[4:]], [100, 100, 90])
         self.assertEqual(int(self._grid([0], unknown=-5)[0]), 0)                       # a negative value is not a -1 either
 
     def test_only_impassable_seen_ground_reaches_the_lethal_value(self):
@@ -301,7 +301,7 @@ class TerrainCostTests(unittest.TestCase):
         out = terrain_cost_grid(cls, seen, np.ones(cls.shape, bool), terrain_cost_table(_route_cfg()))
         self.assertEqual(out.shape, cls.shape)
         lethal = out == LETHAL_COST
-        self.assertTrue(np.array_equal(lethal, np.isin(cls, (4, 5, 6)) & seen))
+        self.assertTrue(np.array_equal(lethal, np.isin(cls, (4, 5)) & seen))
 
     def test_a_missing_seen_map_means_nothing_is_lethal(self):
         out = terrain_cost_grid(np.array([[4, 5, 6]], np.uint8), None, None, terrain_cost_table(_route_cfg()))
@@ -510,7 +510,7 @@ class ExplorerConfigTests(unittest.TestCase):
         self.assertIn(ex["controller"], ("pursuit", "dwb"))
         self.assertEqual(ex["pursuit_inflation_m"], 0.55)
         self.assertEqual(ex["route_resend_m"], 0.10)
-        self.assertEqual(terrain_cost_table(cfg), dict(easy=0, unknown=15, medium=30, hard=60, suspect=60, remembered=60, impassable=100))
+        self.assertEqual(terrain_cost_table(cfg), dict(easy=0, unknown=15, medium=30, hard=60, suspect=60, remembered=60, impassable=100, steep=90))
         ActionChooser(cfg, True)                                     # reads terrain.route.max_age_s, explorer.route_goal_tol_m
 
 

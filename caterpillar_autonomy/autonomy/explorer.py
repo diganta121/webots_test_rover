@@ -247,6 +247,7 @@ def terrain_cost_table(cfg):
     soft = ("easy", "unknown", "medium", "hard", "suspect", "remembered")
     table = {k: int(min(max(int(c[k]), 0), LETHAL_COST - 1)) for k in soft}
     table["impassable"] = LETHAL_COST
+    table["steep"] = int(min(max(int(c.get("steep", 90)), 0), LETHAL_COST - 2))
     return table
 
 
@@ -268,6 +269,9 @@ def terrain_cost_grid(classes, seen_now, suspect, table, solid=None):
     imp = np.isin(cls, K.IMPASSABLE)
     out[imp & ~seen] = table["remembered"]
     out[imp & seen] = table["impassable"]
+    # Too steep is no solid: our planner keeps the rover's centre off it, the body may pass beside it (terrain/fastpath.slowness). As a wall here, Pure
+    # Pursuit refused the very routes our planner sent, 300 s at one spot (Webots medium, 2026-12-25). Slopes from stop_slope_deg are the safety stop's job.
+    out[(cls == K.STEEP) & seen] = table.get("steep", table["impassable"])
     if solid is not None:
         out[np.asarray(solid, bool)] = table["impassable"]
     return np.clip(out, 0, LETHAL_COST).astype(np.int8)

@@ -1,7 +1,7 @@
 # PLAN v7: RealSense D435i as the range sensor: 3D terrain map, depth SLAM, VIO odometry, terrain navigation
 
 Started 2026-12-01 02:08 (lead session, owner away; owner allows 12+ h). Branch `v7-realsense-3d` (from calib-lab 43ce06b + the
-livelock fix). Schedule: `TASKS_v7.json`. Progress log: `V7_PROGRESS.md`. Results: `V7_RESULTS.md` (end).
+livelock fix). Schedule: `TASKS_v7.json`. Progress log: `caterpillar_autonomy/reports/V7_PROGRESS.md`. Results: `caterpillar_autonomy/reports/V7_RESULTS.md` (end).
 
 ## 0. What the owner asked (in their words, collected)
 

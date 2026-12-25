@@ -1,11 +1,31 @@
 # TODO
 
+## Nav2 on the 3D floor map is the default (2026-12-25; branch `nav/realsense-explorer`, results in `caterpillar_autonomy/EXPLORER.md`)
+- [x] `--nav explorer` is the default start (`rover.sh`, `rover.ps1`, `bringup.launch.py`); Smac 2D + Regulated Pure Pursuit; floor map steers in the simulators, records only on `hw` — aec770e
+- [x] One ladder for a blocked way, routes that always have a next move (`full / steep / tight / partial`), own route process, `brain_fast` thread for IMU and state, camera odometry fusion, crater ring, quality of every camera answer — aec770e, c7bcdd8
+- [x] Webots `final` code: easy, easy2, easy3 x seeds 1-3: 9 of 9 PASS, 337-414 s, no rock or wall touches (`EXPLORER.md`)
+- [ ] 🟡 `medium` on the final code: not run. Last results (earlier code): 1 FAIL (728 s, 4 jams, 1 lethal entry), 1 PASS (852 s)
+- [ ] 🟡 Webots runs of the new `clutterN` courses (`tools/zone_eval.py --case easy3:9x5:clutter8`): written and unit-tested only
+- [ ] 🟡 Unexplained: `q10_easy_3` (dig 8 was 0.526 m off), `q1_easy3_1` (563 s); later runs of the same cases passed
+- [ ] 🟡 Pull request into `main`: `nav/realsense-explorer` (same tip as `perf/terrain-step`, c7bcdd8); `update-main-2026-12-24` (4573cc4, on origin) is waiting for a pull request too (`docs/BRANCHES.md`)
+- [ ] 🔴 Real rover: everything of this section is UNVERIFIED (Smac + Pure Pursuit, floor map, ladder, odometry fusion, `brain_fast`)
+- [ ] 🟢 Old references left on purpose: `TASKS_v7.json` and `PROMPT_v7_AUTONOMOUS.md` still name `V7_PROGRESS.md` / `V7_RESULTS.md` (now in `reports/`); code comments name `PLAN_v5..v9.md` without a path (now in `docs/archive/`)
+
+## Floor-map mesh viewer and repo clean-up (2026-12-25; /mesh page, `caterpillar_autonomy/autonomy/web/mesh.*`, `autonomy/terrain/mesh*.py`)
+- [x] 🟡 `tests/test_terrain_restart.py` (4 tests, pass): classes after a restart, route over a loaded map, 0.3 m tag correction after a restart
+- [ ] 🟡 Run `tests/test_mesh_terrain.py` (written, never run) and the other mesh / terrain tests after the `mesh.py` change (blocked while `SIM_RUNNING` exists)
+- [ ] 🟡 Fill the easy3 and medium floor maps (`meshrun.py` in the scratch folder), screenshot `/mesh`, look at it, fix, save `docs/img/mesh_floor_easy3.png` and `mesh_floor_medium.png`
+- [ ] 🟢 Viewer: hover / click readout (class, height), follow-rover, rover pose as a small overlay request (no full rebuild per 0.1 m), route lengths and times in the legend, smoother class borders, walls as a thin rim
+- [ ] 🟢 `main_sim.py` flags for terrain / route / sim preset (replaces the scratch script); "too steep" own colour in `terrain/classes.py`; profile the sim depth render (100 sim s per 3 min with depth + terrain)
+- [ ] 🟢 Move the remaining reports into `caterpillar_autonomy/reports/` (`AI_RESULTS`, `CALIB_CROSSCHECK`, `CALIB_REVIEW`, `FINDINGS_FUZZ`, `V8_REGR_NOTES`, `SELFFIX_WEBOTS.*`, `ODOMETRY_AUDIT`, `EASY3_REAL_FOOTPRINT_ANALYSIS`): needs ~12 reference edits in `core.py`, `selftest.py`, `robot.yaml`, `index.html`, `tools/webots_selffix.py` and tests; do it when no other agent edits them
+- [x] Eight finished reports moved to `caterpillar_autonomy/reports/` (links fixed in TODO, EXPLORER, README, docs/README, PLAN_v7)
+
 ## New navigation on the floor map (2026-12-24; branch `nav/realsense-explorer`, `caterpillar_autonomy/docs/PLAN_NAV.md`)
 - [x] Floor map drives Nav2 (Smac 2D + Regulated Pure Pursuit); height drift, false obstacles and the two-judges problem fixed — e158215
-- [ ] 🟡 Webots table: easy3 / easy2 / easy, 3 layouts each, and medium; decide the default `explorer.controller`
+- [x] Webots table: easy3 / easy2 / easy, 3 layouts each: 9 of 9 PASS on the final code; `explorer.controller: pursuit` is the default (2026-12-25). Medium: see the section above
 - [ ] 🟡 10-30 s lost on hill crests per run: the local safety map still sees "steep terrain" where the floor map does not
 - [ ] 🟢 Webots fault batch (`tools/webots_faults.py`, 8 runs), sensor fault table with 3 seeds, 40 fuzz cases again with the fixed harness
-- [ ] 🟡 Fuzz case 30: camera + YOLO only (no range sensor) drives into a rock at 0.3 m/s (`docs/FUZZ_RESULTS.md`)
+- [ ] 🟡 Fuzz case 30: camera + YOLO only (no range sensor) drives into a rock at 0.3 m/s (`caterpillar_autonomy/reports/FUZZ_RESULTS.md`)
 - [ ] 🟢 Map survives restart and a real tag correction, shown in Webots; `/mesh` pictures in `docs/img/`
 - [ ] 🟢 Hardware start with a simulated source: `rover.sh up sim --nav explorer --floor-map steer`; rover: everything UNVERIFIED
 - [ ] 🔴 Before `--floor-map steer` on the rover: stop test at a real hole and a low rock (safety and planner share the rules)
@@ -15,9 +35,9 @@
 - [ ] 🟡 Fix the self tuning (`autotune.py`, `AutoTuner` experiments): unit tests pass in the simulator; reproduce the failure on the rover / Webots, then fix. (owner, 2026-12-24)
 - [ ] 🟡 Self-tune the EKF and the UKF to compensate for drift: use the per-source drift measured between tag fixes (`pose_error`, `odomwatch.drift_rel`, `FilterCalibrator` NIS) to propose `ekf.q_ds_rel`, `ekf.q_th_rel`, `ekf.noise_scale.<ukf|ekf>` and `odometry.drift_rel.*`. PROPOSE only, never apply silently. (owner, 2026-12-24)
 - [x] ai_advisor_node finds Ollama (`autonomy/ai/discovery.py`); pupil vs ArUco compared (`docs/TAG_BACKEND_COMPARE.md`); sensor error models + fault table (`docs/SENSOR_FAULT_TABLE.md`); drift table (`docs/ODOMETRY_DRIFT.md`); `tests/test_pose_guard.py`
-- [ ] 🟡 Still open from the goal: RViz dropouts (static analysis + lighter `rover.rviz` done, `docs/RVIZ_DROPOUTS.md`; needs a visible RViz run; open: brain_node stamps markers / map / plan with `get_clock().now()` while TF uses source time + `epoch_offset`, check on hardware), literals to config (audit), fuzz gen 3 case 1 (known wall livelock), Webots acceptance runs (easy, easy2, easy3, zone mission; need 4 GB free RAM and the owner's go), Jetson / Linux checks (UNVERIFIED)
+- [ ] 🟡 Still open from the goal: RViz dropouts (static analysis + lighter `rover.rviz` done, `caterpillar_autonomy/reports/RVIZ_DROPOUTS.md`; needs a visible RViz run; open: brain_node stamps markers / map / plan with `get_clock().now()` while TF uses source time + `epoch_offset`, check on hardware), literals to config (audit), fuzz gen 3 case 1 (known wall livelock), Webots acceptance runs (easy, easy2, easy3, zone mission; need 4 GB free RAM and the owner's go), Jetson / Linux checks (UNVERIFIED)
 - [x] 765 deg MOVE_TURN pivot (fuzz gen 3 case 2) fixed: `search.spin_unmeasured_gain` (1.15 CALIBRATE, guess)
-- [ ] 🟡 easy3 zone run 2026-12-24 FAIL (2 of 8 digs, rock touched): proposed config fixes in `EXPLORER.md` (the native_fallback + blind_to_grid pair was TRIED and made it worse: no DONE, 31.8 % distance error; not validated) / `docs/EASY3_RUN_ANALYSIS_2026-12-24.md` (native_fallback, inflation_margin_m, depth stride / blind_to_grid); detection score must read the costmap, not YOLO-only `learned`
+- [ ] 🟡 easy3 zone run 2026-12-24 FAIL (2 of 8 digs, rock touched): proposed config fixes in `EXPLORER.md` (the native_fallback + blind_to_grid pair was TRIED and made it worse: no DONE, 31.8 % distance error; not validated) / `caterpillar_autonomy/reports/EASY3_RUN_ANALYSIS_2026-12-24.md` (native_fallback, inflation_margin_m, depth stride / blind_to_grid); detection score must read the costmap, not YOLO-only `learned`
 - [ ] 🟡 easy3 with the real-footprint planner (owner decisions 2026-12-24 implemented: `lidar.footprint_mode: real`, hall-floor spectators, `lidar.escape.mark_blind: false`): DONE 1754 s, 6/8 digs, 5.3 % distance, but 11 lethal entries + wall + rock touched (EXPLORER.md); open: test_learned_map `..saved_map_never_collides` (map precision 0.832 < 0.85)
 - [ ] 🟡 easy3 with native_fallback alone (2026-12-24): NOT DONE, 12 lethal entries, 4/8 digs: native_fallback does not help here (0 of 2 tries)
 - [ ] 🟡 easy3 after the code fixes: DONE 1721 s but 4/8 digs, wall + rock touched, 6 lethal entries (see EXPLORER.md); analyse the log before the field test
@@ -58,7 +78,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] Webots baseline D0 / D3 on v7_terrain easy / medium / hard (`EXPLORER.md`, phase 0)
 - [x] Explorer mode code (026810e): `autonomy/explorer.py`, navigator seam, core wiring, brain_node `nav:=explorer`, launch + templates, tests
 - [x] Phase 1 spike + map-alignment check (rtabmap vs core vs truth) (`EXPLORER.md`, phase 1)
-- [ ] 🟡 RX comparison runs + `docs/EXPLORER_COMPARISON.md` (2026-12-24: document written from the logged results, PARTIAL; the fair full matrix needs Webots alone, 4 GB free)
+- [ ] 🟡 RX comparison runs + `caterpillar_autonomy/reports/EXPLORER_COMPARISON.md` (2026-12-24: document written from the logged results, PARTIAL; the fair full matrix needs Webots alone, 4 GB free)
 - [ ] 🟡 (proposal written 2026-12-24: `docs/DECISION_TREE_PROPOSAL.md`, nothing implemented) AFTER the comparison (owner, 2026-12-14): reconsider the navigator / mission state machine and design a clearer decision tree that guides the autonomy (what to do next and why), using what the explorer comparison shows
 
 ## Navigation overhaul v11 (2026-12-12; plan `docs/NAVIGATION_V11_PLAN.md`; PLAN ONLY, waits for owner's go)
@@ -259,7 +279,7 @@ Plan in full (goal, steps, files, success, risks per part): `docs/archive/PLAN_v
 - [ ] `test_slam_crosses_the_arena_and_back_with_known_obstacles` (0.32 m vs 0.2), `test_does_not_give_up_and_sit_when_the_tag_is_hidden_then_visible_again` (0.381 vs 0.35), `test_depth_and_yolo_find_unknown_craters` ("no path"): the friend called them flaky, but they fail identically in every run on this branch -> REGR (In Progress). Full suite after GUI: 674 tests, these 3 failures + the fixed one, 0 errors.
 
 ### 🟢 Housekeeping
-- [ ] Write `caterpillar_autonomy/TERRAIN.md` (planned in PLAN_v7, never written): how the 3D terrain layer works, every key (`terrain:` in robot.yaml + `autonomy/terrain/__init__.py` DEFAULTS), how to set the risk / hard limits. Also `REALSENSE.md` (v7 numbers are in V7_RESULTS / V7_PROGRESS).
+- [ ] Write `caterpillar_autonomy/TERRAIN.md` (planned in PLAN_v7, never written): how the 3D terrain layer works, every key (`terrain:` in robot.yaml + `autonomy/terrain/__init__.py` DEFAULTS), how to set the risk / hard limits. Also `REALSENSE.md` (v7 numbers are in `caterpillar_autonomy/reports/V7_RESULTS.md` / `V7_PROGRESS.md`).
 - [ ] Fix the known failing/flaky tests (list in `.CLAUDE/CLAUDE.md`).
 - [x] Reconcile doc drifts (2026-12-06 on `v7-realsense-3d`): stack README doc list (duplicate CALIBRATION.md, 7 missing docs), module tree (v7 / v8 modules), test counts (674), `docs/README.md` + `.CLAUDE/CLAUDE_INDEX.md` index every v7 / v8 doc, `docs/BRANCHES.md` 2026-12-06 status, USAGE.md section 20 (v8), three doc lines contradicted by the code (wheel radius, telemetry auth, terrain block).
 - [ ] Pin or constrain `requirements.txt` (all unpinned).
