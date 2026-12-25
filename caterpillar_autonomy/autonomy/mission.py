@@ -11,7 +11,7 @@ import math
 from . import navigator as nv
 from .recovery import Recovery
 from .types import DriveCommand
-from .zone_run import ZoneRun
+from .zone_run import ZoneRun, berm_sides, dig_xy, home_xy, side_waypoints
 
 STEP_KINDS = ("goto", "excavate", "dump", "pause", "goto_waypoint", "follow_route")
 STEP_FIELDS = {          # kind -> (field, type, lo, hi): the editable fields of a plan step (dashboard Behaviour tab)
@@ -25,6 +25,25 @@ STEP_FIELDS = {          # kind -> (field, type, lo, hi): the editable fields of
     "follow_route": [("target", "target", None, None), ("pause_s", float, 0.0, 600.0), ("timeout_s", float, 0.0, 3600.0)],        # target r:<name>
 }
 MAX_PLAN_STEPS = 100
+
+
+def apply_profile(cfg):
+    """Lay the chosen mission.profiles block (profiles.use) over cfg["mission"], in place; doing it twice changes nothing. Returns an error text or ""."""
+    pr = cfg["mission"].get("profiles") or {}
+    name = pr.get("use")
+    if not name:
+        return ""
+    if name == "use" or not isinstance(pr.get(name), dict):
+        return f"unknown mission profile {name!r} (mission.profiles has: {', '.join(sorted(k for k in pr if k != 'use'))})"
+
+    def lay(dst, src):
+        for k, v in src.items():
+            if isinstance(v, dict) and isinstance(dst.get(k), dict):
+                lay(dst[k], v)
+            else:
+                dst[k] = copy.deepcopy(v)
+    lay(cfg["mission"], pr[name])
+    return ""
 
 
 def default_plan(cfg, mode=None, mech_on=None):
@@ -64,9 +83,10 @@ def zone_waypoints(cfg, cycles):
     The dig spot shifts sideways (perpendicular to the start -> excavation line) each cycle."""
     zc = cfg["mission"]["zones"]
     sx, sy = float(cfg["start_pose"]["x"]), float(cfg["start_pose"]["y"])
-    ex, ey = sx + float(zc["excavation"]["x_m"]), sy + float(zc["excavation"]["y_m"])
-    d = math.hypot(ex - sx, ey - sy) or 1.0
-    px, py = -(ey - sy) / d, (ex - sx) / d            # unit vector, left of the travel direction
+    ex, ey = dig_xy(cfg)
+    fx, fy = home_xy(cfg) if zc.get("dig_point") else (sx, sy)
+    d = math.hypot(ex - fx, ey - fy) or 1.0
+    px, py = -(ey - fy) / d, (ex - fx) / d            # unit vector, left of the travel direction
     wps = {}
     for n in range(max(1, int(cycles))):
         o = dig_offset(zc, n)
@@ -77,17 +97,21 @@ def zone_waypoints(cfg, cycles):
     wps["z_dump"] = dict(x=sx + float(zc["dump"]["x_m"]), y=sy + float(zc["dump"]["y_m"]), yaw=None,
                          tol_m=max(0.05, float(zc["dump"]["tol_m"])), pass_through=False)
     wps["z_dump"]["arrive_m"] = min(wps["z_dump"]["tol_m"], float(zc.get("dump_arrive_m", 0.15)))
+    if (zc.get("berm") or {}).get("enabled"):
+        wps.update(side_waypoints(berm_sides(cfg)[0]))       # a pose in front of the berm target instead of the point
     return wps
 
 
 def zone_plan(cfg, cycles, mech_on=True):
     """Cycle plan from the zone offsets: go to the dig spot, excavate, go to the dump point, dump (no tag needed)."""
     wps = zone_waypoints(cfg, cycles)
+    berm = bool((cfg["mission"]["zones"].get("berm") or {}).get("enabled"))
     cfg.setdefault("waypoints", {}).update(wps)       # replaces earlier generated values (the start pose may have changed)
     out = []
     for n in range(max(1, int(cycles))):
-        out += [dict(kind="goto_waypoint", target=f"w:z_dig_{n}", cycle=n, phase="dig"), dict(kind="excavate", cycle=n, phase="dig"),
-                dict(kind="goto_waypoint", target="w:z_dump", cycle=n, phase="dump"), dict(kind="dump", cycle=n, phase="dump")]
+        out += [dict(kind="goto_waypoint", target=f"w:z_dig_{n}", cycle=n, phase="dig"), dict(kind="excavate", cycle=n, phase="dig")]
+        out += [dict(kind="goto_waypoint", target="w:z_dump_in", cycle=n, phase="dump", runup=True)] if berm else []
+        out += [dict(kind="goto_waypoint", target="w:z_dump", cycle=n, phase="dump"), dict(kind="dump", cycle=n, phase="dump")]
     return out
 
 
@@ -231,6 +255,7 @@ class Mission:
         self.cfg, self.nav = cfg, nav
         self.log = lambda *a, **k: None
         self.plan_error = ""
+        self.profile_error = apply_profile(cfg)
         mc = cfg["mission"]
         self.mech_on = bool(cfg["features"]["mechanism"])
         mode = mc.get("mode", "auto")
@@ -243,7 +268,7 @@ class Mission:
         self.running = False
         self.t_state = 0.0
         self.seq = 0
-        self._mech_pending = None
+        self._mech_pending, self._arm_ended = None, False
         self.hw = cfg.get("profile") == "hardware"
         self.arm_out = self.mech_on and self.hw      # an arm action was sent and nothing says that the arm is up again (real arm: unknown after a program start)
         self._arm_was = False
@@ -340,6 +365,8 @@ class Mission:
             self.plan, self.plan_once = (self.plan_once, None) if self.plan_once else (self._build_plan(), None)
             self.plan = list(self.plan)
             self.running = True
+            if self.profile_error:
+                return self.fault(self.profile_error, t)
             self._scanned = False                # the first tag step of this run starts with a full look-around (search.scan_first)
             self._enter_step(t, "Start")
             if self.running and self.mech_on and self.arm_out:   # stopped in the middle of a scoop: never drive with the arm in the sand
@@ -442,6 +469,7 @@ class Mission:
 
     def _set(self, state, t, why=""):
         self.t_state, self._dist = t, 0.0
+        self._arm_ended = False              # the mechanism answered DONE in this state (ZoneRun.arm_min_s may keep the rover standing longer)
         self._to(state, why, force=True)
 
     def _enter_step(self, t, why=""):
@@ -457,10 +485,13 @@ class Mission:
                 self.idx = 0
             else:
                 self.running = False
+                if self.zone.clock["enabled"] and self.zone.summary:
+                    self.zone.report(t)
                 self._to(DONE, why + "every step of the plan is done", force=True)
                 return
         self.recovery.new_step()
-        self.zone.on_step(t)                 # may put a "pass the start tags" step in front of the dump leg
+        if self.zone.on_step(t):             # may put a "pass the start tags" step in front of the dump leg; True = no time left, the run is over
+            return
         step = self.plan[self.idx]
         kind, tid = step["kind"], step.get("target")
         why += f"step {self.idx + 1}/{len(self.plan)}: {self.step_text()}"
@@ -690,7 +721,9 @@ class Mission:
             out.v, out.w, out.pwm_override, out.reason = v, w, self.nav.pwm_override, self.nav.mode
             out.pivot_clear = getattr(self.nav, "scan_override", False)
             if self.nav.mode == nv.ARRIVED:
-                if isinstance(self.nav.target, str) and self.nav.target.startswith("w:"):
+                if self.zone.arrived(t):
+                    pass
+                elif isinstance(self.nav.target, str) and self.nav.target.startswith("w:"):
                     self._after_arrival(t)
                 else:
                     self._set(PAUSE if self.mode == "tour" else SETTLE, t, f"arrived at the stand-off of {self.nav.target} ({self.nav.arrived_by}): hold")
@@ -730,9 +763,10 @@ class Mission:
                 self._set(SETTLE, t, "scoop finished (arm stowed): hold")
         elif st == ARM_DOWN and self.zone.spot_dig:          # the arm digs on its own, the chassis stands still (v = w = 0)
             dg = self.zone.dig_cfg
-            f, done = self._mech(str(dg["action"]), mech, t, float(dg["timeout_s"]))
+            f, done = ({}, True) if self._arm_ended else self._mech(str(dg["action"]), mech, t, float(dg["timeout_s"]))
+            self._arm_ended = done
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
-            if done and (self.mech_on or t - self.t_state >= float(dg["hold_s"])):
+            if done and t - self.t_state >= self.zone.arm_min_s("dig"):
                 self.zone.scoop_done(c)
                 if self.zone.arm_failed and self.arm_out:
                     self._set(ARM_UP, t, "the scoop did not end properly: raising the arm before driving")
@@ -777,9 +811,11 @@ class Mission:
                 out.v, out.retrace, out.reason = -ex["speed_mps"], ex["allow_retrace_reverse"], "excavate retreat"
                 out.reverse_long = True
         elif st == DUMP:
-            f, done = self._mech("DUMP", mech, t, mc["dump"]["action_timeout_s"])
+            slow = 2.0 * float(self.zone.clock["arm_dump_s"]) if self.zone.active and self.zone.clock["enabled"] else 0.0
+            f, done = ({}, True) if self._arm_ended else self._mech("DUMP", mech, t, max(float(mc["dump"]["action_timeout_s"]), slow))
+            self._arm_ended = done
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
-            if done:
+            if done and (not self.zone.active or t - self.t_state >= self.zone.arm_min_s("dump")):
                 self._set(SETTLE, t, "dumped")
         out.reverse_long = out.reverse_long or st in (RETREAT, DUMP, SETTLE, ARM_UP, ARM_DOWN)   # excavating / dumping: longer reverse allowed
         return out

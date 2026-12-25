@@ -192,7 +192,7 @@ class SlopeTests(unittest.TestCase):
 class PlatformEdgeTests(unittest.TestCase):
     @staticmethod
     def core(walls):
-        core = AutonomyCore(load_config(profile="hardware", overrides={"mission": {"zones": {"enabled": True}}, "arena_edge": {"walls": walls}, "yolo": {"enabled": False}}))
+        core = AutonomyCore(load_config(profile="hardware", overrides={"mission": {"zones": {"enabled": True}}, "arena_edge": {"walls": walls}, "competition": {"no_walls": False}, "yolo": {"enabled": False}}))
         core.ekf.x[:], core.ekf.P[:], core.ekf.initialised = (4.5, 2.5, 0.0), np.diag([1e-4, 1e-4, 1e-4]), True
         core.mission.running, core.mission.idx = True, 0
         core.mission.plan = [dict(kind="goto_waypoint", target="w:z_dig_0", cycle=0, phase="dig")]

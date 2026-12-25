@@ -552,8 +552,25 @@ def run_length(case, args):
 
 
 def more_scores(rows, run, case, rec, tmp):
-    """Room for further judges of a finished run (e.g. tools/berm_score.py): returns what goes into the result line; a "fails" list must extend rec["fails"]."""
-    return {}
+    """Judges a run driven with a mission profile (mission.profiles.use, e.g. cac10) by what counts in the competition: how much of every dump lands on the berm
+    target, from the TRUE pose (tools/berm_score.py). It replaces the older distance rule for dumps, which knew nothing about the heading."""
+    f = os.path.join(tmp, "rover_overrides.json")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            ov = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not ((ov.get("mission") or {}).get("profiles") or {}).get("use"):
+        return {}
+    import berm_score
+    from autonomy.mission import apply_profile
+    cfg = load_config(profile="webots", overrides=ov)
+    apply_profile(cfg)
+    b = berm_score.score(rows, berm_score.params(cfg, case["W"], case["H"]), float(rec.get("limit_s") or cfg["mission"]["zones"]["limits"]["run_s"]), int(cfg["mission"]["cycles_total"]))
+    scoops = int((cfg["mission"]["zones"].get("dig") or {}).get("scoops", 1))
+    old = [x for x in rec["fails"] if not (x.startswith("dump ") and x.endswith(" m off"))
+           and not (" digs, planned " in x and len(rec.get("digs") or []) == int(cfg["mission"]["cycles_total"]) * scoops)]
+    return dict(berm=b, fails=old + b["fails"])
 
 
 def run_one(case, seed, args, extra):
@@ -708,7 +725,7 @@ def main():
                 f.write(json.dumps(rec, default=str) + "\n")
             print(f"{'PASS' if not rec['fails'] else 'FAIL'} {c} {a.nav} s{seed}{a.label}: {rec.get('state')} t={rec.get('t')} digs={[d['err'] for d in rec.get('digs', [])]} "
                   f"dumps={[d['err'] for d in rec.get('dumps', [])]} wall={rec.get('wall_clear_m')} rock={rec.get('rock_clear_m')} path x{rec.get('path_ratio')} ellipse={rec.get('ellipse_in')} "
-                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {'; '.join(rec['fails'])}", flush=True)
+                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} berm={[round(100 * d['share']) for d in (rec.get('berm') or {}).get('dumps', [])]} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {'; '.join(rec['fails'])}", flush=True)
             d = rec.get("detect")
             if isinstance(d, dict):
                 print(f"   learned by itself: rocks {d['rock']['found']}/{d['rock']['truth']}, craters {d['crater']['found']}/{d['crater']['truth']}, "

@@ -557,8 +557,9 @@ def run_case(case, verbose=False):
     if io.sim.collided:
         c = st.get("contact") or {}
         rb = io_cfg["robot"]
-        lim = 0.5 * min(rb["length_m"], rb["width_m"]) * 0.8                # the simulator's contact radius (kinsim.py, collision bookkeeping)
-        started_inside = st.get("start_d", 1e9) < lim                      # the random start was already inside it: not the autonomy's doing
+        lim = 0.5 * math.hypot(rb["length_m"], rb["width_m"])               # body circumradius: a start closer than this to a rock surface overlaps the body corners
+        started_inside = st.get("start_d", 1e9) < lim                      # the random start was already touching: not the autonomy's doing (was 0.8 * half the short side, which
+                                                                           # let a 0.19 m start through: case 1, 2026-12-25)
         find("H1" if started_inside else "S1", ("harness: start inside the contact radius; " if started_inside else "") + f"collision with a rock / box (min distance {io.sim.min_dist_to_obstacle:.2f} m) [{core.nav.node()}]"
                    + (f" first contact t={c['t']} driver={c['driver']} node={c['node']} mode={c['mode']}" if c else ""),
              c.get("t", io.sim.t))

@@ -21,10 +21,58 @@ Three pieces, all switchable in `arena_edge.*`:
                   it can only move things farther away, and a crouching / half-hidden person inside would be pushed off).
                   The raw LiDAR / depth still stop for anyone inside.
   walls: acrylic  also turns off the 'LiDAR sees the arena walls' plausibility check (it would always say 'pose doubtful').
+
+THE COMPETITION RULE (docs/NO_WALLS.md): walls may not be used for mapping, navigation or collision avoidance. `walls_allowed(cfg)` is the one place
+that decides (competition.no_walls); everything that knows where the walls are asks it, or gets None from `ArenaEdge.rect()`. All of the above is then
+off. tools/no_wall_proof.py shows it, tests/test_no_walls.py fails when any code reads the wall positions with the switch on.
 """
 import math
 
 import numpy as np
+
+
+def _comp(cfg):
+    return cfg.get("competition") or {}
+
+
+def walls_allowed(cfg):
+    """May the rover use the arena walls (known place or seen line) for its position, its map, its route or a stop? competition.no_walls: true = no.
+    A config without the key is judged by its profile: never on the real rover."""
+    return not bool(_comp(cfg).get("no_walls", cfg.get("profile") == "hardware"))
+
+
+def arena_rect(cfg):
+    """(x0, x1, y0, y1) of the arena drawing, internal frame, or None without one. Raw data: callers ask walls_allowed / keep_in_box first."""
+    a = (cfg.get("sim") or {}).get("arena")
+    if not a:
+        return None
+    return a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
+
+
+def keep_in_box(cfg):
+    """(x0, x1, y0, y1) for the ROUTE PLANNER when competition.keep_in_box is on, else None. The rover's own position against the drawn arena size:
+    no sensing, no stop. Off until the judges say that this is allowed."""
+    return arena_rect(cfg) if _comp(cfg).get("keep_in_box", False) else None
+
+
+def box_marks(cfg):
+    """The soft boundary as places that cost more, [(x, y, r, weight)] for terrain.route (Route.marks): dearer near the edge, never closed."""
+    b = keep_in_box(cfg)
+    if b is None:
+        return []
+    r = float(_comp(cfg).get("box_margin_m", 0.4))
+    nx, ny = max(int(math.ceil((b[1] - b[0]) / r)), 1), max(int(math.ceil((b[3] - b[2]) / r)), 1)
+    xs, ys = np.linspace(b[0], b[1], nx + 1), np.linspace(b[2], b[3], ny + 1)
+    return [(float(x), y, r, 1.0) for x in xs for y in b[2:]] + [(x, float(y), r, 1.0) for x in b[:2] for y in ys[1:-1]]
+
+
+def search_cfg(cfg):
+    """What the search planner (explore.CoverageMap) takes as its area: the arena when walls or the box may be used, else simply the extent of the map
+    grid (0.5 m beyond the arena in our settings: it is no protection against a wall)."""
+    if walls_allowed(cfg) or keep_in_box(cfg) is not None:
+        return cfg
+    (x0, y0), (w, h) = cfg["lidar"]["grid_origin"], cfg["lidar"]["grid_size_m"]
+    return {"sim": {"arena": dict(cx=x0 + w / 2.0, cy=y0 + h / 2.0, w=w, h=h)}}
 
 
 class ArenaEdge:
@@ -65,10 +113,8 @@ class ArenaEdge:
         return self.cfg.get("arena_edge") or {}
 
     def rect(self):
-        a = (self.cfg.get("sim") or {}).get("arena")
-        if not a:
-            return None
-        return a["cx"] - a["w"] / 2, a["cx"] + a["w"] / 2, a["cy"] - a["h"] / 2, a["cy"] + a["h"] / 2
+        """The arena walls, or None: no layout, or the competition rule is on. None switches off everything in this class and its users."""
+        return arena_rect(self.cfg) if walls_allowed(self.cfg) else None
 
     @property
     def acrylic(self):
