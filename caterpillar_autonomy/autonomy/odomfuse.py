@@ -382,6 +382,21 @@ class OdomFuse:
                     visual=bool(t - self.fresh_t <= float(self.c["hold_s"])), sources=out)
 
 
+class WayDriven:
+    """Metres driven, forward and back. A move against the last direction counts (in full) only once it is longer than min_m: the cameras correct the way back and forth by
+    millimetres many times a second, and added up as |step| that was 19 % more way than driven while the position itself was right (Webots easy 3, realistic, 2026-12-25)."""
+
+    def __init__(self, min_m):
+        self.min_m, self.total, self.x, self.end, self.dir = float(min_m), 0.0, 0.0, 0.0, 0
+
+    def step(self, ds):
+        self.x += float(ds)
+        d = self.x - self.end                                   # end = the farthest point in the direction of travel
+        if d * self.dir > 0.0 or abs(d) > self.min_m:
+            self.total, self.end, self.dir = self.total + abs(d), self.x, 1 if d > 0 else -1
+        return self.total
+
+
 def vo_measurement(v, c, tilt_deg=0.0, d_tilt_deg=0.0):
     """GroundVO.last -> measurement: the error falls with the number of features that agree and grows with the distance (mount angles, uneven ground)."""
     if v is None or v.get("t") is None:

@@ -54,7 +54,9 @@ Way error without tags, all 12 logged runs rebuilt from their samples (about 4 p
 Worse: easy 3 depth, 0.033 -> 0.055 m per 20 s. Real recording B with synthetic wheels (IMU late, as recorded), m per 20 s: wheels 0.10 m/s too fast 0.911 -> 0.174, x1.67 0.124 -> 0.099,
 exact wheels 0.021 -> 0.042, 8 % too much 0.038 -> 0.072.
 Risk: a camera that itself reads more than about 6 % too little is now followed. Kinematic simulator with the colour picture tilted 2 deg against the depth picture (camera 0.87 x): error at the end 0.15 -> 0.57 m.
-NOT driven in Webots with this change; on the rover the fusion still only measures (`steer: false`).
+Driven once in Webots (easy 3, all, seed 2; steps without a tag fix): signed way of the pose +1.8 % (old code, same case, +5.9 %; wheels +20 %). The score still said 19 % too long:
+`dist_total` added every correction back and forth as way (3 m while standing). It now counts a move against the last direction only when it is longer than `odometry.way_min_m` (5 cm):
+way of the logged pose +9.8 -> +3.2 % (4 samples per second); the new count itself is NOT driven in Webots yet. On the rover the fusion still only measures (`steer: false`).
 
 `odometry.fuse.late_imu` (OFF): IMU data used by their time stamps. On recording B it takes false sideways motion from 0.26 to 0.03 m per 20 s; a levelling attitude 0.34 s old costs 6-9 mm per picture, the flat-floor
 model used today instead 30-36 mm. Not driven yet.

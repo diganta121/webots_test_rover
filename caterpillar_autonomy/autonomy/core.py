@@ -28,7 +28,7 @@ from .tag_heading import TagHeading
 from .explore import CoverageMap, SearchPlanner
 from .marker_memory import MarkerMemory
 from .ukf import filter_kind, make_pose_filter
-from .odomfuse import LidarOdom, OdomFuse, vo_measurement
+from .odomfuse import LidarOdom, OdomFuse, WayDriven, vo_measurement
 from .workers import VisionWorker
 from .encoders import FAULT, EncoderHealth, EncoderOdometry, RawCounts
 from .explorer import LIDAR as LIDAR_ONLY, ExternalDrive, SensorWatch
@@ -283,7 +283,7 @@ class AutonomyCore:
         self._obs_t = None                        # capture time of the frame obs_all was found in (status tags carry it as t_img)
         self.last_scan = None
         self.last_depth = None
-        self.dist_total = 0.0
+        self.dist_total, self.way = 0.0, WayDriven(cfg["odometry"]["way_min_m"])      # corrections back and forth are no way
         self.status = {}
         self.fps_t, self.fps_n, self.fps = time.time(), 0, 0.0
         self.cam_fps, self._cam_t = 10.0, None
@@ -2567,7 +2567,7 @@ class AutonomyCore:
         if f["imu"] and self.imu.raw is not None:
             ts = self.imu.sample.t if (self.imu.sample is not None and frame.imu_batch is not None) else t
             self.yaw_log.append((ts, self.imu.raw, self.motion.wz))
-        self.dist_total += abs(ds)
+        self.dist_total = self.way.step(ds)
         self._toc("odometry")
         if self.ekf.initialised:
             th = float(self.ekf.x[2]) + dth / 2.0

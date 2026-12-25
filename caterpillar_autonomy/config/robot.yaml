@@ -500,6 +500,7 @@ odometry:
     hold_yaw_s: 0.6            # a picture waits at most this long for the IMU data of its moment (they came 0.34 s late on the rover)
     key_m: 0.25                # LiDAR: a new reference scan after this distance ...
     key_deg: 12.0              # ... or this turn
+  way_min_m: 0.05              # metres driven (dist_total): a move against the last direction counts, in full, only when it is longer than this
   # odometry watch (autonomy/odomwatch.py, docs/ODOMETRY_AUDIT.md)
   switch_debounce_s: 0.5       # a source change must last this long before it is logged / shown
   honest_noise: true           # grow the filter's error like drift_rel * distance since the last tag fix (a bias grows linearly, the filter only as a random walk)

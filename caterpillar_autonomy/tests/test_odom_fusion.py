@@ -1,4 +1,5 @@
 """Odometry fusion (autonomy/odomfuse.py): both cameras and the LiDAR against the wheels.   python -m unittest tests.test_odom_fusion"""
+import dataclasses
 import math
 import os
 import sys
@@ -284,6 +285,38 @@ class LateImuTests(unittest.TestCase):
         fuse["late_imu"] = False
         self.assertIsNone(AutonomyCore._attitude(k, 1.44))
         self.assertFalse(CFG["odometry"]["fuse"]["late_imu"])
+
+
+class WayDrivenTests(IsolatedTest):
+    """Webots easy 3, realistic, 2026-12-25: the position was right (signed way +1.8 %), but the counted way 19 % too long: every correction back and forth was added as way."""
+
+    def drive(self, steps):
+        from autonomy.core import AutonomyCore
+        from autonomy.sim.kinsim import SimIO
+        from tests.harness import test_overrides
+        cfg = load_config(profile="webots", stage=3, overrides=test_overrides(None, False, True))
+        io, core = SimIO(cfg, seed=1), AutonomyCore(cfg)
+        core.start(0.0)
+        out = []
+        for ds in steps:
+            core._odometry = lambda frame, dt, t, ds=ds: (ds, 0.0, "enc", 1.0, ds, True)
+            io.advance(DT)
+            core.step(dataclasses.replace(io.read_frame(), image=None, image_new=False))
+            out.append(core.dist_total)
+        return out
+
+    def test_corrections_back_and_forth_are_no_way(self):
+        r = np.random.default_rng(0)
+        e = r.normal(0, 0.006, 301)                                                # the position jitters by 6 mm
+        driving = self.drive(0.013 + np.diff(e))[-1]
+        self.assertAlmostEqual(driving, 0.013 * 300, delta=0.05)
+        self.assertLess(self.drive(np.diff(e))[-1], 0.02)                          # standing
+
+    def test_real_driving_back_is_counted_in_full(self):
+        out = self.drive([0.02] * 50 + [-0.02] * 25 + [0.02] * 10)
+        self.assertAlmostEqual(out[49], 1.0, delta=0.001)
+        self.assertAlmostEqual(out[74], 1.5, delta=0.001)
+        self.assertAlmostEqual(out[84], 1.7, delta=0.001)
 
 
 class DriftSplitTests(unittest.TestCase):
