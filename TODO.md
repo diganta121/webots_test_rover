@@ -34,7 +34,9 @@
   - [x] easy3 layout 2, same code, heading fix OFF: FAIL, 1 trip in 600 s, dig 1.45 m off, touched a wall and a rock, heading 24.5 deg (fix ON: 3 trips, nothing touched). One run each
   - [x] easy2 layout 1, heading fix OFF: FAIL, 2 trips, touched a wall, dig 0.83 m off (fix ON: 3 trips, nothing touched). The fix stays on in the simulators
   - [x] medium layout 1, all errors, ff5a4d4 (hidden slopes avoided): FAIL, 0 trips. It avoided the hill, then slid into the crater at (6.05, 1.50) at 347 s and stayed wedged; 0.8 m wrong although it stood with up to 3 tags in view
-  - [ ] 🔴 Being looked at: why it stayed 0.8 m wrong with tags in view; why route and safety let it onto the crater rim
+  - [x] Why it stayed 0.8 m wrong: tags beyond 6 m were thrown away, only 1 of 3 was used. Now 8 m for the new heading method (1fed032): 0.58 -> 0.29 m typical in the replay without wheel motion. Webots run to come
+  - [ ] 🔴 Second half of it: spinning wheels counted 11 m of driving while the rover was wedged (being fixed)
+  - [ ] 🔴 Being looked at: why route and safety let it onto the crater rim
   - [ ] Still running: easy3 layout 3 (all errors), medium layout 1 without errors; full test suite on ff5a4d4
   - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
 - [ ] 🟡 **Owner decision, yes or no:** `safety.reverse_tilt_m: 0.3`: 0.3 m more reverse, only while stopped for tilt, only on its own track of the last 60 s, 0.1 m/s, once per 60 s, never with something seen behind. Worst case 0.8 m backwards without a rear camera instead of 0.5 m (`docs/PLAN_BT.md` on `perf/terrain-step`). Nothing is changed until the owner says yes
