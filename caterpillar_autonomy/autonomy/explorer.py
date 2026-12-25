@@ -424,25 +424,31 @@ NAVIGATE, FOLLOW = "navigate", "follow"          # the two Nav2 actions: Navigat
 
 class NavWatch:
     """Is Nav2 really active? Its lifecycle manager gives up for good when one node is late at the start (Webots 2026-12-25: the controller was, and the
-    rover crept about for minutes with every goal rejected). Pure logic: update(now, active) -> "restart" when the manager must be asked again."""
+    rover crept about for minutes with every goal rejected). No answer for no_answer_s = not active either: the manager is dead or hangs. After a crash of one
+    node the launch file starts it again and the manager brings all of them up by itself; only when it has not after down_s it is asked, like at the start.
+    Pure logic: update(now, active) -> "restart" when the manager must be asked again. now: the rover's time (simspeed.clock)."""
 
     def __init__(self, cfg):
         c = cfg["explorer"]
         self.start_s, self.again_s = float(c.get("nav2_start_s", 45.0)), float(c.get("nav2_restart_s", 40.0))
+        self.no_answer_s, self.down_s = float(c.get("nav2_no_answer_s", 5.0)), float(c.get("nav2_down_s", 20.0))
         self.active, self.since, self.asked, self.restarts = False, None, None, 0
+        self.heard, self.wait_s = None, self.start_s             # time of the last answer; how long to wait before asking the manager
 
     def update(self, now, active):
         """active: True / False = the manager's answer, None = no answer (yet)."""
         if self.since is None:
             self.since = now
+        if active is not None:
+            self.heard = now
         if active is True:
             self.active, self.since, self.asked = True, now, None
             return None
-        if active is False and self.active:                  # was up, went down: the clock starts now
-            self.active, self.since = False, now
+        if self.active and (active is False or now - self.heard > self.no_answer_s):      # was up, went down: the clock starts now
+            self.active, self.since, self.wait_s = False, now, self.down_s
         if self.active:
-            return None                                      # a missing answer alone is not a failure
-        if now - self.since >= self.start_s and (self.asked is None or now - self.asked >= self.again_s):
+            return None                                      # one missing answer is not a failure
+        if now - self.since >= self.wait_s and (self.asked is None or now - self.asked >= self.again_s):
             self.asked = now
             self.restarts += 1
             return "restart"

@@ -324,12 +324,22 @@ class NavWatchTests(unittest.TestCase):
         self.assertEqual([t for t, a in acts if a], [46, 86, 126])
         self.assertFalse(w.active)
 
-    def test_an_active_nav2_is_left_alone_and_a_missing_answer_is_no_failure(self):
+    def test_an_active_nav2_is_left_alone_and_one_missing_answer_is_no_failure(self):
         w = self.watch()
         self.assertIsNone(w.update(0.0, None))
         self.assertIsNone(w.update(10.0, True))
         self.assertTrue(w.active)
-        self.assertTrue(all(w.update(10.0 + t, None) is None for t in range(1, 200)))
+        for t in range(11, 200):
+            self.assertIsNone(w.update(float(t), True if t % 4 == 0 else None))
+            self.assertTrue(w.active)
+
+    def test_no_answer_at_all_is_a_dead_nav2(self):
+        w = self.watch()
+        w.update(0.0, True)
+        acts = [(t, w.active, w.update(float(t), None)) for t in range(1, 40)]
+        self.assertEqual([t for t, a, _ in acts if not a][0], 7)            # noticed in the tick at 6 s
+        self.assertEqual([t for t, _, a in acts if a], [26])               # it had 20 s to come back by itself
+        w.update(41.0, True)
         self.assertTrue(w.active)
 
     def test_going_down_later_is_noticed(self):
@@ -337,8 +347,8 @@ class NavWatchTests(unittest.TestCase):
         w.update(0.0, True)
         w.update(100.0, False)
         self.assertFalse(w.active)
-        self.assertIsNone(w.update(120.0, False))
-        self.assertEqual(w.update(146.0, False), "restart")
+        self.assertIsNone(w.update(119.0, False))                          # the manager brings it up by itself, usually
+        self.assertEqual(w.update(121.0, False), "restart")
 
     def test_the_rover_stands_and_counts_nothing_until_nav2_is_active(self):
         from autonomy.explorer import ExternalDrive

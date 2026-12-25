@@ -756,7 +756,9 @@ explorer:
     check_m: 1.0               # the outline of the body must be free this far along the route on the live floor map, else the ladder: Nav2 often aborts because something IS there
     route_wait_s: 2.0          # our own driver waits this long for a route, then the ladder
   nav2_start_s: 45.0           # Nav2 not active after this long: its lifecycle manager gave up, it is reset and started again ...
-  nav2_restart_s: 40.0         # ... and again after this long. The rover stands until Nav2 is active
+  nav2_restart_s: 40.0         # ... and again after this long. Until Nav2 is active our own driver has the legs (native_fallback), else the rover stands
+  nav2_no_answer_s: 5.0        # its lifecycle manager has not answered for this long = not active (crashed or hangs)
+  nav2_down_s: 20.0            # was active and is not any more: the launch file starts a dead node again and the manager brings Nav2 up by itself; if not after this long it is reset
   silent_s: 6.0               # goal sent but no Nav2 velocity for this long = NO_PATH (Nav2 not driving)
   blocked_s: 4.0             # our safety stopped Nav2's velocity this long on one leg = a failure + a new goal (Nav2 replans)
   inflation_margin_m: 0.25     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.63 m, was a fixed 0.45). 0.15 -> 0.25 (2026-12-16): profiling showed our safety stopping Nav2 "obstacle ahead" ~110 s per run and 6 legs given up; wider keeps its paths outside our corridor. UNVERIFIED until the next easy run
