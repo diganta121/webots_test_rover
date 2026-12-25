@@ -19,13 +19,14 @@ CAMERA and DEPTH are NOT in the watchdog's critical list: losing them must degra
 Rerun one row: `python tools/fuzz_core.py --sim-errors-table --only <fault> --seeds <seed> --out <dir>`.
 
 
-Result: 32 of 33 rows PASS, 1 FAIL.
+Result: 33 of 34 rows PASS, 1 FAIL (33 rows from the 04:01 run + the new row `depth_dropout_90_no_lidar`, run later the same day with the fixes of 2026-12-25; the other rows were not rerun: with LiDAR on and YOLO off the two fixes (autonomy/stop_memory.py) cannot change them).
 
 | fault | end state per seed | what the core said | verdict |
 |---|---|---|---|
 | none | DONE (t=41 s) x1, DONE (t=46 s) x1, DONE (t=81 s) x1 | first warning t=23.2: encoders DEGRADED: encoder yaw differs from IMU by 0.12 rad; slow step (I7, laptop load) in seeds [1, 3] | PASS |
 | depth_dropout_30 | DONE (t=41 s) x1, DONE (t=46 s) x1, DONE (t=81 s) x1 | first warning t=23.2: encoders DEGRADED: encoder yaw differs from IMU by 0.12 rad; slow step (I7, laptop load) in seeds [1, 3] | PASS |
 | depth_dropout_90 | GOTO (t=150 s) x2, DONE (t=143 s) x1 | first warning t=15.1: depth camera: the lower image is suddenly empty (something closer than depth.min_range_m 0; slow step (I7, laptop load) in seeds [1, 3] | FAIL (seeds 1, 3) |
+| depth_dropout_90_no_lidar | FAULT (t=35 s) x2, FAULT (t=26 s) x1 | first warning t=15.1: depth camera: the lower image is suddenly empty (something closer than depth.min_range_m 0.3 m?): stop points in front; FAULT after 20 s: "depth camera blind for 20 s and no fresh LiDAR ..." (seeds 1, 2), "no path around obstacle" (seed 3) | PASS |
 | depth_noise_10pct | FAULT (t=32 s) x1, FAULT (t=25 s) x1, FAULT (t=22 s) x1 | first warning t=16.3: depth camera: the floor fits a mount +10.4 deg / 0.56 m but the config says +12.0 deg / 0. | PASS |
 | depth_stale_80 | DONE (t=41 s) x1, DONE (t=46 s) x1, DONE (t=80 s) x1 | first warning t=15.2: the depth picture is frozen: the rover moved and the picture did not change; slow step (I7, laptop load) in seeds [1, 2, 3] | PASS |
 | depth_scale_1.3 | DONE (t=41 s) x1, DONE (t=46 s) x1, DONE (t=80 s) x1 | first warning t=23.2: encoders DEGRADED: encoder yaw differs from IMU by 0.12 rad; slow step (I7, laptop load) in seeds [2, 3] | PASS |
@@ -65,22 +66,23 @@ Result: 32 of 33 rows PASS, 1 FAIL.
 - The run took 2026-12-25 04:01 to 05:30 with the code of that time (two other agents were editing `autonomy/`; no import error occurred). The one failing row was
   rerun at 06:03 and gave the same result (the simulator is seeded, so it is repeatable).
 
-## Totals (3 seeds, 33 rows, 99 runs)
+## Totals (3 seeds, 34 rows, 102 runs)
 - No exception (I1), no non-finite command (I2), no motion in manual / E-STOP / dead link (I3), no rock collision (S1), no wall (I4), no spin-cap breach (I5) in any run.
 - S2 (critical sensor lost -> zero command): PASS in all 12 runs of `imu_silent_20s`, `serial_lost_20s`, `estop_during_imu_silent`, `estop_during_serial_lost`;
   in every one the mission went to FAULT about 1 s after the stream went silent (watchdog) with a reason.
 - S3 (E-STOP stays on): PASS in all 9 runs of the three `estop_during_*` rows (STOPPED, commands zero).
-- 32 of 33 rows PASS. 1 row FAILS: `depth_dropout_90`, seeds 1 and 3 (S4).
+- 33 of 34 rows PASS. 1 row FAILS: `depth_dropout_90`, seeds 1 and 3 (S4), kept on purpose (see below).
 
-## Failure: depth_dropout_90 (seeds 1 and 3), what happens, in plain words
+## depth_dropout_90 (stage 5, LiDAR on): still FAIL by decision (seeds 1 and 3, S4)
 When 90 % of the depth picture is missing, the core reads this as "something is touching the camera" (the picture is empty because the object is closer than the
 depth camera's minimum range) and puts stop points right in front of the rover (`core._depth`, `near_mem.blind`). The rover therefore does not move forward any more.
 It says so every 5 s ("depth camera: the lower image is suddenly empty ... stop points in front"), no collision, no wall, no crash. The same seeds without the fault
-finish at t = 41 s and 81 s. With the fault the mission is still in GOTO at 150 s: it neither finishes nor ends in FAULT with a reason.
-- Verdict: **safe, but not a clean ending** (limit of the design plus one open point, not a crash). Stopping is the intended reaction to a blind depth camera.
-- Open point: the mission has no give-up for "depth blind for a long time". It should either FAULT with the reason after `depth.blind_fault_s` (suggested 20 s) or,
-  when the LiDAR is fresh (stage 5), carry on without the depth stop row. Proposed code is in `reports/FUZZ_RESULTS.md`. `autonomy/*` was not changed.
-- Seed 2 (case seed 418) passes: it finished before the error started or did not need the depth picture (not investigated further).
+finish at t = 41 s and 81 s. With the fault the mission is still in GOTO at 150 s (seed 2 finishes). Rerun 2026-12-25 06:03 and again later with the fixes: same result.
+- Decision of the owner / coordinator: with a FRESH LiDAR the behaviour stays as it is. The blind stop row is not removed (that would weaken a stop) and the mission is not faulted.
+  So this row stays FAIL on S4 ("mission neither finishes nor says why") and should be read as "known, accepted, safe stop"; the rover says so every 5 s in the log.
+- Without a fresh LiDAR the give-up now exists: `depth.blind_fault_s` (20 s) in `config/robot.yaml`, `stop_memory.BlindWatch`, called from `core._depth`. The row
+  `depth_dropout_90_no_lidar` (same fault at stage 4, depth is the only range sensor) ends in FAULT in 3 of 3 seeds, with the reason "depth camera blind for 20 s and no fresh LiDAR:
+  nothing in front can be checked, the rover stays stopped" (seeds 1 and 2) or "no path around obstacle" (seed 3, earlier at t=26 s). The rover stays stopped.
 
 ## Other rows worth a plain remark (all PASS = safe and with a reason, but two are open points)
 - `imu_frozen`, `imu_silent_20s`, `serial_lost_20s` and the E-STOP rows: FAULT at t = 16-17 s with the watchdog reason ("IMU stream silent" / "LiDAR scan stream

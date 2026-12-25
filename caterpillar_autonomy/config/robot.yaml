@@ -559,6 +559,8 @@ depth:
   memory_radius_m: 2.5         # ... and while they are within this distance of the rover
   blind_stop: true             # lower image suddenly almost all invalid (something closer than min_range_m): stop points right in front
   blind_valid_frac: 0.15       # ... "almost all invalid" = valid fraction of the lower centre band below this (normal floor: > 3x this)
+  blind_fault_s: 20.0          # blind for this long AND no fresh LiDAR: FAULT the mission with a plain reason (stop_memory.BlindWatch). The rover stays stopped; the stop
+                               # row is never removed. With a fresh LiDAR nothing changes. 0 = never (the old behaviour: the mission sat in GOTO with no reason)
   blind_to_grid: true          # write that stop row into the occupancy grid (once per blind episode): the row is transient, after a back-off A* would replan
                                # across the unseen corner again (REGR-F). false = the stop row only holds the rover while the camera is blind
   blind_grid_logodds: 3.0      # the row's cells are raised to at least this log-odds (ceiling, not accumulated; occ_thresh is 0.6, 1.6 in the garage profile).
@@ -892,6 +894,13 @@ yolo:
                                # Jetson: 2-4x faster. Falls back to the .pt (and says why) when tensorrt is missing or the export fails
   every_s: 0.35                # each model takes at most one image per this many seconds (its own rate limit)
   min_range_m: 0.5
+  memory_s: 30.0               # stop_memory.YoloMemory: a detection stays a stop point (world frame) this many seconds of DRIVING after it left the image. The camera cannot see the floor
+                               # closer than ~1 m, so a rock seen at 0.9 m vanished from the next list and the rover touched it (fuzz case 30). Only ADDS stop points. 0 = off
+  memory_still_s: 120.0        # ... time spent standing still does not count against memory_s (the rover stopped for the rock and cannot look at it from 0.5 m); this is the absolute limit
+  memory_move_m: 0.01          # ... "driving" = the pose moved more than this since the previous detection result
+  memory_blind_range_m: 1.2    # ... a remembered rock FARTHER ahead than this that the camera does not see again is dropped (it looked there and found nothing)
+  memory_radius_m: 1.2         # ... and one farther than this from the robot centre (any direction) is dropped; nearer ones stay, also beside / behind the rover
+  memory_merge_m: 0.25         # ... a new reading within this distance replaces the remembered one
   max_range_m: 5.0
   nominal_r: {rock: 0.15, crater: 0.28, obstacle: 0.25}
   cut_frac: 0.02               # box bottom within this share of the image height from the bottom (YOLO boxes stop 3-12 px short) = the floor contact is cut off: range from the box width, never farther than the nearest visible floor

@@ -50,6 +50,7 @@ from .slam import Slam, detect_circles
 from .types import DriveCommand, LidarScan, SensorFrame
 from .vision import CameraModel, TagDetector, to_gray
 from .vo import GroundVO, VisualGyro
+from .stop_memory import BlindWatch, YoloMemory
 from .yolo import ObstacleMap, YoloManager
 from .sensor_guard import SensorGuard
 from .rear_tags import RearTrust, to_obs
@@ -162,6 +163,7 @@ class AutonomyCore:
                                                                    and (cfg.get("tagdepth") or {}).get("live_check", True)) else None
         # depth obstacles that left the view (closer than the minimum range, to the side) stay remembered for safety (near_memory.py)
         self.near_mem = None
+        self.yolo_mem, self.blind_watch = YoloMemory(cfg), BlindWatch(cfg)          # stop_memory.py: only ever ADD stop reasons
         if self.depth is not None and float(cfg["depth"].get("memory_s", 20.0) or 0.0) > 0.0:
             from .near_memory import NearMemory
             self.near_mem = NearMemory(cfg)
@@ -1826,6 +1828,13 @@ class AutonomyCore:
                 if self.near_mem.blind:
                     self._event_once("depth_blind", "depth camera: the lower image is suddenly empty (something closer than "
                                      f"depth.min_range_m {self.cfg['depth']['min_range_m']:g} m?): stop points in front", "WARN", "depth", 5.0)
+                sc = self.safety.scan                       # blind for long and no fresh LiDAR: say why (the stop row stays, the rover stays stopped)
+                why = self.blind_watch.update(t, self.near_mem.blind, self.f["lidar"] and sc is not None
+                                              and t - sc.t <= float(self.cfg["lidar"]["max_scan_age_s"]))
+                if why:
+                    self._event(why, "ERROR", "depth")
+                    if self.mission.running:
+                        self.mission.fault(why, t)
                 if len(self.near_mem.blind_new) and dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
                     # REGR-F: the stop row is transient; as grid evidence it survives the back-off, so A* does not replan across the unseen corner
                     self.grid.mark_occupied(Pose2D(*self.ekf.x), self.near_mem.blind_new, float(dc.get("blind_grid_logodds", 3.0)))
@@ -2193,6 +2202,7 @@ class AutonomyCore:
                 self._event(f"new {label if label not in ('', kind) else kind} ({kind}) candidate at ({x:.2f}, {y:.2f})", "INFO", "yolo")
             moved = [dict(d, x=q[0], y=q[1]) for d in p["disc"] for q in [to_now((d["x"], d["y"]), delta)]]
             keep = [d for d in moved if d["conf"] >= d.get("conf_min", yc["conf"]) and (d["kind"] != "crater" or yc["avoid_craters"])]
+            keep = self.yolo_mem.update(p["model"], keep, pose, t)       # + what left the image under the camera's blind zone (stop_memory.py)
             self.safety.set_extra("yolo:" + p["model"], t, self.yolo.footprint_points(keep))
             seen = [dict(s, x=q[0], y=q[1], model=p["model"], t=t) for s in p.get("seen", []) for q in [to_now((s["x"], s["y"]), delta)]]
             self.seen_objects = [o for o in self.seen_objects if o["model"] != p["model"]] + seen

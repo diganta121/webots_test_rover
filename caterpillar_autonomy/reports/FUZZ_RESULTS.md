@@ -40,7 +40,7 @@ Probe (case 30 with a hook on `AutonomyCore.step`): stage 3, YOLO `backend: sim`
 - Verdict: **defect of the autonomy** (design gap), not a harness fault and not only a stage-1 limit (YOLO is the stated range source at stage 3): the camera has a blind zone
   of 0.8-1.0 m in front of the rover, and the safety extra has no memory, so a rock that leaves the image is forgotten before the rover has braked for it.
 
-### Proposed fix for case 30 (NOT applied; `autonomy/*` is frozen)
+### Proposed fix for case 30 (first proposal; the implemented version is in section 5 and differs)
 `autonomy/core.py`, `AutonomyCore._yolo_poll`, between line 2183 (`keep = [...]`) and line 2184 (`self.safety.set_extra("yolo:" ...)`). Remember what a model saw in world
 coordinates for a short time and give it to the safety corridor while it is inside the camera's blind zone. Add `self._yolo_mem = {}` in `__init__`.
 
@@ -61,7 +61,7 @@ keep = keep + [rel(m) for m in mem if m[3] != t]          # remembered, not seen
 Config (comment it in `config/robot.yaml`, `yolo:` block): `memory_s: 6.0`, `memory_blind_range_m: 1.2`. Test (`tests/`): stage 3, YOLO sim, no LiDAR, start 3 m from a 0.11 m rock
 dead ahead: minimum distance must stay > 0.30 m. Also worth considering: cap the VISUAL speed at 0.15 m/s while no range sensor is on (stopping margin 0.11 m -> 0.03 m).
 
-### Proposed fix for `depth_dropout_90` (NOT applied)
+### Proposed fix for `depth_dropout_90` (first proposal; implemented only for the no-fresh-LiDAR case, section 5)
 `autonomy/core.py`, `_depth`, after the `near_mem.blind` branch (line 1823-1824): count the seconds the depth camera is blind; after `depth.blind_fault_s` (suggest 20 s)
 fault the mission with "depth camera blind for N s" when the LiDAR is not fresh; when the LiDAR is fresh, stop writing the blind stop row (the LiDAR covers the front).
 
@@ -70,10 +70,32 @@ fault the mission with "depth camera blind for N s" when the LiDAR is not fresh;
   (`py_compile`); the 40 cases were NOT rerun with it.
 - Earlier changes kept: first-contact context for S1, H1 class, I5 spin accumulator reset during RC bursts, I4 context.
 
-## 5. Open points
-1. Case 30 fix (YOLO memory). Until then, stages 3-4 without LiDAR need a spotter at the E-STOP; 0.3 m/s is too fast for a camera-only range source.
-2. `depth_dropout_90`: no give-up / reason for a permanently blind depth camera (mission stays GOTO).
+## 5. Fixes implemented afterwards (2026-12-25, uncommitted) and the real results
+Files: `autonomy/stop_memory.py` (new: `YoloMemory`, `BlindWatch`), `autonomy/core.py` (+10 lines: import, construction next to `near_mem`, one call each in `_depth` and `_yolo_poll`),
+`config/robot.yaml` (`yolo.memory_*`, `depth.blind_fault_s`, commented), `tests/test_fuzz_stop_memory.py` (13 tests), `tools/fuzz_core.py` (circumradius test, new table row
+`depth_dropout_90_no_lidar` = stage 4). Both helpers only ADD: the memory returns the current detections unchanged plus remembered ones; the blind watch only produces a mission FAULT
+text, the blind stop row and the stop points stay.
+- Memory differs from the first proposal in three ways, all found by replaying case 30: (1) the clock runs only while the rover DRIVES (`memory_s` 30 s of driving, `memory_still_s` 120 s
+  absolute) because with a 6 s wall-clock TTL the rover waited 4 s and drove on into the rock (contact moved from t=10.95 to 15.6); (2) a rock is kept while it is within
+  `memory_radius_m` 1.2 m in ANY direction (the first version dropped it when it was behind after a turn; the rover then drove its side into it, t=47.2); (3) a remembered rock
+  farther than `memory_blind_range_m` 1.2 m ahead that the camera does not see again is dropped.
+- Tests: `python -m unittest tests.test_fuzz_stop_memory` 13 tests OK (11 unit, 2 replays: case 30 has no S1, `depth_dropout_90_no_lidar` seed 1 ends FAULT with "depth camera blind").
+  Neighbouring suites OK: test_blind_backoff, test_blind_grid, test_near_memory, test_safety_reverse, test_safety_sweep, test_rear_guard, test_pose_guard (51), test_vision_models,
+  test_perception, test_arena_edge, test_no_walls (76). The full suite was NOT run.
+- Case 30 (rerun): no contact any more. The rover stops at 0.5 m ("obstacle ahead") at t=10.5 and holds.
+- `depth_dropout_90` x 3 seeds: stage 5 (LiDAR fresh) unchanged on purpose: GOTO at 150 s in seeds 1 and 3, DONE in seed 2, still FAIL (S4). New row `depth_dropout_90_no_lidar` (stage 4):
+  FAULT with a reason in 3 of 3 seeds (t = 35, 35, 26 s), rover stopped. Details in `docs/SENSOR_FAULT_TABLE.md`.
+- 40 cases (`--gen 3 --cases 40`, 596 s, `logs/fuzz_g3c`): 6 cases with findings again, end states FAULT 24, GOTO 8, DONE 6, MANUAL 2. No I1, I2, I3, I5, I6.
+  Case 30 is clean. Cases 1 and 38 are now H1 (harness start overlap). 16 and 25 and 31 unchanged (stage 1 limit, RC driver, RC + stage 4).
+  **New: case 39 (stage 3, depth_noise_10pct + cam_blackout_20s) has S1** at t=56.45 (it had none before). Evidence: with `YoloMemory` switched off the same case has no finding, so the change altered
+  the trajectory; but the rock that is hit (4.63, 3.34, r 0.25) is a rock the rover parked next to 0.56 m away from t=9.9 on and the camera NEVER detected (it is not in the memory; the memory holds a different rock).
+  The contact is a RECOVER_MOVE creep (v 0.05) sideways into an unseen rock, no range sensor at stage 3. Verdict: limit of the camera-only stage (an undetected rock beside the rover), exposed by a
+  changed path; not caused by the memory. Not fixed. Because I cannot prove it is not path chaos, treat it as open (point 4).
+
+## 6. Open points
+1. Stage 3-4 without LiDAR stays unsafe near rocks the camera did not detect (case 39, case 16): spotter at the E-STOP, speed low.
+2. `depth_dropout_90` at stage 5 stays FAIL by decision (LiDAR fresh: no fault, the stop row stays). If wanted later: FAULT after `blind_fault_s` also with a fresh LiDAR (the stop is not weakened).
 3. A: `depth_noise_10pct` and `depth_scale_0.7` lose the mission ("no path around obstacle").
-4. B: add a "no blind reverse" invariant to the harness.
-5. 40-case run not repeated after the circumradius change (cases 1 and 38 should move from S1 to H1).
-6. Everything here is simulated; no row says anything about the real rover.
+4. B: no "no blind reverse" invariant in the harness yet; case 39 contact needs a look by someone who owns the navigator's RECOVER_MOVE (it creeps toward a rock at 0.44 m centre distance, the safety corridor had no point there).
+5. The memory can hold a ghost detection for up to 30 s of driving / 120 s standing; the rover then cannot drive forward through that spot (it can turn away). Tunable (`yolo.memory_s`).
+6. Full test suite not run. Everything is simulated; no row says anything about the real rover.

@@ -24,6 +24,12 @@
 - [ ] 🟡 Owner decision: may the rover reverse further than today while it stands tilted on its own track? (no safety limit is changed without the owner)
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
 
+## Fault tests (2026-12-25, `caterpillar_autonomy/reports/FUZZ_RESULTS.md` sections 5, 6)
+- [x] A rock that leaves the picture under the camera is remembered (`stop_memory.py`): fuzz case 30 no longer touches it
+- [x] Depth camera blind for 20 s without a fresh LiDAR: the mission ends with a plain reason instead of waiting for ever
+- [ ] 🔴 Fuzz case 39 (camera only, no depth, no LiDAR) now touches a rock the camera never detected; clean before the change. Cause not proven (changed path or the change itself)
+- [ ] 🟡 `depth_dropout_90` WITH a LiDAR still waits without a reason; 10 % depth noise and depth scale 0.7 still lose the mission ("no path")
+
 ## Found in the real rover recordings (2026-12-25; `caterpillar_autonomy/docs/REAL_DATA_ODOMETRY.md`, `REAL_DATA_FLOOR_MAP.md`)
 - [ ] 🔴 **Owner, at the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
 - [ ] 🔴 Owner: camera bracket is loose (about 2 deg between days); stiffen, then measure height, pitch, roll and the sideways place (lens looks 0.24 m left of the turning centre)
