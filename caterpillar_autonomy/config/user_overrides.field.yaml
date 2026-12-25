@@ -31,8 +31,11 @@ hardware:
     odom_source: fused         # Nav2 explorer: the setting all Webots runs of 2026-12-22 used
   camera:
     source: realsense
-    z_m: 0.366                 # MEASURE: old value, it was about 0.60 on 2026-12-22. Set depth.z_m to the same number
-                               # MEASURE pitch_deg (was 5.6 deg UP = -5.6) and y_m (CAD: 0.16 = left, setting: 0): not set here, same in camera and depth
+  realsense_mount:             # CALIBRATE: one block for camera and depth (never set camera.z_m / depth.z_m beside it). Self-test 'Depth camera floor calibration'
+    z_m: 0.66                  # floor in the recordings: 0.656 m (2026-12-12), 0.661 - 0.679 m (2026-12-16). A note says about 0.60 on 2026-12-22
+    pitch_deg: -1.0            # + = DOWN. +0.7 (2026-12-12), -0.6 .. -1.6 (2026-12-16), a note says -5.6 on 2026-12-22
+    roll_deg: 2.3              # + = left side up. -0.4 (2026-12-12), +0.7 then +2.0 .. +2.5 (2026-12-16, after a bump): the mount is loose, tighten it first
+    y_m: 0.0                   # MEASURE: CAD says 0.16 (left)
   depth:
     enabled: true
   features:

@@ -127,7 +127,7 @@ class SelfTest:
         ("cam_yaw", "Camera yaw offset", "A tag straight ahead on the rover's centre line: its bearing must be 0. Fixes camera.yaw_deg (a skewed camera makes the rover drive off to one side).", "camera"),
         ("filter_cal", "Pose filter calibration (tag scatter)", "Rover standing 1.5-3 m from a tag for 10 s: the scatter of its fixes is the tag measurement noise (ekf.tag_sigma_pos0 / yaw0); also shows each pose filter error against the tag.", "ekf"),
         ("cam_lidar", "Camera / LiDAR alignment", "With a tag in view, compares its camera bearing and range with its pole in the LiDAR scan. Fixes lidar.yaw_deg.", "lidar"),
-        ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection).", "depth"),
+        ("depth_floor", "Depth camera floor calibration", "Clear floor in front: fits the floor plane. Sets depth.z_m and depth.pitch_deg (needed for crater detection), for a RealSense camera.* too: one device, one mount.", "depth"),
         ("depth_tag", "Depth marker and field of view", "Tag range from the picture vs the depth camera at several distances: finds a wrong vision.tag_size_m, focal length (camera.hfov_rad) or depth scale. Optional pivot checks the field of view with the gyro.", "depth"),
         ("yolo_cal", "YOLO ground projection", "One rock at a measured distance: sets camera.pitch_deg so detections land at the right place on the map.", "yolo"),
         ("vo_check", "Visual odometry scale", "Drives 0.6 m forward and compares visual odometry with the reference distance.", "vo"),
@@ -1403,8 +1403,7 @@ class SelfTest:
             return FAIL, (f"the plane found (height {z} m, pitch {p} deg) is far from the mounted depth camera (depth.z_m {dc.get('z_m')}, depth.pitch_deg {dc.get('pitch_deg')}): "
                           "it is probably a wall or a large object, not the floor. Aim the rover at open floor (no wall in the lower half of the image) or correct "
                           "depth.z_m / pitch_deg by hand if the mount really changed. Not applied"), info
-        self.fix("depth.z_m", z)
-        self.fix("depth.pitch_deg", p)
+        self._mount_fix("depth", z_m=z, pitch_deg=p)
         if spread > float(cal.get("floor_z_spread_m", 0.02)) or rms > float(cal.get("floor_rms_warn_m", 0.015)):
             return WARN, (f"floor plane: camera height {z} m, pitch {p} deg down, but the fits scatter ({spread * 1000:.0f} mm in height, {rms * 1000:.0f} mm RMS): "
                           "a moving rover / uneven floor / bumpy depth. Applied; repeat on a flat floor to confirm"), info
@@ -1483,7 +1482,7 @@ class SelfTest:
         v = float(np.median(vs))
         pitch = round(c.yolo.proj.calibrate_pitch(v, dist), 2)
         old = self.app.cfg["camera"]["pitch_deg"]
-        self.fix("camera.pitch_deg", pitch)
+        self._mount_fix("camera", pitch_deg=pitch)
         return PASS, f"camera pitch {old} -> {pitch} deg (rock bottom at image row {v:.0f}). Applied.", dict(v=v, dist=dist)
 
     def t_vo_check(self, s):
@@ -1516,7 +1515,7 @@ class SelfTest:
         a = self.ask(f"VO measured {dvo:.2f} m but {src} says {ref:.2f} m. VO scale comes from the camera height: "
                      f"apply camera.z_m = {z_new} (was {self.app.cfg['camera']['z_m']})?", ("Apply", "Keep"))
         if a == "Apply":
-            self.fix("camera.z_m", z_new)
+            self._mount_fix("camera", z_m=z_new)
         return WARN, f"VO scale off by {scale:.2f}x" + (f"; camera.z_m set to {z_new}" if a == "Apply" else ""), info
 
     def t_camera(self, s):
@@ -1767,7 +1766,7 @@ class SelfTest:
         a = self.ask(f"{'; '.join(sus)}. " + (f"Apply camera.z_m = {z_new} (was {cc['z_m']}), set" if z_ok else "Set") + f" vo.scale = {round(1.0 / ratio, 3)} instead (last resort), or keep?",
                      ("Set camera.z_m", "Set vo.scale", "Keep") if z_ok else ("Keep", "Set vo.scale"))
         if a == "Set camera.z_m":
-            self.fix("camera.z_m", z_new)
+            self._mount_fix("camera", z_m=z_new)
         elif a == "Set vo.scale":
             self.fix("vo.scale", round(float(self.app.cfg["vo"].get("scale", 1.0)) / ratio, 4))
         return WARN, f"VO {dvo:.2f} m vs tag {dtag:.2f} m (ratio {ratio:.2f}). " + "; ".join(sus) + (f". {a}." if a else ""), info
@@ -1901,12 +1900,22 @@ class SelfTest:
                f"Was: z {cc['z_m']:.3f}, pitch {cc.get('pitch_deg', 0.0):+.1f}, yaw {cc.get('yaw_deg', 0.0):+.1f}.")
         if med["rms_px"] > 3.0 or spread > 1.0:
             return WARN, txt + f" Not applied: the fit is poor (rms > 3 px or pitch spread {spread:.1f} deg): a tag is not where calib_pattern says, or the lens needs the chessboard step first.", med
-        self.fix("camera.pitch_deg", round(med["pitch_deg"], 2))
-        self.fix("camera.yaw_deg", round(med["yaw_deg"], 2))
-        self.fix("camera.z_m", round(med["z_m"], 3))
+        self._mount_fix("camera", pitch_deg=round(med["pitch_deg"], 2), yaw_deg=round(med["yaw_deg"], 2), z_m=round(med["z_m"], 3))
+        if self._one_device():
+            self._mount_fix("depth", roll_deg=round(med["roll_deg"], 2))
         if abs(med["roll_deg"]) > 2.0:
-            txt += " The camera is ROLLED by more than 2 deg: level it on its mount (roll is not modelled)."
+            txt += " The camera is ROLLED by more than 2 deg: level it on its mount (the floor map corrects the roll, tags and visual odometry do not)."
         return PASS, txt + " Applied (pitch, yaw, height); x / y are only reported.", med
+
+    def _one_device(self):
+        """Colour and depth come from the same RealSense: they have one mount (config.one_mount)."""
+        return str(self.app.cfg["camera"].get("source")) == "realsense"
+
+    def _mount_fix(self, where, **vals):
+        """fix() of mount values (z_m, pitch_deg ...) of `where` (camera | depth); both for a RealSense, or the next start finds a contradiction."""
+        for k, v in vals.items():
+            for sec in (("depth", "camera") if self._one_device() else (where,)):
+                self.fix(f"{sec}.{k}", v)
 
     def t_cam_yaw(self, s):
         core = self.app.core

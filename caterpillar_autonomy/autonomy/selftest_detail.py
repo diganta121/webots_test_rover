@@ -112,7 +112,7 @@ INFO = {
         does="Finds the camera's pitch, height and yaw from several printed tags at MEASURED positions (calib_pattern in robot.yaml).",
         needs="The tags of calib_pattern placed exactly where robot.yaml says, in view of the camera, good light. At least 3 tags solved.",
         measures="Reprojection error (px), pitch spread across frames, camera pitch / height / yaw.",
-        proposes="camera.pitch_deg, camera.z_m, camera.yaw_deg (applied live). Not applied when the fit is poor (rms > 3 px)."),
+        proposes="camera.pitch_deg, camera.z_m, camera.yaw_deg (applied live), with a RealSense the same for depth.*, and depth.roll_deg. Not applied when the fit is poor (rms > 3 px)."),
     "cam_yaw": dict(
         does="Finds the camera's yaw offset: a tag straight ahead on the rover's centre line must have a bearing of zero.",
         needs="A tag on the centre line, 1.5-3 m away, facing the camera squarely.",
@@ -132,7 +132,7 @@ INFO = {
         does="Fits the floor plane in front of the depth camera. Sets the depth camera's height and pitch (needed for crater detection).",
         needs="Clear flat floor 0.5-3 m in front of the depth camera, nothing standing on it, rover still.",
         measures="Camera height (m), pitch (deg), flatness (RMS of the fit, mm), repeatability of the height over several fits.",
-        proposes="depth.z_m and depth.pitch_deg (applied live). Refused when the plane is far from the mounted camera (a wall, not the floor)."),
+        proposes="depth.z_m and depth.pitch_deg (applied live), with a RealSense the same for camera.* (one device, one mount). Refused when the plane is far from the mounted camera (a wall, not the floor)."),
     "depth_tag": dict(
         does="Compares the range of a flat tag from the picture with the depth camera at several distances: finds a wrong tag size, focal length or depth scale.",
         needs="Flat tag 1-3 m ahead facing the camera, rover still. Optional: the distance from the lens measured with a tape at each of 3 positions, "

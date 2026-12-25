@@ -35,6 +35,8 @@ class Step:
     def _number(self, *a):
         return None
 
+    _one_device, _mount_fix = SelfTest._one_device, SelfTest._mount_fix
+
     def fix(self, key, value):
         self.fixes[key] = value
 

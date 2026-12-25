@@ -590,6 +590,18 @@ terrain:
     crater_reach_m: 0.6        # a crater rises in every direction within this distance (largest radius that is found)
     crater_grow_m: 0.10        # safety ring round every crater: the outer rim slopes gently, but a wheel on it slides in
     crater_edge_m: 0.03        # its sloping sides count as crater down to this depth
+  attitude:                    # which way is down for a depth picture (autonomy/terrain/attitude.py: the attitude of the moment it was taken)
+    acc_off_mps2: 0.6          # an accelerometer that reads |a| this far from 9.81 for 2 s is not believed, nor is an attitude ...
+    jump_deg: 2.0              # ... that jumps this much more than the gyro turned. Then the next source; none left = the floor map writes nothing and says why
+    hold_after_s: 3.0          # none left for this long while the floor map steers = the rover holds
+    floor_offset:              # constant error between gravity and the floor (2026-12: 1.8 deg), measured once per run while standing
+      enabled: false           # on for the rover (profiles.hardware)
+      max_deg: 3.0             # more is not corrected but reported
+      min_s: 3.0               # standing this long, floor well visible, in the start zone (position from the tags) or at two headings with the same answer
+      heading_deg: 60.0        # ... at least this far apart
+      max_drive_m: 3.0         # not learned any more after this distance: the map drawn so far would have to go
+  blind: {looks: 4, after_s: 3.0, min_h_m: 0.05}   # things close to the rover, where the camera does not see the floor, shown by fewer pictures than this (0.25 s
+                               # apart) and by none for after_s are forgotten: somebody walked past. looks 0 = keep them
   enabled: false               # build the 3D terrain map from the depth camera (elevation mesh in /mesh, terrain safety points)
   risk: 0.3                    # traversability caution: 0 cautious .. 1 only the hard limits (bends and scales SOFT costs; hard limits never move)
   steer: false                 # v11 phase 4: the navigator's obstacle routes come from the terrain planner (slope / roughness costs, heading limits)
@@ -1834,7 +1846,7 @@ profiles:
     # New on 2026-12-24 and NOT yet proven on the real rover: OFF here (the simulators run them). Switch on one at a time, after a good run without.
     rockmap: {enabled: false}  # rock memory: one more source that STOPS the rover, never driven closed-loop
     jam: {enabled: false}
-    terrain: {enabled: true, max_std_m: 0.5, use: {planner: false, safety: false, speed: false}}   # the floor map only RECORDS and SHOWS (/mesh); it cannot steer, slow or stop the rover. Needs depth
+    terrain: {enabled: true, max_std_m: 0.5, use: {planner: false, safety: false, speed: false}, attitude: {floor_offset: {enabled: true}}}   # the floor map only RECORDS and SHOWS (/mesh); it cannot steer, slow or stop the rover. Needs depth
     # Explorer navigation on the real rover (`rover.sh up hw --nav explorer`, FIELD_TEST.md): Smac 2D + Regulated Pure Pursuit. UNVERIFIED on the real rover.
     # ONE key brings the old setup (NavFn + DWB) back: `explorer: {controller: dwb}` under `hardware:` in config/user_overrides.yaml.
     # The floor map above stays record-only here; `rover.sh up hw --nav explorer --floor-map steer` turns it on for ONE run (nothing is saved).
@@ -1854,7 +1866,20 @@ profiles:
       width_m: 0.51             # CAD model of 2026-12-19 (BOT_URDF): 0.507 m over the wheels, 0.47 m long. Was 0.45: the rover believed it fits through gaps it does not. The arm is NOT included
       v_max_mps: 0.15
       w_max_rad_s: 0.5
-    camera: {width: 1280, height: 720, hfov_rad: 1.05, pitch_deg: -10.0, x_m: 0.2, y_m: 0.0, z_m: 0.35, fps: 30, fourcc: MJPG}
+    # Where the RealSense sits: ONE device, one block for camera.* and depth.* (config.one_mount copies it to both when camera.source is realsense and
+    # warns when your settings contradict it). CALIBRATE, all of it. From the floor in the recordings (docs/REAL_DATA_FLOOR_MAP.md), median [5..95 %]:
+    #   2026-12-12 standing             0.656 m [0.654..0.657]   pitch +0.7 [0.6..0.8]    roll -0.4 [-0.5..-0.4]
+    #   2026-12-16 until 110 s          0.661 m [0.655..0.668]   pitch -1.0 [-1.8..-0.1]  roll +0.7 [0.4..1.0]
+    #   2026-12-16 after 120 s          0.667 m [0.655..0.688]   pitch -1.1 [-2.1..-0.2]  roll +2.3 [1.5..2.7]     <- the values below; the mount is LOOSE
+    # Later note, not confirmed by a recording: about 0.60 m and 5.6 deg up on 2026-12-22. Measure again with 'Depth camera floor calibration'.
+    realsense_mount: &rs_mount
+      x_m: 0.2                 # MEASURE: CAD 0.2 (camera.x_m said 0.2, depth.x_m 0.0: things were taken for 20 cm nearer than they are)
+      y_m: 0.0                 # MEASURE: CAD 0.16 (left), the settings always said 0
+      z_m: 0.66                # height of the lens above the floor
+      pitch_deg: -1.0          # + = looking DOWN
+      roll_deg: 2.3            # + = left side up
+      yaw_deg: 0.0
+    camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, downscale: 2}          # measured and shown; vo.use_for_odometry (user_overrides) lets the FRONT camera move the position, as before
     odometry: {fuse: {steer: false}}           # front + rear camera + LiDAR fusion: measured and shown only. true (with vo.use_for_odometry) = it moves the position. UNVERIFIED
@@ -1902,4 +1927,4 @@ profiles:
     # grid_max_ray_m stays 4 m: beyond it a beam does not clear free space (the map is only as good as the clearing). mirror=true: A2 angles run clockwise.
     rplidar: {baud: 256000, mode: standard, motor: dtr+cmd, motor_pwm: 600, spinup_s: 1.0}   # A2M12 (measured on the rover): 256000 baud, DTR low AND SET_MOTOR_PWM. Express unverified.
     safety: {cmd_delay_s: 0.25, margin_m: 0.08, sweep: {enabled: false}}   # margin_m 0.08 (owner 2026-12-09: loosened from 0.12): forward corridor 0.04 m narrower per side, pivot veto radius 0.02 m smaller, AND planned routes pass ~4 cm closer to every obstacle. Every clearance is computed from robot.length_m / width_m (0.8 x 0.7: UNMEASURED placeholders): measure the rover, and raise this toward 0.12 if it scrapes
-    depth: {z_m: 0.67, crater_max_range_m: 1.5}   # z_m 0.67 = floor height MEASURED from a RealSense frame 2026-12-09 (plane fit 0.672 m, rms 8 mm); CALIBRATE with the self-test 'Depth floor calibration'. crater cap: D435i: beyond ~1.5 m glass / glossy floor / range noise put points 8-30 cm BELOW a flat floor (measured 2026-12-09); the rover (0.15 m/s) needs far less look-ahead
+    depth: {<<: *rs_mount, crater_max_range_m: 1.5}   # crater cap: D435i: beyond ~1.5 m glass / glossy floor / range noise put points 8-30 cm BELOW a flat floor (measured 2026-12-09); the rover (0.15 m/s) needs far less look-ahead

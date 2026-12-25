@@ -531,7 +531,7 @@ class ImuTests(_RS):
         p = math.radians(20.0)                                 # camera looks 20 deg down; robot level
         up_cam = np.array([0.0, -math.cos(p), -math.sin(p)])   # world up in the optical frame (y down, z forward: z points 20 deg down)
         self.rs.gravity = tuple(G * up_cam)
-        cfg, io = self.io(imu_source="realsense", pitch_deg=20.0)
+        cfg, io = self.io(imu_source="realsense", pitch_deg=20.0, roll_deg=0.0)
         self.assertTrue(self._ready(io))
         time.sleep(0.3)
         f = io.read_frame()
@@ -689,7 +689,7 @@ class MountTests(unittest.TestCase):
         from adapters.realsense import camera_to_robot
         from autonomy.depth import DepthProcessor
         from autonomy.types import DepthFrame
-        cfg = load_config(profile="hardware", stage=1, overrides={"depth": {"pitch_deg": 17.0, "x_m": 0.0, "y_m": 0.0, "z_m": 0.0, "stride": 1,
+        cfg = load_config(profile="hardware", stage=1, overrides={"depth": {"pitch_deg": 17.0, "roll_deg": 0.0, "x_m": 0.0, "y_m": 0.0, "z_m": 0.0, "stride": 1,
                                                                             "min_range_m": 0.1}})
         d = np.full((6, 8), 2.0, np.float32)
         fr = DepthFrame(t=0, depth=d, fx=5.0, fy=5.0, cx=3.5, cy=2.5)

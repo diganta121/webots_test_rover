@@ -20,6 +20,8 @@ class _StrictLoader(yaml.SafeLoader):
 def _no_duplicates(loader, node, deep=False):
     seen = set()
     for key_node, _ in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":             # `<<: *anchor`: its keys may be overwritten, that is what it is for
+            continue
         key = loader.construct_object(key_node, deep=deep)
         if key in seen:
             raise ConstructorError(None, None, f"duplicate key {key!r}", key_node.start_mark)
@@ -57,7 +59,7 @@ class HardwareProfileLandsTests(unittest.TestCase):
 
     def test_measured_tag_size_and_depth_height_reach_the_hardware_profile_only(self):
         self.assertEqual(self.hw["vision"]["tag_size_m"], 0.18)
-        self.assertEqual(self.hw["depth"]["z_m"], 0.67)
+        self.assertEqual(self.hw["depth"]["z_m"], 0.66)                        # recordings of 2026-12-12 / 12-16 (docs/REAL_DATA_FLOOR_MAP.md)
         self.assertEqual(self.hw["depth"]["crater_max_range_m"], 1.5)
         self.assertNotEqual(self.sim["vision"]["tag_size_m"], 0.18)
 

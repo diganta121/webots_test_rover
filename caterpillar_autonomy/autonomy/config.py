@@ -153,6 +153,31 @@ def apply_learned(raw):
     raw["_learned_extent"] = src
 
 
+MOUNT_KEYS = {"x_m": 0.02, "y_m": 0.02, "z_m": 0.02, "pitch_deg": 0.5, "roll_deg": 0.5, "yaw_deg": 0.5}      # and how far two settings may differ
+
+
+def one_mount(raw, user, over):
+    """A RealSense is ONE device: colour (camera.*) and depth (depth.*) sit in the same place. Their mount comes from `realsense_mount`; what you set
+    under depth.* replaces a value of the block, but not one you set in the block yourself, unless camera.* says the same (that is what the self-test
+    writes: a fresh calibration wins). A camera.* value that says something else is NOT used. Returns
+    the contradictions as warnings (health panel + console). Found on the recordings of 2026-12-12 / 12-16: camera 0.366 m / -10 deg, depth 0.67 m / 0."""
+    block = raw.get("realsense_mount")
+    if not isinstance(block, dict) or str((raw.get("camera") or {}).get("source")) != "realsense":
+        return []
+    mine = {s: set((user or {}).get(s) or {}) | set((over or {}).get(s) or {}) for s in ("realsense_mount", "depth", "camera")}
+    out = []
+    for k, tol in MOUNT_KEYS.items():
+        b, d, c = (float((x or {}).get(k) or 0.0) for x in (block, raw["depth"], raw["camera"]))
+        calibrated = k in mine["depth"] and k in mine["camera"] and abs(d - c) < 1e-6
+        src, v = ("depth", d) if k in mine["depth"] and (calibrated or k not in mine["realsense_mount"]) else ("realsense_mount", b)
+        for name, w in (("realsense_mount", b), ("depth", d), ("camera", c)):
+            if k in mine[name] and abs(w - v) > tol:
+                out.append(f"{name}.{k} = {w:g} contradicts {src}.{k} = {v:g}: the RealSense is one device, {v:g} is used for both. "
+                           f"Measure it, set realsense_mount.{k} and delete {name}.{k}")
+        block[k] = raw["depth"][k] = raw["camera"][k] = v
+    return out
+
+
 def load_config(path=None, stage=None, profile=None, overrides=None):
     path = path or os.path.join(ROOT, "config", "robot.yaml")
     with open(path, "r", encoding="utf-8") as f:
@@ -196,6 +221,10 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
         if k not in mine:
             raw["mission"][k] = copy.deepcopy(v)
     raw = deep_merge(raw, overrides or {})        # again: explicit overrides (tests) win over the layout products
+    clash = one_mount(raw, user, overrides)
+    if clash:
+        print("[config] CAMERA MOUNT CONTRADICTION: " + "; ".join(clash))
+        raw["_config_warnings"] += clash
     if world_kind(raw) == "learned":
         apply_learned(raw)
     feats = dict(STAGE_FEATURES[int(raw["stage"])])
