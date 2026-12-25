@@ -144,7 +144,7 @@ Times (median, 95 %):
 Stamps against the gyro while turning (picture shift between frames, B): colour +0.02 s, depth +0.03 s late, +-0.01 s between parts. The stamps are good.
 What is not: `attitude_for` pairs a depth picture with the newest attitude. In B that costs 0.04 deg median, 0.6 deg at 95 %, 1.0 deg at 99 % in pitch.
 
-## 5. Faults found in the code (not changed)
+## 5. Faults found in the code (1 - 3 fixed since, see section 7)
 
 1. **Wrong gravity was believed.** In A, up to the restart at about 340 s, the accelerometer read |a| = 2.45 m/s2 (a quarter of g) and the gravity direction was
    24 deg off, growing to 41 deg, on a level rover. The live log shows "tilt 12 deg" from it. `ImuFusion` (adapters/realsense.py) rejects such readings
@@ -168,9 +168,37 @@ What is not: `attitude_for` pairs a depth picture with the newest attitude. In B
    1.8 deg, depth 0.15 s old, left 5 % of the picture blind, 160x120 pixels.
 8. Record on sand with a crater and a rock, `terrain.*` as it will run, both IMUs, encoders calibrated: only that can test the crater and slope classes.
 
+## 7. After the fixes (2026-12-25, proposals 1, 2, 3, 4 and 6)
+
+`terrain/attitude.py` (which attitude, of which moment, may it be believed, floor offset), `forget_unconfirmed` in `terrain/elevation.py`, one camera mount
+(`realsense_mount`, `config.one_mount`), times in `aux` on ROS time. Same recordings, same truth. Before = mount 0.67 / 0, newest attitude, nothing forgotten.
+After = the recorded samples go through the new code with today's config. **Offline only: not run on the rover.**
+
+| case | height std cm | easy % | false obstacle + crater + too steep per m2 | false stop pictures % |
+|---|---|---|---|---|
+| A 0-60 s, wrong gravity | 44 -> **1.0** | 9 -> 98 | 111 -> **0** | 99 -> **0** |
+| A from 345 s, standing | 2.0 -> 2.0 | 96 -> 93 | 0 -> 0.35 (3 cells) | 0 -> 0 |
+| ... ground known to be level (`--level`) | -> **1.0** | -> 94 | -> 0.35 (3 cells) | -> 0 |
+| B 0-110 s | 3.8 -> 3.9 | 90 -> 92 | 0.25 -> 0 | 0.2 -> 0 |
+| B 125-480 s, crowded | 2.6 -> 2.6 | 93 -> 97 | 0.12 -> 0.10 | 0.8 -> 0.35 |
+| B from 700 s | 3.6 -> 7.8 (one cell 2.2 m high; without outliers 2.6 -> 2.8) | 90 -> 89 | 1.3 -> 0.56 | 0 -> 0 |
+| ... ground known to be level (`--level`) | -> 2.8 | -> 99 | -> 0 | -> 0 |
+
+- **Gate**: the wrong gravity is refused from the first picture and named in the health panel; the floor plane of the pictures takes over. With that switched off
+  too (`terrain.attitude.plane: false`) the map stays empty and the rover holds (when the map steers). No false alarm in the 19 minutes of B. The first version (median of
+  |a|) gave false alarms: shaking makes |a| read up to 11.3 on a good sensor, so now it is the length of the mean vector.
+- **Floor offset**: found as +1.79 deg (A) and +1.92 deg (B from 700 s) pitch. In the plain replay it is **not learned**: no tags give the start zone there, and
+  the rover never stood at two headings 60 deg apart within its first 3 m. `--level` tells the tool that the ground is level. On the rover it needs the start tags or a turn
+  on the spot with 3 s of standing before and after. Without it the height spread on level floor stays as it was before.
+- **Blind zone**: the person at 384 s is gone after 3 s. Things lost by it: 2 of 8 in A, 1 of 24 in B 125-480 s, all three seen by only 3 pictures (0.4 s). No thing
+  seen for longer was lost.
+- The far floor is still not filled (proposal 5 was not done).
+
 ## Repeat
 
     python tools/replay_terrain.py recordings/20261216_175558_hardware_stage6 --t0 125 --t1 700 --fit-only
     python tools/replay_terrain.py recordings/20261216_175558_hardware_stage6 --t1 110 --mount fitted --att corrected --pics 30,60 --out x.png
+    python tools/replay_terrain.py REC --mount z=0.67,pitch=0,roll=0,x=0 --att live --set terrain.blind.looks=0     # section 7, before
+    python tools/replay_terrain.py REC --mount config --att code [--level]                                         # section 7, after
 
 Tests: `python -m unittest tests.test_replay_terrain`. The statistics of section 4 came from throw-away scripts, not from this tool.

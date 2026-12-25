@@ -136,6 +136,8 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 21. **A step needs one picture**: ground counts as a step / obstacle only when a single depth picture shows it; two visits that disagree make a seam, never a wall (`edge_looks`, `tilt_doubt_seam_s`). Far glimpses (`fuse.confirm_range_m`) never close a way.
 22. **IMU and rover state on their own thread** (`brain_fast`): never move them back into the brain's common executor (the IMU queue did not drain, the rover was held 88 s). The route planner runs in its own process and never blocks the control loop.
 23. **The floor map steers on hardware only with `--floor-map steer`**, for one run, nothing saved (`terrain.use.*` false and `terrain.route.enabled` false in `profiles.hardware`; `odometry.fuse.steer: false`). In the simulators it steers by default. Everything of it is UNVERIFIED on the rover.
+24. **No attitude is better than a wrong one** (docs/REAL_DATA_FLOOR_MAP.md): the floor map takes roll / pitch only from `TerrainRuntime.att` (`terrain/attitude.py`): of the moment the picture was taken, checked against 9.8 m/s2 and the gyro. Nothing left = nothing written, no stop points, the reason in the health panel, and a hold when the map steers. The floor offset is learned only while standing, on ground known to be level (start zone by tags, or two headings with the same answer), never more than 3 deg. `terrain.attitude.tracker: false` + `terrain.blind.looks: 0` = the code before (`tests/test_terrain_speed.py`).
+25. **A RealSense has ONE mount**: `realsense_mount` (with roll) feeds `camera.*` and `depth.*`; whoever calibrates writes both (`SelfTest._mount_fix`). Times inside `aux` travel with `aux.clock` and are moved to ROS time in `ros_io.shift_aux`: a new time in `aux` must be added there.
 
 ## Where to change things
 
@@ -176,6 +178,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | full self-test without hands (quick check + the unattended steps, box for small motions, results page, Apply all proposals) | `selftest.UNATTENDED / MOTION_ANSWERS`, `SelfTest.run_full / _run(full=True) / _default_answer / full_report / apply_proposals`, `dashboard.api_post` action `full` / `apply_proposals`; UI `renderFull`, `stFullRun`, `stFullApply`; `tests/test_selftest_full.py` |
 | blocked way while Nav2 drives (rungs, skips, rounds) | `ladder.py`, `explorer.ladder.*`, node UNBLOCK in `fsm_spec.py`, `tests/test_ladder.py`, docs/PLAN_BT.md |
 | route (levels, speed by ground, marks) | `terrain/route.py`, `terrain/fastpath.py`, `terrain.route.*`, `explorer.ActionChooser`, `tests/test_fastpath.py` |
+| which attitude the floor map believes, floor offset, camera mount | `terrain/attitude.py`, `terrain.attitude.*`; mount: `realsense_mount` in `profiles.hardware` (`config.one_mount`) |
 | ground classes / floor map limits | `terrain/classes.py`, `terrain/elevation.py`, `terrain.*` in `robot.yaml` |
 | odometry sources / trust | `odomfuse.py`, `vo.py`, `odometry.fuse.*`, `tools/odom_drift.py`, `tests/test_odom_fusion.py`, docs/PLAN_ODOM.md |
 | Nav2 controller (pursuit / dwb), costmap layers | `explorer.controller`, `ros2_ws/.../config/nav2_explorer.yaml`, `params.py` |

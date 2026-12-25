@@ -11,7 +11,9 @@ REC = a folder made by autonomy/recorder.py. It is read as a stream, one tick at
 --mount   config (depth.* of robot.yaml, profile hardware) | camera (camera.* of the same profile) | fitted (median floor fit of the replayed part)
           | "z=0.66,pitch=1.0,roll=0.0"
 --att     where the rover's roll / pitch comes from:
-          live      the newest gravity sample at the moment the control loop ran (the ROS path today)
+          code      the recorded sensor samples go through terrain/attitude.py: what the rover does (gate, floor offset, time of the picture)
+          (the others switch that off and hand over one attitude)
+          live      the newest gravity sample at the moment the control loop ran (the ROS path until 2026-12-25)
           gravity   the gravity sample of the moment the depth picture was taken
           corrected gravity + the constant offset between gravity and the floor in this recording (what a one-time floor calibration would store)
           body      like gravity, but read as a body IMU that knows nothing of the camera mount: a wrong mount pitch is not cancelled
@@ -40,75 +42,13 @@ from autonomy.channels import PoseHistory  # noqa: E402
 from autonomy.config import deep_merge  # noqa: E402
 from autonomy.recorder import RecordingReader  # noqa: E402
 from autonomy.terrain import classes as K  # noqa: E402
+from autonomy.terrain.attitude import angles_of_up, fit_floor, good_floor as good, rays, up_in_camera  # noqa: E402
 from autonomy.terrain.cloud import attitude_from_up, mount_rotation  # noqa: E402
+from autonomy.imu import ImuMount  # noqa: E402
 from autonomy.terrain.runtime import TerrainRuntime  # noqa: E402
 
 FLOOR_TOL_M, FLOOR_TOL_PER_M = 0.03, 0.028      # 3 sigma of the height noise measured on the real floor (docs/REAL_DATA_FLOOR_MAP.md)
 CORRIDOR = (0.25, 1.2, 0.30)                    # x from, x to, half width (m): where a stop point stops the rover
-
-
-# ----------------------------------------------------------------------------- floor of one picture
-_XY = {}
-
-
-def rays(d):
-    """Normalised pixel coordinates (x right, y down) of a DepthFrame."""
-    key = (d.depth.shape, round(d.fx, 3), round(d.fy, 3), round(d.cx, 3), round(d.cy, 3))
-    if key not in _XY:
-        h, w = d.depth.shape
-        _XY[key] = np.meshgrid((np.arange(w) - d.cx) / d.fx, (np.arange(h) - d.cy) / d.fy)
-    return _XY[key]
-
-
-def up_in_camera(pitch_deg, roll_deg):
-    """World 'up' in the camera frame for a camera pitched down by pitch and rolled by roll (the mount convention of terrain/cloud.py)."""
-    p, r = math.radians(pitch_deg), math.radians(roll_deg)
-    return np.array([-math.sin(r) * math.cos(p), -math.cos(r) * math.cos(p), -math.sin(p)])
-
-
-def angles_of_up(u):
-    return math.degrees(math.asin(max(-1.0, min(1.0, -u[2])))), math.degrees(math.atan2(-u[0], -u[1]))
-
-
-def fit_floor(d, max_range=3.5, seed=0):
-    """Plane of the floor in one depth picture: dict(z, pitch, roll, rms, n, share) or None. Fitted to 1 / depth, where the noise of a stereo camera is
-    the same at every range and a plane is still a plane."""
-    xn, yn = rays(d)
-    z = d.depth
-    m = (z > 0.3) & (z < max_range) & (yn > 0.03)
-    n = int(m.sum())
-    if n < 400:
-        return None
-    A, q = np.stack([xn[m], yn[m], np.ones(n)], 1), 1.0 / z[m].astype(np.float64)
-    rs = np.random.default_rng(seed)
-    k = rs.integers(0, n, 600)
-    As, qs, best, bp = A[k], q[k], 0, None
-    for _ in range(80):
-        i = rs.integers(0, 600, 3)
-        try:
-            p = np.linalg.solve(As[i], qs[i])
-        except np.linalg.LinAlgError:
-            continue
-        if p[1] < 0.85 * np.linalg.norm(p):                    # the floor's normal points down in the picture (within 32 deg)
-            continue
-        s = int((np.abs(qs - As @ p) < 0.03).sum())
-        if s > best:
-            best, bp = s, p
-    if bp is None or best < 120:
-        return None
-    p = bp
-    for th in (0.03, 0.02, 0.02):
-        w = np.abs(q - A @ p) < th
-        if w.sum() < 200:
-            return None
-        p = np.linalg.lstsq(A[w], q[w], rcond=None)[0]
-    L = float(np.linalg.norm(p))
-    pitch, roll = angles_of_up(-p / L)
-    return dict(z=1.0 / L, pitch=pitch, roll=roll, rms=float((q[w] - A[w] @ p).std()), n=int(w.sum()), share=float(w.mean()))
-
-
-def good(f):
-    return f is not None and f["n"] > 0 and f["share"] > 0.6
 
 
 # ----------------------------------------------------------------------------- the light streams of a recording
@@ -136,7 +76,7 @@ class Streams:
         self.t, self.pose = R[:, 0], R[:, 5:8]
         self.clock = float(np.nanmin(R[:, 0] - R[:, 1])) if np.isfinite(R[:, 1]).any() else 0.0      # the newest sample is never from the future
         self.clock_split = np.isfinite(R[:, 1]).any() and abs(self.clock + start) > 1.0
-        self.g_tick = R[:, 2:5]
+        self.g_t, self.g_tick = R[:, 1], R[:, 2:5]
         gt, k = np.unique(R[:, 1] + self.clock, return_index=True)
         ok = np.isfinite(gt)
         self.gt, self.g = gt[ok], R[k[ok], 2:5]
@@ -248,18 +188,37 @@ class Replay:
         self.track = {"odo": streams.odo, "recorded": np.where(np.isfinite(streams.pose), streams.pose, 0.0), "still": np.zeros_like(streams.odo)}[pose]
         lo, hi = self.track[k, :2].min(0) - 4.6, self.track[k, :2].max(0) + 4.6
         self.cfg = dict(cfg, depth=dict(cfg["depth"], **mount))
+        self.cfg["terrain"] = deep_merge(cfg["terrain"], {"attitude": {"tracker": att == "code"}})
         self.cfg["lidar"] = dict(cfg["lidar"], grid_origin=[float(v) for v in lo], grid_size_m=[float(v) for v in hi - lo])
-        self.rt = TerrainRuntime(self.cfg, log)
+        self.rt = TerrainRuntime(self.cfg, log or self._ev)
         self.truth = Truth(self.rt.emap)
         self.hist = PoseHistory()
         self.core = SimpleNamespace(hist=self.hist, imu=None, pose_found=True, mission=SimpleNamespace(zone=SimpleNamespace(active=False)),
-                                    ekf=SimpleNamespace(initialised=True, pos_std=0.05, x=np.zeros(3)), _event=self._ev, _event_once=self._ev)
+                                    ekf=SimpleNamespace(initialised=True, pos_std=0.05, x=np.zeros(3)), _event=self._ev, _event_once=self._once)
         self.events, self.frames, self.ms = [], 0, []
+        self.no_attitude, self.imu_mount, self.att_src = 0, ImuMount(self.cfg), {}
+        self.core.live_warn = {}
+        if self.cfg["terrain"]["attitude"].pop("level_test", False):
+            self.core.zonemap = SimpleNamespace(probs=lambda *_: {"start": 1.0})
         self.stop_frames = self.stop_checked = 0
         self.att_used, self.att_err = {}, []
 
     def _ev(self, *a, **k):
         self.events.append(str(a[0] if len(a) == 1 or " " in str(a[0]) else a[1]))
+
+    def _once(self, key, msg, *a, **k):
+        if msg not in self.events:
+            self.events.append(msg)
+
+    def _observe(self, f, i):
+        """The attitude samples of one tick, as the core hands them over; their times moved to the clock of the ticks."""
+        s, st = self.s, self.s.start
+        batch = [SimpleNamespace(t=m.t - st, q=m.q, gyro=m.gyro, acc=m.acc) for m in (f.get("imu_batch") or [])]
+        self.core.imu = None if not batch else SimpleNamespace(sample=batch[-1], mount=self.imu_mount, fresh=lambda _t: True)
+        aux = {} if not np.isfinite(s.g_tick[i]).all() else {"cam_gravity": (s.g_t[i] + s.clock, *s.g_tick[i])}
+        if (f.get("aux") or {}).get("cam_acc") is not None:
+            aux["cam_acc"] = f["aux"]["cam_acc"]
+        self.rt.att.observe(SimpleNamespace(t=s.t[i], aux=aux, imu_batch=batch), self.core)
 
     def _attitude(self, i, td, fit):
         """(roll, pitch) of the rover in rad for the chosen source; None = no source."""
@@ -296,6 +255,8 @@ class Replay:
             if t > self.t1:
                 break
             f = rec["f"]
+            if self.att == "code":
+                self._observe(f, i)
             if f.get("image") is not None:
                 img = f["image"]
             d = f.get("depth")
@@ -308,13 +269,19 @@ class Replay:
                 self.no_floor += 1
                 if not self.all_pictures:
                     continue
-            att = self._attitude(i, td, fit)
-            if att is None:
-                continue
             d = type(d)(td, d.depth, d.fx, d.fy, d.cx, d.cy)
-            self.core.imu = SimpleNamespace(roll=att[0], pitch=att[1], sample=True, fresh=lambda _t: True)
+            if self.att == "code":
+                self.core.imu = None                              # observe() has had the samples
+            else:
+                att = self._attitude(i, td, fit)
+                if att is None:
+                    continue
+                self.core.imu = SimpleNamespace(roll=att[0], pitch=att[1], sample=True, fresh=lambda _t: True)
             self.core.ekf.x = np.array(x, float)
             pts = self.rt.step(d, SimpleNamespace(t=t, aux={}), self.core, t)
+            src = self.rt.last["att"]
+            self.att_src[src] = self.att_src.get(src, 0) + 1
+            self.no_attitude += src == "none"
             self.frames += 1
             self.ms.append(self.rt.last["ms"])
             cap = self.hist.pose_at(td)
@@ -328,6 +295,7 @@ class Replay:
                 progress(f"  t {t:.0f} s, {self.frames} pictures")
         self.rt._trav_t = -1e9                                       # judge the final map
         self.rt.trav.update(self.rt.emap.despeckled(), None, self.rt.risk)
+        self.rt.lethal_world = self.rt.trav.lethal
         self.rt._update_classes()
         return out
 
@@ -352,7 +320,8 @@ class Replay:
         flat, res2 = T.flat(), e.res ** 2
         area = float(flat.sum()) * res2
         out = dict(pictures=self.frames, pictures_without_floor=self.no_floor, floor_m2=round(area, 2), map_ms=round(float(np.median(self.ms)), 1) if self.ms else None,
-                   skipped=int(e.stats.get("skipped", 0)))
+                   skipped=int(e.stats.get("skipped", 0)), attitude=self.att_src, forgotten=self.rt.forgotten,
+                   offset_deg=self.rt.att.status()["offset_deg"], messages=self.events[:8])
         if area == 0 or cls is None:
             return out
         k = flat & e.seen
@@ -425,10 +394,11 @@ def main(argv=None):
     ap.add_argument("--t0", type=float, default=0.0, help="start (s since the first tick)")
     ap.add_argument("--t1", type=float, default=math.inf)
     ap.add_argument("--mount", default="config")
-    ap.add_argument("--att", default="live", choices=("live", "gravity", "corrected", "body", "floor"))
+    ap.add_argument("--att", default="code", choices=("code", "live", "gravity", "corrected", "body", "floor"))
     ap.add_argument("--pose", default="odo", choices=("odo", "recorded", "still"))
     ap.add_argument("--set", action="append", default=[], metavar="terrain.KEY=VALUE", help="change a terrain setting for this replay, e.g. terrain.stride=1")
     ap.add_argument("--all-pictures", action="store_true", help="map also the pictures without a usable floor (no truth for them)")
+    ap.add_argument("--level", action="store_true", help="--att code: the ground is known to be level (as if the tags said: start zone), so the floor offset may be learned")
     ap.add_argument("--fit-only", action="store_true", help="only the camera mount from the floor")
     ap.add_argument("--pics", default="", help="times (s) of the pictures, comma separated")
     ap.add_argument("--out", default="", help="picture file (rows = --pics)")
@@ -447,6 +417,8 @@ def main(argv=None):
         for q in k.split(".")[:-1]:
             node = node.setdefault(q, {})
         node[k.split(".")[-1]] = yaml.safe_load(v)
+    if a.level:
+        cfg["terrain"]["attitude"]["level_test"] = True
     r = Replay(a.rec, s, cfg, mount_of(cfg, a.mount, m), a.att, a.pose, a.t0, a.t1, m, all_pictures=a.all_pictures)
     pics = [float(v) for v in a.pics.split(",") if v]
     rows = r.run(pics)
