@@ -8,6 +8,7 @@
                          so the filter is told how stale the last tag fix is (drift_sigma)
 """
 import math
+from collections import deque
 
 import numpy as np
 
@@ -16,6 +17,8 @@ from .types import ImuSample
 
 G = 9.80665
 STEP_DEG, STEP_RATE = 20.0, 4.0        # a heading change of more than this in one reading AND faster than this (rad/s) is not a turn
+HOLD_S = 1.2                            # so long a jump waits: readings that come late jump back and forth (measured in the simulator's error model: up to 1 s late)
+AGREE_DEG = 10.0                        # heading and summed gyro agree to this: the jump was a turn, not a board that slipped (that is 20 deg or more)
 
 
 def quat_to_matrix(w, x, y, z):
@@ -191,6 +194,10 @@ class ImuHeading:
         self._ys = 0.0
         self.drift_rate, self.trim, self._t_trim = 0.0, 0.0, None      # rad/s learned while standing (tag_heading.DriftLearner), and what it has taken out so far
         self.steps, self.step_deg = 0, 0.0      # heading steps no rover can turn (board knocked round, sensor fusion restarted): taken out of the heading
+        self.held, self._t_held, self._base = 0.0, None, None      # rad left out for now, since when, heading minus summed gyro before it
+        self.lost, self.lost_deg, self.lost_std = 0, 0.0, 0.0       # jumps left out for good
+        self._out, self._gsum, self._wsum, self._wz = 0.0, 0.0, 0.0, None         # summed heading, gyro and wheels, last gyro value
+        self._hist = deque()                    # (t, heading, gyro, wheels) of the last seconds, sums; nan = not there
 
     def update(self, raw_yaw, ok, t):
         self.delta = 0.0
@@ -211,8 +218,8 @@ class ImuHeading:
         self._prev = raw_yaw
         self.raw, self.t_last, self.valid = raw_yaw, t, True
 
-    def update_frame(self, frame):
-        """Prefer the full sample (mount-corrected); fall back to the adapter's simple yaw."""
+    def update_frame(self, frame, wheels=None):
+        """Prefer the full sample (mount-corrected); fall back to the adapter's simple yaw. wheels: what sound wheels turned since the last frame (rad)."""
         s = frame.imu
         self.sample = s
         if s is not None:
@@ -224,14 +231,83 @@ class ImuHeading:
             # Always accumulate (also at k == 1), so changing yaw_scale live never makes the heading jump.
             d = 0.0 if self._ys_prev is None else wrap(yaw - self._ys_prev)
             if abs(d) > max(math.radians(STEP_DEG), STEP_RATE * (frame.t - self.t_last)):
-                self.steps, self.step_deg, d = self.steps + 1, math.degrees(d), 0.0
+                self.steps, self.step_deg = self.steps + 1, math.degrees(d)
+                if self._t_held is None:
+                    self._t_held = frame.t
+                    self._base = None
+                    v = [o - g for a, o, g, _ in self._hist if a > frame.t - 3.0 and not math.isnan(g)]
+                    if len(v) > 12:
+                        self._base = float(np.median(v))
+                self.held, d = self.held + k * d, 0.0
             self._ys = yaw if self._ys_prev is None else wrap(self._ys + k * d)
+            self._out += k * d
+            self._judge(s, k, frame.t, wheels)
             self._ys_prev = yaw
             yaw = self._ys
             ok = s.cal[1] >= self.cfg["min_gyro_cal"] and s.cal[0] >= self.cfg["min_sys_cal"] and s.cal[2] >= self.cfg.get("min_accel_cal", 0)
             self.update(yaw, ok, frame.t)
         else:
             self.update(frame.imu_yaw, frame.imu_ok, frame.t)
+
+    @property
+    def holding(self):
+        return self._t_held is not None
+
+    def _judge(self, s, k, t, wheels):
+        """A jump is held for HOLD_S: readings that arrive late step back in a turn and forth again when they catch up, and dropping one half of that left the
+        heading 20-30 deg wrong until a tag came. Put back as soon as something says it was no jump of the board: see _was_a_turn. Else left out for good (`lost`)."""
+        wz = None
+        if s.gyro is not None:
+            wz = self.cfg["yaw_sign"] * k * self.cfg.get("gyro_scale", 1.0) * float(self.mount.vec(s.gyro)[2])
+        dt = t - self.t_last
+        if dt > 0.3:                                              # a gap: the sums have missed a turn
+            self._hist.clear()
+            self._base = None
+        self._gsum += math.nan if wz is None else 0.5 * (wz + (wz if self._wz is None else self._wz)) * min(max(dt, 0.0), 0.3)
+        self._wsum += math.nan if wheels is None else wheels
+        self._wz = wz
+        if wz is None and math.isnan(self._gsum) or wheels is None and math.isnan(self._wsum):       # start the sum again, the old entries do not fit it
+            self._hist = deque((a, o, math.nan if wz is None else g, math.nan if wheels is None else w) for a, o, g, w in self._hist)
+            self._gsum = 0.0 if wz is None else self._gsum
+            self._wsum = 0.0 if wheels is None else self._wsum
+        self._hist.append((t, self._out, self._gsum if wz is not None else math.nan, self._wsum if wheels is not None else math.nan))
+        while self._hist[0][0] < t - 4.5:
+            self._hist.popleft()
+        if self._t_held is None:
+            return
+        back = self._was_a_turn(t)
+        if back:
+            self._ys = wrap(self._ys + self.held)
+            self._out += self.held
+        elif t - self._t_held > HOLD_S:
+            self.lost, self.lost_deg = self.lost + 1, math.degrees(self.held)
+            self.lost_std = abs(self.held) if self._base is None else math.radians(AGREE_DEG)          # without a gyro it may have been a turn
+        if back or t - self._t_held > HOLD_S:
+            self.held, self._t_held = 0.0, None
+
+    def _was_a_turn(self, t):
+        """The jumps held cancel each other, or gyro or wheels say that the heading WITH them is the right one. The gyro comes as late as the heading: it is made
+        up for only when the turn goes on, so it may say nothing. The wheels are not late, but they slip, and slipping wheels turn too far, never too little:
+        - they turned LESS than the heading without the jump: the late readings counted a part of the turn twice. Slip cannot look like that;
+        - they turned more: only when the gyro was silent while they turned and follows them again after the jump. With slip it follows neither before nor after."""
+        lim = math.radians(AGREE_DEG)
+        if abs(self.held) < lim or (self._base is not None and abs(self._out + self.held - self._gsum - self._base) < lim):
+            return True
+        first = next((h for h in self._hist if h[0] >= self._t_held - 1.3), None)
+        if first is None or first[0] > self._t_held - 0.5:
+            return False
+        without, wheels = self._out - first[1], self._wsum - first[3]
+        gone = without + self.held
+        if math.isnan(wheels) or not abs(wheels - gone) < 0.5 * abs(wheels - without):
+            return False
+        if abs(gone) < abs(without) or gone * without < 0.0 and abs(wheels) < lim:
+            return True
+        pre = [h for h in self._hist if self._t_held - 0.4 <= h[0] < self._t_held]
+        now = [h for h in self._hist if h[0] >= self._t_held]
+        if len(pre) < 3 or len(now) < 4:
+            return False
+        g0, w0, g1, w1 = pre[-1][2] - pre[0][2], pre[-1][3] - pre[0][3], now[-1][2] - now[0][2], now[-1][3] - now[0][3]
+        return abs(w0) > 0.05 and abs(w1) > 0.1 and g0 / w0 < 0.4 and g1 / w1 > 0.7
 
     def fresh(self, t):
         return self.valid and (t - self.t_last) < self.cfg["max_age_s"]
@@ -244,7 +320,7 @@ class ImuHeading:
 
     def zero_world(self, world_yaw, weight=None, t=None):
         """Re-zero on a tag sighting. weight=1 replaces the offset, smaller blends."""
-        if self.raw is None:
+        if self.raw is None or (self.holding and self.offset is not None):       # not on a heading that may still jump back
             return
         target = wrap(world_yaw - self.raw)
         if self.offset is None:
@@ -259,4 +335,4 @@ class ImuHeading:
         """Yaw uncertainty (rad) of world_yaw: grows with the time since the last tag zeroing (no magnetometer)."""
         c = self.cfg
         since = max(0.0, t - self.t_zero) if self.t_zero is not None else 60.0
-        return c["yaw_sigma_base"] + math.radians(c["yaw_drift_deg_per_min"]) * since / 60.0
+        return c["yaw_sigma_base"] + math.radians(c["yaw_drift_deg_per_min"]) * since / 60.0 + abs(self.held)

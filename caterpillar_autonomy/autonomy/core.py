@@ -283,6 +283,7 @@ class AutonomyCore:
         self.timeline = Timeline()                       # every state change of the mission and the navigator, with its reason (Behaviour tab)
         self.timeline.ctx = lambda: dict(mission=self.mission.state, target=self.nav.target)
         self.nav.tl = self.mission.tl = self.timeline
+        self._enc_good = False                  # the wheels were sound in the last step
         self._enc_cut = 0.0                     # distance taken off the wheel data on suspicion (_encoder_scale)
         self._cs = collections.deque()          # camera stall check: (t, v_cmd, {tag: (range, bearing)})
         self._vo_new = None                    # the newest visual odometry result not used yet (the worker thread may already have replaced vo.last)
@@ -1055,7 +1056,7 @@ class AutonomyCore:
         if enc_ok and frame.wheels is not None and self.guard.encoders_dead(self.health._d4, dyaw_imu) != dead:
             self._event("wheel encoders: " + ("DEAD, no wheel counts while the IMU says the rover turns: distance from the motor commands (inaccurate)" if not dead
                                               else "counting again: used"), "ERROR" if not dead else "WARN", "enc")
-        enc_good = enc_ok and self.health.state != FAULT and not self.guard.enc_dead
+        enc_good = self._enc_good = bool(enc_ok and self.health.state != FAULT and not self.guard.enc_dead)
         ds_cmd, dth_cmd = self.v_prev * cm["v_gain"] * dt, self.w_prev * cm["w_gain"] * dt
         sample = frame.imu if f["imu"] else None
         v_ref = (self.odo.ds / dt) if enc_good else ds_cmd / dt
@@ -1425,6 +1426,8 @@ class AutonomyCore:
 
     def _joint_tags(self, tags, t):
         """One picture's tags [(TagObs of now, marker)] into the filter: position and heading together."""
+        if self.imu.holding:                                      # the heading may jump back within a second (imu.py): no fix on top of it
+            return
         pe, pre = self.pose_error, self.ekf.x.copy()
         size = float(self.cfg["vision"]["tag_size_m"])
         r = self.tagh.update(self.ekf, [(o, m, float(m.get("size_m") or size)) for o, m in tags], t, self.motion.wz if self.motion.valid else self.w_prev,
@@ -2588,10 +2591,12 @@ class AutonomyCore:
         if lie:
             frame = dataclasses.replace(frame, imu=None, imu_yaw=None, imu_ok=False, imu_batch=None)
         if f["imu"]:
-            n = self.imu.steps
-            self.imu.update_frame(frame)
-            if self.imu.steps != n:
-                self._event_once("imu_step", f"IMU: the heading jumped {self.imu.step_deg:+.0f} deg in one reading, faster than the rover can turn: jump left out. Is the board loose?", "WARN", "imu", 5.0)
+            n = self.imu.lost
+            self.imu.update_frame(frame, self.odo.dth / self.health.skid if self._enc_good and self.guard.enc_k == 1.0 else None)      # (wheels of the step before)
+            if self.imu.lost != n:
+                if self.ekf.initialised:
+                    self.ekf.P[2, 2] += self.imu.lost_std ** 2        # (the next tag may correct the heading by more)
+                self._event_once("imu_step", f"IMU: the heading jumped {self.imu.lost_deg:+.0f} deg in one reading, faster than the rover can turn: jump left out. Is the board loose?", "WARN", "imu", 5.0)
             if self.imu.offset is None and self.imu.raw is not None and self.ekf.initialised and self.start_fix is None and self.cfg["world"]["use_start_pose"]:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
