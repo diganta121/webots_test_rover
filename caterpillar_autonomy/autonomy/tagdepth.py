@@ -178,6 +178,7 @@ class TagDepthWatch:
         self.log = log
         self.cfg = cfg
         self.ratios = collections.deque(maxlen=60)
+        self.times = collections.deque(maxlen=60)
         self.skipped = collections.Counter()
         self.last = None
 
@@ -194,6 +195,7 @@ class TagDepthWatch:
                 self.skipped[why.split(" ")[0] + " ..."] += 1
                 continue
             self.ratios.append(smp["ratio"])
+            self.times.append(float(t_img))
             self.last = smp
 
     def stats(self):
@@ -202,6 +204,11 @@ class TagDepthWatch:
             return dict(n=0)
         r = np.array(self.ratios)
         return dict(n=n, ratio=round(float(np.median(r)), 3), scatter_pct=round(float(np.median(np.abs(r - np.median(r))) * 100), 2))
+
+    def now(self, t, window_s=3.0):
+        """stats() + now, now_n: median ratio of the last seconds only (the depth may have gone wrong after the older samples)."""
+        r = [q for q, ti in zip(self.ratios, self.times) if 0.0 <= t - ti <= window_s]
+        return dict(self.stats(), now_n=len(r), now=float(np.median(r)) if r else None)
 
     def problem(self):
         st = self.stats()
