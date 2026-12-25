@@ -390,6 +390,10 @@ class StandstillTests(unittest.TestCase):
         self.assertIsNotNone(s)
         self.assertLess(s["need_m"], 0.12)
         self.assertIsNotNone(self.pictures(lambda g, i, r: noise(warp(g, 1.0, 2.0 * math.sin(i), 3.0 * math.cos(i)), r)), "the body rocks")
+        f = CameraModel.from_fov(640, 480, 1.04).fx * math.cos(math.radians(CFG["camera"]["pitch_deg"]))
+        for way in (0.4, -0.4):                                                        # a view that turns 0.4 deg to the left moves everything to the right
+            s = self.pictures(lambda g, i, r: noise(warp(g, 1.0, f * math.radians(way * i / 15.0), 0.0), r))
+            self.assertAlmostEqual(math.degrees(s["turn"]), way, delta=0.05)
         self.assertIsNone(self.pictures(lambda g, i, r: noise(warp(g, 1.0 + 0.003 * i, 0, 0), r)), "driving: 4 cm per second, 2 m from a wall")
         for name, f in (("frozen", lambda g, i, r: g), ("dark", lambda g, i, r: noise(0.03 * g, r)), ("plain", lambda g, i, r: noise(0 * g + 120, r)),
                         ("blurred", lambda g, i, r: noise(cv2.GaussianBlur(g, (0, 0), 20), r)),

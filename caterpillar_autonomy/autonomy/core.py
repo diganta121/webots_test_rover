@@ -113,6 +113,7 @@ class AutonomyCore:
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = make_pose_filter(cfg, self._event)
         self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id): tag noise self-test
+        self._still_by = ""                                       # who says that the rover stands: "command" | "camera" (_heading_still)
         self.tagh = TagHeading(cfg, self._event)      # position and heading together from the tags; gyro drift learned while standing (tag_heading.py)
         self.pose_error = PoseError()      # systematic part of the pose error + distance scale learned from tags (pose_error.py)
         self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
@@ -1446,7 +1447,16 @@ class AutonomyCore:
         """The rover stands: what the IMU heading does now is its drift. Learned at every stop, taken out from then on."""
         if not self.tagh.c["enabled"] or self.imu.raw is None:
             return
-        if self.tagh.drift.step(t, wrap(self.imu.raw + self.imu.trim), still):
+        yaw, by = self.imu.raw + self.imu.trim, ""
+        q = self.vo.last.get("still") if self.vo is not None and self.tagh.c["still_by_camera"] and 0.0 <= t - float(self.vo.prev_t or -1e9) < 0.5 else None
+        if still and not (q and self._still_by == "camera"):
+            by = "command"
+        elif q:                                                   # wedged: the wheels turn, the whole picture stands; what the view did turn is no drift
+            yaw, still, by = yaw - q["turn"], True, "camera"
+        if by != self._still_by:                                  # the two count from different zeros: one series each
+            self.tagh.drift.step(t, wrap(yaw), False)
+            self._still_by = by
+        if self.tagh.drift.step(t, wrap(yaw), still):
             r = math.degrees(self.tagh.drift.rate) * 60.0
             if abs(self.tagh.drift.rate - self.imu.drift_rate) > math.radians(0.3) / 60.0:
                 self._event_once("imudrift", f"IMU: the heading drifts {r:+.1f} deg per minute while standing: taken out", "INFO", "imu", 30.0)

@@ -444,6 +444,8 @@ ekf:                           # pose filter (the section keeps its old name)
     still_prior_deg_min: 1.5   # what the drift may be before anything was learned (the rover's recordings: 0, 0.3 and 4.1; NOT imu.yaw_drift_deg_per_min)
     still_noise_deg: 0.25      # heading noise while standing
     still_max_deg_min: 8.0     # more than this is no drift: somebody turns the rover
+    still_by_camera: true      # wheels turn but the whole picture stands (vo.still_check: wedged against a stone): that is standing too, less what the view turned.
+                               # easy3 layout 2, 2026-12-26: wedged for 300 s, the heading ran away 2 deg per minute. UNVERIFIED on the rover
     drift_from_tags: true      # tags that keep turning the heading back the same way also teach the drift (needed when the rover never stands still_min_s:
                                # Webots medium 2, 2026-12-25). Checked on replays of three true paths only, NOT yet driven in Webots
   gate_chi2: 16.3              # 3 dof, p=0.999

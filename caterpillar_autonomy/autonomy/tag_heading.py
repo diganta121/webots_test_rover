@@ -21,7 +21,7 @@ GATE = {2: 13.8, 4: 18.5, 6: 22.5, 8: 26.1}      # chi-square, p = 0.999
 DEFAULTS = dict(enabled=True, bearing_deg=0.7, range_m=0.03, range_rel=0.03, lag_s=0.04, max_range_m=8.0, share_s=1.5, alone=4.0, floor_yaw_deg=0.7, near_sizes=8.0, near_yaw_deg=5.0,
                 far_yaw_deg=12.0, open_n=5, open_s=0.6, open_m=0.4, open_deg=8.0, turn_rel=0.01,
                 still_settle_s=1.5, still_min_s=4.0, still_prior_deg_min=1.5, still_noise_deg=0.25, still_max_deg_min=8.0,
-                drift_from_tags=False)
+                drift_from_tags=False, still_by_camera=True)
 
 
 class DriftLearner:

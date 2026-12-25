@@ -5,6 +5,7 @@ import os
 import sys
 import types
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -167,6 +168,25 @@ class DriftTests(IsolatedTest):
             core = make_core()
             run(core, *t, seed=seed, drift_deg_min=0.0)
             self.assertLess(abs(math.degrees(core.imu.drift_rate)) * 60.0, 0.8, seed)
+
+    def wedged(self, creep_deg_min=0.0, picture=True, secs=150.0, **over):
+        """The wheels turn, the rover hangs on a stone; the gyro drifts -2.07 deg/min, the body itself turns by creep. The picture sees the creep (vo.GroundVO._standing)."""
+        core, t = make_core(**over), np.arange(0.0, secs, 0.05)
+        core.vo = SimpleNamespace(prev_t=None, last={})
+        for k in range(len(t)):
+            if k % 3 == 0:
+                q = dict(t0=0.0, t=t[k], need_m=0.05, turn=math.radians(creep_deg_min) * t[k] / 60.0)
+                core.vo.prev_t, core.vo.last = t[k], dict(still=q if picture else None)
+            core.imu.update(math.radians(creep_deg_min - 2.07) * t[k] / 60.0, True, t[k])
+            core._heading_still(t[k], 0.05, False)
+        return math.degrees(core.imu.drift_rate) * 60.0
+
+    def test_drift_is_learned_while_wedged_with_turning_wheels(self):
+        """Webots easy3 layout 2, 2026-12-26: wedged for 300 s, the wheels never stood 5 s, the heading ran 13 deg away."""
+        self.assertAlmostEqual(self.wedged(), -2.07, delta=0.3)
+        self.assertAlmostEqual(self.wedged(creep_deg_min=3.0), -2.07, delta=0.3)      # the body turns slowly against the stone: not taken for drift
+        self.assertEqual(self.wedged(picture=False), 0.0)                              # wheels turn and no picture says it stands: nothing is learned
+        self.assertEqual(self.wedged(ekf={"tag_heading": {"still_by_camera": False}}), 0.0)
 
     def test_being_turned_while_standing_is_no_drift(self):
         core = make_core()
