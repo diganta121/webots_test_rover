@@ -217,7 +217,7 @@ class TagDetector:
         self._pupils = {}                 # quad_decimate -> pupil_apriltags.Detector (a tracked tag is searched with its own decimation)
         if want in ("auto", "pupil_apriltags"):
             try:
-                from pupil_apriltags import Detector
+                from .pupil_safe import Detector          # the package's own class can end the program with a segmentation fault
                 self._Detector = Detector
                 self._pupil = self._get_pupil(self.decimate)
                 self.backend = "pupil_apriltags"
