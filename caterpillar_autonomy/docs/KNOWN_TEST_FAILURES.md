@@ -124,3 +124,13 @@ and refuses to turn ("pivot blocked", source `yolo:rocks`). No rule on the lapto
 through the ESP32 (`motor_esp32.ino`: CH5 > 1500 = `drive(rcL, rcR)`); the harness copies that. So the reverse limit (0.5 m) and the remembered rocks do not act.
 b14df1c does the same and comes closer in this burst (0.04 m from the middle to the rock's surface, now 0.15 m); its report names only the first contact, at 13.4 s. A stop would
 mean limiting manual driving in the motor firmware: the owner's decision.
+
+## Group I full run on the frozen commit 91fbe1e - 2026-12-25, native Ubuntu
+177 files, 2415 tests, 6 at a time after the Webots runs: **175 files pass, no crash.** Both failures repeated alone, with the same result:
+
+| Test | Root cause | Test or code | Result |
+|---|---|---|---|
+| test_fuzz_stop_memory `test_case_30_rover_stops_before_the_rock_it_saw` | a person reverses into the rock by hand (Group H) | none | open, owner decides |
+| test_telemetry `..._gets_stvl_voxels_...` | stale: Start empties the map since 7c37127 (owner's order), the test takes the first message after Start, which rightly holds 0 voxels. Proof: passes with `memory.clear_at_start: false` | TEST: wait for a message that holds voxels | open, not changed after the freeze |
+
+`test_filters` `fuse_lies_between` (random) and `test_rates` (load) passed in this run.

@@ -660,3 +660,35 @@ Every run: 8 digs, 4 dumps, "RECOVER" 4-12 s, still 6-11 s. No `medium` run is i
 One run each: no proof yet. No sand is moved in these runs, the arm takes about 9 s per cycle. An earlier try stood still because Nav2 had not come up; it is now
 watched and started again (`NavWatch`). Medium before that, 4 cycles with solid walls, final code: layout 1 finished in 673 s but drove into the small crater, layout 2
 got stuck with the position 0.5 m off: both FAIL.
+
+## Frozen commit 91fbe1e: four courses x three layouts, all rover errors, digs of 60 s (2026-12-25, native Ubuntu)
+`:9x5:real:real-v0.3`, 3 cycles, 600 s, `tools/run_analysis/cac.json` (no walls), nothing saved loaded, 3 at a time. All 12 runs count: 0 link losses, 0.97 - 0.98 x real time, clean
+commit in every run record. **0 of 12 PASS, 3 of 12 with three trips, 18 of 36 trips.** One run each: a first look, not a rate.
+
+| Course | Layout | Trips | Time | Why it is a FAIL (`zone_eval`) |
+|---|---|---|---|---|
+| easy | 1 | **3** | 551 s | way measured 6.2 % off; heading up to 11 deg off |
+| easy | 2 | **3** | 532 s | heading up to 12 deg off |
+| easy | 3 | 2 | 416 s | no time for trip 3 by its own clock; heading up to 12 deg off |
+| easy2 | 1 | 2 | 423 s | no time for trip 3 by its own clock |
+| easy2 | 2 | **3** | 525 s | heading up to 13 deg off |
+| easy2 | 3 | 2 | 459 s | no time for trip 3 by its own clock |
+| easy3 | 1 | 0 | 600 s | stood still 465 s; dig 0.66 m off; way 10.2 % off; heading up to 37 deg off |
+| easy3 | 2 | 1 | 600 s | stood still 247 s; wall touched; way 6.4 % off; heading up to 13 deg off |
+| easy3 | 3 | 1 | 464 s | rock touched; into lethal ground once; dig 0.72 m off; way 6.9 % off; heading up to 26 deg off; position less sure than believed |
+| medium | 1 | 0 | 588 s | FAULT (depth camera blind 20 s); wall touched; 22 x lethal ground; heading up to 39 deg off; position less sure than believed |
+| medium | 2 | 0 | 600 s | dig 1.03 m off, bucket beyond the wall; wall touched; 20 x lethal ground; way 9.6 % off; heading up to 14 deg off |
+| medium | 3 | 1 | 486 s | no time for trip 2 by its own clock; 2 x lethal ground; way 6.1 % off; position less sure than believed |
+
+What the logs say:
+1. **A thrown-away heading jump (bug, `imu.py` `update_frame`, STEP_DEG).** More than 20 deg in one reading is left out for good. The simulated IMU is late by a changing time (`sim_real` `imu_s`,
+   partly a GUESS), so in a turn a real change arrives at once, is dropped, and the heading stays wrong until a tag puts it right. It happened in easy3 1 and 3 and medium 1; there the heading was
+   more than 10 deg off for 469, 87 and 307 s. In the other nine runs: at most 1 s, but 247 s in medium 2 (no jump there, cause open). easy3 1 was "pivot blocked by the map" 0.3 s after its
+   jump and never moved again.
+2. **Stuck for good at one spot.** easy3 1 and 2: every step of the ladder needs a turn or a way ahead, the map refuses both, and round follows round until the time is over (easy3 2 from 350 s on, with the
+   position about 0.2 m off).
+3. **Time.** Four runs (easy 3, easy2 1 and 3, medium 3) ended early because their own clock left no room for another trip. The runs with three trips needed 525 - 551 s.
+4. Medium: position up to 3.4 m (layout 1) and 1.9 m (layout 2) off, and entries into lethal ground in all three layouts.
+
+Short heading errors of 11 - 13 deg (easy, easy2) last at most 1 s; the likely cause is the same late IMU in turns. The scorer looks at the largest error of the run.
+Logs: `logs/eval/frozen_*`, `logs/results_frozen.txt` (this computer, not in git).

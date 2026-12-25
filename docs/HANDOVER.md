@@ -1,13 +1,13 @@
-# Handover, 2026-12-25 evening (work paused by the owner)
+# Handover, 2026-12-25 night (native Ubuntu)
 
 What a new session needs that is not obvious from the code. Task list: top of `/TODO.md`. Results: `caterpillar_autonomy/EXPLORER.md`. Decisions: `DECISIONS.md`.
-Everything was made on Windows + WSL and Webots. **Nothing of December 24/25 has been driven on the real rover.**
+Made on Windows + WSL until 2026-12-25, since then on native Ubuntu 24.04, with Webots. **Nothing of December 24/25 has been driven on the real rover.**
 
 ## Where things are
-- **`main`** on GitHub is the current code (owner's order, 2026-12-25). `nav/realsense-explorer` and `perf/terrain-step` are the same. `update-main-2026-12-24` is not needed any more.
+- **`nav/realsense-explorer` on the Ubuntu computer is the current code, NOT pushed.** `main` on GitHub is ec93f4f (owner's order, 2026-12-25); it can crash in the tag detector (fixed by a6e063f). `perf/terrain-step` is the same as `main`. `update-main-2026-12-24` is not needed any more.
 - Only on the Windows PC, not in git: recordings of the real rover, `config/user_overrides.yaml`, all run logs (`webots_floor/caterpillar_autonomy/logs/eval`), pictures from the recordings (they show
   the lab: they stay local). `mechanism_esp32_v2.ino` has a spacing change there that is not ours: not committed.
-- The Ubuntu path (`scripts/install_ubuntu.sh`, `rover.sh` without WSL) was never run on a real Ubuntu machine by us; only syntax-checked and used inside WSL.
+- Native Ubuntu works: build, check, simulators, Webots, tests. `scripts/install_ubuntu.sh` was only run with `--dry-run`. Jetson: RealSense by `rover.sh fix-realsense` (JETSON.md), never tried there.
 
 ## Goal and score
 3 full dig-dump trips in 600 s, no rock / crater / wall touched, dig within 0.5 m, sand on the berm, no use of the walls. A run counts only when `zone_eval` says PASS; aborted runs are not passes.
@@ -15,15 +15,25 @@ A command: `python tools/sim_queue.py --label NAME --cycles 3 --sim-limit 600 --
 `:real` = all measured rover errors, `:real-v0.3` = 0.3 m/s, `:pile` = sand after each dump). Results: `logs/results_NAME.txt`. A run takes about 8 - 12 min and needs 2.5 - 3 GB of free memory.
 Analysis scripts: `caterpillar_autonomy/tools/run_analysis/README.md`.
 
-## Where it stands: all rover errors on, one run each, none passes
-| Course | Best on recent code | What is wrong |
-|---|---|---|
-| easy2 layout 1 | 3 trips, 423 s | heading up to 17 deg off |
-| easy3 layout 2 | 3 trips, 505 s; the two later runs 1 and 2 trips | a dig 0.56 m off; stuck against stones |
-| easy3 layout 3 | 2 trips, about 420 s | no time for a third by its own clock |
-| medium layout 1 | 0 trips (without errors: 3 trips, 456 s) | drives into the crater at (6.05, 1.50) |
+## Where it stands: frozen commit 91fbe1e, all rover errors, digs of 60 s, one run each
+**0 of 12 PASS; 3 of 12 make three trips.** Details and causes: last section of `EXPLORER.md`.
 
-The same course gives 1, 2 or 3 trips from run to run: **one run proves nothing, compare at least 3.** These times count a dig as 24 s; the owner says about 60 s, which adds 108 s.
+| Course | Layout | Trips | Time | Why it is a FAIL (`zone_eval`) |
+|---|---|---|---|---|
+| easy | 1 | **3** | 551 s | way measured 6.2 % off; heading up to 11 deg off |
+| easy | 2 | **3** | 532 s | heading up to 12 deg off |
+| easy | 3 | 2 | 416 s | no time for trip 3 by its own clock; heading up to 12 deg off |
+| easy2 | 1 | 2 | 423 s | no time for trip 3 by its own clock |
+| easy2 | 2 | **3** | 525 s | heading up to 13 deg off |
+| easy2 | 3 | 2 | 459 s | no time for trip 3 by its own clock |
+| easy3 | 1 | 0 | 600 s | stood still 465 s; dig 0.66 m off; way 10.2 % off; heading up to 37 deg off |
+| easy3 | 2 | 1 | 600 s | stood still 247 s; wall touched; way 6.4 % off; heading up to 13 deg off |
+| easy3 | 3 | 1 | 464 s | rock touched; into lethal ground once; dig 0.72 m off; way 6.9 % off; heading up to 26 deg off; position less sure than believed |
+| medium | 1 | 0 | 588 s | FAULT (depth camera blind 20 s); wall touched; 22 x lethal ground; heading up to 39 deg off; position less sure than believed |
+| medium | 2 | 0 | 600 s | dig 1.03 m off, bucket beyond the wall; wall touched; 20 x lethal ground; way 9.6 % off; heading up to 14 deg off |
+| medium | 3 | 1 | 486 s | no time for trip 2 by its own clock; 2 x lethal ground; way 6.1 % off; position less sure than believed |
+
+The same course gives 1, 2 or 3 trips from run to run: **one run proves nothing, compare at least 3.** Next steps: `TODO.md`, "Found by the runs of 2026-12-25".
 
 ## What we learned (do not find it out again)
 - **Root cause of most failures: position drift while turning on slopes or slipping.** 0.3 m in one hard turn (easy3 layout 2, 58 s), 0.27 m in 8 s (medium, 286 - 294 s: the crater was
@@ -35,6 +45,10 @@ The same course gives 1, 2 or 3 trips from run to run: **one run proves nothing,
 - **Sand pile:** the simulators left none. Kinematic simulator: no trouble with 1.10 m arm reach, body touches the pile's foot with 0.60 m. Pile size and reach are guesses.
 - **0.2 m/s is too slow** for 3 trips (2 trips); the rover is set to 0.15.
 - An old "3 trips" record without `cac10` is worth little: 67 of 142 dumps before it missed the berm because of the heading.
+
+- **IMU:** a heading jump over 20 deg is dropped for good (`imu.py`); with a late IMU the heading then stays wrong until a tag is seen. Behind three of the worst runs. Not fixed yet.
+- **Tag detector:** the package `pupil_apriltags` crashes the whole program now and then; always use `autonomy/pupil_safe.py`.
+- **Sensor guard:** on a hill the floor ahead looks 1.4 x too deep. That is a doubt (slow), not a fault.
 
 ## Real rover: said by the owner on 2026-12-25
 - All motors were rewired after 2026-12-16 (then it turned opposite to every command). `invert_forward` + `invert_turn` in `user_overrides.field.yaml` fit the recording of 2026-12-22.
@@ -48,7 +62,7 @@ The same course gives 1, 2 or 3 trips from run to run: **one run proves nothing,
 ## Rules that stay
 - No motor command to a real port before the owner confirms wheels raised and cut-off in reach. The motor protocol is the owner's. SafetySupervisor last, never weakened.
 - No LiDAR in the explorer, no reversing blind (only on the own fresh track, 2 m at most), never give up a target, never tell the rover where rocks and craters are.
-- **The floor map holds only what the rover measured in this run** (owner 2026-12-25; not guaranteed in every profile yet: first item in `TODO.md`).
+- **The floor map holds only what the rover measured in this run** (owner 2026-12-25; in every profile since 7c37127, `tests/test_fresh_map.py`).
 - The rover starts with what the good Webots runs used (owner 2026-12-25; list and how to switch back: `FIELD_TEST.md` section 9). Anything newer stays off in `profiles.hardware` until Webots proves it. Settings only in `config/robot.yaml`. Python 3.10.
 - Push to `main` only when the owner says so (done once, 2026-12-25), no force push. At most two agents at a time, small tasks.
 

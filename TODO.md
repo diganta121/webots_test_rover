@@ -20,16 +20,27 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [ ] 🔴 [R] Arm stays off: overload hold keeps pushing, RELAX lets it fall, joint limits and current sensors are not the built arm's (`ARM_FIRMWARE_NOTES.md`, 8 findings, 9 questions for the owner)
 
 **P1, before anybody says "ready for the competition"**
-- [ ] 🔴 3 trips in 600 s with 60 s digs (the simulated arm still takes 24 s: `sim_real.arm.dig_s`), all rover errors, 3 layouts x 3 runs per course
-- [ ] 🔴 `medium` with all errors: no lethal ground, no crater
-- [ ] 🔴 No-walls proof on the frozen code: `tools/no_wall_proof.py` + a log line of every source that may move the position or the map (the switches exist: `arena_edge.walls_allowed`)
-- [ ] 🔴 Map only from this run: `memory.load_map` and `memory.use_saved_layout` are still `true` by default (off on the rover); test with a planted old map and layout (details in the section below)
-- [ ] 🔴 Whole test suite on one exact commit; every failure fixed or explained (first complete run on native Ubuntu started 2026-12-25)
+- [ ] 🔴 3 trips in 600 s with 60 s digs, all rover errors, 3 layouts x 3 runs per course. First table with real 60 s digs (633e644) on 91fbe1e: 0 of 12 PASS, 3 of 12 with 3 trips (EXPLORER.md)
+- [ ] 🔴 `medium` with all errors: no lethal ground, no crater (91fbe1e: 22, 20 and 2 entries in layouts 1 - 3)
+- [ ] 🟡 No-walls proof: passed on 91fbe1e, rover settings and `cac.json` settings, with a 60 s drive. Open: a log line of every source that may move the position or the map (the switches exist: `arena_edge.walls_allowed`)
+- [x] Map only from this run (7c37127): nothing saved is loaded in any profile, Start and Stop + Start begin empty; `tests/test_fresh_map.py` plants an old map and layout
+- [x] Whole test suite on one exact commit (91fbe1e): 175 of 177 files pass, no crash, both failures explained (`docs/KNOWN_TEST_FAILURES.md`, Group I)
+- [ ] 🟢 `test_telemetry` stvl: take a message after the map has filled again (stale since 7c37127)
 - [ ] 🟡 Rocks: found / missed / invented and place error, by size and distance, separately for depth obstacles, YOLO and the Nav2 costmap (`zone_eval.detection_report` reads the brain's `learned` list only)
 
+**Found by the runs of 2026-12-25 on 91fbe1e, do these first**
+- [ ] 🔴 `imu.py` `update_frame`: a heading jump > 20 deg is dropped for good. Keep it pending for about 1 s, cancel it with the opposite step, take it when gyro or wheels confirm the turn. Then easy3 1 + 3 and medium 1 again
+- [ ] 🔴 Stuck for good at one spot although nothing touches (easy3 1 and 2): what stops the turn, and is it really there? A rover that has not moved for 60 s needs another way out, without weakening the safety
+- [ ] 🔴 Time for the third trip: 525 - 551 s when it works, so 50 s to spare; see where easy 3 and easy2 1 + 3 lose it
+- [ ] 🟡 medium 2: heading > 10 deg off for 247 s without a jump; easy3 1 without errors: tag fixes at 5 m pulled the position 1.4 m off while the rover hardly moved
+- [ ] 🟡 Sensor guard: a wrong depth scale that starts in a picture gap, no tag in view, is found only after about 2 m at 0.1 m/s
+- [ ] 🟡 Fuzz case 30: driving by hand (CH5) the laptop cannot stop the rover before a rock it knows; only the motor firmware could. Owner decides
+- [ ] 🟢 `test_filters` `fuse_lies_between`: random (3 of 40), the particle filter has no seed
+- [ ] 🔴 [R] How old is the real IMU heading in a turn (`sim_real.lag.imu_s` is partly a guess)? One recording with fast turns
+
 **P2, reliability**
-- [ ] 🟡 Every run says what it was: commit, dirty or not, resolved config + hash, active overrides, seed, world, Webots version, build time. Today only `recorder.py` writes the commit
-- [ ] 🟡 The rover start prints every setting that `user_overrides.yaml` changes against `robot.yaml`, and warns when it is older than the defaults. Real case 2026-12-25: old camera values (0.583 m, 14 deg UP) won over 0.60 m / 20 deg down without a word
+- [x] Every run says what it was (806a1db, `autonomy/runinfo.py`): commit, dirty or not, config hash, overrides, seed / layout, world. Not in it: Webots version, build time
+- [ ] 🟡 The rover start prints every setting that `user_overrides.yaml` changes (done, 806a1db); a warning when it is older than the defaults is open. Real case 2026-12-25: old camera values (0.583 m, 14 deg UP) won over 0.60 m / 20 deg down without a word
 - [ ] 🟡 Fault table again: `depth_dropout_90` with LiDAR waits without a reason, 10 % depth noise, depth scale 0.7, fuzz case 39
 - [ ] 🟡 Every recovery (back-off, look round, retry, skip, Nav2 restart): fault injected, share that worked, false alarms, longest time, no new contact
 - [ ] 🟡 Time and memory: worst control cycle, age of the sensor data, memory per node, route planner killed in mid-run; here and on the Jetson
@@ -46,7 +57,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 ## Paused by the owner, 2026-12-25 evening: start here
 `main` is the current code (2026-12-25). Work goes on in Ubuntu. **Read `docs/HANDOVER.md` first.**
 - [ ] 🔴 Camera 20 deg down: can it still see the tags? (calculated: only just, not with the nose down; `docs/HANDOVER.md`). Simulator camera looks 12 deg down: make a run with 20
-- [ ] 🔴 **Owner: the 3D floor map must hold ONLY what the rover measured itself in this run.** In the competition nothing is known beforehand, so the fastest route may not come from a map of
+- [x] (7c37127, points 1 - 4; point 5 `/mesh` not checked) **Owner: the 3D floor map must hold ONLY what the rover measured itself in this run.** In the competition nothing is known beforehand, so the fastest route may not come from a map of
   an earlier run or of the arena file. Found so far (settings read only, not tested): the rover profile has `competition.no_walls: true`, which skips the saved maps (`core.py`, "saved maps not
   loaded"; so did the cac10 Webots runs). The plain simulator profile has it off and DOES load `terrain.npz`, the saved grid and the saved layout. To do: (1) never load by default, in every
   profile, with its own switch and not tied to the walls; (2) no rocks / craters of the arena file or a saved layout in the route; (3) empty map at Start, also after Stop and Start;
@@ -57,11 +68,11 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [ ] 🔴 Position drift while turning on slopes: 0.27 m in 8 s let the rover drive into a remembered crater (medium), 0.3 m in one hard turn (easy3 layout 2)
 - [x] Stuck check (17057fb), easy3 layout 2, all errors: FAIL, 2 trips in 487 s, no rock touched, 6 jams (34 s)
 - [ ] 🟡 Webots runs not made: stuck check on easy3 layout 3; crater memory (ef409cc) on medium and easy2; sand pile `easy3:9x5:pile:real`, seed 1
-- [ ] 🟡 Full test suite with the new rover defaults: 40 of 171 test files done when it was pushed, all pass (`test_auth` failed once on a cut Windows network connection, passed when run again). Rest still to run
+- [x] Full test suite with the new rover defaults: done on 91fbe1e
 - [x] `rover.sh fix-opencv` takes the package for the computer it runs on (2026-12-25; UNVERIFIED on a Jetson)
-- [x] RealSense build fails on the Jetson: `rover.sh fix-realsense` (ready-made package), fallback `--build` (no kernel driver), JETSON.md
+- [x] RealSense build fails on the Jetson (pushed alone as `jetson/realsense-fix`, ff0690d): `rover.sh fix-realsense` (ready-made package), fallback `--build` (no kernel driver), JETSON.md
 - [ ] 🔴 [R] Jetson: run `fix-realsense` with the camera plugged in; colour, depth and IMU must all be reported
-- [ ] 🟡 `mission.zones` dig `timeout_s` is 60 s and a real dig takes about 60 s: raise it before the arm is switched on
+- [x] Dig `timeout_s` 60 -> 90 s (633e644)
 - [ ] 🟡 Sand pile: no problem in the kinematic simulator with 1.10 m reach (0.37 m free). With 0.60 m reach the rover touches the foot of its own pile: measure the reach
 
 ## Next session: go on here
