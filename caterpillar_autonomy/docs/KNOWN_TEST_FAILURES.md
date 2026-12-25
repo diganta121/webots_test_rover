@@ -111,6 +111,8 @@ Risks: a 0.57 x 0.61 Nav2 footprint (inscribed 0.355 m) leaves 0.39 m clearance 
 | test_tools depth floor | `sim.depth_true` was lost in a merge | TEST | fixed |
 | test_imu_fused_health x2, test_real_log_faults `which_tag` | the camera looks 20 deg down since 60c4338 | TEST | fixed |
 | test_real_log_faults faster than commanded / detour | odometry fusion needs time stamps on the camera motion; the time bank is on (ec93f4f) | TEST | fixed |
+| test_sim_missions stage 1 stand-off, hidden tag | (also on ec93f4f) without encoders two answers of tracking noise on a plain floor set the slip factor to 0.03 and stopped the position for 1.5 m | CODE `autonomy/odomfuse.py` | fixed (9 of 9) |
+| test_filters `test_fuse_lies_between...` | random: the particle filter has no seed (3 of 40 on b14df1c) and a weighted mean of correlated estimates need not lie between them on each axis | none | open |
 
 Open: with `pitch_deg: 20`, `z_m: 0.60` and `hfov_rad: 1.05` the top edge of the picture looks 2 deg DOWN, so the top of a start tag (centre 0.45 m, 0.18-0.2 m wide) is cut off beyond about 1.5-1.8 m (by calculation) and
 `ZoneRun.first_tag` always returns None on the hardware profile. Measure pitch and field of view on the rover.

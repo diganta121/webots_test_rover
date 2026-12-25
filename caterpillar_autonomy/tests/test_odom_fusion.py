@@ -551,5 +551,25 @@ class RearCameraTests(unittest.TestCase):
         self.assertGreater(len(body), 1000)
 
 
+class PlainFloor(unittest.TestCase):
+    """No encoders, a plain floor: a few answers of tracking noise ("standing") must not stop the position; many in a row must (the rover is stuck)."""
+
+    def way(self, n_wrong):
+        from autonomy.config import load_config
+        from autonomy.odomfuse import OdomFuse
+        f, S, t = OdomFuse(load_config(profile="webots", stage=1)), 0.0, 0.0
+        for k in range(1, 61):                                     # 3 s at 0.3 m/s, a picture every 0.1 s
+            t = 0.05 * k
+            m = dict(t_prev=t - 0.1, t=t, dx=0.0, dy=0.0, dth=0.0, ok=True, sx=0.003, sy=0.006, sth=0.004, inliers=60, reason="ok", mode="floor")
+            S += f.step(t, 0.05, 0.015, 0.0, "cmd", [("front", m)] if k % 2 == 0 and 20 <= k < 20 + 2 * n_wrong else [])["ds"]
+        return S
+
+    def test_two_wrong_answers_do_not_stop_the_position(self):
+        self.assertAlmostEqual(self.way(2), 0.9, delta=0.05)
+
+    def test_a_rover_that_stands_for_long_is_believed(self):
+        self.assertLess(self.way(20), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

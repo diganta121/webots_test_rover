@@ -34,6 +34,7 @@ class Source:
         self.recent, self.sides = collections.deque(maxlen=10), collections.deque(maxlen=20)      # the last (forward, by the wheels), (sideways, seconds)
         self.proof, self.proven = {}, set()     # depth: kinds of ground on which it agreed with the wheels
         self.view = 1.0                         # quality without the noise of the single answer: what could make ALL answers wrong the same way
+        self.stand_n = 0                        # answers in a row that say "standing" against a commanded motion (no sound wheels)
         self.slips, self.late = False, 0.0      # wheels that count a little too much; what they counted too much until that was noticed
         self.way = collections.deque()          # [forward, by the wheels, sigma, corrected the way] of the last slip_way_m of driving
         self.bias = [0.0, 0.0]                  # running mean of the last differences (forward, sideways) in sigmas
@@ -299,6 +300,13 @@ class OdomFuse:
                     s.way[-1][3] = True                         # this answer corrects the way by itself: nothing to catch up later
             if abs(sL) < 0.4 * way or abs(sL) / sT < float(c["agree_side_mps"]):
                 Lat = 0.0
+        elif s.mode != "depth" and s.name != "lidar" and abs(dS) > float(c["ratio_min_m"]):
+            # No sound wheels to compare with: a flat-floor picture that says "standing" while the rover is told to drive must say so ratio_min_n times in a
+            # row. Two answers of tracking noise on a plain floor had stopped the position for 1.5 m of driving (tests/test_sim_missions.py).
+            s.stand_n = s.stand_n + 1 if D / dS < 0.4 else 0
+            if 0 < s.stand_n < n_need:
+                s.reason = "says the rover stands: waiting for more of the same"
+                return None
         H = np.array([[dS, dT, 0.0, 0.0], [0.0, 0.0, dT, 0.0], [0.0, 0.0, 0.0, dT]])
         z = np.array([D, Lat, th - dTH])
         R = np.diag([float(m["sx"]) ** 2, float(m["sy"]) ** 2, float(m["sth"]) ** 2])
