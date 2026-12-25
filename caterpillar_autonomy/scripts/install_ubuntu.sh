@@ -165,7 +165,10 @@ if [ "$DRY" = 1 ]; then info "would install (those apt has at run time): ${ros_m
 elif [ ${#ros_missing[@]} -eq 0 ]; then info "all available ROS packages are already installed"; fi
 if [ ${#ros_missing[@]} -gt 0 ]; then
   need_sudo "apt-get install ${#ros_missing[@]} ROS packages (large: several GB)"
-  act $SUDO apt-get install -y "${ros_missing[@]}"
+  if ! act $SUDO apt-get install -y "${ros_missing[@]}"; then            # one package that cannot be installed (RealSense on a Jetson) must not keep the others out
+    warn "not all at once, now one by one"
+    for pkg in "${ros_missing[@]}"; do $SUDO apt-get install -y "$pkg" || warn "NOT installed: $pkg"; done
+  fi
 fi
 
 # ------------------------------------------------------------------ 4. groups (serial ports and RealSense)
@@ -242,6 +245,7 @@ info "Not done here (run these next, from the stack folder):"
 info "  bash scripts/rover.sh build          # the ROS 2 workspace"
 info "  bash scripts/rover.sh check          # what is still missing"
 info "  bash scripts/rover.sh fix-opencv     # no sudo: OpenCV 4.10 for this stack (Ubuntu's 4.6 crashes it)"
+info "  bash scripts/rover.sh fix-realsense  # no sudo, no build: the camera package (laptop and Jetson)"
 if [ "$IS_JETSON" = 1 ]; then info "  JETSON.md                            # torch / torchvision / ultralytics wheels from NVIDIA"; fi
 info "Log out and back in so the dialout and plugdev groups take effect."
 if [ "$DRY" = 1 ]; then info "(dry run: nothing was changed)"; fi

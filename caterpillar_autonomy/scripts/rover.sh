@@ -10,6 +10,7 @@
 #   bash scripts/rover.sh down
 #   bash scripts/rover.sh calibrate [--stage N]   real rover: stops ROS and opens the calibration website with the motors (it MOVES the rover when you say so)
 #   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
+#   bash scripts/rover.sh fix-realsense     no sudo, no build: Intel's ready-made RealSense package (laptop and Jetson). Not enough: fix-realsense --build
 #   bash scripts/rover.sh setup-yolo         optional isolated YOLO runtime for brain_node
 #
 # Examples (every command and option: ROVER_SH.md):
@@ -61,6 +62,7 @@ export CATERPILLAR_SLOT="$SLOT"                   # every child inherits it: tha
 PYLIB="${CATERPILLAR_PYLIB:-$HOME/.local/share/caterpillar-pylib}"
 YOLO_ENV="${CATERPILLAR_YOLO_ENV:-$HOME/.local/share/caterpillar-yolo}"
 OPENCV_VERSION="4.10.0.84"                       # numpy 1.x compatible (Ubuntu 24.04 ships numpy 1.26)
+REALSENSE_VERSION="${CATERPILLAR_RS_VERSION:-2.59.2}"      # pyrealsense2 package and librealsense source: the same version on laptop and Jetson
 # 42 = robot.yaml ros.domain_id: the same number on every machine that should talk; + slot keeps runs apart. A shell that exports the plain 42 (~/.bashrc)
 # means "the normal domain", not "every slot in one domain".
 [ "${ROS_DOMAIN_ID:-42}" = 42 ] && ROS_DOMAIN_ID=$((42 + SLOT))
@@ -207,7 +209,7 @@ source_ros() {
     # shellcheck disable=SC1091
     source "$WS/install/setup.bash"
   fi
-  [ -d "$PYLIB/cv2" ] && export PYTHONPATH="$PYLIB:$PYTHONPATH"     # prepend, keep what ROS set
+  { [ -d "$PYLIB/cv2" ] || [ -d "$PYLIB/pyrealsense2" ]; } && export PYTHONPATH="$PYLIB:$PYTHONPATH"     # prepend, keep what ROS set
   cd "$STACK_DIR" || die "cannot enter $STACK_DIR"
 }
 
@@ -236,10 +238,11 @@ cmd_fix_opencv() {
   echo "Downloading opencv-python-headless $OPENCV_VERSION (about 50 MB) into $PYLIB ..."
   mkdir -p "$PYLIB" || die "cannot create $PYLIB"
   python3 - "$PYLIB" "$OPENCV_VERSION" <<'PY' || die "Download failed (no internet?). Try again."
-import io, json, sys, urllib.request, zipfile
+import io, json, platform, sys, urllib.request, zipfile
 dest, ver = sys.argv[1], sys.argv[2]
+arch = platform.machine()                    # x86_64, or aarch64 = Jetson
 data = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/opencv-python-headless/{ver}/json", timeout=60))
-whl = [u for u in data["urls"] if "manylinux" in u["filename"] and "x86_64" in u["filename"]][0]
+whl = [u for u in data["urls"] if "manylinux" in u["filename"] and u["filename"].endswith(arch + ".whl")][0]
 blob = urllib.request.urlopen(whl["url"], timeout=600).read()
 zipfile.ZipFile(io.BytesIO(blob)).extractall(dest)
 print("unpacked", whl["filename"])
@@ -251,6 +254,83 @@ PY
   export PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}"
   read -r cvv cvs <<<"$(cv_status)"
   if [ "$cvs" = "ok" ]; then green "OpenCV $cvv works now. Run:  bash scripts/rover.sh check"; else die "OpenCV is still $cvs ($cvv)."; fi
+}
+
+# ------------------------------------------------------------------ RealSense without building (Jetson: owner 2026-12-25, the build does not work there)
+# What the installed package can do, one line "<state> <text>": missing | nocam | nodepth | noimu | ok. Opens no stream.
+rs_status() {
+  python3 - <<'PY' 2>/dev/null || echo "missing pyrealsense2 crashed while asking for the camera"
+import glob
+try:
+    import pyrealsense2 as rs
+    ver = getattr(rs, "__version__", "?")
+    devs = list(rs.context().query_devices())
+except Exception as e:
+    print("missing", str(e).replace("\n", " ")[:200]); raise SystemExit
+if not devs:
+    usb = any(open(f).read().strip() == "8086" and open(f.replace("idVendor", "idProduct")).read().strip().startswith("0b")
+              for f in glob.glob("/sys/bus/usb/devices/*/idVendor"))
+    print("nocam", ver, "a RealSense is on USB but the package cannot open it" if usb else "no RealSense is plugged in"); raise SystemExit
+d = devs[0]
+name = d.get_info(rs.camera_info.name)
+have = {p.stream_type() for s in d.query_sensors() for p in s.get_stream_profiles()}
+if not {rs.stream.depth, rs.stream.color} <= have:
+    print("nodepth", ver, name, "gives no depth or no colour")
+elif name.lower().rstrip().endswith("i") and not {rs.stream.gyro, rs.stream.accel} <= have:
+    print("noimu", ver, name, "gives colour and depth, but no IMU")
+else:
+    print("ok", ver, name)
+PY
+}
+
+# User-space (RSUSB) build: talks to the camera over plain USB, so it needs no kernel patch, no CUDA and no viewer. Only the Python module, in $PYLIB.
+build_realsense() {
+  local src="${CATERPILLAR_RS_BUILD:-$HOME/.cache/caterpillar-librealsense}" jobs mem p miss=() out
+  for p in git cmake g++ pkg-config libusb-1.0-0-dev libudev-dev libssl-dev python3-dev; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || miss+=("$p")
+  done
+  if [ ${#miss[@]} -gt 0 ]; then
+    warn "needs sudo once, for: ${miss[*]}"
+    sudo apt-get install -y "${miss[@]}" || die "could not install: ${miss[*]}"
+  fi
+  if [ ! -d "$src/v$REALSENSE_VERSION/.git" ]; then
+    git -c advice.detachedHead=false clone -q --depth 1 --branch "v$REALSENSE_VERSION" https://github.com/IntelRealSense/librealsense.git "$src/v$REALSENSE_VERSION" \
+      || die "could not download librealsense $REALSENSE_VERSION (no internet?)"
+  fi
+  # one compiler per 2 GB: an 8 GB Jetson that runs out of memory kills the compiler ("Killed", internal compiler error)
+  mem="$(awk '/MemAvailable/ {print int($2 / 2000000)}' /proc/meminfo)"; jobs="$(nproc)"
+  [ "$mem" -lt "$jobs" ] && jobs="$mem"; [ "$jobs" -lt 1 ] && jobs=1
+  echo "Building librealsense $REALSENSE_VERSION without the kernel driver, $jobs compiler(s) at a time. This takes a while; running it again goes on where it stopped."
+  cmake -S "$src/v$REALSENSE_VERSION" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DFORCE_RSUSB_BACKEND=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_PYTHON_BINDINGS=ON \
+    -DPYTHON_EXECUTABLE="$(command -v python3)" -DBUILD_EXAMPLES=OFF -DBUILD_GRAPHICAL_EXAMPLES=OFF -DBUILD_TOOLS=OFF -DBUILD_GLSL_EXTENSIONS=OFF \
+    -DBUILD_UNIT_TESTS=OFF -DBUILD_WITH_CUDA=OFF -DCHECK_FOR_UPDATES=OFF -DENABLE_STATS=OFF > "$src/cmake.log" 2>&1 || { tail -n 15 "$src/cmake.log"; die "cmake failed: $src/cmake.log"; }
+  cmake --build "$src/build" --target pyrealsense2 -j "$jobs" > "$src/build.log" 2>&1 || { grep -iE "error|killed" "$src/build.log" | tail -n 10; die "the build failed: $src/build.log"; }
+  out="$(find "$src" -name 'pyrealsense2*.so' \( -type f -o -type l \) | head -n 1)"
+  [ -n "$out" ] || die "the build made no Python module: $src/build.log"
+  rm -rf "$PYLIB/pyrealsense2.new"; mkdir -p "$PYLIB/pyrealsense2.new"
+  cp -L "$out" "$PYLIB/pyrealsense2.new/" && cp "$src/v$REALSENSE_VERSION/wrappers/python/pyrealsense2/__init__.py" "$PYLIB/pyrealsense2.new/" || die "could not copy the module to $PYLIB"
+  if [ -d "$PYLIB/pyrealsense2" ]; then rm -rf "$PYLIB/pyrealsense2.old"; mv "$PYLIB/pyrealsense2" "$PYLIB/pyrealsense2.old"; fi
+  mv "$PYLIB/pyrealsense2.new" "$PYLIB/pyrealsense2"
+}
+
+cmd_fix_realsense() {   # [--build]
+  local st
+  mkdir -p "$PYLIB" || die "cannot create $PYLIB"
+  export PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}"
+  if [ "${1:-}" = "--build" ]; then build_realsense
+  else
+    # --only-binary: pip never starts a build of its own. Intel has packages for Python 3.10 (JetPack 6) and 3.12 (Ubuntu 24.04), Intel / AMD and ARM
+    python3 -m pip install --quiet --no-deps --upgrade --only-binary=:all: --target "$PYLIB" "pyrealsense2==$REALSENSE_VERSION.*" \
+      || die "no ready-made package for this Python ($(python3 -V 2>&1)) or no internet. Without it:  bash scripts/rover.sh fix-realsense --build"
+  fi
+  st="$(rs_status | tail -n 1)"
+  case "$st" in
+    ok*) green "RealSense works: ${st#ok }" ;;
+    nocam*"no RealSense is plugged in"*) green "RealSense package installed (${st#nocam })."; warn "Plug the camera into a USB 3 port and run this again: only then it is tested." ;;
+    noimu*) warn "RealSense: ${st#noimu }. The rover then uses the BNO055 for the IMU. To get the camera's own IMU:  bash scripts/rover.sh fix-realsense --build" ;;
+    *) if [ "${1:-}" = "--build" ]; then die "RealSense still does not work: $st. Check the USB 3 cable and port, and the udev rule (scripts/install_ubuntu.sh, step 5)."
+       else die "RealSense does not work with the ready-made package: $st. First replug the camera; then, without the kernel driver:  bash scripts/rover.sh fix-realsense --build"; fi ;;
+  esac
 }
 
 cmd_setup_yolo() {
@@ -301,7 +381,7 @@ cmd_check() {
     else warn "  WARN  no /dev/ttyUSB* or /dev/ttyACM*: motor board / LiDAR not plugged in"; warned=1; fi
     for m in pyrealsense2 pupil_apriltags; do
       if python3 -c "import $m" 2>/dev/null; then green "  PASS  python module $m (real hardware)"
-      else warn "  WARN  python module $m missing (needed for the real rover): see docs/QUICKSTART.md, 'Directly on Linux'"; warned=1; fi
+      else warn "  WARN  python module $m missing (needed for the real rover): bash scripts/rover.sh $([ "$m" = pyrealsense2 ] && echo fix-realsense || echo fix-opencv)"; warned=1; fi
     done
   fi
   echo "ROS_DOMAIN_ID = $ROS_DOMAIN_ID  (the same number on every machine that should see each other)"
@@ -661,6 +741,7 @@ main() {
     down)       cmd_down ;;
     calibrate)  shift; cmd_calibrate "$@" ;;
     fix-opencv) cmd_fix_opencv ;;
+    fix-realsense) cmd_fix_realsense "${2:-}" ;;
     setup-yolo) cmd_setup_yolo ;;
     help|-h|--help) usage ;;
     *)          usage; exit 2 ;;

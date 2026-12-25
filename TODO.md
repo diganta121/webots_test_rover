@@ -58,7 +58,9 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [x] Stuck check (17057fb), easy3 layout 2, all errors: FAIL, 2 trips in 487 s, no rock touched, 6 jams (34 s)
 - [ ] 🟡 Webots runs not made: stuck check on easy3 layout 3; crater memory (ef409cc) on medium and easy2; sand pile `easy3:9x5:pile:real`, seed 1
 - [ ] 🟡 Full test suite with the new rover defaults: 40 of 171 test files done when it was pushed, all pass (`test_auth` failed once on a cut Windows network connection, passed when run again). Rest still to run
-- [ ] 🟡 `rover.sh fix-opencv` downloads only the Intel / AMD package (x86_64): it cannot work on the Jetson
+- [x] `rover.sh fix-opencv` takes the package for the computer it runs on (2026-12-25; UNVERIFIED on a Jetson)
+- [x] RealSense build fails on the Jetson: `rover.sh fix-realsense` (ready-made package), fallback `--build` (no kernel driver), JETSON.md
+- [ ] 🔴 [R] Jetson: run `fix-realsense` with the camera plugged in; colour, depth and IMU must all be reported
 - [ ] 🟡 `mission.zones` dig `timeout_s` is 60 s and a real dig takes about 60 s: raise it before the arm is switched on
 - [ ] 🟡 Sand pile: no problem in the kinematic simulator with 1.10 m reach (0.37 m free). With 0.60 m reach the rover touches the foot of its own pile: measure the reach
 
