@@ -14,7 +14,7 @@ from autonomy.delta2c import Delta2CStream
 from autonomy.imu import ImuHeading, ImuMount, MountCalibrator, parse_imu_full, parse_imu_line
 from autonomy.imu_motion import ImuMotion
 from autonomy.sim.kinsim import KinSim, rot_zyx
-from autonomy.types import DriveCommand
+from autonomy.types import DriveCommand, ImuSample, SensorFrame
 
 
 def sim_cfg(**sim):
@@ -185,6 +185,75 @@ def _no_imu(fn):
         f.imu, f.imu_yaw, f.imu_ok = None, None, False
         return f
     return wrapped
+
+
+class HeadingJumps(unittest.TestCase):
+    """Readings that come late jump back in a turn and forth when they catch up. One half was left out for good: 22-31 deg wrong for 90-469 s (Webots 2026-12-25)."""
+    DT = 0.064
+
+    def run_it(self, rate, late=lambda t: 0.0, knock=lambda t: 0.0, gyro=True, secs=8.0, noise=0.002, wheels=lambda t: 1.0):
+        """rate(t): true turn; late(t): age of the reading; knock(t): the board moved by this much; wheels(t): turn of the wheels / true turn (1.8 = slip). -> [(t, heading error in deg, held)], ImuHeading"""
+        n = int(secs / 0.004)
+        ts, w = np.arange(n) * 0.004, np.array([rate(i * 0.004) for i in range(n)])
+        yaw, h, rng, out = np.cumsum(w) * 0.004, ImuHeading(load_config(profile="webots", stage=6)), np.random.default_rng(1), []
+        for i in range(int(secs / self.DT) - 1):
+            t = i * self.DT
+            at = max(t - late(t), 0.0)
+            y = float(np.interp(at, ts, yaw)) + knock(t) + rng.normal(0, noise)
+            g = (0.0, 0.0, float(np.interp(at, ts, w)) + rng.normal(0, 0.01)) if gyro else None
+            h.update_frame(SensorFrame(t=t, imu=ImuSample(t=t, q=(math.cos(y / 2), 0.0, 0.0, math.sin(y / 2)), gyro=g)),
+                           None if wheels is None else float(np.interp(t, ts, yaw) - np.interp(max(t - self.DT, 0.0), ts, yaw)) * wheels(t))
+            out.append((t, math.degrees(math.remainder(h.raw - float(np.interp(t, ts, yaw)), 2 * math.pi)), h.held))
+        return out, h
+
+    @staticmethod
+    def turn(t):
+        return -1.1 if 3.0 < t < 6.0 else 0.0
+
+    def check(self, late, **k):
+        out, h = self.run_it(self.turn, late, **k)
+        self.assertGreater(h.steps, 0)                                                  # (the case does make a jump)
+        self.assertLess(max(abs(e) for t, e, _ in out if t > 6.5), 6.0)
+        self.assertEqual((h.lost, h.held), (0, 0.0))
+        return out
+
+    def test_both_halves_of_back_and_forth(self):
+        for gyro in (True, False):
+            self.check(lambda t: 0.6 if 4.0 < t < 4.5 else 0.01, gyro=gyro)
+
+    def test_readings_get_late_bit_by_bit_and_catch_up_at_once(self):                   # easy3 layout 1, t = 137 s: +31 deg
+        self.check(lambda t: min(max(t - 4.0, 0.0) * 0.8, 0.6) if t < 5.0 else 0.01)
+
+    def test_late_at_once_and_catching_up_in_two_steps(self):                           # easy3 layout 3, t = 149 s: +23 deg left out, then the small steps were taken
+        self.check(lambda t: 0.6 if 4.0 < t < 4.5 else 0.3 if 4.5 <= t < 5.0 else 0.01)
+
+    def test_late_while_the_turn_starts_or_ends(self):
+        """The late gyro misses a part of the turn or counts it twice: only the wheels know."""
+        self.check(lambda t: 0.6 if 2.9 < t < 3.5 else 0.01)
+        self.check(lambda t: 0.6 if 5.5 < t < 6.2 else 0.01)
+        self.check(lambda t: 0.6 if 5.5 < t < 6.2 else 0.01, wheels=lambda t: 1.15)
+
+    def test_slipping_wheels_do_not_confirm_a_loose_board(self):
+        for sign in (1.0, -1.0):                                                        # knocked with the turn and against it
+            for slip in (1.3, 1.8, 2.5):
+                out, h = self.run_it(self.turn, knock=lambda t: sign * math.radians(25.0) if t > 4.5 else 0.0, wheels=lambda t: slip if t > 3.8 else 1.0)
+                self.assertEqual(h.lost, 1, (sign, slip))
+                self.assertLess(max(abs(e) for _, e, _ in out), 6.0)
+
+    def test_a_loose_board_is_left_out_and_reported(self):
+        for rate in (self.turn, lambda t: 0.0):                                         # while turning and while standing
+            for gyro, wheels in ((True, lambda t: 1.0), (False, lambda t: 1.0), (True, None), (False, None)):
+                out, h = self.run_it(rate, knock=lambda t: math.radians(25.0) if t > 4.5 else 0.0, gyro=gyro, wheels=wheels)
+                self.assertLess(max(abs(e) for _, e, _ in out), 6.0)
+                self.assertEqual((h.lost, h.held), (1, 0.0))
+                self.assertAlmostEqual(h.lost_deg, 25.0, delta=5.0)
+
+    def test_uncertain_and_not_zeroed_while_held(self):
+        out, h = self.run_it(lambda t: 0.0, knock=lambda t: 0.5 if t > 4.5 else 0.0, secs=5.0)
+        h.offset, h.t_zero = 0.3, 4.9
+        h.zero_world(2.0, weight=1.0, t=5.0)
+        self.assertEqual(h.offset, 0.3)
+        self.assertGreater(h.drift_sigma(5.0), 0.5)
 
 
 if __name__ == "__main__":
