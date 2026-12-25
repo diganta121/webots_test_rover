@@ -19,10 +19,15 @@
 - [x] First run with berm dump, 600 s clock and no walls: easy3 3 trips in 377 s, all on the berm (01afd3e)
 - [x] With all measured rover errors on easy3: 3 trips in 547 s on the berm, but digs 0.75 m off and a rock missed by only 6 mm: not a pass
 - [ ] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock (being fixed, `perf/terrain-step`)
-- [ ] 🔴 Heading confirms itself: `core._tag_angle_misread` keeps the rover's own heading when a tag disagrees; without walls the error reached 0.6 - 1.1 m in the kinematic simulator (`docs/NO_WALLS.md`). Being fixed
+- [ ] 🔴 Heading confirms itself: `core._tag_angle_misread` keeps the rover's own heading when a tag disagrees; without walls the error reached 0.6 - 1.1 m in the kinematic simulator (`docs/NO_WALLS.md`). Fix written (06a63a2, 3ae9a90): 1.3 -> 0.13 m in the replay of the fault, but in one full kinematic run the position was not better. ON in the simulators, OFF on the rover until Webots shows a gain
+- [ ] 🟡 Wheel slip fix (4a8ed47): the wheels counted 17 - 21 % too much, the depth camera is now followed when it measured clearly less. Offline: way error +13.5 -> +3.3 % (easy3, all errors). Slightly worse with exact wheels. Not driven in Webots yet
+- [ ] 🟢 Later: `odometry.fuse.late_imu` (off, not driven); distance scale learned too quickly from the first tag (`pose_error.py`)
 - [ ] 🟡 Cut the team appendix from `docs/NO_WALLS.md` before the judges get it (owner)
 - [ ] 🔴 Position drift 0.3 - 0.85 m with all errors (being worked on, `perf/terrain-step`)
 - [ ] 🟡 Repeat every course with 3 layouts on the merged code (`mrg_*` runs started 11:13)
+  - [x] easy3 layout 2, all errors, 167dea7: FAIL, 2 trips, first dig 0.94 m off, heading up to 23 deg off
+  - [x] easy2 layout 1, all errors, 167dea7: 3 trips on the berm in 517 s, but FAIL: heading up to 25 deg off, distance 9.9 %
+  - [ ] The same two courses on 3bfb42e (heading fix, slip fix), heading fix on (`new_*`) and off (`nohdg_*`): started 2026-12-25 noon
   - [x] easy3 layout 1, no errors, merged code 167dea7: PASS, 3 trips in 369 s, all on the berm (377 s before the merge)
 - [ ] 🟡 Owner decision: may the rover reverse further than today while it stands tilted on its own track? (no safety limit is changed without the owner)
 - [ ] 🟡 Merge `perf/terrain-step` (167dea7: floor map 2x cheaper, attitude gate, one camera mount) into `nav/realsense-explorer` after the Webots runs
