@@ -336,6 +336,7 @@ imu:
   offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
   offset_max_range_m: 4.0
   min_accel_cal: 0
+  late_fix: true               # a heading that comes late (up to 1 s old: 14-26 deg back in a turn) is made up for with the wheels, autonomy/imu_late.py. Rover too: UNVERIFIED, nobody has measured how late its IMU is
   yaw_scale: 1.0               # multiply the measured heading change (and gyro rate): the 'Turn direction and size' self-test fixes a heading that reads too little / too much
   gyro_scale: 1.0              # multiply gyro readings (use 0.017453 if your firmware sends deg/s). The IMU self-test checks it
   mount_matrix: null           # 3x3 sensor->robot rotation, written by the IMU mount calibration (self-test)
