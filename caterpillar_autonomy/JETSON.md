@@ -43,6 +43,18 @@ ArUco AprilTag support (slower, fewer far tags).
 OpenCV: keep JetPack's (it has GStreamer for the CSI camera). If pip pulls `opencv-python` in over it, the CSI camera stops
 working (USB webcams still work with V4L2): `pip uninstall opencv-python opencv-contrib-python`.
 
+## RealSense: when the build does not work (2026-12-25)
+Do not build librealsense by hand. In this order (`bash scripts/rover.sh ...`):
+1. `fix-realsense`: Intel's ready-made ARM package for Python 3.10 (JetPack 6) or 3.12 (Ubuntu 24.04). No sudo, no build. With the camera plugged in it says what
+   works. This package uses the kernel's camera driver.
+2. `fix-realsense --build`: only when step 1 finds no camera, no depth or no IMU. Builds just the Python module, without the kernel driver (RSUSB), CUDA, viewer
+   and tools. No kernel patch. One compiler per 2 GB of free memory, so it does not run out; after a failure the same command goes on where it stopped. Intel
+   names limits: less speed, trouble with several RealSense cameras. The package of step 1 is kept as `pyrealsense2.old` in `~/.local/share/caterpillar-pylib`.
+3. No IMU from the camera: use the BNO055 (`imu.source: bno055`, the default; `auto` changes over by itself). No depth at all: the rover does not drive autonomously by the floor map; repair it first.
+
+The camera must be on USB 3, and the udev rule of `scripts/install_ubuntu.sh` (step 5) must be there. The ROS packages `realsense2-camera` / `librealsense2` are not
+needed: our own adapter reads the camera. Tested on an Intel laptop without a camera, UNVERIFIED on a Jetson.
+
 ## First start
 
 ```bash

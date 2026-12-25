@@ -9,7 +9,7 @@ def _own_packages(env=os.environ, platform=sys.platform):
     if not platform.startswith("linux") or "cv2" in sys.modules:
         return None
     d = env.get("CATERPILLAR_PYLIB") or os.path.expanduser("~/.local/share/caterpillar-pylib")
-    if not os.path.isdir(os.path.join(d, "cv2")):
+    if not any(os.path.isdir(os.path.join(d, m)) for m in ("cv2", "pyrealsense2")):       # (a Jetson keeps its own OpenCV: then only the camera is in there)
         return None
     if d not in sys.path:
         sys.path.insert(0, d)

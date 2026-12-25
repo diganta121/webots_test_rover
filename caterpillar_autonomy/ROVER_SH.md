@@ -28,7 +28,8 @@ bash scripts/rover.sh down                           # stop everything (from a s
 | `down` | stops everything | stops it |
 | `calibrate` | stops ROS, opens the self-test website with the motors | **yes, when you say so there** |
 | `probe ...` | test tool against a running stack | **yes, if `up hw` is running** |
-| `fix-opencv` | newer OpenCV, needed once (Intel/AMD computers only, not the Jetson) | no |
+| `fix-opencv` | newer OpenCV, needed once (Intel / AMD and, since 2026-12-25, ARM; UNVERIFIED on a Jetson, see JETSON.md) | no |
+| `fix-realsense` | the RealSense package, ready made, no build. `--build` = fallback without the kernel driver (see JETSON.md) | no |
 | `setup-yolo` | optional: object detection packages | no |
 | `help` | the short help | no |
 
