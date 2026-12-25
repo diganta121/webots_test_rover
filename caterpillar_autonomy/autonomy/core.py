@@ -1932,7 +1932,8 @@ class AutonomyCore:
     # ------------------------------------------------------------------ depth / yolo
     def _depth(self, frame, t):
         was = self.guard.state[0]
-        bad = self.guard.picture(self.depth, frame.depth, self.tagdepth.now(t) if self.tagdepth is not None else None, t, self.hist.pose_at(frame.depth.t))
+        bad = self.guard.picture(self.depth, frame.depth, self.tagdepth.now(t) if self.tagdepth is not None else None, t, self.hist.pose_at(frame.depth.t),
+                                 self.fuse.src["front"].level_way if self.fuse is not None else None)
         if self.guard.doubt:
             self._event_once("depth_doubt", "depth camera: " + self.guard.doubt, "WARN", "depth", 30.0)
         if self.guard.z_note:

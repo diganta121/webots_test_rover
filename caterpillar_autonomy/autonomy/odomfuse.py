@@ -33,6 +33,7 @@ class Source:
         self.weights = collections.deque(maxlen=5)              # quality of the last answers that contradicted the wheels
         self.recent, self.sides = collections.deque(maxlen=10), collections.deque(maxlen=20)      # the last (forward, by the wheels), (sideways, seconds)
         self.proof, self.proven = {}, set()     # depth: kinds of ground on which it agreed with the wheels
+        self.level_way = (0.0, 0.0)             # depth answers on level ground beside sound wheels: way by the camera, by the wheels (sensor_guard._see_drive)
         self.view = 1.0                         # quality without the noise of the single answer: what could make ALL answers wrong the same way
         self.stand_n = 0                        # answers in a row that say "standing" against a commanded motion (no sound wheels)
         self.slips, self.late = False, 0.0      # wheels that count a little too much; what they counted too much until that was noticed
@@ -258,6 +259,8 @@ class OdomFuse:
         if abs(dS) > float(c["ratio_min_m"]) and abs(dTH) / dT < 0.3:
             s.ratios.append(D / dS)
         s.mode, s.ground = str(m.get("mode") or ""), "slope" if m.get("slope") else "level"
+        if s.mode == "depth" and base_ok and s.ground == "level" and abs(dS) > float(c["ratio_min_m"]) and abs(dTH) / dT < 0.3:
+            s.level_way = (s.level_way[0] + math.copysign(D, D * dS), s.level_way[1] + abs(dS))
         if s.mode == "depth" and base_ok and abs(dS) > float(c["ratio_min_m"]):      # believed on this kind of ground once it has agreed with sound wheels there
             q = s.proof.setdefault(s.ground, collections.deque(maxlen=n_need))
             q.append(D / dS)
