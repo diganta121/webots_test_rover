@@ -9,7 +9,25 @@ Living document: plan, decisions, progress, failures. Updated while working. New
 - **Reversing:** up to 2 m in one run while the whole tail stays on the rover's own track of the last 180 s / 8 m. Odometry only: a wrong arena position cannot move it. A blocked rover backs
   out 1 m, then 2 m there (0.35 / 0.6 m elsewhere), and it can leave a slope backwards when the 0.5 m limit is used up.
 - **Weak point:** wheels that spin without being noticed (`vo.still_check`, `jam`) make the recorded track longer than the real one.
-- On in the simulators, **off on the rover** (`profiles.hardware.lanes`). Not in Webots yet at the time of writing. Tests: `tests/test_lanes.py`.
+- On in the simulators, **off on the rover** (`profiles.hardware.lanes`). Tests: `tests/test_lanes.py`.
+
+**First Webots runs with lanes (commit b2f8c06, 2026-12-25, all rover errors, one run each): no time saved, none passed.**
+
+| Course | Without lanes | With lanes |
+|---|---|---|
+| easy3 layout 2 | 3 trips, 505 s (dig 0.56 m off) | 1 trip in 600 s, touched a rock, 6 jams |
+| easy2 layout 1 | 3 trips, 423 s (158 / 126 / 129 s per trip) | 3 trips, 449 s (186 / 130 / 125 s) |
+| easy3 layout 3 | 2 trips, 414 s (`hidden` off) | 2 trips, 424 s |
+
+- The bad run was not lost by a lane (1.1 m long then, near the start): a hard turn on a slope slid the rover 0.3 m unnoticed, then it pushed against a stone from 64 to 85 s.
+- Why no gain: the ground speed cap, the only thing a lane lifts, costs 1 to 7 m of driving per run on ground driven before. The rest is slowing for bends and goals, and slip.
+  The way back of trip 1 is often corrected by more than `max_fix_m` and dropped, so 3.7 to 9.7 m of lane exist at the end of a run.
+
+## Standing against a stone (2026-12-25, `explorer.ladder.stand`, `ladder.StandWatch`)
+
+Told to drive for 5 s, and the camera measured less than 25 % of that way = blocked, the ladder starts. Nav2 alone takes 15 s. Replayed on 29 recorded Webots runs (228 min):
+16 right alarms, 3 where the rover still crept, 1 wrong; it misses about a third of the long jams (no camera answer there). The limits were chosen on the same runs.
+**Not driven in Webots yet. Off on the rover, UNVERIFIED there.** Tests: `tests/test_ladder.py` (StandWatchTests).
 
 ## Goal (owner, 2026-12-14)
 Take the **mapping and navigation** of [fazildgr8/realsense_explorer_bot](https://github.com/fazildgr8/realsense_explorer_bot)

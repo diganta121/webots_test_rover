@@ -347,7 +347,11 @@ class Recovery:
         ln, lane = getattr(self.core, "lanes", None), None
         if ln is not None:
             lane = dict(m=ln.back_m(self.core.hist.pose_at(float("inf"))), back_m=ln.c["back_m"], back_far_m=ln.c["back_far_m"], mps=ln.c["back_mps"])
-        return Env(lane=lane, rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""), nose_down_deg=down, back_left_m=left)
+        fz, seen = getattr(self.core, "fuse", None), None
+        f = fz.src.get("front") if fz is not None else None
+        if f is not None and c.t - f.t_ok < 1.0:                     # c.t, not self.t: that one stands still while no recovery runs
+            seen = float(f.speed)
+        return Env(lane=lane, v=getattr(self.core, "v_prev", 0.0), seen_mps=seen, rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""), nose_down_deg=down, back_left_m=left)
 
     def _rear_on_trail(self, dist):
         return rear_on_trail(getattr(self.core, "trail", None), getattr(self.c, "pose", None), self.cfg["robot"]["length_m"], dist,

@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
 from autonomy.config import load_config  # noqa: E402
 from autonomy.explorer import ExternalDrive  # noqa: E402
-from autonomy.ladder import Env  # noqa: E402
+from autonomy.ladder import Env, StandWatch  # noqa: E402
 from autonomy.mathutil import Pose2D  # noqa: E402
 
 DT = 0.05
@@ -156,6 +156,56 @@ class LadderTests(unittest.TestCase):
         r.run(6.0, until=lambda r: any(abs(w) > 0 for v, w in r.cmds))
         self.assertLess(r.t, 2.5)
         self.assertGreater(max(abs(w) for v, w in r.cmds), 0.1)
+
+
+class StandWatchTests(unittest.TestCase):
+    """Told to drive, but the camera sees the rover standing."""
+
+    def watch(self, seen, v=0.18, secs=8.0, **k):
+        w = StandWatch(dict(enabled=True, **k))
+        for i in range(int(secs / DT)):
+            if w.add(i * DT, DT, v(i * DT) if callable(v) else v, seen(i * DT) if callable(seen) else seen):
+                return round(i * DT, 1)
+        return None
+
+    def test_standing_against_a_stone_is_noticed_after_the_window(self):
+        self.assertAlmostEqual(self.watch(0.0), 5.0, delta=0.4)
+        self.assertAlmostEqual(self.watch(lambda t: 0.06 * math.sin(20 * t)), 5.0, delta=0.4, msg="camera noise is no movement")
+
+    def test_driving_slowly_or_slipping_is_not_standing(self):
+        self.assertIsNone(self.watch(0.17))
+        self.assertIsNone(self.watch(0.06), "a third of the commanded speed still gets on")
+
+    def test_no_opinion_without_a_camera_answer_a_command_or_the_switch(self):
+        self.assertIsNone(self.watch(None))
+        self.assertIsNone(self.watch(lambda t: 0.0 if t % 1.0 < 0.4 else None), "an answer for less than 60 % of the time")
+        self.assertIsNone(self.watch(0.0, v=0.0))
+        self.assertIsNone(self.watch(0.0, v=-0.1))
+        self.assertIsNone(self.watch(0.0, v=lambda t: 0.0 if t % 4.0 < 0.1 else 0.18), "a stop in between starts it again")
+        self.assertIsNone(StandWatch(None).add(0.0, DT, 0.2, 0.0) or None)
+
+    def drive(self, seen, on=True):
+        r = Rover()
+        r.e.stand.c["enabled"] = on
+        for i in range(int(8.0 / DT)):
+            r.e.set_cmd(0.18, 0.0, r.t)
+            env = Env(rear_free=lambda d: True, route=dict(ok=True, t=r.t, path=STRAIGHT), v=0.18, seen_mps=seen)
+            r.e.drive(r.t, ("w:a", 1), r.p.to_robot((5.9, 0.0)), None, r.p, blocked=False, dt=DT, env=env)
+            if r.e.lad.active:
+                return round(r.t, 1), r.e.last_reason
+            r.t += DT
+        return None, ""
+
+    def test_the_explorer_starts_the_ladder(self):
+        t, why = self.drive(0.0)
+        self.assertAlmostEqual(t, 5.0, delta=0.4)
+        self.assertIn("camera sees the rover standing", why)
+        self.assertIsNone(self.drive(0.18)[0])
+        self.assertIsNone(self.drive(0.0, on=False)[0])
+
+    def test_off_on_the_rover(self):
+        self.assertTrue(load_config(profile="webots")["explorer"]["ladder"]["stand"]["enabled"])
+        self.assertFalse(load_config(profile="hardware")["explorer"]["ladder"]["stand"]["enabled"])
 
 
 class WholeCoreTests(unittest.TestCase):

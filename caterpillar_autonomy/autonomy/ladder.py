@@ -15,6 +15,7 @@ A rung whose test says it cannot help is skipped at once. A rung is used once pe
 repeated without something being different. All used = the leg is handed back (the mission then changes the approach side or drives the leg again); when the
 rover comes back to the same spot the next ROUND starts with longer moves. The target is never given up here. The safety supervisor still checks every command.
 Pure Python, no clock of its own; tests/test_ladder.py."""
+import collections
 import math
 
 from .mathutil import wrap
@@ -32,11 +33,39 @@ class Spot:
 class Env:
     """What the ladder may ask about the rover, all cheap. rear_free(d): True when the ground d metres behind the tail is known free."""
 
-    def __init__(self, rear_free=None, tilt_deg=0.0, route=None, limit="", nose_down_deg=0.0, back_left_m=math.inf, lane=None):
+    def __init__(self, rear_free=None, tilt_deg=0.0, route=None, limit="", nose_down_deg=0.0, back_left_m=math.inf, lane=None, v=0.0, seen_mps=None):
         """nose_down_deg: pitch, + = the nose points down. back_left_m: what the safety supervisor still lets the rover reverse in one run."""
         self.rear_free, self.tilt_deg, self.route, self.limit = rear_free or (lambda d: False), float(tilt_deg), route, limit
         self.lane = lane              # dict(m, back_m, back_far_m, mps): the rover's own fresh track behind it is m long (lanes.py), None = no such record
         self.nose_down_deg, self.back_left_m = float(nose_down_deg), float(back_left_m)
+        self.v, self.seen_mps = float(v), seen_mps      # what really goes to the motors; how fast the camera says the rover moves (None = it cannot say)
+
+
+class StandWatch:
+    """Told to drive, but the camera sees the rover standing: it pushes against something the safety check does not see. Easy 3, 2026-12-25: 20 s of that until
+    Nav2 gave up. True once the camera has measured less than max_share of the commanded way over window_s. No camera answer, a stop or a reverse = no opinion."""
+
+    def __init__(self, c):
+        self.c = {**dict(enabled=False, window_s=5.0, max_share=0.25, min_seen=0.6, min_v_mps=0.05), **(c or {})}
+        self.q = collections.deque()                                    # (t, dt, v, seen m/s or None)
+
+    def reset(self):
+        self.q.clear()
+
+    def add(self, t, dt, v, seen):
+        c = self.c
+        if not c["enabled"] or v < float(c["min_v_mps"]):
+            self.reset()
+            return False
+        self.q.append((t, dt, v, seen))
+        while t - self.q[0][0] > float(c["window_s"]):
+            self.q.popleft()
+        if t - self.q[0][0] < 0.95 * float(c["window_s"]):
+            return False
+        s = [(d, q) for _, d, _, q in self.q if q is not None]
+        span, told = sum(d for _, d, _, _ in self.q), sum(d * a for _, d, a, _ in self.q)
+        got = sum(d for d, _ in s)
+        return got >= float(c["min_seen"]) * span and abs(sum(d * q for d, q in s) / got) * span < float(c["max_share"]) * told
 
 
 class BlockLadder:

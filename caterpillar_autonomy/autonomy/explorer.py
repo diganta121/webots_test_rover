@@ -26,8 +26,9 @@ class ExternalDrive:
         lc = self.c.get("ladder") or {}
         self.lad = None               # BlockLadder: what to do when the way is blocked (explorer.ladder; None = the old count of max_fails)
         if lc.get("enabled", False):
-            from .ladder import BlockLadder
+            from .ladder import BlockLadder, StandWatch
             self.lad = BlockLadder(lc, 0.5 * float((cfg.get("robot") or {}).get("length_m", 0.5)), log)
+            self.stand = StandWatch(lc.get("stand"))
         self._event = None            # (text, partial) of an ended Nav2 action the ladder has not looked at yet
         self._cmd = None              # (v, w, expires_t) of the last outside velocity
         self.seq = 0                  # goal number; brain_node sends each new one
@@ -163,6 +164,7 @@ class ExternalDrive:
         self.seq += 1
         self.retry_at = None
         self.blocked_t = self.held_t = 0.0
+        self.stand.reset()
         self.goal = dict(seq=self.seq, x=float(S[0]), y=float(S[1]), yaw=None if yaw is None else float(wrap(yaw)), key=key,
                          world=None if world is None else (float(world[0]), float(world[1])), t=float(t))
         self._pending, self._goal_t, self._event = True, float(t), None
@@ -175,6 +177,7 @@ class ExternalDrive:
             self._goal_t = max(self._goal_t, t)
             self.blocked_t = 0.0
             lad.t0 = t if lad.active else 0.0
+        stands = self.stand.add(t, dt, 0.0 if held or lad.active else env.v, env.seen_mps)
         if lad.active:
             self.cancel_wanted = True                    # Nav2 must not drive while the ladder does
             self._cmd = None
@@ -204,6 +207,8 @@ class ExternalDrive:
             (why, part), self._event = self._event, None
         elif self.blocked_t > float(c["ladder"]["blocked_s"]) or self.held_t > 2.0 * float(c["ladder"]["blocked_s"]):
             why = "the safety check stops the rover" + (f": {env.limit}" if env.limit else "")
+        elif stands:
+            why = f"told to drive, but the camera sees the rover standing for {self.stand.c['window_s']:g} s"
         elif self._cmd is None and t - max(self._goal_t, self._last_cmd_t) > float(c["ladder"]["silent_s"]):
             why = f"no Nav2 velocity for {t - max(self._goal_t, self._last_cmd_t):.0f} s"
         if why:

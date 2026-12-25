@@ -767,6 +767,13 @@ explorer:
     blocked_s: 0.8             # the safety check stops the rover this long = blocked (its short stops pass by themselves)
     silent_s: 3.0              # no Nav2 velocity this long after a goal = blocked
     reroute_s: 1.5             # wait at most this long for the next route
+    stand:                     # told to drive, but the camera sees the rover standing = blocked (it pushes against a stone). Offline on 29 Webots runs (228 min):
+                               # 16 right alarms, 3 where it still crept, 1 wrong (tuned on the same runs). Nav2 alone needs 15 s. Off on the rover (profiles.hardware): UNVERIFIED there
+      enabled: true
+      window_s: 5.0            # over this long ...
+      max_share: 0.25          # ... the camera measured less than this share of the commanded way ...
+      min_seen: 0.6            # ... and had an answer for at least this share of the time
+      min_v_mps: 0.05          # commanded slower than this, stopped or in reverse: no opinion
     other_way_m: 0.15          # the new route must differ by this much ...
     other_way_look_m: 2.0      # ... within this distance, else it is the blocked one again
     mark_ahead_m: 0.25         # the blocking spot: this far ahead of the nose ...
@@ -2041,7 +2048,7 @@ profiles:
     # ONE key brings the old setup (NavFn + DWB) back: `explorer: {controller: dwb}` under `hardware:` in config/user_overrides.yaml.
     # The floor map above stays record-only here; `rover.sh up hw --nav explorer --floor-map steer` turns it on for ONE run (nothing is saved).
     # Sensors (RealSense only / LiDAR only / both) are depth.enabled and features.lidar in user_overrides.yaml (config/user_overrides.field.yaml: RealSense only).
-    explorer: {controller: pursuit}
+    explorer: {controller: pursuit, ladder: {stand: {enabled: false}}}      # stand: "the camera sees the rover standing" = blocked; off here, UNVERIFIED on the rover
     map3d:                     # the 3D map only RECORDS and SHOWS (http://127.0.0.1:8765/mesh, "3D map (saved)"): it cannot steer, slow or stop the rover
       enabled: true
       planner: {enabled: false}
