@@ -713,7 +713,7 @@ terrain:
   slope_clear_logodds: -0.4    # log-odds those cells get (weakly free). Rocks / steps stay lethal in the 3D map and are never cleared
   # --- the floor map is kept between runs, survives pose corrections and may act (2026-12-24; tests/test_terrain_map.py). UNVERIFIED on the rover.
   save: true                   # write the floor map to <memory dir>/terrain.npz (on a thread, atomic, one previous copy terrain.prev.npz) with the memory autosave
-  load: true                   # read it back before the rover moves (a corrupt file / another arena / moved tags = ignored). Cells loaded from a file are REMEMBERED until seen again
+  load: false                  # read it back before the rover moves (a corrupt file / another arena / moved tags = ignored). Cells loaded from a file are REMEMBERED until seen again
   max_std_m: 0.0               # frames are written into the map only while the position std is within this (m); 0 = no limit. A zone mission never writes before its position is found
   use:                         # what the map may DO (all off = it only records and shows). Nothing here bypasses the safety supervisor
     planner: true              # impassable ground (rock, crater, too steep) blocks the planner's grid (remembered-only ground = a high cost, not a wall)
@@ -879,7 +879,7 @@ route:                         # proven route (S3): drive a leg that arrived aga
   keep: 3
 map3d:
   enabled: false            # field settings switch it on. false = nothing is built, loaded or saved (behaviour as before)
-  load: true                # read the saved map at start
+  load: false               # read the saved map at start
   save: true                # write it with memory.autosave (on a thread) and at shutdown / rebuild
   res_m: 0.05               # voxel edge
   hz: 5.0                   # depth frames used per second
@@ -1393,10 +1393,14 @@ calib_pattern:
     tags: [[10, -0.40, 0.20], [11, 0.0, 0.20], [12, 0.40, 0.20], [13, -0.40, 0.55], [14, 0.0, 0.55], [15, 0.40, 0.55]]
 memory:
   dir: data                    # layout.json (setup edits), grid.npz (map), obstacles.json (learned rocks/craters), last_pose.json
-  use_saved_layout: true       # load data/layout.json over config/arena.yaml
+  # Owner 2026-12-25: the map holds ONLY what the rover measured in this run. So nothing saved is loaded, in every profile; saving goes on (for looking at a run).
+  use_saved_layout: false      # true = load data/layout.json (Setup edits of an earlier session) over the arena file. Edits of THIS session always stay, also when
+                               # the core is rebuilt; what has to last belongs into the arena file (config/arena_*.yaml). The start says when edits lie there unused
+  clear_at_start: true         # Start (also after Stop) begins with an empty map and route. Kept: tags, position, and the short memory of what is right at the
+                               # rover (safety: the camera cannot see it again). Retry keeps the map. Not done when a saved map was loaded on purpose
   per_arena: true              # another world.arena_file keeps its own folder <dir>/arena_<file name> (layout, learned tags, map),
                                # so a layout saved for the old arena never replaces the tags of the new one
-  load_map: true               # load the saved occupancy map + learned obstacles at start (same arena only)
+  load_map: false              # load the saved occupancy map + learned obstacles at start (same arena only)
   autosave: true
   autosave_s: 15.0
   resume_pose: false           # start from the last saved pose instead of the layout start pose (restart mid-run)

@@ -613,7 +613,7 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(core.memory.save_terrain(core, wait=True))
         path = os.path.join(core.memory.dir, "terrain.npz")
         self.assertTrue(os.path.exists(path))
-        cfg2 = load_config(profile="webots", stage=6, overrides=self._ov({"planner": False, "safety": False, "speed": False}))
+        cfg2 = load_config(profile="webots", stage=6, overrides=self._ov({"planner": False, "safety": False, "speed": False}, {"load": True}))
         cfg2["memory"]["dir"] = core.memory.dir
         cfg2["start_pose"].update(x=1.5, y=2.5, yaw=0.0)
         core2 = AutonomyCore(cfg2)

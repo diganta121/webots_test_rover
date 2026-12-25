@@ -74,7 +74,7 @@ class PersistenceTests(unittest.TestCase):
         w.set_marker(1, 0.5, 4.0, 10.0, sigma_m=0.12)
         w.set_task("dump", 1.2, 3.0, 90.0)
         w.save(c)
-        c2 = load_config(profile="webots", overrides={"memory": {"dir": d}})
+        c2 = load_config(profile="webots", overrides={"memory": {"dir": d, "use_saved_layout": True}})
         self.assertAlmostEqual(c2["markers"][1]["x"], 0.5)
         self.assertAlmostEqual(c2["markers"][1]["y"], 1.0)
         self.assertAlmostEqual(c2["markers"][1]["sigma_m"], 0.12)
