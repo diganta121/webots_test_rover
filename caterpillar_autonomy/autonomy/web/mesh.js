@@ -28,7 +28,8 @@
       for (j = 0; j < 3; j++) vert[k * 9 + 6 + j] = dv.getUint8(o + 24 + j) / 255;
     }
     for (k = 0; k < nf; k++, o += 13) for (j = 0; j < 3; j++) idx[k * 3 + j] = dv.getInt32(o + 1 + 4 * j, true);
-    return { vert: vert, idx: idx, nv: nv, nf: nf };
+    var nt = /comment note (.*)\n/.exec(s);
+    return { vert: vert, idx: idx, nv: nv, nf: nf, note: nt ? JSON.parse(nt[1]) : "" };
   }
   function upload(m) {
     if (!ext && m.nv > 65535) throw new Error("mesh too large for this browser's WebGL (no 32-bit indices)");
@@ -93,19 +94,31 @@
   function followNow() {
     if (follow && info.rover) { cam.tx = info.rover.x; cam.ty = info.rover.y; cam.tz = 0; }
   }
+  var stop = null, LOAD_S = 25;
   function load() {
-    if (busy) return;
-    var kind = document.getElementById("kind").value, same = kind === shown; busy = true; if (!same) msg.textContent = "loading " + kind + " ...";
-    var lg = document.getElementById("legend"); lg.style.display = kind === "terrain" ? "block" : "none";
-    var st = kind === "terrain" ? fetch("/api/mesh/status?kind=terrain&wait=0").then(function (r) { return r.json(); }).then(function (j) { info = j.info || {}; }).catch(function () {}) : Promise.resolve();
-    fetch("/api/mesh.ply?kind=" + kind).then(function (r) {
-      if (!r.ok) return r.json().then(function (j) { throw new Error(kind + ": " + (j.state || r.status)); });
+    var kind = document.getElementById("kind").value, same = kind === shown;
+    if (busy === kind) return;                                     // this one is on its way already
+    if (stop) stop.abort();                                        // another layer was chosen: do not wait for the old one
+    var ac = stop = new AbortController(), late = setTimeout(function () { ac.abort(); }, LOAD_S * 1000), note = "";
+    busy = kind; if (!same) msg.textContent = "loading " + kind + " ...";
+    document.getElementById("legend").style.display = kind === "terrain" ? "block" : "none";
+    var st = kind === "terrain" ? fetch("/api/mesh/status?kind=terrain&wait=0", { signal: ac.signal }).then(function (r) { return r.json(); }).then(function (j) { info = j.info || {}; }).catch(function () {}) : Promise.resolve();
+    fetch("/api/mesh.ply?kind=" + kind, { signal: ac.signal }).then(function (r) {
+      if (!r.ok) return r.json().then(function (j) { var i = j.info || {}; throw new Error(kind + ": " + (i.why || i.error || j.error || j.state || r.status)); });
       return r.arrayBuffer();
     }).then(function (b) { return st.then(function () { return b; }); }).then(function (b) {
-      var m = parsePly(b), view0 = Object.assign({}, cam); upload(m); if (same) cam = view0; shown = kind;
-      msg.textContent = m.nf + " triangles"; setLegend(); followNow(); draw();
-    }).catch(function (e) { msg.textContent = /unavailable|building/.test(String(e.message)) ? String(e.message) + " (the floor map is empty or terrain.enabled is off; waiting)" : String(e.message || e); }).then(function () { busy = false; });
+      if (stop !== ac) return;
+      var m = parsePly(b), view0 = Object.assign({}, cam);
+      if (m.nf) { upload(m); if (same) cam = view0; } else clear();
+      shown = kind; msg.textContent = (m.nf ? m.nf + " triangles" : "nothing in this layer yet") + (m.note ? " - " + m.note : "");
+      if (kind === "terrain") setLegend(); followNow(); draw();
+    }).catch(function (e) {
+      if (stop !== ac) return;                                     // replaced by a newer choice
+      if (!same) { clear(); shown = ""; draw(); }                  // never show the old layer under the new name
+      msg.textContent = (e.name === "AbortError" ? kind + ": no answer in " + LOAD_S + " s" : e instanceof TypeError ? "no connection to " + location.host + ": has the run ended, or is this another run's port?" : e.message) + " (trying again)";
+    }).then(function () { clearTimeout(late); if (stop === ac) { stop = null; busy = false; } });
   }
+  function clear() { nIdx = nWire = 0; mesh = null; ro.textContent = ""; }
   setInterval(function () { if (document.getElementById("live").checked && !document.hidden) load(); }, 3000);
 
   // hover readout: ray against the triangles on the CPU (a floor map has at most about 40 000 of them)

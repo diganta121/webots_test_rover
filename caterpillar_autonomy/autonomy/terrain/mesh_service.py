@@ -3,6 +3,7 @@ The control loop never waits for it: the snapshot is a copy of a few arrays take
 
 kinds: terrain (terrain.enabled: the whole floor, coloured by difficulty, with the routes), map3d (the persistent 3D map, saved between runs: map3d.enabled), elevation (terrain.enabled: heightfield), voxels (stvl.enabled: surface of
 the voxel layer), map (the occupancy grid extruded)."""
+import json
 import threading
 import time
 
@@ -18,6 +19,23 @@ def _fin(x):
     except (TypeError, ValueError):
         return None
     return round(x, 2) if np.isfinite(x) else None
+
+
+WHY = {"terrain": "the floor map is switched off (terrain.enabled) or has seen nothing yet", "elevation": "the floor map is switched off (terrain.enabled)",
+       "map3d": "neither the 3D map (map3d.enabled) nor the floor map has anything yet",
+       "voxels": "neither the voxel layer (stvl.enabled) nor a depth picture is there yet", "map": "no range sensor is in use: there is no obstacle map"}
+
+
+def block_centres(h, stone, res, ox, oy, top_m=0.7):
+    """Voxel centres of the cells `stone`, each a column from the lowest ground around it up to its height (NaN height = never seen)."""
+    import cv2
+    ground = cv2.erode(np.where(np.isfinite(h), h, 1e3).astype(np.float32), np.ones((7, 7), np.uint8))
+    iy, ix = np.nonzero(stone & np.isfinite(h))
+    lo = np.floor(ground[iy, ix] / res).astype(int)
+    n = np.maximum(np.floor(np.minimum(h[iy, ix], top_m) / res).astype(int) - lo, 0) + 1
+    i = np.repeat(np.arange(len(ix)), n)
+    k = np.arange(len(i)) - np.repeat(np.cumsum(n) - n, n) + lo[i]
+    return np.stack([ox + (ix[i] + 0.5) * res, oy + (iy[i] + 0.5) * res, (k + 0.5) * res], 1)
 
 
 class MeshService:
@@ -66,8 +84,15 @@ class MeshService:
             return rev, lambda: M.terrain_mesh(snap, cls, routes, z_scale=self.Z_SCALE, rover=rover, meta=meta)
         if kind == "map3d":
             m = getattr(c, "map3d", None)
-            if m is None:
-                return None
+            if m is None:                       # not switched on: the obstacle cells of the floor map as blocks
+                t = getattr(c, "terrain", None)
+                if t is None or getattr(t, "classes", None) is None:
+                    return None
+                from .classes import OBSTACLE
+                e = t.emap
+                h, stone, res, ox, oy = np.where(e.seen, e.h, np.nan), np.asarray(t.classes) == OBSTACLE, e.res, e.ox, e.oy
+                note = "obstacle cells of the floor map (the 3D map, map3d.enabled, is off)"
+                return ("floor", e.rev, t.cls_rev), lambda: self._noted(M.voxel_mesh(block_centres(h, stone, res, ox, oy), res, hmin=0.0, hmax=0.7), note)
             centres, res, rev = m.voxel_centres(), m.res, m.rev
             return rev, lambda: M.voxel_mesh(centres, res, hmin=0.0, hmax=0.7)
         if kind == "elevation":
@@ -78,8 +103,21 @@ class MeshService:
             return snap.rev, lambda: M.heightfield_mesh(snap)
         if kind == "voxels":
             s = getattr(c, "stvl", None)
-            if s is None:
-                return None
+            if s is None:                       # not switched on: the last depth picture as voxels, where the rover took it
+                t, ekf = getattr(c, "terrain", None), getattr(c, "ekf", None)
+                cl = getattr(t, "last_cloud", None)
+                if cl is None or not getattr(ekf, "initialised", False):
+                    return None
+                from .runtime import _compose_inv
+                x, y, yaw = _compose_inv(tuple(float(v) for v in ekf.x[:3]), c.hist.delta(cl.t))
+                z0, res, cs, sn = float(t.emap.z0 or 0.0), float(t.emap.res), np.cos(yaw), np.sin(yaw)
+                note = "the last depth picture only (the voxel layer, stvl.enabled, is off)"
+
+                def build():
+                    P = cl.pts
+                    pts = np.stack([x + cs * P[:, 0] - sn * P[:, 1], y + sn * P[:, 0] + cs * P[:, 1], P[:, 2] + z0], 1)
+                    return self._noted(M.voxel_mesh(pts, res, hmin=0.0, hmax=1.0), note)
+                return ("picture", cl.t), build
             centres, res, rev = s.voxel_centres(), s.res, s.rev
             return rev, lambda: M.voxel_mesh(centres, res, hmin=0.0, hmax=1.0)
         if kind == "map":
@@ -92,10 +130,18 @@ class MeshService:
             return g.rev, lambda: M.grid_mesh(snap, height_m=self.height_m)
         return None
 
+    @staticmethod
+    def _noted(mesh, note):
+        mesh.info["note"] = note
+        return mesh
+
     def _work(self, kind, rev, build):
         try:
             mesh = build()
-            self._cache[kind] = (rev, M.ply_bytes(mesh), dict(mesh.info, triangles=int(len(mesh.f)), rev=rev, t=time.time()))
+            head = "caterpillar mesh"
+            if mesh.info.get("note"):           # travels with the mesh: the page shows it
+                head += "\ncomment note " + json.dumps(mesh.info["note"])
+            self._cache[kind] = (rev, M.ply_bytes(mesh, head), dict(mesh.info, triangles=int(len(mesh.f)), rev=rev, t=time.time()))
             self._err.pop(kind, None)
         except Exception as e:                  # noqa: BLE001
             self._err[kind] = repr(e)
@@ -112,7 +158,7 @@ class MeshService:
         else:
             snap = self._snapshot(kind)
         if snap is None:
-            return dict(state="unavailable", data=b"", info={})
+            return dict(state="unavailable", data=b"", info=dict(why=WHY[kind]))
         rev, build = snap
         cached = self._cache.get(kind)
         if (cached is None or cached[0] != rev) and kind not in self._busy:

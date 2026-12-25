@@ -129,8 +129,8 @@ class WriterTests(unittest.TestCase):
 
 class GridMeshTests(unittest.TestCase):
     def test_occupancy_grid_is_extruded(self):
-        from autonomy.config import load_config
         from autonomy.lidar_proc import OccupancyGrid
+        from autonomy.config import load_config
         from tests.harness import test_overrides
         cfg = load_config(profile="webots", stage=5, overrides=test_overrides())
         g = OccupancyGrid(cfg)
@@ -181,6 +181,35 @@ class ToolAndServiceTests(tests.IsolatedTest):
         r3 = svc.get("elevation", wait_s=10.0)
         self.assertIsNot(r3["data"], r["data"])
         self.assertEqual(svc.get("voxels", wait_s=1.0)["state"], "unavailable")      # stvl off
+
+    def test_every_layer_of_the_page_loads_with_the_3d_map_and_the_voxel_layer_off(self):
+        """2026-12-25: on /mesh only the difficulty map came; the obstacle blocks and the voxel layer have no source in the usual settings."""
+        import types
+        from autonomy.terrain import classes as K
+        from autonomy.terrain.cloud import Cloud
+        from autonomy.terrain.mesh_service import MeshService
+        m = _slope_map(0.0, n=40)
+        m.h[20:23, 20:23] = 0.2                                        # a stone at (1.0..1.15, 1.0..1.15)
+        cls = np.full(m.h.shape, K.SMOOTH, np.uint8)
+        cls[20:23, 20:23] = K.OBSTACLE
+        cloud = Cloud(np.array([[1.0, 0.0, 0.11], [1.0, 0.0, 0.01]], np.float32), np.ones(2, np.float32), t=3.0)
+        core = types.SimpleNamespace(terrain=types.SimpleNamespace(emap=m, classes=cls, cls_rev=1, last_cloud=cloud), stvl=None, map3d=None, grid=None, route=None, cfg={},
+                                     ekf=types.SimpleNamespace(initialised=True, x=np.array([0.5, 0.5, math.pi / 2])),
+                                     hist=types.SimpleNamespace(delta=lambda t: (0.1, 0.0, 0.0)))          # 0.1 m driven since the picture
+        svc = MeshService(lambda: core)
+        self.addCleanup(svc.close)
+        got = {k: svc.get(k, wait_s=10.0) for k in ("terrain", "elevation", "map3d", "voxels")}
+        self.assertEqual({k: r["state"] for k, r in got.items()}, dict.fromkeys(got, "ready"), {k: r["info"] for k, r in got.items()})
+        v = read_ply(got["map3d"]["data"]).v
+        np.testing.assert_allclose([v.min(0), v.max(0)], [[1.0, 1.0, 0.0], [1.15, 1.15, 0.25]], atol=1e-5)
+        v = read_ply(got["voxels"]["data"]).v
+        np.testing.assert_allclose([v.min(0), v.max(0)], [[0.5, 1.4, 0.0], [0.55, 1.45, 0.15]], atol=0.0501)
+        for k in ("map3d", "voxels"):
+            self.assertIn("is off", got[k]["info"]["note"])
+            self.assertIn(b"comment note", got[k]["data"][:600])
+        r = svc.get("map")
+        self.assertEqual(r["state"], "unavailable")
+        self.assertIn("no range sensor", r["info"]["why"], "the page says why")
 
 
 if __name__ == "__main__":
