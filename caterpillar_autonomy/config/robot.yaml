@@ -2048,6 +2048,7 @@ profiles:
     camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, downscale: 2}          # measured and shown; vo.use_for_odometry (user_overrides) lets the FRONT camera move the position, as before
+    ekf: {tag_heading: {enabled: false}}       # off on the rover until Webots shows a better position with it (2026-12-25: one full run, position not better)
     odometry: {fuse: {steer: false}}           # front + rear camera + LiDAR fusion: measured and shown only. true (with vo.use_for_odometry) = it moves the position. UNVERIFIED
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
