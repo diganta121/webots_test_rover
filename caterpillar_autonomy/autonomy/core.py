@@ -159,6 +159,7 @@ class AutonomyCore:
         self.odow = OdomWatch(cfg)                   # odometry source switches, honest drift, slip, pose jumps, counts_per_rev proposal
         self._odw_tag_t = None
         self._jump_t = 0.0
+        self._stuck = ""                             # why no allowed move is left (tilt stop + reverse run used up), recovery.stuck_text
         self.live_warn = {}                          # key -> problem text shown in the health panel (selfmask / tagdepth live checks)
         self.tagdepth = TagDepthWatch(cfg, self.cam, self._event) if (self.f["depth"] and self.f["camera"]
                                                                    and (cfg.get("tagdepth") or {}).get("live_check", True)) else None
@@ -2670,8 +2671,14 @@ class AutonomyCore:
         self.safety.hold = (gate_hold or ("tilt too large" if tilt_now and not tilt_escape else
                             (self.wd.text() if self.wd.critical else (self._depth_stale(t) or (self.terrain.hold(t) if self.terrain is not None else "")
                                                                               or (self.sensors.hold if self.sensors is not None else "")))))
+        self._stuck = self.mission.recovery.stuck_text() if tilt_escape else ""          # health panel, narrative and the reason of the command
+        if self._stuck:
+            self.live_warn["tilt_stuck"] = self._stuck
+        else:
+            self.live_warn.pop("tilt_stuck", None)
         if tilt_escape:                      # stuck on a slope: only a REVERSE, no turn, passes (still through the safety filter below)
-            raw = DriveCommand(v=min(raw.v, 0.0), w=0.0, reason="tilt escape: reversing", mech_action=raw.mech_action, mech_seq=raw.mech_seq)
+            raw = DriveCommand(v=min(raw.v, 0.0), w=0.0, reason=self._stuck or ("tilt escape: reversing" if raw.v < 0.0 else "tilt escape: only reversing is allowed"),
+                               mech_action=raw.mech_action, mech_seq=raw.mech_seq)
         if self.estop:
             frame = SensorFrame(**{**frame.__dict__, "estop": True})
         fence = np.zeros((0, 2))
@@ -2746,7 +2753,7 @@ class AutonomyCore:
                     route=(dict(name=self.mission.route["name"], i=self.mission.route["i"], n=len(self.mission.route["wps"]),
                                 wp=self.mission.route["wps"][self.mission.route["i"]]) if self.mission.route else None),
                     tags=[dict(id=o.id, range=o.range_m, bearing=math.degrees(o.bearing)) for o in self.obs_all], search=sr,
-                    safety=dict(limit=self.safety.info.get("limit", ""), clearance=self.safety.info.get("clearance"),
+                    safety=dict(limit=self._stuck or self.safety.info.get("limit", ""), clearance=None if self._stuck else self.safety.info.get("clearance"),
                                 source=SOURCES.get(self.safety.info.get("source"), self.safety.info.get("source") or "")), v=out.v, w=out.w)
 
     def _zone_update(self, t):

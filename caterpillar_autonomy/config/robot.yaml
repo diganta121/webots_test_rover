@@ -655,6 +655,14 @@ terrain:
     crater_reach_m: 0.6        # a crater rises in every direction within this distance (largest radius that is found)
     crater_grow_m: 0.10        # safety ring round every crater: the outer rim slopes gently, but a wheel on it slides in
     crater_edge_m: 0.03        # its sloping sides count as crater down to this depth
+  hidden:                      # ground that falls away behind an edge (far side of a hill, a ledge from above): never measured, but the picture that looks over
+                               # it proves how steep it is at least (autonomy/terrain/hidden.py). Marked = no way for the route, a stop for the safety check
+    enabled: true
+    slack_deg: 2.0             # this much steeper than limits.max_slope_deg (route) / route.stop_slope_deg (safety)
+    drop_m: 0.06               # ... and at least this much lower
+    range_m: 2.5               # judged from this near: farther away a gentle side is hidden too
+    looks: 2                   # pictures that must agree
+    keep_s: 60.0               # the safety map forgets an edge after this long, the map of the arena when the ground has been measured
   attitude:                    # which way is down for a depth picture (autonomy/terrain/attitude.py: the attitude of the moment it was taken)
     acc_off_mps2: 0.6          # an accelerometer that reads |a| this far from 9.81 for 2 s is not believed, nor is an attitude ...
     jump_deg: 2.0              # ... that jumps this much more than the gyro turned. Then the next source; none left = the floor map writes nothing and says why
@@ -757,6 +765,7 @@ explorer:
     look_max_tilt_deg: 6.0     # ... only on level ground: turning on a side slope slides the rover
     creep_m: 0.15
     creep_mps: 0.06
+    creep_max_down_deg: 8.0    # ... and never with the nose this far down: forward leads farther down the slope that blocked it
     same_spot_m: 0.35          # blocks closer together than this are one spot
     memory_s: 90.0             # what was tried at a spot is remembered this long
   goal_hz: 10.0                # brain_node (ROS): how often the goal hand-over to Nav2 is checked
@@ -1051,6 +1060,7 @@ autonomy:                      # recovery.py: what happens when something falls 
   tilt_backout_m: 0.3          # ... and back out this far first
   tilt_stuck_s: 8.0            # tilt stop held this long = parked on a slope that never clears (hard world: 520 s lost): the tilt hold is released
                                # for the back-out ONLY, reverse motion only (forward is clamped to 0); 0 = off
+  tilt_wait_s: 20.0            # tilted beyond the stop and the reverse run used up: no allowed move is left. Stand still and say so, look again after this long
   tilt_skip_after: 4           # the Nth tilt stop in one step skips the step (the ladder used to repeat forever)
   tilt_keepout_ahead_m: 0.6    # a keep-out disc is remembered this far ahead of the rover at a tilt stop (planner avoids it)
   tilt_keepout_r_m: 0.5        # ... with this radius

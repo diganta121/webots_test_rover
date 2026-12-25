@@ -88,6 +88,8 @@ def narrate(n):
     sr = n.get("search") or {}
     if lim and stopped and lim not in ("estop", "manual", "link lost"):
         cl = sf.get("clearance")
+        if lim.startswith("stuck on a slope"):
+            return f"{pre}{lim[0].upper()}{lim[1:]}.", "safety:stuck on a slope"
         return (f"{pre}Stopped by safety: {lim}" + (f" at {cl:.2f} m" if cl is not None else "") + (f" (by {sf['source']})." if sf.get("source") else " (LiDAR/depth corridor)."), "safety:" + lim)
     if mode == "NOT_FOUND":
         return f"Not found after {sr.get('recoveries', 0)} recoveries: {target} could not be located. Press Retry to search again.", "not_found"

@@ -32,8 +32,10 @@ class Spot:
 class Env:
     """What the ladder may ask about the rover, all cheap. rear_free(d): True when the ground d metres behind the tail is known free."""
 
-    def __init__(self, rear_free=None, tilt_deg=0.0, route=None, limit=""):
+    def __init__(self, rear_free=None, tilt_deg=0.0, route=None, limit="", nose_down_deg=0.0, back_left_m=math.inf):
+        """nose_down_deg: pitch, + = the nose points down. back_left_m: what the safety supervisor still lets the rover reverse in one run."""
         self.rear_free, self.tilt_deg, self.route, self.limit = rear_free or (lambda d: False), float(tilt_deg), route, limit
+        self.nose_down_deg, self.back_left_m = float(nose_down_deg), float(back_left_m)
 
 
 class BlockLadder:
@@ -104,14 +106,20 @@ class BlockLadder:
         if rung == "reroute":
             return "" if env.route is not None else "no route planner"
         if rung in ("back", "back_far"):
-            return "" if env.rear_free(self._len(rung, s)) else "the ground behind is not known free"
+            if env.back_left_m < 0.1:
+                return "the reverse run is used up (safety.reverse_max_m), only driving forward gives a new one"
+            return "" if env.rear_free(self._len(rung, s, env)) else "the ground behind is not known free"
         if rung in ("look", "look_other"):
             lim = min(float(c["look_max_tilt_deg"]) + 3.0 * (s.round - 1), 12.0)      # stuck for rounds: a little more is allowed
             return "" if env.tilt_deg <= lim else f"the rover stands {env.tilt_deg:.0f} deg inclined: turning here slides it"
+        down = float(c.get("creep_max_down_deg", 8.0))
+        if env.nose_down_deg > down:                                # medium 2026-12-25: blocked at the top of a 30 deg side it crept onto it and stood there 340 s
+            return f"the nose points {env.nose_down_deg:.0f} deg down: forward leads farther down"
         return "" if env.limit not in ("obstacle ahead", "blind ahead") else "something is ahead"
 
-    def _len(self, rung, s):
-        return min(float(self.c["back_far_m" if rung == "back_far" else "back_m"]) * (1.0 + 0.5 * (s.round - 1)), float(self.c["back_max_m"]))
+    def _len(self, rung, s, env=None):
+        n = min(float(self.c["back_far_m" if rung == "back_far" else "back_m"]) * (1.0 + 0.5 * (s.round - 1)), float(self.c["back_max_m"]))
+        return n if env is None else min(n, env.back_left_m)
 
     def _next(self, t, p, env, why, first=()):
         s = self.spot
@@ -124,6 +132,7 @@ class BlockLadder:
                 self.last = f"{rung}: skipped, {no}"
                 continue
             self.rung, self.why, self.t0, self.p0, self.phase, self.blk = rung, why, t, (p.x, p.y, p.yaw), "act", 0.0
+            self.back_len = self._len(rung, s, env)                     # not more than the safety supervisor will allow
             self.turned, self.yaw1 = 0.0, p.yaw
             self.used.setdefault(rung, [0, 0])[0] += 1
             self.last = f"{rung} (round {s.round}): {why}"
@@ -134,8 +143,8 @@ class BlockLadder:
         return f"blocked at this spot, round {s.round - 1} of the ladder used up ({why})"
 
     def _words(self, rung, s, env):
-        return {"reroute": "another way round this spot", "back": f"backing out {self._len('back', s):.2f} m over known ground",
-                "back_far": f"backing out {self._len('back_far', s):.2f} m over known ground", "look": "a small turn to look again",
+        return {"reroute": "another way round this spot", "back": f"backing out {self._len('back', s, env):.2f} m over known ground",
+                "back_far": f"backing out {self._len('back_far', s, env):.2f} m over known ground", "look": "a small turn to look again",
                 "look_other": "a small turn the other way to look again", "creep": "creeping forward"}[rung]
 
     def _turn_goal(self, env, p):
@@ -169,7 +178,7 @@ class BlockLadder:
             return (0.0, 0.0), "run"
         if rung in ("back", "back_far", "creep"):
             v = -float(c["back_mps"]) if rung != "creep" else float(c["creep_mps"])
-            goal = self._len(rung, self.spot) if rung != "creep" else float(c["creep_m"])
+            goal = self.back_len if rung != "creep" else float(c["creep_m"])
             done = math.hypot(p.x - self.p0[0], p.y - self.p0[1])
             if done >= goal:
                 return self._replan(t)

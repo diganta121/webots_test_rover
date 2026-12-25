@@ -1,0 +1,187 @@
+"""Ground that falls away behind an edge (terrain/hidden.py) and what the rover does when it stands on such a side anyway (ladder.py, recovery.py).
+Webots medium 2026-12-25: it looked over a 30 deg side for 5 s, called it "unknown", drove onto it and stood there for 340 s."""
+import math
+import unittest
+from types import SimpleNamespace as NS
+
+import numpy as np
+
+from autonomy.config import load_config
+from autonomy.ladder import BlockLadder, Env
+from autonomy.mathutil import Pose2D
+from autonomy.recovery import Recovery
+from autonomy.safety import SafetySupervisor
+from autonomy.terrain import classes as K, hidden, synth
+from autonomy.terrain.route import solve
+from autonomy.terrain.runtime import TerrainRuntime, _plain
+from tests import IsolatedTest
+
+MOUNT = dict(x_m=0.2, y_m=0.0, z_m=0.6, pitch_deg=12.0)
+INTR = (96.75, 96.75, 80.0, 60.0)
+C = hidden.DEFAULTS
+
+
+def side(deg):
+    """A plateau that ends at x = 3 in a side of `deg`, 0.35 m down to flat ground."""
+    return synth.Scene().ramp(3.0, 3.0 + 0.35 / math.tan(math.radians(deg)), -9.0, 9.0, -deg)
+
+
+def look(scene, x, y=0.0, yaw=0.0, pitch_err=0.0, k=0, noise=(0.001, 0.005)):
+    C_, R = synth.camera_pose((x, y, float(scene.height(x, y))), yaw, MOUNT, math.radians(pitch_err))
+    return synth.render_depth(scene, C_, R, 160, 120, noise=noise, seed=k, t=0.25 * k, intr=INTR, dt=0.02)
+
+
+def edges(scene, x, pitch_err=0.0, limit=18.0):
+    e, o = hidden.find(look(scene, x, pitch_err=pitch_err), MOUNT, (0.0, 0.0), C, (limit,))[0]
+    return e + [x, 0.0], o + [x, 0.0]
+
+
+class FindTests(unittest.TestCase):
+    def test_a_steep_side_is_found_where_it_begins(self):
+        for x in (1.3, 1.6, 2.0):                                      # 1.5, 1.2 and 0.8 m from the camera to the edge
+            e, _ = edges(side(30.0), x)
+            self.assertGreater(len(e), 20, x)
+            self.assertGreater(e[:, 0].min(), 2.85, x)
+            self.assertLess(e[:, 0].max(), 3.65, x)                       # (the foot of the side is at 3.61)
+        self.assertEqual(len(edges(side(30.0), 0.5)[0]), 0)              # from 2.3 m a side of 15 deg is hidden just as well: nothing is said
+
+    def test_gentle_sides_flat_ground_and_a_climb_are_none(self):
+        for scene in (side(10.0), side(15.0), synth.Scene(), synth.Scene().ramp(2.0, 3.0, -9.0, 9.0, 25.0)):
+            for x in (0.5, 1.0, 1.5):
+                for err in (-2.0, 0.0, 2.0):                            # the attitude is 2 deg wrong
+                    self.assertEqual(len(edges(scene, x, err)[0]), 0, (scene.parts, x, err))
+
+    def test_a_ledge_from_above_but_not_a_small_one(self):
+        self.assertGreater(len(edges(synth.Scene().box(-9.0, 3.0, -9.0, 9.0, 0.08), 1.8)[0]), 10)
+        self.assertEqual(len(edges(synth.Scene().box(-9.0, 3.0, -9.0, 9.0, 0.03), 1.8)[0]), 0)
+
+    def test_the_ground_behind_a_stone_is_not_judged(self):
+        for h in (0.12, 0.2):
+            self.assertEqual(len(edges(synth.Scene().disc(2.5, 0.0, 0.12, h), 1.3)[0]), 0, h)
+
+    def test_two_limits(self):
+        r = hidden.find(look(side(21.5), 1.9), MOUNT, (0.0, 0.0), C, (18.0, 22.0))      # the route keeps off, the safety check does not stop for it
+        self.assertGreater(len(r[0][0]), 0)
+        self.assertEqual(len(r[1][0]), 0)
+
+
+class MapTests(IsolatedTest):
+    def runtime(self, **hid):
+        cfg = load_config(profile="webots", overrides={
+            "terrain": {"enabled": True, "route": {"enabled": True}, "use": {"planner": True, "safety": True, "speed": False}, "hidden": hid},
+            "depth": dict(MOUNT, enabled=True), "lidar": {"grid_origin": [-1.0, -3.0], "grid_size_m": [8.0, 6.0]}})
+        return cfg, TerrainRuntime(cfg)
+
+    def drive(self, rt, scene, poses, k0=0):
+        """One picture per pose, 4 a second. -> safety points of the last one."""
+        for k, (x, y, yaw) in enumerate(poses, k0):
+            p, t = (x, y, yaw), 0.25 * k
+            core = NS(imu=NS(sample=1, fresh=lambda t: True, roll=0.0, pitch=0.0), pose_found=True, zonemap=None, live_warn={},
+                      hist=NS(pose_at=lambda t, p=p: p, delta=lambda t: (0.0, 0.0, 0.0)), mission=NS(zone=NS(active=False)),
+                      ekf=NS(initialised=True, x=np.array(p), pos_std=0.03), _event=lambda *a, **k: None, _event_once=lambda *a, **k: None)
+            pts = rt.step(look(scene, x, y, yaw, k=k), NS(t=t, aux={}, imu_batch=None), core, t)
+        return pts
+
+    @staticmethod
+    def at(rt, x, y=0.0):
+        ix, iy = rt.emap.world_to_cell(x + 0.05 * np.arange(4), np.full(4, y))
+        return rt.classes[iy, ix], rt.emap.seen[iy, ix]
+
+    def test_looked_over_then_turned_to_from_close_by(self):
+        """The accident: the edge is seen from 1.1 m, later the rover stands 0.35 m in front of it, where the camera sees nothing of it."""
+        far = [(1.7, 0.0, 0.0)] * 8
+        near = [(2.6, 0.5 - 0.05 * k, -math.pi / 2) for k in range(10)] + [(2.6, 0.0, a) for a in np.linspace(-math.pi / 2, 0.0, 8)]      # comes along the edge, turns to it
+        for on in (True, False):
+            cfg, rt = self.runtime(enabled=on)
+            self.drive(rt, side(30.0), far)
+            pts = self.drive(rt, side(30.0), near, len(far))
+            cls, seen = self.at(rt, 3.02)
+            self.assertFalse(seen.any())                                # never measured, with and without
+            ahead = pts[(pts[:, 0] > 0.2) & (pts[:, 0] < 0.7) & (np.abs(pts[:, 1]) < 0.3)] if len(pts) else pts
+            self.assertEqual((cls == K.OBSTACLE).any(), on)
+            self.assertEqual(len(ahead) > 0, on)                         # the safety check stops for it / did not
+
+    def test_the_route_goes_where_the_side_is_gentle(self):
+        """Left half steep, right half (y < 0) 10 deg: the way leads over the right half."""
+        s = synth.Scene().ramp(3.0, 3.606, 0.0, 9.0, -30.0).ramp(3.0, 4.985, -9.0, 0.0, -10.0)
+        cfg, rt = self.runtime(enabled=True)
+        self.drive(rt, s, [(1.3, 0.6, a) for a in np.linspace(-0.6, 0.4, 14)] + [(1.6, 0.6, a) for a in np.linspace(0.4, -0.6, 14)])
+        c = dict(terrain=_plain(cfg["terrain"]), robot=dict(v_max_mps=0.3))
+        r = solve(c, ["optimal"], 0.0, rt.classes, None, rt.emap.res, (rt.emap.ox, rt.emap.oy), None, (1.6, 0.6), (5.5, 0.6), 0.335)
+        self.assertTrue(r["ok"])
+        P = np.array(r["path"])
+        cross = P[np.argmin(np.abs(P[:, 0] - 3.05))]
+        self.assertLess(cross[1], -0.2)
+
+    def test_measured_ground_counts_more(self):
+        """Seen from below afterwards: the cells are measured, the mark is gone (their own slope decides now)."""
+        cfg, rt = self.runtime(enabled=True)
+        self.drive(rt, side(30.0), [(1.5, 0.0, 0.0)] * 8)
+        self.assertTrue(rt.emap.hidden(2).any())
+        self.drive(rt, side(30.0), [(5.2, 0.0, math.pi)] * 6, 8)
+        cls, seen = self.at(rt, 3.1)
+        self.assertTrue(seen.any())
+        iy, ix = np.nonzero(rt.emap.seen)
+        self.assertEqual(int(rt.emap.hid[iy, ix].max()), 0)
+
+
+class LadderTests(IsolatedTest):
+    def setUp(self):
+        super().setUp()
+        self.c = load_config(profile="webots")["explorer"]["ladder"]
+
+    def rungs(self, **env):
+        lad, said = BlockLadder(self.c), []
+        lad.log = lambda m, *a: said.append(m)
+        e = Env(rear_free=lambda d: env.pop("rear", True), route=None, **env)
+        out = []
+        while lad.block(0.0, Pose2D(0.0, 0.0, 0.0), "test", e) is None:
+            out.append((lad.rung, round(lad.back_len, 2)))
+        return out
+
+    def test_no_creeping_down_the_slope_that_blocked(self):
+        self.assertIn("creep", [r for r, _ in self.rungs(tilt_deg=10.0, nose_down_deg=3.0)])
+        self.assertIn("creep", [r for r, _ in self.rungs(tilt_deg=10.0, nose_down_deg=-10.0)])      # nose up: forward is fine
+        self.assertNotIn("creep", [r for r, _ in self.rungs(tilt_deg=10.0, nose_down_deg=10.0)])
+
+    def test_backs_out_only_as_far_as_it_may(self):
+        self.assertEqual(dict(self.rungs(back_left_m=0.2))["back"], 0.2)
+        self.assertNotIn("back", dict(self.rungs(back_left_m=0.05)))
+
+
+class StuckTests(IsolatedTest):
+    def rec(self, back_m, pitch_deg=-27.0):
+        cfg = load_config(profile="webots", overrides={"autonomy": {"mode": "competition"}})
+        r = Recovery.__new__(Recovery)
+        r.cfg, r.t, r.tilt_escape, r.notes = cfg, 0.0, True, []
+        sf = SafetySupervisor(cfg)
+        sf.back_m = back_m
+        r.core = NS(safety=sf, motion=NS(valid=True, roll=0.0, pitch=math.radians(pitch_deg)))
+        r._note = lambda m, *a, **k: r.notes.append(m)
+        return r
+
+    def test_says_so_only_when_no_allowed_move_is_left(self):
+        self.assertEqual(self.rec(0.2).stuck_text(), "")
+        t = self.rec(0.5).stuck_text()
+        self.assertIn("27 deg", t)
+        self.assertIn("No allowed move is left", t)
+
+    def test_waits_without_asking_for_forward(self):
+        r = self.rec(0.5)
+        g, cmds = r._back(0.3, "tilt"), []
+        for _ in range(100):
+            r.t += 0.1
+            cmds.append(next(g))
+        self.assertTrue(all(c[0] == 0.0 and c[1] == 0.0 for c in cmds))
+        self.assertEqual(len(r.notes), 1)
+        r.tilt_escape = False                                          # it has slid level: go on
+        with self.assertRaises(StopIteration):
+            next(g)
+
+    def test_no_limit_was_raised(self):
+        c = load_config(profile="webots")
+        self.assertEqual((c["imu"]["tilt_stop_deg"], c["safety"]["reverse_max_m"], c["safety"]["reverse_max_seen_m"], c["safety"]["reverse_max_work_m"]), (25.0, 0.5, 1.5, 2.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -251,6 +251,8 @@ class Recovery:
 
     def _back(self, dist, tag="back off"):
         """Reverse `dist` m (the safety supervisor decides whether it may: no rear evidence -> it holds and the time-out ends this)."""
+        if self.tilt_escape and not self.reverse_left():
+            return (yield from self._wait_on_slope())
         if not self._rear_known_free(dist):
             # owner directive 2026-12-16: never move backwards when lost / uncertain (walls, rocks behind): only forwards, where it can see
             if self._front_free():
@@ -280,12 +282,37 @@ class Recovery:
                     break
             else:
                 capped_since = None
+        if self.tilt_escape and not self.reverse_left():                # forward is no way out here: the tilt escape only lets a reverse through
+            return (yield from self._wait_on_slope())
         if done < 0.25 * dist and (self._rear_blocked() or self._reverse_capped()) and self._front_free():
             why = "the reverse limit is used up" if self._reverse_capped() else "the rear is blocked"
             self._note(f"{tag}: {why} (safety: {self.core.safety.info.get('limit')}), driving forward {dist:.2f} m instead")
             yield from self._drive_forward(dist)
             return True
         return done >= 0.5 * dist
+
+    def reverse_left(self):
+        """The safety supervisor still lets the rover reverse (the straight run is not used up)."""
+        sf = getattr(self.core, "safety", None)
+        return sf is None or sf.reverse_limit(False) - sf.back_m > 0.02
+
+    def stuck_text(self):
+        """'' or, in plain words, why NOTHING the rover may do frees it: it stands steeper than the tilt stop allows (only reversing is let through) and the
+        reverse run is used up (only driving forward gives a new one)."""
+        if not self.tilt_escape or self.reverse_left():
+            return ""
+        m = getattr(self.core, "motion", None)
+        deg = math.degrees(max(abs(float(m.roll)), abs(float(m.pitch)))) if m is not None and m.valid else 0.0
+        return (f"stuck on a slope of {deg:.0f} deg: forward and turning are not allowed above {float(self.cfg['imu']['tilt_stop_deg']):g} deg, and the reverse run of "
+                f"{self.core.safety.reverse_limit(False):g} m is used up. No allowed move is left: drive it back by hand (RC)")
+
+    def _wait_on_slope(self):
+        """Stand still instead of asking for moves that are refused, until something has changed (it slid level, somebody helped); then the leg goes on."""
+        self._note(self.stuck_text() or "stuck on a slope", "ERROR")
+        t0 = self.t
+        while self.tilt_escape and not self.reverse_left() and self.t - t0 < float(self._a("tilt_wait_s")):
+            yield STOP
+        return False
 
     def _rear_known_free(self, dist):
         """True when a reverse of `dist` m sweeps floor that was OBSERVED free (autonomy.reverse_needs_known, default on)."""
@@ -312,7 +339,10 @@ class Recovery:
         m = getattr(self.core, "motion", None)
         tilt = math.degrees(max(abs(float(m.roll)), abs(float(m.pitch)))) if m is not None and m.valid else 0.0
         info = self.core.safety.info if self.core is not None else {}
-        return Env(rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""))
+        down = -math.degrees(float(m.pitch)) if m is not None and m.valid else 0.0
+        sf = getattr(self.core, "safety", None)
+        left = max(0.0, sf.reverse_limit(False) - sf.back_m) if sf is not None and hasattr(sf, "reverse_limit") else math.inf
+        return Env(rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""), nose_down_deg=down, back_left_m=left)
 
     def _rear_on_trail(self, dist):
         return rear_on_trail(getattr(self.core, "trail", None), getattr(self.c, "pose", None), self.cfg["robot"]["length_m"], dist,

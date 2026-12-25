@@ -37,3 +37,27 @@ stone; corners rounded; "no way" is known from connected areas before the expens
 already make steep ground dearer).
 
 UNVERIFIED in Webots and on the rover. Tests: `tests/test_ladder.py`, `tests/test_fastpath.py`.
+
+## Standing on a slope: what is done and what only the owner can change (2026-12-25)
+
+Run `cac_medium_9x5_real_real-v0.3_1` (medium, realistic errors, 600 s): the rover stood on the 30 deg side of a hill from 157 s to 500 s.
+
+| time | what happened |
+|---|---|
+| 119-124 s | the camera looks over the edge from 1.2-1.7 m. The side is hidden, so its cells stay "unknown", which the route crosses |
+| 132 s | nose-down onto it: 26 deg, tilt stop |
+| 140-149 s | recovery reverses 0.21 m: the pitch goes from -26 to -10 deg. **That was enough** |
+| 150 s | blocked again, the ladder backs out: 0.5 m of reverse are used up (`safety.reverse_max_m`) |
+| 154 s | the ladder "creeps forward" 0.15 m, back onto the side: 27 deg |
+| 165 s | reversing refused (run used up), "driving forward instead" refused (above the tilt stop only reversing is let through). Only driving forward 0.2 m would give a new reverse run. Nothing allowed is left; it slid free by itself after 343 s |
+
+Done, without raising any limit: hidden sides are no way any more (`terrain/hidden.py`); no creeping forward with the nose more than 8 deg down; the ladder asks for no more
+reverse than is left; in the dead end the rover stands still and says "stuck on a slope of 27 deg ... No allowed move is left: drive it back by hand (RC)" (health
+panel, narrative, log) instead of repeating refused moves. **If it gets there anyway, it still cannot free itself.**
+
+**Proposal for the owner (NOT implemented, a safety limit):** give the tilt escape a reverse run of its own, `safety.reverse_tilt_m: 0.3`.
+- Needed in this run: 0.21 m the first time. From the second place it was about 0.15 m back to the spot that measured -10 deg.
+- Worst case: 0.5 + 0.3 = 0.8 m backwards in one go without a rear camera, instead of 0.5 m. Less than what is already allowed over measured ground (1.5 m) or while digging (2.0 m).
+- Suggested conditions: only while the tilt stop holds, only over the rover's own track of the last 60 s (it stood there a moment ago), at 0.1 m/s, once per 60 s, never with an
+  obstacle behind (LiDAR or rear camera). The tilt stop itself (25 deg) stays.
+- Not proposed: a higher tilt stop, forward or turning while tilted. A turn at the edge (150 s) is what let it slide from -10 to -22 deg.
