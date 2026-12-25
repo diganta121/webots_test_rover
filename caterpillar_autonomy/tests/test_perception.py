@@ -77,8 +77,9 @@ class LiveFloorFitTests(unittest.TestCase):
     TILT_ERROR_DEG = 9.0
 
     def setUp(self):
-        # mount and crater_min_depth pinned to the rover the bug was found on (the webots profile has the 0.6 m high mount since 2026-12-23)
-        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "x_m": 0.0, "y_m": 0.011, "z_m": 0.199, "pitch_deg": 8.0, "crater_min_depth": 0.05})
+        # mount and crater_min_depth pinned to the rover the bug was found on (the webots profile has the 0.6 m high mount since 2026-12-23);
+        # target_rows 0: else stride 1 is not used (since 2026-12-24 the picture is thinned to about 60 rows)
+        self.cfg = cfg_(depth={"enabled": True, "min_range_m": 0.3, "stride": 1, "target_rows": 0, "x_m": 0.0, "y_m": 0.011, "z_m": 0.199, "pitch_deg": 8.0, "crater_min_depth": 0.05})
         self.sim = KinSim(self.cfg, start=dict(x=3.0, y=1.5, yaw=0.0))     # renders with the TRUE mount (pitch 8 deg)
         self.sim.obstacles, self.sim.craters = [], []
 

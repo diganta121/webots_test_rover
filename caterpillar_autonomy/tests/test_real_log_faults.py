@@ -312,7 +312,7 @@ class FirstLook(RefusedTurns):
         self.assertIn("no tag seen", notes[-1])
 
     def test_which_tag(self):
-        c = core(realsense_mount={"pitch_deg": 0.0}, mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
+        c = core(camera={"pitch_deg": 0.0}, mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
         c.cfg["markers"] = {0: dict(x=0.0, y=1.0, normal_yaw=0.0), 1: dict(x=6.0, y=1.0, normal_yaw=math.pi)}
         c.ekf.x[:3], c.ekf.initialised = (2.0, 1.0, math.radians(60)), True
         z = c.mission.zone
