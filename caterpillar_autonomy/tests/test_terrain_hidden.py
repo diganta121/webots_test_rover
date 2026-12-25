@@ -59,6 +59,25 @@ class FindTests(unittest.TestCase):
         for h in (0.12, 0.2):
             self.assertEqual(len(edges(synth.Scene().disc(2.5, 0.0, 0.12, h), 1.3)[0]), 0, h)
 
+    def test_a_stone_so_near_that_only_its_top_is_in_the_picture(self):
+        """easy3 seed 3 (2026-12-25): marks behind stones on a course without any steep ground."""
+        for h in (0.12, 0.17):
+            for r in (0.08, 0.12, 0.2):
+                for d in (0.45, 0.6, 0.8):                              # camera to the middle of the stone; the lowest pixel row meets the floor at 0.63 m
+                    for y in (0.0, 0.8 * d):                            # in the middle, and cut by the border of the picture
+                        self.assertEqual(len(edges(synth.Scene().disc(1.2 + d, y, r, h), 1.0)[0]), 0, (h, r, d, y))
+
+    def test_a_hill_top_that_bends_away_is_still_an_edge(self):
+        """Not taken for a stone: a round top of 0.6 m radius with sides of 30 deg, and the corner of a plateau."""
+        class Cone(synth.Scene):
+            def height(self, x, y):
+                return -np.clip((np.hypot(np.asarray(x, float) - 1.0, y) - 0.6) * math.tan(math.radians(30.0)), 0.0, 0.35)
+
+            def bounds_z(self, *a):
+                return -0.36, 0.01
+        self.assertGreater(len(edges(Cone(), 0.6)[0]), 20)
+        self.assertGreater(len(edges(synth.Scene().box(-9.0, 2.0, -0.2, 9.0, 0.10), 1.0)[0]), 20)
+
     def test_two_limits(self):
         r = hidden.find(look(side(21.5), 1.9), MOUNT, (0.0, 0.0), C, (18.0, 22.0))      # the route keeps off, the safety check does not stop for it
         self.assertGreater(len(r[0][0]), 0)
@@ -177,6 +196,36 @@ class StuckTests(IsolatedTest):
         r.tilt_escape = False                                          # it has slid level: go on
         with self.assertRaises(StopIteration):
             next(g)
+
+    def test_whole_core_says_why_and_never_drives_forward(self):
+        """27 deg from 3 s to 33 s, the reverse run used up (the state of the run from 165 s on), then level again: it goes on by itself."""
+        from adapters.fault_wrap import FaultWrap
+        from autonomy.core import AutonomyCore
+        from autonomy.sim.kinsim import SimIO
+        from tests.harness import front_of_cfg, test_overrides
+        start = front_of_cfg(1, 5.0)
+        ov = test_overrides(start)
+        ov["autonomy"], ov["mission"] = {"mode": "competition"}, {"mode": "tour", "tour": [1]}
+        cfg = load_config(profile="webots", stage=5, overrides=ov)
+        io = FaultWrap(SimIO(cfg, seed=0, start=start), [dict(kind="tilt", t=3, dur=30, deg=27)])
+        core, seen, moved = AutonomyCore(cfg), [], []
+        core.start(0.0)
+        for _ in range(int(60.0 / 0.05)):
+            io.advance(0.05)
+            f = io.read_frame()
+            if f.t < 32.0:
+                core.safety.back_m = 0.5                               # nothing left of safety.reverse_max_m
+            cmd = core.step(f)
+            io.apply(cmd)
+            if 13.0 < f.t < 32.0:                                      # after autonomy.tilt_stuck_s (8 s)
+                seen.append((core.live_warn.get("tilt_stuck", ""), core.status.get("narrative", ""), cmd.v, cmd.w))
+            elif f.t > 40.0:
+                moved.append(abs(cmd.v))
+        self.assertTrue(all("No allowed move is left" in s[0] for s in seen), seen[0])
+        self.assertTrue(any("stuck on a slope of 27 deg" in s[1] for s in seen), seen[-1][1])
+        self.assertTrue(all(abs(s[2]) < 1e-3 and abs(s[3]) < 1e-3 for s in seen))
+        self.assertNotIn("tilt_stuck", core.live_warn)
+        self.assertGreater(max(moved), 0.05)
 
     def test_no_limit_was_raised(self):
         c = load_config(profile="webots")

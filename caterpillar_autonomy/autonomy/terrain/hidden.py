@@ -11,6 +11,7 @@ A thing standing on the ground (stone, wall) hides the ground behind it too: tha
 """
 import math
 
+import cv2
 import numpy as np
 
 from .cloud import level_rotation, mount_rotation, mount_translation
@@ -25,7 +26,8 @@ DEFAULTS = {
     "looks": 2,           # pictures that must agree
     "keep_s": 60.0,       # the safety map (odometry frame) forgets an edge after this long; the map of the arena keeps it until the ground is measured
     "face_deg": 35.0,     # A is the top of a thing (stone, wall) when within 0.5 m in front of it faces steeper than this ...
-    "face_m": 0.05,       # ... rise at least this much together
+    "face_m": 0.05,       # ... rise at least this much together,
+    "thing_w_m": 0.50,    # ... or when its top is narrower than this: it falls that much on BOTH sides (close by, the face is below the picture: easy3 seed 3)
 }
 
 
@@ -70,7 +72,27 @@ def find(fr, mount, att, c, limits_deg, min_z=0.3, max_z=6.0):
                 face += np.where(m & (rise > tan_f * np.hypot(nx - px, ny - py)), rise, 0.0)
             px, py, pz = np.where(m, nx, px), np.where(m, ny, py), np.where(m, nz, pz)
         thing = face > float(c["face_m"])
+        # the point about 0.1 m nearer to the camera, still on the same top (or the nearest one of the column): on a crest that bends away it is well inside
+        gv, r0 = v.copy(), r[v, u]
+        for down in range(1, 13):
+            q = np.minimum(v + down, h - 1)
+            with np.errstate(invalid="ignore"):
+                gv = np.where(ok[q, u] & (r0 - r[gv, u] < 0.1) & (np.abs(Z[q, u] - Z[v, u]) < float(c["face_m"])), q, gv)
+
+        def low(sign, d):
+            """(the surface d metres to one side is lower by face_m, that place is outside the picture)."""
+            q = u + sign * np.ceil(d / z[gv, u] * fr.fx).astype(int)
+            m, out = (q >= 0) & (q < w), np.zeros(len(v), bool)
+            with np.errstate(invalid="ignore"):
+                out[m] = Z[gv[m], q[m]] < Z[gv[m], u[m]] - float(c["face_m"])
+            return out, ~m
+        for share in (0.1, 0.3, 0.5, 0.7, 0.9):                  # wherever on the top this column is
+            (a, a_out), (b, b_out) = low(-1, share * float(c["thing_w_m"])), low(1, (1.0 - share) * float(c["thing_w_m"]))
+            thing |= (a & (b | b_out)) | (b & a_out)             # one side not in the picture: it may be a stone, nothing is claimed
         steep[v[thing], u[thing]] = False
+        beside = np.ones((9, 7), np.uint8)                       # an edge goes on in the columns beside it (in a coarse picture not in every one); one
+        beside[:, 3] = 0                                         # column alone is the rim of a stone or noise
+        steep &= cv2.dilate(steep.astype(np.uint8), beside).astype(bool)
 
     def along(mask, reach):
         """Points every 4 cm on the lines A - B, from A on."""

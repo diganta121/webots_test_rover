@@ -57,6 +57,8 @@ def narrate(n):
         return f"Mission complete ({n.get('steps', 0)} steps).", "done"
     i, k = n.get("step", 0) + 1, n.get("steps", 0)
     head = f"Mission step {min(i, k)}/{k}: "
+    if lim.startswith("stuck on a slope"):                          # before everything else, also in RECOVER
+        return f"{head}{lim}.", "safety:stuck on a slope"
     desc = n.get("step_desc") or ""
     if ms in ("PAUSE", "SETTLE"):
         return head + f"arrived at {n.get('target_desc') or _tag(n)}; settling before the next step.", "settle:" + str(i)
@@ -88,8 +90,6 @@ def narrate(n):
     sr = n.get("search") or {}
     if lim and stopped and lim not in ("estop", "manual", "link lost"):
         cl = sf.get("clearance")
-        if lim.startswith("stuck on a slope"):
-            return f"{pre}{lim[0].upper()}{lim[1:]}.", "safety:stuck on a slope"
         return (f"{pre}Stopped by safety: {lim}" + (f" at {cl:.2f} m" if cl is not None else "") + (f" (by {sf['source']})." if sf.get("source") else " (LiDAR/depth corridor)."), "safety:" + lim)
     if mode == "NOT_FOUND":
         return f"Not found after {sr.get('recoveries', 0)} recoveries: {target} could not be located. Press Retry to search again.", "not_found"
