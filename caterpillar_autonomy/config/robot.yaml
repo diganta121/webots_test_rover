@@ -193,6 +193,9 @@ vision:
   family: tag36h11
   tag_size_m: 0.40             # outer black square. MEASURE the printed tag (review item 10)
   min_decision_margin: 25.0    # pupil_apriltags only
+  weak_margin: 8.0             # ... a dimmer tag (down to this margin) counts too when it was read without one wrong bit and stands in the map; null = off. The margin
+                               # is the brightness difference black - white: in Webots it is 28 near by and falls below 25 from about 5 m on (18 cm tag, 640 px), so both
+                               # cameras lost the start tags there, 3.5 m before the dig point (baseline 983a025, 36 runs). UNVERIFIED on the rover
   max_pose_err: 5.0e-3         # pupil_apriltags only (object-space error)
   max_reproj_px: 2.5           # aruco backend only
   max_range_m: 7.0

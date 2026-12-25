@@ -355,7 +355,7 @@ class TagDetector:
                             camera_params=(K[0, 0], K[1, 1], K[0, 2] - ox, K[1, 2] - oy), tag_size=self.size):
             if d.pose_R is None:
                 continue
-            if d.decision_margin < self.cfg["vision"]["min_decision_margin"]:
+            if d.decision_margin < self.cfg["vision"]["min_decision_margin"] and not self._weak_ok(d):
                 continue
             if d.pose_err > self.cfg["vision"]["max_pose_err"]:
                 continue
@@ -365,6 +365,11 @@ class TagDetector:
             out.append(_Raw(d.tag_id, np.asarray(d.pose_R), np.asarray(d.pose_t).reshape(3),
                             (float(d.center[0]) + ox, float(d.center[1]) + oy), float(d.decision_margin), float(d.pose_err), size, cor))
         return out
+
+    def _weak_ok(self, d):
+        """A dim or far tag: the margin is a brightness difference, not a doubt about the number. Believed when all its bits are right and the map knows it."""
+        w = self.cfg["vision"].get("weak_margin")
+        return w is not None and d.decision_margin >= float(w) and d.hamming == 0 and d.tag_id in (self.cfg.get("markers") or {})
 
     def _detect_aruco(self, gray, off=(0, 0), fine=False, dec=None, det=None):
         corners, ids, _ = (det or self._aruco).detectMarkers(gray)
