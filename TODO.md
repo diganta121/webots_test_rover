@@ -19,6 +19,8 @@
 - [x] First run with berm dump, 600 s clock and no walls: easy3 3 trips in 377 s, all on the berm (01afd3e)
 - [x] With all measured rover errors on easy3: 3 trips in 547 s on the berm, but digs 0.75 m off and a rock missed by only 6 mm: not a pass
 - [ ] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock (being fixed, `perf/terrain-step`)
+- [ ] 🔴 Heading confirms itself: `core._tag_angle_misread` keeps the rover's own heading when a tag disagrees; without walls the error reached 0.6 - 1.1 m in the kinematic simulator (`docs/NO_WALLS.md`). Being fixed
+- [ ] 🟡 Cut the team appendix from `docs/NO_WALLS.md` before the judges get it (owner)
 - [ ] 🔴 Position drift 0.3 - 0.85 m with all errors (being worked on, `perf/terrain-step`)
 - [ ] 🟡 Repeat every course with 3 layouts on the merged code (`mrg_*` runs started 11:13)
 - [ ] 🟡 Owner decision: may the rover reverse further than today while it stands tilted on its own track? (no safety limit is changed without the owner)
