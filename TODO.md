@@ -1,11 +1,15 @@
 # TODO
 
 ## Later (owner, 2026-12-25: noted, do not start yet)
+- [ ] 🟢 **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
+  faster on the next trips. Start points: `terrain/route.py own_track`, `terrain/safe_memory.py` (proven ground), speed table `terrain.speed_factor`. Keep: a
+  thing that appears on the lane later must still stop the rover (live depth and safety outrank "proven")
 - [ ] 🟢 Skills: a subagent adapts the Antigravity skills for Claude, and writes one skill for working efficiently on this project with Webots (start, watch, score, replay, sync the simulator copy)
 - [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
 
 ## Next session: go on here
-- [ ] 🔴 Clear-wall runs with 3 cycles / 600 s: `logs/results_clear.txt` in the simulator copy `webots_floor` (easy, easy3, easy2, medium; wall fix off, virtual walls still on)
+- [x] Clear walls, wall fix off, 3 cycles / 600 s (2026-12-25): easy 355 s, easy3 352 s, easy2 297 s, medium 417 s, all PASS, one run each; virtual walls still on, up to 0.35 m/s, perfect sensors
+- [ ] 🔴 The same with `competition.no_walls: true` (virtual walls off too), then `:real`, then 0.15 / 0.20 / 0.25 m/s, 3 layouts each
 - [ ] 🟡 Nav2 watch (`autonomy/explorer.py NavWatch`, `brain_node._tick_navwatch`): Nav2 that failed to start is started again, the rover stands until then; check in Webots (`explorer.nav2_start_s / nav2_restart_s` still have to be committed in `config/robot.yaml`, defaults are in the code)
 - [ ] 🟡 Agents were at work when the session ended, their files may be half done and are NOT committed: dump on the berm (`mission.py`, `zone_run.py`, `tools/berm_score.py`), no walls (`arena_edge.py`, `wall_fix.py`, `tools/no_wall_proof.py`), realistic simulator (`tools/zone_eval.py`, `sim_real:`), real recordings (`tools/replay_*.py`, `docs/REAL_DATA_*.md`), fault tables, `perf/terrain-step`
 - [ ] 🟡 Full test suite on the final code, then push (nothing of 2026-12-24/25 is pushed)

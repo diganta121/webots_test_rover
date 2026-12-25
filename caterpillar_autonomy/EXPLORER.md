@@ -595,3 +595,17 @@ Every run: 8 digs, 4 dumps, "RECOVER" 4-12 s, still 6-11 s. No `medium` run is i
 - `final` was frozen at a time the logs do not state; whether it equals `c7bcdd8` is not recorded.
 - The ladder, the route levels and the camera odometry fusion have unit tests (`test_ladder.py`, `test_fastpath.py`, `test_odom_fusion.py`) and Webots runs only through this queue.
 - Real rover: **everything above is UNVERIFIED.** On the rover the floor map records only; before `--floor-map steer` do the stop test at a real hole and a low rock (`FIELD_TEST.md`).
+
+## Clear walls and the 10-minute target (2026-12-25)
+3 cycles, limit 600 s, acrylic walls, `ekf.wall_fix: false`, no walls told to the wall checks; virtual walls (from the pose) still ON, up to 0.35 m/s, perfect IMU / depth, 40 cm tags.
+
+| Course | Layout | Result | Time | Smallest gap to wall / rock |
+|---|---|---|---|---|
+| easy | 1 | PASS | 355 s | 0.21 / 1.05 m |
+| easy2 | 1 | PASS | 297 s | 0.27 / 0.22 m |
+| easy3 | 2 | PASS | 352 s | 0.28 / 0.27 m |
+| medium | 2 | PASS | 417 s | 0.18 / 0.13 m |
+
+One run each: no proof yet. No sand is moved in these runs, the arm takes about 9 s per cycle. An earlier try stood still because Nav2 had not come up; it is now
+watched and started again (`NavWatch`). Medium before that, 4 cycles with solid walls, final code: layout 1 finished in 673 s but drove into the small crater, layout 2
+got stuck with the position 0.5 m off: both FAIL.
