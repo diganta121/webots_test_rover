@@ -20,6 +20,10 @@
 - [ ] 🟢 Move the remaining reports into `caterpillar_autonomy/reports/` (`AI_RESULTS`, `CALIB_CROSSCHECK`, `CALIB_REVIEW`, `FINDINGS_FUZZ`, `V8_REGR_NOTES`, `SELFFIX_WEBOTS.*`, `ODOMETRY_AUDIT`, `EASY3_REAL_FOOTPRINT_ANALYSIS`): needs ~12 reference edits in `core.py`, `selftest.py`, `robot.yaml`, `index.html`, `tools/webots_selffix.py` and tests; do it when no other agent edits them
 - [x] Eight finished reports moved to `caterpillar_autonomy/reports/` (links fixed in TODO, EXPLORER, README, docs/README, PLAN_v7)
 
+## Floor map cost on the control loop (2026-12-25; branch `perf/terrain-step`)
+- [x] Terrain section 2x cheaper with equal results; whole-map judge in a worker process; `/mesh` layers fixed
+- [ ] Measure the `terrain` section in WSL + Webots and on the Jetson; check that status `worker` is true and `classes_t` stays under about 0.7 s old
+
 ## New navigation on the floor map (2026-12-24; branch `nav/realsense-explorer`, `caterpillar_autonomy/docs/PLAN_NAV.md`)
 - [x] Floor map drives Nav2 (Smac 2D + Regulated Pure Pursuit); height drift, false obstacles and the two-judges problem fixed — e158215
 - [x] Webots table: easy3 / easy2 / easy, 3 layouts each: 9 of 9 PASS on the final code; `explorer.controller: pursuit` is the default (2026-12-25). Medium: see the section above

@@ -358,7 +358,7 @@ class ElevationMap:
         y0, x0 = int(iy.min()), int(ix.min())
         wnx = int(ix.max()) - x0 + 1
         N = wnx * (int(iy.max()) - y0 + 1)
-        lin = (iy - y0).astype(np.int64) * wnx + (ix - x0)
+        lin = ((iy - y0) * wnx + (ix - x0)).astype(np.int64)
         cnt = np.bincount(lin, minlength=N)
         cells = np.nonzero(cnt)[0]
         k = cnt[cells].astype(np.float64)

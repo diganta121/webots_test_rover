@@ -351,3 +351,9 @@
 - `caterpillar_autonomy/ros/README.md` (superseded) archived to `docs/archive/readmes/`, a short pointer left in place.
 - `caterpillar_autonomy/README.md`, `docs/README.md`, `docs/BRANCHES.md`: current branch and status added. `gazebo/README.md`, `models/README.md`, `START_HERE.md` checked, left as they are.
 - Eight finished reports moved to `caterpillar_autonomy/reports/`; links fixed.
+
+## 2026-12-25 - Floor map cheaper for the control loop; /mesh layers (branch `perf/terrain-step`, subagent)
+- Terrain section (Windows laptop, recorded kinsim drive on `medium`, 250 pictures, three alternating runs): 160x96 pictures 25 -> 12 ms median, 69 -> 20 ms p95; 640x480 pictures 44 -> 25 ms, 92 -> 37 ms. `depth.process` 21 -> 11 ms.
+- Whole-map traversability + classes in a worker process (`terrain/judge.py`); everything else works on the window a picture covers. Results equal bit for bit (`tests/test_terrain_speed.py`).
+- `/mesh`: obstacle blocks and voxel layer have a source with `map3d` / `stvl` off; choosing a layer while another one loads is not ignored; a lost connection clears the old picture.
+- Not verified: Webots / WSL, Jetson, the page in a real browser (checked with node and a stubbed WebGL).
