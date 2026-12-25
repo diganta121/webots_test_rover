@@ -321,6 +321,26 @@ class FirstLook(RefusedTurns):
         self.assertIsNone(z.first_tag(10.0))
 
 
+    def look(self, dist, **cam):
+        """first_tag for one 0.18 m tag (centre 0.45 m) straight behind the rover, seen by the camera 0.6 m up."""
+        c = core(camera={"width": 1280, "height": 720, "hfov_rad": 1.05, "z_m": 0.6, "x_m": 0.2, **cam}, mission={"plan": None, "zones": {"enabled": True, "need_heading": False}})
+        c.cfg["markers"] = {0: dict(x=0.0, y=1.0, normal_yaw=0.0, center_z=0.45, size_m=0.18)}
+        c.ekf.x[:3], c.ekf.initialised = (dist, 1.0, 0.0), True
+        return c.mission.zone.first_tag(10.0)
+
+    def test_a_tag_below_the_lens_is_seen_near_not_far(self):
+        """Real rover, 20 deg down: the top edge of the 16:9 picture looks 2 deg down, a tag under the lens is whole until about 1.7 m."""
+        for d in (0.8, 1.0, 1.4):
+            self.assertIsNotNone(self.look(d, pitch_deg=20.0), d)
+        for d in (2.2, 2.9):
+            self.assertIsNone(self.look(d, pitch_deg=20.0), d)
+        self.assertIsNotNone(self.look(2.9, pitch_deg=12.0))             # less pitch: also far away
+
+    def test_a_tag_under_the_picture_is_not_seen(self):
+        self.assertIsNone(self.look(0.8, pitch_deg=0.0, z_m=0.9))        # its lower edge is cut off
+        self.assertIsNotNone(self.look(2.9, pitch_deg=0.0, z_m=0.9))
+
+
 class GivingUp(unittest.TestCase):
     def test_a_dig_that_keeps_tilting_ends_in_the_way_to_the_dump(self):
         """Webots medium: 9 x "tilt too large" while digging, then core exception KeyError('target')."""
