@@ -42,3 +42,6 @@ caterpillar_autonomy/.venv-yolo/
 
 # Scratch / generated output of tools (rs_probe.py, rs_record.py, plan_debug_png.py)
 caterpillar_autonomy/data_v7/
+
+# pictures from the real rover show the lab and whiteboards: they stay on this computer
+caterpillar_autonomy/docs/img/real_*
