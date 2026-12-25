@@ -45,9 +45,8 @@ From `caterpillar_autonomy/`, on the rover's computer:
 What this cannot show: the search looks for the known names of the arena size, and the drive covers only the code used in those 60 seconds.
 
 ## Settings for the run
-Maps saved in an earlier run can contain walls and rocks. With `competition.no_walls` on, the saved floor map and 3D map are not loaded, whatever their
-own settings say. The rover's log says so once at the start. One setting is still ours to make: `memory.load_map: false` (it is in the field settings).
-The tool prints `LOOK AT` when it is not set, and for other things a judge may ask about.
+Maps saved in an earlier run can contain walls and rocks. With `competition.no_walls` on, no saved map is loaded in the arena (obstacle map, floor map,
+3D map), whatever their own settings say. The rover's log says so once at the start. The tool prints `LOOK AT` for other things a judge may ask about.
 
 ## Question for the judges
 May the rover's route planner prefer to stay inside a box, computed only from its own position and the published arena size? Nothing is sensed, and the

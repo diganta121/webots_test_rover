@@ -112,13 +112,16 @@ class SavedMapTests(IsolatedTest):
         from unittest import mock
         from autonomy.core import AutonomyCore
         from autonomy.memory import WorldMemory
-        on = {"terrain": {"enabled": True, "load": True}, "map3d": {"enabled": True, "load": True}, "depth": {"enabled": True}, "yolo": {"enabled": False}}
-        for no_walls in (True, False):
-            with mock.patch.object(WorldMemory, "load_terrain", return_value=[]) as a, mock.patch.object(WorldMemory, "load_map3d", return_value=[]) as b,                     mock.patch.object(AutonomyCore, "_event", autospec=True) as ev:
-                core = AutonomyCore(cfg(no_walls, **on))
+        on = {"terrain": {"enabled": True, "load": True}, "map3d": {"enabled": True, "load": True}, "depth": {"enabled": True}, "yolo": {"enabled": False}, "memory": {"load_map": True}}
+        for no_walls, kind in ((True, "arena"), (False, "arena"), (True, "learned")):       # learned = a garage: that map is the point of it
+            with mock.patch.object(WorldMemory, "load_terrain", return_value=[]) as a, \
+                    mock.patch.object(WorldMemory, "load_map3d", return_value=[]) as b, \
+                    mock.patch.object(WorldMemory, "load", return_value=[]) as g, \
+                    mock.patch.object(AutonomyCore, "_event", autospec=True) as ev:
+                core = AutonomyCore(cfg(no_walls, world={"kind": kind}, **on))
                 said = [c.args[1] for c in ev.call_args_list if "saved maps not loaded" in c.args[1]]
             self.assertTrue(core.terrain is not None and core.map3d is not None)
-            self.assertEqual((a.called, b.called, len(said)), (False, False, 1) if no_walls else (True, True, 0))
+            self.assertEqual((a.called, b.called, g.called, len(said)), (False, False, False, 1) if no_walls and kind == "arena" else (True, True, True, 0))
 
 
 class KeepInBoxTests(IsolatedTest):

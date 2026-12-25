@@ -282,11 +282,13 @@ def load_probe(cfg):
 def also_look_at(cfg):
     """Not walls by name, but a judge may ask."""
     out = []
-    if cfg["memory"]["load_map"]:
-        out.append("memory.load_map is true: an obstacle map saved in an EARLIER run is loaded; walls and rocks seen then are in it. Set it to false for the run")
+    if cfg["memory"]["load_map"] and walls_allowed(cfg):              # no_walls: the core does not load it
+        out.append("memory.load_map is true: an obstacle map saved in an EARLIER run is loaded; walls and rocks seen then are in it")
     for k in ("terrain", "map3d"):
         if (cfg.get(k) or {}).get("enabled") and cfg[k].get("load", True) and walls_allowed(cfg):      # no_walls: the core does not load them
             out.append(f"{k}.load is true: ground and objects saved in an EARLIER run are loaded")
+    if str((cfg.get("world") or {}).get("kind")) == "learned":
+        out.append("world.kind is learned (a room, not the arena): the map of an EARLIER run is loaded. Set it to arena for the competition")
     if cfg["sim"].get("obstacles") or cfg["sim"].get("craters"):
         out.append(f"the arena file {cfg['world'].get('arena_file')} lists rocks / craters: obstacle positions must not be loaded (use config/arena_2026_zones.yaml)")
     if (cfg.get("vo") or {}).get("use_for_odometry"):

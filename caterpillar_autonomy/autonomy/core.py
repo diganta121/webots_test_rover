@@ -320,13 +320,14 @@ class AutonomyCore:
                         f"+-{sp['sigma_m']:.2f} m", "INFO", "ekf")
         self.reset_tracks()
         self.memory = WorldMemory(cfg)
-        if cfg["memory"]["load_map"]:
-            for line in self.memory.load(self):
-                self._event(line, "INFO", "memory")
-        want = [k for k, m in (("map3d", self.map3d), ("terrain", self.terrain)) if m is not None and (cfg.get(k) or {}).get("load", True)]
-        if want and not walls_allowed(cfg):                         # a map of an earlier run can hold walls (and rocks)
+        want = ["map"] if cfg["memory"]["load_map"] else []
+        want += [k for k, m in (("map3d", self.map3d), ("terrain", self.terrain)) if m is not None and (cfg.get(k) or {}).get("load", True)]
+        if want and not walls_allowed(cfg) and not self.learned:                         # a map of an earlier run can hold walls (and rocks)
             self._event("saved maps not loaded (competition.no_walls): " + ", ".join(want), "INFO", "memory")
             want = []
+        if "map" in want:
+            for line in self.memory.load(self):
+                self._event(line, "INFO", "memory")
         if "map3d" in want:     # its own switch: the 2-D grid may stay unloaded; the 3-D map is there before the rover moves
             for line in self.memory.load_map3d(self):
                 self._event(line, "INFO", "memory")
