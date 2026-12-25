@@ -12,6 +12,7 @@ from collections import deque
 
 import numpy as np
 
+from .imu_late import LateReadings
 from .mathutil import wrap
 from .types import ImuSample
 
@@ -196,7 +197,9 @@ class ImuHeading:
         self.steps, self.step_deg = 0, 0.0      # heading steps no rover can turn (board knocked round, sensor fusion restarted): taken out of the heading
         self.held, self._t_held, self._base = 0.0, None, None      # rad left out for now, since when, heading minus summed gyro before it
         self.lost, self.lost_deg, self.lost_std = 0, 0.0, 0.0       # jumps left out for good
+        self._aged = False                                          # an age of the reading explains the jump that is held
         self._out, self._gsum, self._wsum, self._wz = 0.0, 0.0, 0.0, None         # summed heading, gyro and wheels, last gyro value
+        self.late = LateReadings() if self.cfg.get("late_fix", True) else None
         self._hist = deque()                    # (t, heading, gyro, wheels) of the last seconds, sums; nan = not there
 
     def update(self, raw_yaw, ok, t):
@@ -230,15 +233,7 @@ class ImuHeading:
             # heading that reads too little / too much: scale the CHANGES (an angle itself cannot be scaled across the wrap).
             # Always accumulate (also at k == 1), so changing yaw_scale live never makes the heading jump.
             d = 0.0 if self._ys_prev is None else wrap(yaw - self._ys_prev)
-            if abs(d) > max(math.radians(STEP_DEG), STEP_RATE * (frame.t - self.t_last)):
-                self.steps, self.step_deg = self.steps + 1, math.degrees(d)
-                if self._t_held is None:
-                    self._t_held = frame.t
-                    self._base = None
-                    v = [o - g for a, o, g, _ in self._hist if a > frame.t - 3.0 and not math.isnan(g)]
-                    if len(v) > 12:
-                        self._base = float(np.median(v))
-                self.held, d = self.held + k * d, 0.0
+            d = self._jumps(k * d, frame.t, frame.t - self.t_last, wheels) / k
             self._ys = yaw if self._ys_prev is None else wrap(self._ys + k * d)
             self._out += k * d
             self._judge(s, k, frame.t, wheels)
@@ -248,6 +243,35 @@ class ImuHeading:
             self.update(yaw, ok, frame.t)
         else:
             self.update(frame.imu_yaw, frame.imu_ok, frame.t)
+
+    def _jumps(self, d, t, dt, wheels):
+        """d: change of the reading (rad) -> change of the heading. Late readings (imu_late.py): plus the turn that is missing in them. A jump that no rover can
+        turn is held as well when an age explains it: a board knocked back in a turn looks the same until the rover stops turning."""
+        lim, was, add, fits = max(math.radians(STEP_DEG), STEP_RATE * dt), 0.0, 0.0, d
+        if self.late is not None and self._ys_prev is not None:
+            was, fits = self.late.turn, d - self.late.missing
+            add = self.late.step(d, t, dt, wheels)
+            fits += self.late.missing                             # what is left of the jump when the reading has another age now
+        jump, out = abs(d) > lim, d + add - was
+        if jump:
+            self.steps, self.step_deg = self.steps + 1, math.degrees(d)
+        if self.holding and jump and abs(fits) < lim and abs(self.late.missing) < math.radians(AGREE_DEG):      # caught up: it was late, not loose
+            out += self.held + was
+            self.held, self._t_held = 0.0, None
+            return out
+        if self.holding and wheels is not None and abs(d - 0.8 * wheels) < abs(out - 0.8 * wheels):     # late or knocked round? the wheels know what is true NOW
+            out = d
+        stop = jump and abs(fits) > 0.6 * lim                      # (less than lim: a part of the jump may pass as an age)
+        if stop or jump and abs(add) > abs(was):
+            if not self.holding:
+                self.held, self._t_held, self._base, self._aged = -was, t, None, not stop
+                v = [o - g for a, o, g, _ in self._hist if a > t - 3.0 and not math.isnan(g)]
+                if len(v) > 12:
+                    self._base = float(np.median(v))
+            out = 0.0 if stop else out
+        if self.holding:
+            self.held += d - out
+        return out
 
     @property
     def holding(self):
@@ -276,11 +300,17 @@ class ImuHeading:
         if self._t_held is None:
             return
         back = self._was_a_turn(t)
+        left = self.held + (0.0 if self._aged or self.late is None else self.late.turn)      # the jump itself, without what is only late
+        if t - self._t_held > HOLD_S and abs(left) < 0.8 * math.radians(STEP_DEG):           # too small for a loose board: the correction was off, the IMU counts
+            back = True
         if back:
-            self._ys = wrap(self._ys + self.held)
-            self._out += self.held
+            d = self.held + (self.late.turn if self.late is not None else 0.0)
+            self._ys = wrap(self._ys + d)
+            self._out += d
         elif t - self._t_held > HOLD_S:
-            self.lost, self.lost_deg = self.lost + 1, math.degrees(self.held)
+            self.lost, self.lost_deg = self.lost + 1, math.degrees(left)
+            if self._aged:                                        # the age that explained the jump was wrong
+                self.late.reset()
             self.lost_std = abs(self.held) if self._base is None else math.radians(AGREE_DEG)          # without a gyro it may have been a turn
         if back or t - self._t_held > HOLD_S:
             self.held, self._t_held = 0.0, None
@@ -335,4 +365,4 @@ class ImuHeading:
         """Yaw uncertainty (rad) of world_yaw: grows with the time since the last tag zeroing (no magnetometer)."""
         c = self.cfg
         since = max(0.0, t - self.t_zero) if self.t_zero is not None else 60.0
-        return c["yaw_sigma_base"] + math.radians(c["yaw_drift_deg_per_min"]) * since / 60.0 + abs(self.held)
+        return c["yaw_sigma_base"] + math.radians(c["yaw_drift_deg_per_min"]) * since / 60.0 + abs(self.held) + (0.3 * abs(self.late.turn) if self.late is not None else 0.0)

@@ -29,6 +29,7 @@ from autonomy.app import App  # noqa: E402
 from autonomy.config import deep_merge, load_config  # noqa: E402
 from autonomy.ioserver import IoServer  # noqa: E402
 from autonomy.ros_profile import ros_overrides  # noqa: E402
+from autonomy.simspeed import Pacer, speed_factor  # noqa: E402
 
 STAGE = int(os.environ.get("CATERPILLAR_STAGE", "6"))
 AUTOSTART = os.environ.get("CATERPILLAR_AUTOSTART", "1") == "1"
@@ -51,7 +52,7 @@ def run_io_server(robot, max_s):
     step_every = max(1, int(cfg["webots"]["control_period_ms"] // ts))
     n = 0
     next_report = 0.0
-    t_wall, t_sim = None, 0.0
+    pacer = Pacer(speed_factor(cfg))
     try:
         while robot.step(ts) != -1:
             n += 1
@@ -65,13 +66,11 @@ def run_io_server(robot, max_s):
             if n % step_every == 0:
                 server.step()
             now = robot.getTime()
-            # never ahead of the wall clock: before the nodes connect Webots can run ~100x real time even with --mode=realtime, and the
+            # never ahead of the wall clock (x webots.speed_factor): before the nodes connect Webots can run ~100x real time even with --mode=realtime, and the
             # parked rover then creeps for hundreds of simulated seconds (measured 0.45 m and 98 deg before the first command)
-            wall = time.monotonic()
-            if t_wall is None or now - t_sim < wall - t_wall - 0.5:
-                t_wall, t_sim = wall, now                          # first step, or slower than real time: no catching up
-            elif now - t_sim > wall - t_wall:
-                time.sleep(min(now - t_sim - (wall - t_wall), 0.1))
+            pause = pacer.pause(now, time.monotonic())
+            if pause > 0.0:
+                time.sleep(pause)
             if now >= next_report:
                 next_report = now + IO_REPORT_S
                 up = ",".join(role for role, ok in server.connected().items() if ok) or "none"

@@ -193,6 +193,9 @@ vision:
   family: tag36h11
   tag_size_m: 0.40             # outer black square. MEASURE the printed tag (review item 10)
   min_decision_margin: 25.0    # pupil_apriltags only
+  weak_margin: 8.0             # ... a dimmer tag (down to this margin) counts too when it was read without one wrong bit and stands in the map; null = off. The margin
+                               # is the brightness difference black - white: in Webots it is 28 near by and falls below 25 from about 5 m on (18 cm tag, 640 px), so both
+                               # cameras lost the start tags there, 3.5 m before the dig point (baseline 983a025, 36 runs). UNVERIFIED on the rover
   max_pose_err: 5.0e-3         # pupil_apriltags only (object-space error)
   max_reproj_px: 2.5           # aruco backend only
   max_range_m: 7.0
@@ -333,6 +336,7 @@ imu:
   offset_alpha: 0.5            # blend when re-zeroing yaw on a tag sighting
   offset_max_range_m: 4.0
   min_accel_cal: 0
+  late_fix: true               # a heading that comes late (up to 1 s old: 14-26 deg back in a turn) is made up for with the wheels, autonomy/imu_late.py. Rover too: UNVERIFIED, nobody has measured how late its IMU is
   yaw_scale: 1.0               # multiply the measured heading change (and gyro rate): the 'Turn direction and size' self-test fixes a heading that reads too little / too much
   gyro_scale: 1.0              # multiply gyro readings (use 0.017453 if your firmware sends deg/s). The IMU self-test checks it
   mount_matrix: null           # 3x3 sensor->robot rotation, written by the IMU mount calibration (self-test)
@@ -430,7 +434,8 @@ ekf:                           # pose filter (the section keeps its old name)
     lag_s: 0.04                # what is left in the picture's time stamp: x turn rate = more bearing error
     share_s: 1.5               # pictures within this time share their errors and count as one
     alone: 4.0                 # a single picture after a gap counts 1 / this: one bad look (rover turning, late time stamp) must not turn the heading
-    floor_yaw_deg: 0.7         # the heading is never called better than this (tags measured in by tape, camera mount)
+    floor_yaw_deg: 1.5         # the heading is never called better than this (tags measured in by tape, camera mount). 0.7 until 2026-12-26: at the last tag before the dig
+                               # point it was 1.9 deg off (rms of 80 drives, baseline 983a025), and that times the distance is most of the error across the track
     near_sizes: 8.0            # nearer than this many tag sizes the tag's own angle counts, with this error at least ...
     near_yaw_deg: 5.0
     far_yaw_deg: 12.0          # ... farther away it flips; it helps only a heading that is worse than half of this
@@ -1503,8 +1508,13 @@ zone_eval:
   parallel_cpu_pct: 75         # ... and the CPU below this load; an overloaded computer makes false failures
   parallel_settle_s: 150       # ... and this long after the last start
   slot_min_free_mb: 1200       # refuse to start another run below this
-  accept_dig_m: 0.5            # a dig counts as on the spot when the rover's stop point is within this of the excavation point (also the zone tolerance the rover is told)
+  accept_dig_m: 1.0            # a dig counts when the rover's stop point is within this of the excavation point AND the arm's reach there is free (tools/arm_reach.py) AND
+                               # the rover touches nothing and enters no crater. Owner 2026-12-26 (docs/DECISIONS.md), was 0.5
+  accept_dig_old_m: 0.5        # the rule before: reported beside the new one (fails_old_rule), so old and new runs can be compared
+  dig_tol_told_m: 0.5          # the zone tolerance the rover is told. Not widened with the score: it still aims as exactly as before
   accept_dump_m: 0.3           # the same for the dump point
+  arm_width_m: 0.12            # tools/arm_reach.py: the arm of `arm:` as a strip on the ground from the front of the body to arm.dig.reach_x_m / arm.dump.x_m ...
+  bucket_width_m: 0.26         # ... and its bucket at the end. CALIBRATE both: rounded up from the CAD shapes, nobody has measured the arm
   distro: cac-jazzy            # Windows only: the WSL distro with the built ros2_ws (ignored on Linux)
   sim_limit_s: 1800.0          # simulated seconds one run may take before it is stopped
   wall_s: 3600.0               # wall-clock seconds one run may take before it is stopped
@@ -2080,6 +2090,7 @@ profiles:
       max_wheel_rad_s: 13.0
     webots:
       control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
+      speed_factor: 1.0        # simulated / real seconds of the ROS runs (tools/zone_eval.py --speed-factor); 1.0 = real time. Never read on the rover (autonomy/simspeed.py)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
     competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)

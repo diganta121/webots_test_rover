@@ -37,6 +37,7 @@ proof. Report failures as plainly as passes. Never loosen a test, a limit or a s
 ## Working
 - `main` is the current code; work on a branch (`nav/realsense-explorer`); stack in `caterpillar_autonomy/`; Python 3.10; settings only in `config/robot.yaml`.
 - Search before you read: open only the files and sections you need. Do not read logs, `CLAUDE-LOG.md` or `EXPLORER.md` whole.
+- Save tokens: find code, settings and run facts with `tools/code_index.py` and `tools/run_analysis/summary.py` (`docs/agents/TOKENS.md`).
 - Owner present: explain a change and its files before editing. Goal active or owner away: decide with the council below, then act.
 - Test what you touch: `python -m unittest tests.test_<file>` from `caterpillar_autonomy/`, one heavy process at a time while a simulator runs.
 - Webots: `python tools/sim_queue.py --label x --cases "easy3:9x5|1"` (1-3 at a time, only when there is room; 4 run at once here but at 0.65 - 0.85 x real time). Rover: `FIELD_TEST.md`.

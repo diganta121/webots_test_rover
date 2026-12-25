@@ -4,6 +4,7 @@ import importlib
 import json
 import math
 import os
+import time
 import types
 
 import numpy as np
@@ -274,7 +275,7 @@ def explorer_stub(stack, route_on=True):
     ex = dict(cmd_ttl_s=0.4, goal_resend_m=0.3, retry_s=2.0, max_fails=3, silent_s=6.0, blocked_s=8.0, route_resend_m=0.10, route_goal_tol_m=0.15,
               cancel_wait_s=3.0)
     cfg = dict(explorer=ex, terrain=dict(route=dict(max_age_s=4.0)))
-    node = types.SimpleNamespace()
+    node = types.SimpleNamespace(now=time.monotonic)         # BrainNode.now at real time
     node.cfg = cfg
     node.nav_client, node.follow_client = _Client(), _Client()
     node.chooser, node.slot = ActionChooser(cfg, use_route=route_on), ActionSlot(ex["cancel_wait_s"])

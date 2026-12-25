@@ -49,6 +49,7 @@ from .safety import SOURCES, SafetySupervisor
 from .timeline import Timeline
 from .timing import Timing
 from .watchdog import Watchdog
+from .simspeed import speed_factor
 from .slam import Slam, detect_circles
 from .types import DriveCommand, LidarScan, SensorFrame
 from .vision import CameraModel, TagDetector, to_gray
@@ -1593,6 +1594,7 @@ class AutonomyCore:
         far = self.tagh.c["max_range_m"] if self.start_fix is None and self.ekf.initialised and self._joint(t) else self.cfg["ekf"]["tag_max_range_m"]      # as in _use_tags
         raw = [o for o in (to_obs(q, t) for q in d["obs"]) if o.id in self.cfg["markers"]
                and all(math.isfinite(v) for v in (*o.p_robot, o.normal_heading)) and 0.2 < o.range_m <= far]
+        self.rear_obs = []                                          # until 2026-12-26 the last sighting stayed: the log showed tags in view for minutes after it
         if not raw or (self.t_prev is not None and t < self.t_prev - 1.0):
             return
         delta = self.hist.delta(t)
@@ -2508,7 +2510,8 @@ class AutonomyCore:
         rover at zero (via safety.hold) and faults the mission; a stalled camera / vision worker just empties the tag list."""
         beats = dict(frame.aux.get("beats") or {})
         if self.vworker is not None and self.vworker.mode == "thread":
-            beats["vision"] = self.vworker.heartbeat_age()
+            age = self.vworker.heartbeat_age()
+            beats["vision"] = age if age is None else age * speed_factor(self.cfg)
         if beats.get("imu") is not None:                       # a stream of frozen or impossible readings is as good as silent
             beats["imu"] = max(beats["imu"], self._noimu_s)
         crit, soft = self.wd.check(beats)

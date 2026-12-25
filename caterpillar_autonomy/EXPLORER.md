@@ -693,20 +693,48 @@ What the logs say:
 Short heading errors of 11 - 13 deg (easy, easy2) last at most 1 s; the likely cause is the same late IMU in turns. The scorer looks at the largest error of the run.
 Logs: `logs/eval/frozen_*`, `logs/results_frozen.txt` (this computer, not in git).
 
-## Frozen commit 983a025: series, first part (2026-12-25, 23:26)
-Same settings as the table above, camera now 20 deg down. 0 link losses, 0.97 x real time. **1 of 6 PASS so far; the plan is 36 runs (12 layouts x 3)**, the rest was still running. One run each: a first look, not a rate.
+## Frozen commit 983a025: the whole series, 36 valid runs (2026-12-25 / 26) = the baseline
+Four courses x 3 layouts x 3 rounds, all rover errors (`:real:real-v0.3`), 3 cycles, 600 s, `cac.json`, 1x real time, 3 simulators at once. 0 link losses, 0.92 - 0.98 x real time.
+**2 of 36 PASS.** Easy + easy2 make three trips in 14 of 18 runs, easy3 and medium in 0 of 18.
+Round 3 of easy2 layout 2 is the repeat `series3r2` (run alone). The first try passed, but at 0.88 x real time (SLOW), so it does not count; `series3r` broke off at the start.
 
-| Course | Layout | Result | Trips 91fbe1e -> now | Time | Gap wall / rock | Longest standstill | Heading, largest error | Why it is a FAIL (`zone_eval`) |
+| Course | Layout | Result (rounds 1 / 2 / 3) | Trips | Time s | Worst dig m | Heading, largest error deg | Longest standstill s | Contacts |
 |---|---|---|---|---|---|---|---|---|
-| easy3 | 1 | FAIL | 0 -> 2 | 580 s | 0.405 / 0.084 m | 19 s | 8 deg | 2 digs, planned 6; 2 dumps, planned 3; dig 1 is 0.568 m off; ellipse holds the truth in only 80 %; distance 13.1 % off; 2 full cycles inside 600 s, wanted 3 |
-| medium | 1 | FAIL | 0 -> 0 | 600 s | 0.094 / 0.395 m | 360 s | 7 deg | 0 digs, planned 6; 0 dumps, planned 3; 5 entries into lethal ground; 0 full cycles inside 600 s, wanted 3 |
-| easy | 1 | FAIL | 3 -> 3 | 527 s | 0.143 / 1.339 m | 7 s | 12 deg | dig 2 is 0.513 m off; heading up to 12 deg off |
-| easy2 | 1 | **PASS** | 2 -> 3 | 514 s | 0.222 / 0.218 m | 8 s | 8 deg | - |
-| easy3 | 3 | FAIL | 1 -> 2 | 600 s | 0.248 / 0.139 m | 8 s | 14 deg | 2 dumps, planned 3; heading up to 14 deg off; 2 full cycles inside 600 s, wanted 3 |
-| easy | 3 | FAIL | 2 -> 3 | 593 s | 0.136 / 0.399 m | 12 s | 8 deg | dig 2 is 0.538 m off |
+| easy | 1 | FAIL / FAIL / **PASS** | 3 / 3 / 3 | 527 / 562 / 533 | 0.51 / 0.41 / 0.43 | 12 / 22 / 9 | 3 / 3 / 2 | - / - / - |
+| easy | 2 | FAIL / FAIL / FAIL | 3 / 3 / 3 | 545 / 527 / 543 | 0.82 / 0.33 / 0.43 | 8 / 13 / 8 | 3 / 3 / 3 | - / - / - |
+| easy | 3 | FAIL / FAIL / FAIL | 3 / 2 / 2 | 593 / 600 / 600 | 0.54 / 0.45 / 0.88 | 8 / 9 / 26 | 3 / 4 / 3 | - / - / - |
+| easy2 | 1 | **PASS** / FAIL / FAIL | 3 / 3 / 3 | 514 / 523 / 546 | 0.36 / 0.26 / 0.71 | 8 / 15 / 11 | 4 / 16 / 4 | - / - / - |
+| easy2 | 2 | FAIL / FAIL / FAIL | 3 / 3 / 3 | 509 / 519 / 519 | 0.45 / 0.42 / 0.71 | 12 / 16 / 11 | 3 / 3 / 3 | - / - / - |
+| easy2 | 3 | FAIL / FAIL / FAIL | 3 / 2 / 2 | 591 / 600 / 518 | 0.48 / 0.39 / 0.59 | 17 / 15 / 23 | 3 / 4 / 16 | - / - / - |
+| easy3 | 1 | FAIL / FAIL / FAIL | 2 / 1 / 2 | 580 / 514 / 600 | 0.57 / 0.27 / 0.30 | 8 / 19 / 19 | 5 / 16 / 5 | - / wall / - |
+| easy3 | 2 | FAIL / FAIL / FAIL | 0 / 2 / 1 | 600 / 600 / 600 | 0.69 / 0.51 / 0.56 | 23 / 15 / 28 | 324 / 17 / 18 | bad ground 1x / - / - |
+| easy3 | 3 | FAIL / FAIL / FAIL | 2 / 2 / 1 | 600 / 600 / 502 | 0.47 / 0.48 / 0.23 | 14 / 13 / 11 | 5 / 16 / 40 | - / rock 2x, bad ground 2x / rock 4x, bad ground 5x |
+| medium | 1 | FAIL / FAIL / FAIL | 0 / 0 / 2 | 600 / 600 / 522 | none / none / 0.31 | 7 / 13 / 9 | 186 / 192 / 4 | bad ground 5x / wall, bad ground 21x / bad ground 2x |
+| medium | 2 | FAIL / FAIL / FAIL | 0 / 0 / 0 | 600 / 600 / 600 | 0.49 / 0.57 / 0.19 | 14 / 9 / 20 | 16 / 318 / 17 | bad ground 5x / bad ground 4x / bad ground 15x |
+| medium | 3 | FAIL / FAIL / FAIL | 0 / 0 / 0 | 600 / 600 / 600 | 0.32 / 0.09 / 0.24 | 11 / 8 / 14 | 20 / 18 / 128 | bad ground 3x / bad ground 10x / bad ground 8x |
 
-- Heading: more than 10 deg off for at most 0.5 s in all of them (before: 469, 307 and 87 s in easy3 1, medium 1 and easy3 3).
-- Medium 1: slid onto a real 30 deg slope at 230 s with the position 0.5 m off; the tilt rules rightly allowed no move for the rest of the run.
-- What is left: digs just over 0.5 m off, the time, the slope.
-- Changes since 91fbe1e: ee2fc3c heading jump, 2a252be map restart when stuck, df37972 third trip, 53b9359 drift from tags, 74fbdef depth scale, 567df2c camera 20 deg.
-Logs: `logs/eval/series1_*`, `logs/results_series1.txt` in the worktree of the frozen commit (this computer, not in git).
+Longest standstill = at one spot (5 cm, 10 deg) in one piece, outside digging and dumping. Contacts = `zone_eval`: wall or rock touched, entries into lethal ground.
+
+| Course | PASS | Runs with 3 trips | Wall / rock touched | Runs into bad ground (entries) | Longest standstill |
+|---|---|---|---|---|---|
+| easy | 1 of 9 | 7 | 0 / 0 | 0 | 4 s |
+| easy2 | 1 of 9 | 7 | 0 / 0 | 0 | 16 s |
+| easy3 | 0 of 9 | 0 | 1 / 2 | 3 (8) | 324 s |
+| medium | 0 of 9 | 0 | 1 / 0 | 9 (73) | 318 s |
+
+**Fail reasons (runs; one run can have several), easy / easy2 / easy3 / medium:** heading more than 10 deg off 25 (4 / 8 / 8 / 5); a trip missing 22 (2 / 2 / 9 / 9); dig more than 0.5 m off 13 (4 / 3 / 5 / 1);
+distance more than 5 % off 13 (0 / 2 / 4 / 7); lethal ground 12 (0 / 0 / 3 / 9); believed position error too small 9 (1 / 2 / 3 / 3); wall 2, rock 2; sand beside the berm 1 (easy).
+
+**Top 3 causes**
+1. **The heading steps in turns.** In easy and easy2 (12 of 18 runs) it is more than 10 deg off for 1.2 s at most: within one log sample (0.25 s) it steps 8 - 19 deg, mostly against the turn, and comes back within a second.
+   Fits a late IMU reading (the simulator draws a new delay every 0.5 s: median 0.01 s, 95 % below 0.13 s, 1 in 100 above 0.37 s); not proven reading by reading. 5 runs fail ONLY for this.
+2. **The dig is 0.51 - 0.88 m off and the rover does not know.** 13 of 80 digs. In 12 of the 13 it believed an error (1 sigma) of 0.17 - 0.29 m. 2 runs fail only for this. None is more than 1.0 m off.
+3. **Bad ground and getting stuck (easy3, medium).** Up to 324 s at one spot. Of 624 aborted Nav2 path drives in the series 603 end with "controller patience exceeded" after "collision ahead", i.e. in mid-route, not at the goal.
+   The speed limit for rough ground costs 24 - 94 s per easy3 run and 38 - 173 s per medium run (against 0.3 m/s all the time: an upper bound). While stuck the gyro drift is not learned: heading more than 10 deg off for
+   303 s (easy3 2), 231 s (easy3 2, round 3), 166 s (medium 1, round 2). The distance error comes with it (11 of 13 runs are easy3 or medium).
+
+**Next 3 tasks:** (1) late IMU readings: catch steps below 20 deg with the wheels, a loose board must still be caught; (2) position at the dig: correct it with a tag on the way out (at the dig the rear camera sees the side wall), make the believed error honest;
+(3) bad ground: the 8 cm step seen and forgotten (medium), a way out after "collision ahead", drift learned while stuck. Plan: `docs/agents/PLAN_NEXT.md`.
+
+**Compare with this table only over 3 runs or more:** the same layout gives 0, 2 and 1 trips (easy3 2) or PASS and FAIL (easy 1, easy2 1).
+Logs: `logs/series_983a025/` in the main checkout (this computer, not in git).

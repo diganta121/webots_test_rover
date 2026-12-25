@@ -25,6 +25,7 @@ NAV2_NODES = ["controller_server", "planner_server", "behavior_server", "bt_navi
 def build(context):
     from caterpillar_ros import params
     from caterpillar_ros.common import load_for
+    from autonomy.simspeed import speed_factor
     source = LaunchConfiguration("source").perform(context)
     stage = int(LaunchConfiguration("stage").perform(context))
     use_sim = LaunchConfiguration("use_sim_time").perform(context) == "true"
@@ -32,7 +33,7 @@ def build(context):
     vals = params.values(cfg, use_sim)
     share = get_package_share_directory("caterpillar_ros")
     # explorer.controller (dwb | pursuit) and the floor-map layer choose the "#@if" blocks of the template (params.explorer_blocks)
-    nav2 = params.fill_file(os.path.join(share, "config", "nav2_explorer.yaml"), vals, blocks=params.explorer_blocks(cfg))
+    nav2 = params.fill_file(os.path.join(share, "config", "nav2_explorer.yaml"), vals, blocks=params.explorer_blocks(cfg), speed=speed_factor(cfg))
     rtab = None if params.lidar_only(cfg) else params.fill_file(os.path.join(share, "config", "rtabmap_explorer.yaml"), vals)
     rtabmap = [] if rtab is None else [        # LiDAR only: no depth, so no RTAB-Map; the core's SLAM grid (/core/map) is the map
         # RTAB-Map needs rgb and depth of the same size ratio, aligned. The rgb image is registered to the depth by construction: the

@@ -77,6 +77,17 @@ class WrongHeadingTests(IsolatedTest):
             core.imu.update(core.imu.raw, True, t)
             core._rear(types.SimpleNamespace(aux={"rear_tags": dict(t=t, obs=[o])}))
             self.assertEqual(core.ekf.accepted - n, 1, i)
+        self.assertEqual([o.id for o in core.rear_obs], [1])
+        core._rear(types.SimpleNamespace(aux={"rear_tags": dict(t=t + 0.05, obs=[])}))
+        self.assertEqual(core.rear_obs, [])                                       # a picture without a tag: the log must not go on showing the last one
+
+    def test_the_claimed_heading_error_covers_a_constant_angle_error_of_the_camera(self):
+        """Baseline 983a025: at the last tag before the dig point the heading was 1.9 deg off (rms of 80 drives) and called 1.0 - 1.3 deg good."""
+        core = make_core()
+        o = run(core, *stand(60, *FAR), seed=1, bear_bias=math.radians(2.5), rmax=7.0)
+        off, said = abs(o[-1, 2]), math.degrees(math.sqrt(core.ekf.P[2, 2]))
+        self.assertGreater(off, 1.5)
+        self.assertLess(off, 2.0 * said, said)
 
     def test_a_shuttle_run_stays_honest_with_the_measured_drift(self):
         t = legs([(1.0, 3.0), (7.5, 2.8), (1.2, 2.2)] * 2, pause=15.0)
