@@ -78,3 +78,23 @@ Also unmeasured: camera height and angle, wheel encoders (`counts_per_rev` 4096 
 First run: `cycles_total: 1`, plenty of space, clear ground, no rocks you mind touching.
 
 **Bring home:** `logs/` (ros.log, motor_lines.txt), `recordings/`, `config/user_overrides.yaml`, also after a bad run.
+
+## 9. The rover does not drive like the simulator yet: what is off, and the order to switch it on
+
+The simulator's trip counts were made with all of this ON and at 0.30 m/s. On the rover it is off, because nobody has tried it there. **All UNVERIFIED on the rover.**
+
+| Setting (under `hardware:` in `config/user_overrides.yaml`) | Simulator | Rover now | What it does |
+|---|---|---|---|
+| `ekf.tag_heading.enabled` | on | off | the tags correct the heading together with the position. Webots, one run each: 3 trips on both courses with it, 1 and 2 without (a wall touched both times) |
+| `odometry.fuse.steer` + `vo.use_for_odometry` | on | off | the camera corrects the wheel distance (slip) |
+| `terrain.use.safety`, then `terrain.use.planner` | on | off | the floor map stops the rover / chooses the route. Now it only records |
+| `explorer.ladder.stand.enabled` | on | off | notices that the rover pushes against a stone |
+| `lanes.enabled` | on | off | prefers ground driven before. No time saved in Webots: last |
+| `robot.v_max_mps` | 0.30 in the runs | 0.15 | at 0.2 m/s the simulator got only 2 trips into 600 s, so 0.15 is too slow for 3. Raise it LAST, in small steps |
+
+Order, one supervised session, power cut-off in reach:
+
+1. The DIRECTION CHECK of section 1. On 2026-12-16 the rover turned opposite to every command. **Until this is right nothing below means anything.**
+2. One slow cycle with everything as it is, `--record`. Measure by tape where the rover really stands at the end and which way it points: the reference.
+3. Switch on ONE row, from the top. The same cycle, the same measurement. Better or equal: keep it. Worse: off again, keep the recording.
+4. Any wrong turn, any contact: stop, switch the last row off.
