@@ -615,6 +615,13 @@ vo:
   scale: 1.0                   # multiplies the VO translation. LAST RESORT: first make camera.hfov_rad / z_m / pitch_deg right (self-tests 'Camera focal length', 'VO scale')
   max_hz: 10.0                 # front camera: at most this many motion answers per second (in the vision worker)
   depth_max_m: 4.0             # with a depth picture of the same moment every feature gets its 3D point (right on hills); up to this distance
+  still_check: true            # the picture alone can say "the rover stands" (no depth needed): then turning wheels do not move the position
+  still_min: 20                # ... by at least this many strong corners ...
+  still_cells: 8               # ... in this many parts of the picture (of 48) and in 3 of its 4 quarters, so the rover's own parts in view do not decide
+  still_corner: 0.0005         # strength of a corner (smallest eigenvalue); below: dark, blurred or plain
+  still_px: 0.5                # ... that have moved less than this against each other; the wheels must have counted a way that moves them 3 x as far
+  still_far_m: 6.0             # distance taken for a corner without depth (nearer ones would move more)
+  still_max_s: 5.0             # a new comparison picture after this long
   downscale: 1                 # run VO on an image this many times smaller (2 for a 720p webcam)
   visual_gyro: true            # yaw rate from the camera (tracked features) when there is no IMU: counts search turns at stage 1
   visual_gyro_hold_s: 0.35     # the last camera-gyro rate is held this long between frames, then it is stale

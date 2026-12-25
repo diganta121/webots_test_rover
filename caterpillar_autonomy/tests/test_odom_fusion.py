@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -317,6 +318,71 @@ class WayDrivenTests(IsolatedTest):
         self.assertAlmostEqual(out[49], 1.0, delta=0.001)
         self.assertAlmostEqual(out[74], 1.5, delta=0.001)
         self.assertAlmostEqual(out[84], 1.7, delta=0.001)
+
+
+class StandstillTests(unittest.TestCase):
+    """Webots medium, realistic, 2026-12-25, t = 350-600: wedged in a crater, the wheels counted 11 m on the spot. The depth camera gave no answer ("only 7 features with depth"),
+    so nothing spoke against the wheels."""
+
+    def drive(self, still, secs=60.0, v=0.07, seen=(5.0, 55.0)):
+        """Wheels turn with v all the time; the picture stands still in `seen`. Returns the way by the fusion after each step."""
+        f, way = OdomFuse(CFG), [0.0]
+        for i in range(1, int(secs / DT) + 1):
+            t = i * DT
+            m = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=7, t_prev=t - DT, t=t, cx=None, cy=None, reason="only 7 features with depth", mode="depth")
+            if still and seen[0] + 0.5 < t < seen[1]:
+                m["still"] = dict(t0=max(seen[0], t - 4.0), t=t, need_m=0.06)
+            way.append(way[-1] + f.step(t, DT, v * DT, 0.0, "enc", [("front", vo_measurement(m, CFG["odometry"]["fuse"]))])["ds"])
+        return np.array(way), f
+
+    def test_wheels_that_turn_on_the_spot_do_not_move_the_position(self):
+        way, _ = self.drive(True)
+        i, j = int(5.0 / DT), int(54.0 / DT)
+        self.assertLess(abs(way[j] - way[i]), 0.02)
+        self.assertLess(way[i:j].max() - way[i], 0.10)                                # what it takes to notice
+        self.assertAlmostEqual(way[-1] - way[j], 0.07 * 6.0, delta=0.08)              # it drives on: the wheels count again
+
+    def test_a_picture_that_cannot_say_leaves_the_wheels_alone(self):
+        way, f = self.drive(False)
+        self.assertAlmostEqual(way[-1], 0.07 * int(60 / DT) * DT, places=6)
+        self.assertFalse(f.stands)
+
+    def test_the_camera_goes_dark_while_standing(self):
+        """No picture at all any more: after a moment the wheels count again."""
+        f, tot = OdomFuse(CFG), 0.0
+        for i in range(1, 400):
+            t = i * DT
+            m = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, t_prev=t - DT, t=t, reason="", still=dict(t0=max(t - 4.0, 0.0), t=t, need_m=0.06))
+            o = f.step(t, DT, 0.07 * DT, 0.0, "enc", [("front", vo_measurement(m, CFG["odometry"]["fuse"]))] if t < 10 else [])
+            tot += o["ds"] if t > 11 else 0.0
+        self.assertAlmostEqual(tot, 0.07 * (399 * DT - 11.0), delta=0.02)
+
+    def pictures(self, change):
+        """What GroundVO says after 1.5 s of pictures; change(picture, i) alters them."""
+        from autonomy.vo import GroundVO
+        r = np.random.default_rng(0)
+        g = cv2.GaussianBlur(r.integers(0, 255, (480, 640)).astype(np.uint8), (0, 0), 2.5)
+        g = cv2.normalize(g, None, 30, 225, cv2.NORM_MINMAX)
+        vo, out = GroundVO(CFG, CameraModel.from_fov(640, 480, 1.04)), None
+        for i in range(16):
+            out = vo.update(change(g, i, r).astype(np.uint8), 0.1 * i)
+        return out.get("still")
+
+    def test_the_picture_knows_standing_from_driving(self):
+        def noise(g, r):
+            return np.clip(g.astype(float) + r.normal(0, 2, g.shape), 0, 255)
+
+        def warp(g, k, x, y):
+            return cv2.warpAffine(g, np.float32([[k, 0, 320 * (1 - k) + x], [0, k, 240 * (1 - k) + y]]), (640, 480), borderMode=cv2.BORDER_REFLECT)
+        s = self.pictures(lambda g, i, r: noise(g, r))
+        self.assertIsNotNone(s)
+        self.assertLess(s["need_m"], 0.12)
+        self.assertIsNotNone(self.pictures(lambda g, i, r: noise(warp(g, 1.0, 2.0 * math.sin(i), 3.0 * math.cos(i)), r)), "the body rocks")
+        self.assertIsNone(self.pictures(lambda g, i, r: noise(warp(g, 1.0 + 0.003 * i, 0, 0), r)), "driving: 4 cm per second, 2 m from a wall")
+        for name, f in (("frozen", lambda g, i, r: g), ("dark", lambda g, i, r: noise(0.03 * g, r)), ("plain", lambda g, i, r: noise(0 * g + 120, r)),
+                        ("blurred", lambda g, i, r: noise(cv2.GaussianBlur(g, (0, 0), 20), r)),
+                        ("own arm in view", lambda g, i, r: noise(np.where(np.add.outer(np.zeros(480), np.arange(640)) < 90, g, 120), r))):
+            self.assertIsNone(self.pictures(f), name)
 
 
 class DriftSplitTests(unittest.TestCase):

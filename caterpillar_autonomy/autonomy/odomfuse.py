@@ -57,6 +57,7 @@ class OdomFuse:
         self._reset(None)
         self.fresh_t = -math.inf
         self.dl_total = 0.0
+        self.stands = False                                     # the picture says so while the wheels count
         self.turns = collections.deque(maxlen=400)              # (time of the IMU sample, turn so far)
         self.held = []                                          # answers that wait until the turn of their moment has come in
 
@@ -124,6 +125,8 @@ class OdomFuse:
             self.buf.append([t, self.S, self.TH, *self.buf[-1][3:6]])
             return dict(ds=0.0, dl=0.0, dth=dth, visual=t - self.fresh_t <= float(c["hold_s"]), noise=self._noise())
         fresh = t - self.fresh_t <= float(c["hold_s"])
+        if self.stands and not fresh:                           # no picture any more: the wheels count again
+            self._go_on()
         a = math.exp(-dt / (float(c["tau_s"]) * (10.0 if fresh else 1.0)))       # motion the wheels do not see: kept while it is still being looked at
         x = self.x
         x[1], x[2], x[3] = a * x[1], a * x[2], a * x[3]
@@ -191,6 +194,25 @@ class OdomFuse:
         self.P[0, 0] = min(self.P[0, 0], 1.0)
         self._w = [1.0, 0.0, 0.0, 0.0]
 
+    def _go_on(self):
+        self.stands = False
+        self.x[:] = 1.0, 0.0, 0.0, 0.0
+
+    def _standstill(self, m, t_now):
+        """The camera compared a whole picture with an earlier one and nothing moved (vo.GroundVO._standing). Taken only when the base claims a way that must have shown."""
+        q = m.get("still")
+        a, b = (self._at(q["t0"]), self._at(q["t"])) if q else (None, None)
+        if a is None or b is None or not (self.stands or abs(b[1] - a[1]) >= float(q["need_m"])):
+            if self.stands and not q:
+                self._go_on()
+            return False
+        way = a[3], a[4]
+        for e in self.buf:                                      # nothing driven since the earlier picture
+            if e[0] > q["t0"]:
+                e[3], e[4] = way
+        self.stands, self.x[:], self.fresh_t = True, 0.0, t_now
+        return True
+
     def _measure(self, name, m, t_now, imu_yaw):
         s, c = self.src[name], self.c
         n_need, tol0 = int(c["ratio_min_n"]), float(c["ratio_tol"])
@@ -199,6 +221,9 @@ class OdomFuse:
         if t1 <= s.t:
             return
         s.t, s.ok, s.reason = t1, bool(m.get("ok")), str(m.get("reason") or "")
+        if name == "front" and self._standstill(m, t_now):
+            s.ok, s.reason = False, "the picture stands still: the wheels turn on the spot"
+            return None
         if not s.ok or not all(math.isfinite(float(m[k])) for k in ("dx", "dy", "dth")):
             s.ok = False
             return None

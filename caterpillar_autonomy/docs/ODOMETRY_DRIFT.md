@@ -60,3 +60,12 @@ way of the logged pose +9.8 -> +3.2 % (4 samples per second); the new count itse
 
 `odometry.fuse.late_imu` (OFF): IMU data used by their time stamps. On recording B it takes false sideways motion from 0.26 to 0.03 m per 20 s; a levelling attitude 0.34 s old costs 6-9 mm per picture, the flat-floor
 model used today instead 30-36 mm. Not driven yet.
+
+## Wedged with turning wheels (Webots medium, realistic, 2026-12-25, t = 350-612 s)
+The rover stood within 3 cm, the wheels counted 11.5 m, the position went 0.7-0.8 m off. The front camera did NOT say "standing": it gave no answer (`only 4-12 features with depth`, 14 needed; the
+logged speed 0.0 is only the value of a failed answer). So nothing spoke against the wheels.
+**Now** `GroundVO._standing` compares the picture with one up to 5 s older, without depth: strong corners all over the picture, none has moved against the others, and the way the wheels count would have moved them.
+Then the wheels do not move the position (`vo.still_check`). Dark, blurred, plain, frozen pictures or the rover's own arm in view give no such answer: the wheels go on counting.
+Real recording B (5970 pictures): an answer in 94 % of the standing pictures, 2620 answers, none of them while the rover had driven more than the answer allows for; none on darkened, blurred or plain copies.
+The same with every depth answer taken out and wheels (synthetic) that turn 0.07 m/s too fast half of the time: false way while standing 17.2 -> 3.2 m; exact wheels stay within 3 mm per 20 s.
+About 10 ms more per picture in the vision worker (not while it is seen to drive). NOT driven in Webots with it; the pictures of the wedged run were not saved, so whether its view is good enough is not known.

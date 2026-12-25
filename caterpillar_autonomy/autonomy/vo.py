@@ -30,6 +30,7 @@ class GroundVO:
         self.prev_t = None
         self.prev_d = self.prev_att = None        # depth frame and attitude (roll, pitch) of the previous picture
         self.last = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="no frame yet")
+        self.anchor = None               # (time, picture, features, their distance): the picture the standstill check compares with
         self.pose = np.zeros(3)          # integrated VO pose (pattern test / graphs)
         self.total = 0.0
         self.fail = 0
@@ -241,7 +242,61 @@ class GroundVO:
             R = Vt.T @ U.T
         return R, qc - R @ pc
 
+    def _new_anchor(self, g, t):
+        """Strong corners only (sensor noise on a dark or plain picture has none), each with its distance; unknown distance counts as still_far_m."""
+        c, self.anchor = self.c, None
+        e = cv2.cornerMinEigenVal(cv2.GaussianBlur(g, (0, 0), 1.0), 5)
+        p = cv2.goodFeaturesToTrack(g, 120, 0.01, 12, mask=(e > float(c["still_corner"])).astype(np.uint8) * 255)
+        if p is None or len(p) < int(c["still_min"]):
+            return
+        z, uv, d = np.full(len(p), float(c["still_far_m"])), p.reshape(-1, 2), self._now[0]
+        if d is not None:
+            xn, yn = self.cam.normalize(uv[:, 0], uv[:, 1])
+            D = np.asarray(d.depth, np.float32)
+            j, i = np.round(xn * d.fx + d.cx).astype(int), np.round(yn * d.fy + d.cy).astype(int)
+            k = (i >= 0) & (j >= 0) & (i < D.shape[0]) & (j < D.shape[1])
+            q = np.nan_to_num(D[i[k], j[k]])
+            z[k] = np.where(q > 0.1, q, z[k])
+        self.anchor = (t, g, p, z)
+
+    def _standing(self, g, t):
+        """Has the rover moved since the anchor picture? Needs no depth: a rover wedged in a crater sees too little of it for an answer in metres, and the wheels counted 11 m of driving
+        on the spot (Webots medium, realistic, 2026-12-25). None = cannot say or it moves; else dict(t0, t, need_m): nothing in the picture has moved, and driving need_m would have
+        shown. The shift all features share (the body rocks) is taken out; driving spreads them. An unchanged picture is a frozen camera, not a standing rover."""
+        c, a = self.c, self.anchor
+        if a is None or a[1].shape != g.shape or not 0.0 < t - a[0] <= float(c["still_max_s"]) + 1.0:
+            self._new_anchor(g, t)
+            return None
+        if self.prev is not None and self.prev.shape == g.shape and not cv2.absdiff(self.prev, g).any():
+            return None
+        p1, st, _ = cv2.calcOpticalFlowPyrLK(a[1], g, a[2], None, winSize=(21, 21), maxLevel=2)
+        k = st.ravel() == 1
+        u, f = a[2].reshape(-1, 2), None
+        if k.sum() >= max(int(c["still_min"]), 0.8 * len(u)):
+            f = (p1.reshape(-1, 2) - u)[k]
+            m = np.median(f, axis=0)
+            quiet = np.hypot(*(f - m).T) < float(c["still_px"])
+        if f is None or np.hypot(*m) > 10.0 or quiet.mean() < 0.8:
+            self._new_anchor(g, t)
+            return None
+        w = (u[k] - (self.cam.cx, self.cam.cy)) / a[3][k, None]                 # pixels each feature would move per metre driven forward
+        need = np.sort(3.0 * float(c["still_px"]) / np.maximum(np.hypot(*(w - np.median(w, axis=0)).T), 1e-6)[quiet])
+        cells = len(np.unique((u[k][quiet][:, 0] * 8 / g.shape[1]).astype(int) * 10 + (u[k][quiet][:, 1] * 6 / g.shape[0]).astype(int)))
+        if t - a[0] > float(c["still_max_s"]):                  # the light changes slowly: compare with a new picture from here on
+            self._new_anchor(g, t)
+        v = u[k][quiet]
+        quarters = len(np.unique((v[:, 0] > 0.5 * g.shape[1]) * 2 + (v[:, 1] > 0.5 * g.shape[0])))
+        if len(need) < int(c["still_min"]) or cells < int(c["still_cells"]) or quarters < 3:         # an arm along one side fills two quarters of the picture
+            return None
+        return dict(t0=float(a[0]), t=float(t), need_m=float(need[len(need) // 2]))
+
     def _finish(self, g, t, out):
+        try:
+            drives = out["ok"] and out["mode"] == "depth" and abs(out["speed"]) > 0.08               # seen to drive: nothing to check (saves the time)
+            self.anchor = None if drives else self.anchor
+            out["still"] = self._standing(g, t) if self.c.get("still_check") and not drives else None
+        except cv2.error:
+            out["still"] = None
         if out["ok"]:
             d = np.array([out["dx"], out["dy"], out["dth"]])
             c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
