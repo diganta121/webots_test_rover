@@ -282,6 +282,7 @@ class AutonomyCore:
         self.timeline = Timeline()                       # every state change of the mission and the navigator, with its reason (Behaviour tab)
         self.timeline.ctx = lambda: dict(mission=self.mission.state, target=self.nav.target)
         self.nav.tl = self.mission.tl = self.timeline
+        self._enc_cut = 0.0                     # distance taken off the wheel data on suspicion (_encoder_scale)
         self._cs = collections.deque()          # camera stall check: (t, v_cmd, {tag: (range, bearing)})
         self._vo_new = None                    # the newest visual odometry result not used yet (the worker thread may already have replaced vo.last)
         self._vo_t, self._vo_base = None, 0.0    # visual odometry as distance: end of the last camera interval, distance counted since then
@@ -965,6 +966,27 @@ class AutonomyCore:
                              "PROPOSAL only: measure a tape distance, then set it in robot.yaml", "INFO", "enc", 120.0)
         return w.noise_mult(osrc, ds, noise)
 
+    def _encoder_scale(self, dyaw_imu, dt):
+        """Wheels that suddenly count double (sensor_guard.py): divide by the factor, take back what was counted too much."""
+        g, o = self.guard, self.odo
+        k0, sure0 = g.enc_k, g.enc_sure
+        back = g.encoder_scale(o.ds, o.dth, self.v_prev, self.w_prev, dyaw_imu, dt)
+        if g.enc_k != 1.0:
+            o.ds, o.dth, o.vl, o.vr = o.ds / g.enc_k, o.dth / g.enc_k, o.vl / g.enc_k, o.vr / g.enc_k
+            self._enc_cut += abs(o.ds) * (g.enc_k - 1.0) if not g.enc_sure else 0.0
+        o.ds -= back
+        if k0 == 1.0 and g.enc_k != 1.0:
+            self._event(f"wheel encoders: they suddenly count {g.enc_k:.1f} x too much: divided by {g.enc_k:.1f}. Check the encoder board "
+                        "(counts per revolution)", "ERROR", "enc")
+        elif not sure0 and g.enc_sure and g.enc_k != 1.0:
+            self._event(f"wheel encoders: the IMU says the same, they count {g.enc_k:.1f} x too much", "INFO", "enc")
+        elif k0 != 1.0 and g.enc_k == 1.0:
+            self._event("wheel encoders: they count as before again: used as they are", "WARN", "enc")
+            if not sure0 and self.ekf.initialised:
+                self.pose_error.slipped(float(self.ekf.x[2]), self._enc_cut)          # perhaps that distance was real
+        if g.enc_sure:
+            self._enc_cut = 0.0
+
     def _odometry(self, frame, dt, t):
         f, cm = self.f, self.cfg["cmd_model"]
         T = self.cfg["robot"]["track_width_m"]
@@ -987,6 +1009,7 @@ class AutonomyCore:
         enc_ok = bool(f["encoders"] and wp is not None and self.odo.update(wp, dt))
         if enc_ok:
             dyaw_imu = self.imu.delta if f["imu"] and self.imu.fresh(t) else None
+            self._encoder_scale(dyaw_imu, dt)
             if frame.wheels is not None:
                 o, was = self.vo.last if self.vo is not None else None, self.guard.side_dead
                 side = self.guard.encoder_side(self.health._d4, self.odo.r, self.odo.T, dyaw_imu, o["speed"] if o and o["ok"] and t - float(self.vo.prev_t or -1e9) < 0.4 else None, dt)
@@ -1107,9 +1130,10 @@ class AutonomyCore:
             self._lift_s = 0.0
             v_c = abs(self.v_prev)
             if v_c > 0.05 and abs(self.w_prev) < 0.2 and src in ("enc", "vo") and dt > 0:       # drives faster than commanded: brake earlier
-                self._ratio += min(dt / 1.0, 1.0) * (min(abs(ds) / dt / v_c, 4.0) - self._ratio)
+                fast = self.guard.enc_k if src == "enc" and not self.guard.enc_sure else 1.0      # not sure yet that the wheels only count double: brake as if it were true
+                self._ratio += min(dt / 1.0, 1.0) * (min(abs(ds) * fast / dt / v_c, 4.0) - self._ratio)
                 self.safety.speed_ratio = min(max(self._ratio, 1.0), 3.0)
-                if self._ratio > 1.5:
+                if self._ratio > 1.5 and self.guard.enc_sure:
                     self._event_once("fast", f"the rover drives {self._ratio:.1f} x as fast as commanded: hardware.full_pwm_speed_mps is too low "
                                      f"(about {self._ratio * float((self.cfg.get('hardware') or {}).get('full_pwm_speed_mps', 0.3)):.2f}, measure it with a 2 m drive)", "WARN", "nav", 30.0)
         # per-source dead-reckoning tracks (pattern test / graphs)
@@ -1889,10 +1913,19 @@ class AutonomyCore:
 
     # ------------------------------------------------------------------ depth / yolo
     def _depth(self, frame, t):
+        was = self.guard.state[0]
+        bad = self.guard.picture(self.depth, frame.depth, self.tagdepth.stats() if self.tagdepth is not None else None, t)
+        if self.guard.z_note:
+            self._event_once("depth_z", self.guard.z_note, "WARN", "depth", 60.0)
+        if bad:                                        # nobody may use it: not the safety corridor, not the map, not the position from the walls
+            self.last_depth, self._depth_t = frame.depth, t
+            self.safety.no_forward = "" if self.guard.wrong else bad                   # not sure yet: do not drive on. Sure: _depth_stale() holds the rover (LiDAR on: it drives with that)
+            if self.guard.wrong:
+                self._event_once("depth_lie", bad, "ERROR", "safety", 30.0)
+            return
         res = self.depth.process(frame.depth, t)
         self.last_depth = frame.depth
         self._depth_t = t
-        was = self.guard.state[0]
         kind, why = self.guard.depth(frame.depth.depth, self.hist.pose_at(t), t)
         self.safety.no_forward = why if kind == "ahead" else ""
         if kind and kind != was:

@@ -2,12 +2,17 @@
 with the depth picture frozen or covered the rover drove 16 m blind and said nothing). It only ever takes motion away or drops a reading.
 
 depth(): '' or (kind, text). kind 'hold' = stand still, the picture cannot be believed; 'ahead' = nothing is seen in front because something is closer
-than the camera can measure: no driving forward, turning on the spot and driving back the known way stay possible (the safety supervisor decides)."""
+than the camera can measure: no driving forward, turning on the spot and driving back the known way stay possible (the safety supervisor decides).
+picture(): distances that are all too long / too short, or mostly noise; encoder_scale(): wheels that suddenly count double.
+A heading that creeps away is learned at stops by tag_heading.DriftLearner, never from the arena walls (competition rule)."""
+import dataclasses
 import math
+from collections import deque
 
 import numpy as np
 
-DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0, side_way_m=0.2)
+DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0, side_way_m=0.2,
+                look_s=0.2, looks=3, noise_rel=0.04, floor_k=1.4, enc_jump=1.6)
 
 
 class SensorGuard:
@@ -23,8 +28,85 @@ class SensorGuard:
         self.imu_key, self.imu_s = None, 0.0
         self.enc_turn, self.enc_move, self.enc_dead = 0.0, 0.0, False
         self.side_dead, self.side_s, self.side_yaw, self.side_n = "", [0.0, 0.0], 0.0, 0.0
+        self.look_t, self.bad, self.good_n, self.wrong = -9.0, [], 0, ""      # last look at the distances; bad looks in a row (kind, factor); good ones; why the pictures are dropped
+        self.floor_z, self.floor_n, self.floor_pitch, self.pitch_t = None, 0, None, 0.0       # height of the camera above the floor as this run has seen it; its last tilt
+        self.z_note = ""                                                      # the floor is not where depth.z_m says, and nothing tells which one is right
+        self.enc_k, self.enc_sure = 1.0, True                                 # the wheels count this many times too much; confirmed by a turn against the IMU
+        self.runs, self.pivots = deque(maxlen=200), deque(maxlen=20)          # normal ratios: (command, wheels / command) driving straight; wheels / IMU turning on the spot
+        self.run, self.pivot, self.fast = None, None, []
 
     # ------------------------------------------------------------------ depth picture
+    def picture(self, proc, fr, tag, t):
+        """'' or why the distances of this picture cannot be used at all (then nobody may see it). Every new picture, before anything else uses it.
+        The floor is the ruler: its height below the camera is known, and distances that are all k times too long put it k times too deep, at the same
+        tilt. Recording of 2026-12-22 (2287 pictures): 0.88-1.12 x. proc: DepthProcessor; tag: tagdepth stats (tag range / depth)."""
+        c = self.c
+        if not c["enabled"] or 0.0 <= t - self.look_t < c["look_s"]:
+            return self.wrong or (self.bad[-1][0] if self.bad else "")
+        self.look_t = t
+        why, k = ("the depth picture is mostly noise, distances jump from pixel to pixel", 0.0) if self._noisy(fr.depth) else self._floor_scale(proc, fr, tag, t)
+        if why == "":                                             # the floor is where it belongs
+            self.good_n, self.bad = self.good_n + 1, []
+            if self.good_n >= c["looks"]:
+                self.wrong = ""
+        elif why is not None:
+            self.bad = [b for b in self.bad if b[0] == why and (k == 0.0 or abs(b[1] / k - 1.0) < 0.15)][-9:] + [(why, k)]
+            self.good_n = 0
+            if len(self.bad) >= c["looks"]:
+                f = float(np.median([b[1] for b in self.bad]))
+                self.wrong = why + (f": they are {f:.1f} x the real ones (the floor looks that much too {'deep' if f > 1 else 'high'}). Restart the camera, check its depth unit" if k else "")
+                self.state = ("hold", self.wrong)
+        elif not self.wrong:                                      # no floor in view: no opinion
+            self.bad = []
+        return self.wrong or (self.bad[-1][0] if self.bad else "")
+
+    def _noisy(self, d):
+        """Median bend between three neighbouring pixels of the floor area, relative to the distance. RealSense on the rover (2026-12-22): at most 0.7 %,
+        simulator 1 %, 15 % noise: 23-28 %."""
+        h, w = d.shape
+        s = d[int(h * 0.55):: 1 if h < 200 else 3, int(w * 0.2):int(w * 0.8)].astype(float)
+        m = np.isfinite(s) & (s > 0)
+        m = m[:, :-2] & m[:, 1:-1] & m[:, 2:]
+        return bool(m.sum() > 100 and np.median(np.abs(s[:, :-2] - 2 * s[:, 1:-1] + s[:, 2:])[m] / s[:, 1:-1][m]) > self.c["noise_rel"])
+
+    def _floor_scale(self, proc, fr, tag, t):
+        """('', 1) floor in its place | (text, factor) | (None, 1) cannot tell."""
+        ff, j, d = proc.c.get("floor_fit") or {}, max(1, fr.depth.shape[1] // 160), fr.depth
+        small = dataclasses.replace(fr, depth=d[::j, ::j], fx=fr.fx / j, fy=fr.fy / j, cx=fr.cx / j, cy=fr.cy / j)          # 1.5 ms instead of 5
+        v0 = float(ff.get("v_min_frac", 0.55))
+        fit = proc.fit_floor(small, v0, (0.25, 8.0), prior_pitch_deg=proc.c["pitch_deg"], max_angle_deg=float(ff.get("max_pitch_dev_deg", 15.0)))
+        if fit is None:
+            return None, 1.0
+        sub = small.depth[int(small.depth.shape[0] * v0)::2, ::2]
+        return self.floor_look(fit["z_m"], fit["pitch_deg"], fit["n"] / max(int((np.isfinite(sub) & (sub > 0.25) & (sub < 8.0)).sum()), 1), proc.c["z_m"], tag, t)
+
+    def floor_look(self, z, pitch, share, z_cfg, tag, t):
+        """One floor plane: camera height z over it, tilt (deg), share of the lower half of the picture on it. Returns as _floor_scale."""
+        known = self.floor_n >= 5
+        ref = self.floor_z if known else float(z_cfg)
+        k, lim = z / ref, self.c["floor_k"]
+        if 0.8 < k < 1.25 and share > 0.3:
+            self.floor_n += 1
+            self.floor_z = z if self.floor_z is None else self.floor_z + (z - self.floor_z) / min(self.floor_n, 20)
+            self.floor_pitch, self.pitch_t = pitch, t
+            return "", 1.0
+        if not ((k > lim and share > 0.3) or (k < 1.0 / lim and share > 0.5)) or abs(z - ref) < 0.08:
+            return None, 1.0
+        # A wrong scale keeps the tilt of a moment ago (also on a slope); a slanted plane through the foot of a wall does not
+        if known and abs(pitch - self.floor_pitch) > min(5.0 + 2.0 * (t - self.pitch_t), 10.0):
+            return None, 1.0
+        if not known:                                             # from the start on: a wrong depth.z_m looks the same (2026-12-22: 0.37 m set, 0.60 m real). A tag decides
+            r = tag.get("ratio") if tag and tag.get("n", 0) >= 12 else None
+            if r is not None and abs(r - 1.0) < 0.15:
+                self.floor_z, self.floor_pitch, self.pitch_t, self.floor_n, self.z_note = z, pitch, t, 5, ""
+                return "", 1.0
+            if r is None or abs(k * r - 1.0) > 0.2:
+                self.z_note = (f"depth camera: the floor is {z:.2f} m below it, depth.z_m says {ref:.2f} m. Either the camera stands higher / lower than set or all its distances "
+                               "are wrong by that factor: measure the height, or show it a tag from 1-3 m")
+                return None, 1.0
+        self.floor_pitch, self.pitch_t = pitch, t
+        return "all distances of the depth camera are wrong", k
+
     def depth(self, img, pose, t):
         """img: depth picture (m, 0 or not finite = no value); pose: odometry pose; every NEW picture."""
         if not self.c["enabled"]:
@@ -100,6 +182,61 @@ class SensorGuard:
         return self.imu_s >= self.c["imu_frozen_s"]
 
     # ------------------------------------------------------------------ wheel encoders
+    def encoder_scale(self, ds, dth, v_cmd, w_cmd, dyaw, dt):
+        """The wheels suddenly count double: twice the way at the SAME command, twice the turn for the same IMU turn. ds, dth: as counted. -> distance counted
+        too much before this was noticed (m). enc_k: divide by this. Only 'too much' is judged: too little is a slipping or blocked wheel.
+        The command alone says nothing (the real rover drove 2.3 x as fast as told), only a jump of the ratio does."""
+        c = self.c
+        if not c["enabled"] or dt <= 0:
+            return 0.0
+        # turning on the spot, 20 deg at a time. The first word: fixed wheels skid, but always about the same (healthy runs: +-10 %)
+        if abs(v_cmd) < 0.03 and dyaw is not None and (abs(w_cmd) > 0.15 or (self.pivot and abs(dyaw) > 0.1 * dt)):
+            self.pivot = [0.0, 0.0] if self.pivot is None else self.pivot
+            self.pivot[0] += dth
+            self.pivot[1] += dyaw
+            if abs(self.pivot[1]) > 0.35:
+                q, self.pivot = self.pivot[0] / self.pivot[1], None
+                ref = float(np.median(self.pivots)) if len(self.pivots) >= 2 else None
+                if ref is None or q < 1.25 * ref:
+                    self.pivots.append(q)
+                    self.enc_k, self.enc_sure, self.fast = 1.0, True, []         # counts right (again), or the rover really drives faster
+                elif q > c["enc_jump"] * ref:
+                    self.enc_k, self.enc_sure = q / ref, True
+        else:
+            self.pivot = None
+        if abs(v_cmd) < 0.06 or abs(w_cmd) > 0.1 + abs(v_cmd) or (self.run and abs(v_cmd - self.run[1]) > 0.15 * abs(self.run[1])):
+            self.run = None
+            return 0.0
+        self.run = [0.0, v_cmd, 0.0, 0.0] if self.run is None else self.run
+        self.run[0] += dt
+        if self.run[0] < 0.6:                                     # speeding up
+            return 0.0
+        self.run[2] += ds
+        self.run[3] += v_cmd * dt
+        if abs(self.run[3]) < 0.08:
+            return 0.0
+        q, way = self.run[2] / self.run[3], self.run[2]
+        self.run[2] = self.run[3] = 0.0
+        same = [r for v, r in self.runs if abs(v - v_cmd) < 0.15 * abs(v_cmd)]
+        if len(same) < 12:                                        # 1 m at this command
+            if self.enc_k == 1.0:
+                self.runs.append((v_cmd, q))
+            return 0.0
+        fastest = q / float(np.percentile(same, 90))              # against its fast stretches: up a slope and then on flat ground is no jump
+        q /= float(np.median(same))
+        if fastest > c["enc_jump"] and self.enc_k == 1.0:
+            self.fast.append((q, way))
+            if len(self.fast) >= 2:
+                self.enc_k, self.enc_sure = self.fast[-1][0], False          # (the first one may hold a part from before the jump)
+                back, self.fast = sum(f[1] for f in self.fast) * (1.0 - 1.0 / self.enc_k), []
+                return back
+        elif q < 1.25:
+            self.fast = []
+            if self.enc_k != 1.0:
+                self.enc_k, self.enc_sure = 1.0, True             # counts as before again
+            self.runs.append((v_cmd, q * float(np.median(same))))
+        return 0.0
+
     def encoders_dead(self, wheel_steps, dyaw_imu):
         """All four wheels count nothing while the IMU says the rover turned: the encoders are dead, not the wheels stuck. Until they count again."""
         if not self.c["enabled"] or wheel_steps is None:

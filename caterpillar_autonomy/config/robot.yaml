@@ -1350,8 +1350,11 @@ runtime:
 
 # worker heartbeats (autonomy/watchdog.py): a critical worker (motor sender, sensor reader, IMU / LiDAR stream) silent this long holds the
 # rover at zero and faults the mission; the camera / vision worker only mark the tags as missing
-sensor_guard:                  # sensors that keep talking but lie (autonomy/sensor_guard.py): frozen / covered depth picture, frozen IMU, dead encoders
-  enabled: true                # it only takes motion away or drops a reading. Other limits: DEFAULTS in that file
+sensor_guard:                  # sensors that keep talking but lie (autonomy/sensor_guard.py): frozen / covered / wrongly scaled / noisy depth picture, frozen IMU, dead or double-counting encoders
+  enabled: true                # it only takes motion away, drops a reading or takes a measured error out. Other limits: DEFAULTS in that file
+  floor_k: 1.4                 # the floor this many times too deep / too high under the camera = all distances wrong: stand (real pictures 2026-12-22: 0.88-1.12)
+  noise_rel: 0.04              # neighbouring pixels of the floor differ by this share of the distance = noise: stand (real pictures: at most 0.007)
+  enc_jump: 1.6                # wheels suddenly count this many times more for the same command / the same IMU turn: divide by it (healthy: +-10 %)
 
 watchdog:
   enabled: true
