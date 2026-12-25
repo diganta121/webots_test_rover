@@ -119,7 +119,7 @@ Pose {
 }
 DEF CAMERA_SLOT Pose {
   translation 0.2 0.16 0.6
-  rotation 0 1 0 0.209440
+  rotation 0 1 0 0.349066
   children [
     Solid {
       children [
