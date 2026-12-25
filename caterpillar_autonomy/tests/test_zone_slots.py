@@ -36,11 +36,12 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(Z.slot_overrides(plan), {})
         self.assertIsNone(Z.slot_run_config(plan))
 
-    def test_slots_zero_to_two_share_no_port_and_no_domain(self):
-        plans = [Z.slot_plan(self.cfg, n) for n in range(3)]
+    def test_the_slots_share_no_port_and_no_domain(self):
+        n_slots = int(ZC["parallel_max"]) + 1                                # one more than run at once: slot 0 may be left to somebody else
+        plans = [Z.slot_plan(self.cfg, n) for n in range(n_slots)]
         ports = [p for plan in plans for p in all_ports(plan)]
         self.assertEqual(len(ports), len(set(ports)))
-        self.assertEqual(len({plan["domain"] for plan in plans}), 3)
+        self.assertEqual(len({plan["domain"] for plan in plans}), n_slots)
 
     def test_brain_and_webots_get_the_same_ports(self):
         plan = Z.slot_plan(self.cfg, 1)
@@ -233,6 +234,43 @@ echo "pids $P_UNSET $P_ZERO $P_ONE $P_TWO"
         pids = [ln for ln in lines if ln.startswith("pids")][0].split()[1:]
         mine1 = [ln for ln in lines if ln.startswith("mine:")][0]
         self.assertEqual(mine1, f"mine: {pids[2]}")                                                  # slot 1 saw exactly its own process
+
+    def test_down_leaves_the_shell_that_called_it_alone(self):
+        """Native Ubuntu 2026-12-25: `down` killed the terminal command it was typed in, because that command line contained "rtabmap"."""
+        name = f"catsim_{os.getpid()}"
+        with open(os.path.join(self.tmp, "drv2.sh"), "w", newline="\n") as fh:
+            fh.write("\n".join([f"source {to_shell(ROVER_SH)}", f"ALIVE_PATTERN='{name}'", "kill_slot", ""]))
+        r = run_script(self.tmp, f"""
+env -u CATERPILLAR_SLOT bash -c "exec -a {name} sleep 60" & P=$!
+sleep 1
+bash -c 'bash {to_shell(os.path.join(self.tmp, "drv2.sh"))}; sleep 1; echo "caller of {name} lives"'
+kill -0 $P 2>/dev/null && echo "run alive" || echo "run dead"
+kill $P 2>/dev/null
+true
+""")
+        self.assertIn(f"caller of {name} lives", r.stdout, r.stderr)
+        self.assertIn("run dead", r.stdout)
+
+    # --- output of an older colcon run
+    def test_leftovers_of_another_build_are_named(self):
+        def leftovers(home, link, py):
+            b = os.path.join(tempfile.mkdtemp(dir=self.tmp), "build")
+            d = os.path.join(b, "p1", "ament_cmake_python", "p1")
+            os.makedirs(d)
+            with open(os.path.join(b, "p1", "CMakeCache.txt"), "w", newline="\n") as fh:
+                fh.write(f"CMAKE_HOME_DIRECTORY:INTERNAL={home}\nAMENT_CMAKE_SYMLINK_INSTALL:BOOL={link}\n")
+            if py == "folder":
+                os.makedirs(os.path.join(d, "p1"))
+            else:
+                os.symlink(d, os.path.join(d, "p1"))
+            r = run_script(self.tmp, f"source {to_shell(ROVER_SH)}\nbuild_leftovers {to_shell(b)} /ws/src\n")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.strip()
+        self.assertEqual(leftovers("/ws/src/p1", "OFF", "folder"), "")                # a normal build: colcon copies, so a folder is right
+        self.assertIn("a link is expected", leftovers("/ws/src/p1", "1", "folder"))
+        self.assertIn("was made for /old/src/p1", leftovers("/old/src/p1", "OFF", "folder"))
+        if os.name != "nt":
+            self.assertEqual(leftovers("/ws/src/p1", "1", "link"), "")
 
     # --- stale build
     def make_tree(self, root):

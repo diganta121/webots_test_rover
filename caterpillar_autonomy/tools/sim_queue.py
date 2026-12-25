@@ -1,8 +1,8 @@
-"""Run a list of zone_eval courses, 1 to N simulators at a time (owner 2026-12-25: 1-3 at once, not one).
+"""Run a list of zone_eval courses, 1 to N simulators at a time (owner 2026-12-25: up to 4 at once on the Ubuntu computer).
 
-    python tools/sim_queue.py --label night --cases "medium:9x5|1" "easy3:9x5:clutter12|2" [--max 3] [--slots 0 1 2] [--overrides @file]
+    python tools/sim_queue.py --label night --cases "medium:9x5|1" "easy3:9x5:clutter12|2" [--max 4] [--slots 0 1 2 3] [--overrides @file]
 
-A second or third simulator starts only when the computer has room for it: free memory above zone_eval.parallel_free_mb and the CPU below
+Another simulator starts only when the computer has room for it: free memory above zone_eval.parallel_free_mb and the CPU below
 zone_eval.parallel_cpu_pct, checked `settle_s` after the last start. An overloaded laptop makes false failures (late sensor data holds the rover), so every
 result line says how many simulators ran beside it and how often the motor link was lost; a run with more than 10 losses is marked OVERLOADED, not failed.
 Results: logs/results_<label>.txt, one line per run; runs in logs/eval/<label>_<case>_<seed>/. A file logs/STOP_QUEUE ends the queue after the running ones."""
@@ -83,8 +83,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", required=True)
     ap.add_argument("--cases", nargs="+", required=True, help="case|seed, e.g. medium:9x5|1 or easy3:9x5:clutter12|2")
-    ap.add_argument("--max", type=int, default=int(zc.get("parallel_max", 3)))
-    ap.add_argument("--slots", type=int, nargs="+", default=[0, 1, 2])
+    ap.add_argument("--max", type=int, default=int(zc.get("parallel_max", 4)))
+    ap.add_argument("--slots", type=int, nargs="+", default=[0, 1, 2, 3])
     ap.add_argument("--overrides", default="{}")
     ap.add_argument("--cycles", type=int, default=4)
     ap.add_argument("--sim-limit", type=int, default=1800)
