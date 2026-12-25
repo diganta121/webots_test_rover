@@ -1545,10 +1545,11 @@ class SelfTest:
         except ValueError:
             return WARN, "distance not understood", info
         rs = []
+        cc = self.app.cfg["camera"]
         for _ in range(25):
-            t = core.status.get("tags") or []
-            if t:
-                rs.append(min(x["range"] for x in t))
+            t = list(core.obs_all or ())
+            if t:                                          # the tape starts at the LENS, range_m at the rover's centre: 0.2 m further back on the CAD rover (read +8 % at 3 m)
+                rs.append(min(math.hypot(o.p_robot[0] - cc["x_m"], o.p_robot[1] - cc["y_m"]) for o in t))
             self.sleep(0.1)
         if not rs:
             return FAIL, "no tag detected during the check", info

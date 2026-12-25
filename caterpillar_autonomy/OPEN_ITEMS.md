@@ -122,6 +122,18 @@ The safety supervisor stays last; it runs under `rover.sh calibrate`, not under 
 
 Then: start each run with a 5 s version of it (one short turn during the start search) and refuse the mission if turning is mirrored. Test every fault in the fast simulator (all 8 wirings, dead IMU, LiDAR offsets), then on the rover with wheels raised.
 
+## B3c. TODO: setup check in the 5 minutes before the start (asked for by the owner 2026-12-23, NOT BUILT YET)
+The owner's wish: the first seconds are a self test of all subsystems, so that faults can be sorted out in the 5 minutes of setup time. It also notes how rough
+the ground is (RMS) and maps the start area. **After it the rover is put down at a random place.**
+- [ ] One button "Setup check", under 30 s, then a list right / WRONG / not known with what to do. Standing part first (needs no free floor): data and age of camera, depth, IMU,
+  LiDAR, encoders, motor board, arm board, rear webcam, settings file, battery if known. Then the short moves of the automatic check (B3b), and one slow turn for the map.
+- [ ] Ground: RMS roughness, largest step and slope of the floor in view, from the depth picture (`autonomy/depth.py` floor fit, `terrain/traversability.py`). Report it with the
+  distance it was measured at, because the camera's own noise grows with distance. Used for: the noise the obstacle limit has to stay above, and a warning. It never raises a safety limit.
+- [ ] Map of the start area, kept through the random placing. Today `take_start_fix` (core.py) wipes the map when the position is found. The map may only be kept if the
+  position during the check came from the tags; it is put back after the rover has found its new position, and dropped if the new sightings do not agree with it.
+- [ ] After the placing nothing of the old POSITION may be used: position unknown, error ellipse large, start search from the tags. Test: check, carry to 8 random poses, start.
+- [ ] A standing check of about 3 s at Start itself (no moves): data still arriving, no plug lost since the setup. It names the fault and does not start on a missing must-have sensor.
+
 ## B4. Webots on the final code (06854ff; built-in planner runs without rocks on 02b0581, the change does not touch them)
 Pending: the series is running. Results go to EXPLORER.md.
 
