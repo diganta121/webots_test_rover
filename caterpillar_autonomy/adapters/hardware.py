@@ -1129,6 +1129,9 @@ class HardwareIO:
         cg = getattr(cam, "cam_gravity", None) if cam is not None else None
         if cg is not None:
             f.aux["cam_gravity"] = cg                                 # (t, gx, gy, gz) unit gravity DOWN, camera optical frame
+            fg = getattr(getattr(cam, "fusion", None), "gate", None)
+            if fg is not None and fg.mean is not None:
+                f.aux["cam_acc"] = fg.mean                            # |a| of the same sensor (terrain/attitude.py checks it)
         self._read_wheels(f)
         if self.motor is not None:
             f.manual, f.link_ok = self.motor.manual, self.motor.link_ok
@@ -1400,6 +1403,11 @@ class HardwareIO:
     def _imu_problems(self):
         if not self.cfg["features"].get("imu", True):               # e.g. tools/run_part.py motors: no IMU wanted, none missing
             return []
+        cam = self.cam
+        acc = cam.accel_problem() if hasattr(cam, "accel_problem") else ""
+        return ([acc] if acc else []) + self._imu_stream_problems()
+
+    def _imu_stream_problems(self):
         want = str(self.cfg["imu"].get("source", DEFAULT_IMU_SOURCE)).lower()
         cam = self.cam
         if want == "fused":

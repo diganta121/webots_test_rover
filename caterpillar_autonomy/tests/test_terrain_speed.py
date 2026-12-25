@@ -4,7 +4,9 @@
     through the present one: classes, heights, variances, planner masks, safety points and depth obstacles must be EQUAL, bit for bit
   * the rewritten pieces on random maps with holes, against the old ones
   * the worker process for the whole map (judge.py): same answer as in the control loop, a late, broken or outdated answer is never used silently
-When a rule of the floor map is changed ON PURPOSE, move OLD to that commit. Without the git history the comparisons are skipped.
+The attitude tracker and the forgetting in the blind zone (2026-12-25, tests/test_terrain_attitude.py) change results ON PURPOSE: they are switched off here
+(NEW_RULES_OFF), everything else is still compared.
+When another rule of the floor map is changed ON PURPOSE, move OLD to that commit. Without the git history the comparisons are skipped.
 python -m unittest tests.test_terrain_speed -v"""
 import copy
 import importlib
@@ -30,6 +32,7 @@ from tests.harness import test_overrides as sim_overrides  # noqa: E402
 
 OLD = "c7bcdd8"
 FRAMES = 60
+NEW_RULES_OFF = {"attitude": {"tracker": False}, "blind": {"looks": 0}}
 OLD_PACKAGE = "autonomy_before"
 
 
@@ -54,7 +57,7 @@ def record():
     st = dict(x=3.0, y=2.6, yaw=0.0)
     cfg = load_config(profile="webots", stage=5, overrides=deep_merge(sim_overrides(st, False, True), {
         "depth": {"enabled": True}, "features": {"lidar": False}, "runtime": {"deterministic": True}, "autonomy": {"mode": "competition"},
-        "terrain": {"enabled": True, "use": {"planner": True, "safety": True, "speed": True}, "route": {"enabled": True}},
+        "terrain": {"enabled": True, "use": {"planner": True, "safety": True, "speed": True}, "route": {"enabled": True}, **NEW_RULES_OFF},
         "sim": {"terrain": {"enabled": True, "preset": "medium"}}}))
     sim, core = SimIO(cfg, seed=1, start=st), AutonomyCore(cfg)
     cfg["waypoints"] = {"a": dict(x=8.2, y=2.0, yaw=None, tol_m=0.3, pass_through=False)}

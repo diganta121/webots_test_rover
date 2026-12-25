@@ -35,6 +35,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from autonomy.terrain.attitude import AccelGate
 from autonomy.types import ImuSample  # noqa: E402
 
 G = 9.80665
@@ -206,6 +207,7 @@ class ImuFusion:
         self._k = 0
         self.out = collections.deque(maxlen=maxlen)
         self.last = None
+        self.gate = AccelGate()               # |accel| stays away from 9.8: no gravity, the attitude would drift with the gyro alone
 
     def reset(self):
         self.__init__(self.c, self.out.maxlen)
@@ -213,6 +215,11 @@ class ImuFusion:
     def add_accel(self, t, a):
         self.acc = np.asarray(a, float)
         self.t_acc = t
+        was = self.gate.bad
+        if was and not self.gate.feed(t, self.acc) and self.q is not None:
+            self.t0 = t                                                   # it measures gravity again: find the attitude anew (it has drifted)
+        elif not was:
+            self.gate.feed(t, self.acc)
         self.n_acc += 1
         if self.q is None:
             self.q = quat_from_up(self.acc)
@@ -276,18 +283,18 @@ class ImuFusion:
         lin = a - self.g_ref * up_in_sensor(self.q)                     # the sensor's own |g| (scale error) is not an acceleration
         ready = self.bias_src != "none"
         s = ImuSample(t=t, q=self.q, gyro=tuple(float(x) for x in w), acc=tuple(float(x) for x in a), lin=tuple(float(x) for x in lin),
-                      cal=(3, 3, 3, 0) if ready else (0, 1, 3, 0))
+                      cal=(3 if ready else 0, 3 if ready else 1, 0 if self.gate.bad else 3, 0))
         self.out.append(s)
         self.last = s
         return s
 
     def gravity_down(self):
         """Unit gravity (DOWN) in the sensor frame from the fused attitude (None before the first accel sample)."""
-        return None if self.q is None else -up_in_sensor(self.q)
+        return None if self.q is None or self.gate.bad else -up_in_sensor(self.q)
 
     def status(self):
         return dict(bias_dps=[round(math.degrees(float(x)), 3) for x in self.bias], bias_src=self.bias_src, still=self.still,
-                    g_ref=round(self.g_ref, 4),
+                    g_ref=round(self.g_ref, 4), accel_ok=not self.gate.bad, accel_mps2=None if self.gate.mean is None else round(self.gate.mean, 2),
                     n_accel=self.n_acc, n_gyro=self.n_gyro)
 
 
@@ -640,6 +647,9 @@ class RealSenseCamera:
                     elif st == self.rs.stream.gyro:
                         if self.fusion.add_gyro(t, v) is not None:
                             gd = self.fusion.gravity_down()
+                            if gd is None:                         # the accelerometer is wrong: no gravity at all is better than a drifting one
+                                self.cam_gravity = None
+                                continue
                             if self.R_cam_imu is not None:
                                 gd = self.R_cam_imu @ gd
                             self.cam_gravity = (t, float(gd[0]), float(gd[1]), float(gd[2]))
@@ -657,6 +667,12 @@ class RealSenseCamera:
     def imu_alive(self, now=None, max_age=0.5):
         now = time.monotonic() if now is None else now
         return self.imu_pipe is not None and self.imu_last_t is not None and now - self.imu_last_t < max_age
+
+    def accel_problem(self):
+        """'' or what is wrong with the accelerometer (problems list)."""
+        g = self.fusion.gate
+        return "" if not g.bad else (f"RealSense accelerometer reads {g.mean:.1f} m/s2 instead of 9.8: its attitude is not used. Unplug and plug the "
+                                      "camera (2026-12-12: a restart cured it)")
 
     def imu_status(self):
         with self.imu_lock:

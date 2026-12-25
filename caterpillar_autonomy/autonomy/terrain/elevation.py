@@ -90,6 +90,8 @@ class ElevationMap:
         # when track_tilt: the local map). Fused like h, so a good picture lowers it. The safety judge does not call a step a thing while it is
         # within what this can fake (runtime._tilt_doubt).
         self.terr = np.zeros(shp, np.float32)
+        # how many pictures (at most one per fuse.low_every_s) agreed on the present height: forget_unconfirmed()
+        self.looks = np.zeros(shp, np.int16)
 
     # working state, class-level so that blank() / copy() have it too
     _att_last, _att_rate = None, 0.0            # _tilt_sigma: (t, roll, pitch) of the last picture, tilt rate (rad/s)
@@ -98,7 +100,7 @@ class ElevationMap:
     skip_bad = True                             # a picture that does not fit the map is not written (the safety layer's local map takes every one)
     _z_pose = _z_dist = None                    # _ground_height: where / at which path length z0 was last updated
     _z_var, _z_since = 0.0, 0.0                 # ... its variance, the way driven since the last match
-    LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n", "terr")
+    LAYERS = ("h", "var", "n", "hmin", "hmax", "last_t", "seen", "low_n", "terr", "looks")
     track_tilt = False                          # LocalMap switches it on: integrate() then keeps the `terr` layer
     _fit_off = 0.0                              # this picture was written although it did not fit the map: by how much (m); set by _ground_height
 
@@ -462,6 +464,8 @@ class ElevationMap:
             self.ds.reshape(-1)[cells[rp]] = np.float32(dist)
         self.stats["replaced"] = int((up | down_now).sum())
         self.frames += 1
+        looks_ = self.looks.reshape(-1)
+        looks_[cells] = np.where(replace, 1, np.minimum(looks_[cells] + (1 if look else 0), 1000))
         every = int(tc["clear"]["every"])
         self.stats["cleared"] = 0
         if every > 0 and self.frames % every == 0:
@@ -556,6 +560,32 @@ class ElevationMap:
             v = np.where(nan, nb, v)
         return v
 
+    def forget_unconfirmed(self, pose, radius_m, looks, after_s, min_h_m, t):
+        """Drop cells within radius_m of the rover (where the camera does not see the floor) that hold a thing (min_h_m above or below the ground under
+        the rover), were shown by fewer than `looks` pictures and by none in the last after_s. A stone the rover has driven up to was seen for seconds
+        and stays; so does everything from a file. Returns the number of cells."""
+        if self.z0 is None:
+            return 0
+        x, y, r = float(pose[0]), float(pose[1]), float(radius_m)
+        x0, x1 = max(0, int((x - r - self.ox) / self.res)), min(self.nx, int((x + r - self.ox) / self.res) + 1)
+        y0, y1 = max(0, int((y - r - self.oy) / self.res)), min(self.ny, int((y + r - self.oy) / self.res) + 1)
+        if x1 <= x0 or y1 <= y0:
+            return 0
+        w = (slice(y0, y1), slice(x0, x1))
+        bad = (self.seen[w] & (self.looks[w] < int(looks)) & np.isfinite(self.last_t[w]) & (self.last_t[w] < float(t) - float(after_s))
+               & (np.abs(self.h[w] - self.z0) > float(min_h_m)))
+        if not bad.any():
+            return 0
+        iy, ix = np.nonzero(bad)
+        near = np.hypot(self.ox + (ix + x0 + 0.5) * self.res - x, self.oy + (iy + y0 + 0.5) * self.res - y) <= r
+        if not near.any():
+            return 0
+        m = np.zeros(self.seen.shape, bool)
+        m[iy[near] + y0, ix[near] + x0] = True
+        self._vacate(m)
+        self._dirty()
+        return int(near.sum())
+
     def _vacate(self, m):
         self.seen[m] = False
         self.var[m] = np.inf
@@ -563,6 +593,7 @@ class ElevationMap:
         self.n[m] = 0.0
         self.last_t[m] = -np.inf
         self.low_n[m] = 0
+        self.looks[m] = 0
         self.ds[m] = np.nan
 
     def anchor(self, p_pre, p_post, dist, max_jump_m=1.0, sigma_k=0.0, min_move_m=0.0, min_move_rad=0.0):
@@ -611,7 +642,7 @@ class ElevationMap:
         valid = inb & op[np.clip(siy, 0, self.ny - 1), np.clip(six, 0, self.nx - 1)]
         dy, dx = np.nonzero(valid)
         sy_, sx_ = siy[valid], six[valid]
-        mv = {k: getattr(self, k)[sy_, sx_].astype(np.float64) for k in ("h", "var", "n", "hmin", "hmax", "last_t")}
+        mv = {k: getattr(self, k)[sy_, sx_].astype(np.float64) for k in ("h", "var", "n", "hmin", "hmax", "last_t", "looks")}
         mv["var"] = mv["var"] + (float(sigma_k) * W[valid] * jump) ** 2
         self._vacate(op)
         cs = self.seen[dy, dx]                                     # committed cells the moved ones land on
@@ -637,6 +668,7 @@ class ElevationMap:
         self.hmin[d_, c_], self.hmax[d_, c_], self.last_t[d_, c_] = mn[sel], mx[sel], lt[sel]
         self.seen[d_, c_] = True
         self.low_n[d_, c_] = 0
+        self.looks[d_, c_] = np.maximum(mv["looks"][sel], self.looks[d_, c_])
         self.ds[:] = np.nan
         out["moved"] = int(sel.sum())
         self._dirty()

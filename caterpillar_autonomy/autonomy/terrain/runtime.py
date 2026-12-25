@@ -14,7 +14,8 @@ import cv2
 import numpy as np
 
 from . import terrain_cfg
-from .cloud import cloud_for_frame
+from .attitude import AttitudeTracker
+from .cloud import align_gravity, cloud_for_frame, depth_to_cloud
 from .elevation import ElevationMap, LocalMap
 
 LIMIT_DEFAULTS = {
@@ -33,6 +34,8 @@ EXTRA_DEFAULTS = {
     "max_std_m": 0.0,
     "anchor": {"max_jump_m": 1.0, "sigma_k": 1.0},
     "planner": {"gain": 4.0, "remembered": 1.0},
+    # things in the zone where the camera does not see the floor: shown by fewer than `looks` pictures (0.25 s apart) and by none for after_s = forgotten; 0 = off
+    "blind": {"looks": 4, "after_s": 3.0, "min_h_m": 0.05},
     "judge": {"own_process": True, "late_s": 1.0},         # traversability + classes of the whole map in a worker process (judge.py)
     # local (safety) map: a step or hole within what the rocking of the rover / a picture that did not fit the map could fake is not judged as a thing
     "local": {"tilt_doubt_k": 1.0, "tilt_doubt_max_m": 0.03, "tilt_doubt_seam_s": 0.05},
@@ -76,6 +79,8 @@ class TerrainRuntime:
         self.log = log or (lambda *a, **k: None)
         self.emap = ElevationMap(cfg)
         self.local = LocalMap(cfg)
+        self.att = AttitudeTracker(self.tc.get("attitude"), self.log)      # which roll / pitch belongs to a picture, and may it be believed
+        self.forgotten = 0                     # cells dropped by _forget_blind
         self.trav = self.trav_local = None
         self.limits = dict(LIMIT_DEFAULTS)
         try:                                                   # traversability (trav agent); optional until merged
@@ -145,7 +150,11 @@ class TerrainRuntime:
     # ------------------------------------------------------------------ per depth frame
     def step(self, fr, frame, core, t):
         t0 = time.perf_counter()
-        cloud, att = cloud_for_frame(fr, self.cfg, frame, core)
+        cloud, att = self._cloud(fr, frame, core, t)
+        if att is None:                                         # nothing tells which way is down: write nothing, stop for nothing, say why (attitude.py)
+            self.last_cloud, self.safety_pts = None, np.zeros((0, 2))
+            self.last = dict(self.last, att="none", pts=0, safety_pts=0, ms=round((time.perf_counter() - t0) * 1e3, 2))
+            return self.safety_pts
         if att.other:
             core._event_once("terrain_att", f"terrain: attitude sources disagree by {att.disagree_deg:.1f} deg ({att.src} vs {att.other})",
                              "WARN", "terrain", 10.0)
@@ -156,6 +165,9 @@ class TerrainRuntime:
         if self.trusted(core):
             pose_cap = _compose_inv(tuple(float(v) for v in core.ekf.x[:3]), core.hist.delta(fr.t))
             self.emap.integrate(cloud, pose_cap, float(core.ekf.pos_std), fr.t, dist=self._dist(odo))
+            self._forget_blind(self.emap, pose_cap, cloud, fr)
+        if self.use("safety"):
+            self._forget_blind(self.local.map, odo or self.local.odo, cloud, fr)
         self.n += 1
         self.safety_pts = self._local_lethal(core, t) if self.use("safety") else np.zeros((0, 2))
         period = 1.0 / max(float(self.tc.get("trav_hz", 2.0)), 0.1)
@@ -230,6 +242,63 @@ class TerrainRuntime:
     def _seen_now(self):
         """What this run has measured itself, from near enough to be sure; the rest (a file, a glimpse from far away) costs, but never closes a way."""
         return self.emap.seen & np.isfinite(self.emap.last_t) & self.emap.close
+
+    # ------------------------------------------------------------------ attitude, floor offset, blind zone
+    def _cloud(self, fr, frame, core, t):
+        """Depth picture -> (level cloud, attitude) with the attitude of the moment the picture was taken; (None, None) when none can be believed."""
+        a, tc = self.att, self.tc
+        if not a.c["tracker"]:
+            return cloud_for_frame(fr, self.cfg, frame, core)
+        a.observe(frame, core)
+        mount = self.cfg["depth"]
+        odo = core.hist.pose_at(fr.t) if core.hist is not None else None
+        a.drive(odo)
+        if a.offset.open and a.learn(fr, mount, odo[2] if odo is not None else 0.0, self._level_place(core), t):
+            self._forget_run()                                  # it was mapped with the tilted attitude
+        c = depth_to_cloud(fr, mount, float(tc["voxel_m"]), (float(tc["min_range_m"]), float(tc["max_range_m"])), int(tc["stride"]))
+        att = a.at(fr.t, mount, c, t)
+        warn = getattr(core, "live_warn", None)                 # health panel
+        if warn is not None:
+            if a.problem:
+                core._event_once("terrain_attitude", a.problem, "WARN", "terrain", 30.0)
+                warn["terrain_attitude"] = a.problem
+            else:
+                warn.pop("terrain_attitude", None)
+        return (None, None) if att is None else (align_gravity(c, att.roll, att.pitch, att.src), att)
+
+    def _level_place(self, core):
+        """The rover stands in the start zone and knows that from the tags (the only ground of the arena known to be level)."""
+        zm = getattr(core, "zonemap", None)
+        if zm is None or not core.pose_found:
+            return False                                        # no zones, no tags: the test with two headings decides
+        x = core.ekf.x
+        return zm.probs(float(x[0]), float(x[1]), float(core.ekf.pos_std)).get("start", 0.0) >= float(self.att.offset.c["start_zone_p"])
+
+    def _forget_run(self):
+        """Drop what this run has measured so far (a map from a file stays)."""
+        e = self.emap
+        mine = e.seen & np.isfinite(e.last_t)
+        if mine.any():
+            e._vacate(mine)
+            e._dirty()
+            self._map_moved()
+        if not e.seen.any():
+            e.z0 = e._z_pose = None
+        self.local = LocalMap(self.cfg)
+
+    def _forget_blind(self, m, pose, cloud, fr):
+        """Things near the rover that only a few pictures showed and none has shown lately (somebody walked past the bumper): the camera sees the floor
+        only from about 1 m on, no ray would ever clear them."""
+        c = self.tc["blind"]
+        if int(c["looks"]) <= 0:
+            return
+        down = math.radians(float(self.cfg["depth"].get("pitch_deg", 0.0) or 0.0)) - cloud.att[1] + math.atan2(fr.depth.shape[0] - fr.cy, fr.fy)
+        r = float(cloud.origin[0]) + float(cloud.origin[2]) / math.tan(min(max(down, 0.1), 1.5))       # from here on the floor is in the picture
+        self.forgotten += m.forget_unconfirmed(pose, min(r, 3.0), int(c["looks"]), float(c["after_s"]), float(c["min_h_m"]), fr.t)
+
+    def hold(self, t):
+        """'' or why the rover must stand: the floor map steers it (terrain.use.safety) and cannot be kept up."""
+        return self.att.hold(t) if self.use("safety") else ""
 
     def trusted(self, core):
         """May this frame be written into the (persistent) global map: the pose filter is initialised, a zone mission has FOUND its position
@@ -621,6 +690,6 @@ class TerrainRuntime:
         return out
 
     def status(self):
-        return dict(self.last, classes_t=self.cls_t, worker=self._worker is not None and self._worker.ready, worker_ms=round(self._judge_lag * 1e3, 1), limits=self.limits, risk=self.risk, anchors=dict(self.anchor_stats), from_file=self.from_file,
+        return dict(self.last, attitude=self.att.status(), forgotten=self.forgotten, classes_t=self.cls_t, worker=self._worker is not None and self._worker.ready, worker_ms=round(self._judge_lag * 1e3, 1), limits=self.limits, risk=self.risk, anchors=dict(self.anchor_stats), from_file=self.from_file,
                     saved_wall=self.saved_wall, save_error=self.last_error, classes=self.classes is not None,
                     use={k: self.use(k) for k in USE_DEFAULTS})

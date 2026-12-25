@@ -2095,6 +2095,8 @@ class AutonomyCore:
             return
         try:
             fr = frame.depth
+            if self.terrain is not None and self.terrain.last.get("att") == "none":
+                return                                       # no attitude that can be believed (terrain/attitude.py)
             cloud = self.terrain.last_cloud if (self.terrain is not None and self.terrain.last_cloud is not None) else None
             if cloud is None:
                 from .terrain.cloud import cloud_for_frame
@@ -2438,6 +2440,11 @@ class AutonomyCore:
                 self.imu.zero_world(self.ekf.x[2], weight=1.0, t=t)
                 self._event(f"IMU heading zeroed to the start heading ({math.degrees(self.ekf.x[2]):.0f} deg); re-zeroed at every tag sighting",
                             "INFO", "imu")
+        if self.terrain is not None:                          # attitude samples of every tick: a depth picture gets the one of its own moment
+            try:
+                self.terrain.att.observe(frame, self if f["imu"] else None)
+            except Exception as e:                            # noqa: BLE001
+                self._terrain_fail("attitude", e)
         self._toc("imu")
         if self.vio is not None:
             self._vio_step(frame, t)
@@ -2588,7 +2595,8 @@ class AutonomyCore:
         gate_hold = self.mission.recovery.gate(frame, tilt_now, t)
         tilt_escape = bool(tilt_now and not gate_hold and self.mission.recovery.tilt_escape)
         self.safety.hold = (gate_hold or ("tilt too large" if tilt_now and not tilt_escape else
-                            (self.wd.text() if self.wd.critical else (self._depth_stale(t) or (self.sensors.hold if self.sensors is not None else "")))))
+                            (self.wd.text() if self.wd.critical else (self._depth_stale(t) or (self.terrain.hold(t) if self.terrain is not None else "")
+                                                                              or (self.sensors.hold if self.sensors is not None else "")))))
         if tilt_escape:                      # stuck on a slope: only a REVERSE, no turn, passes (still through the safety filter below)
             raw = DriveCommand(v=min(raw.v, 0.0), w=0.0, reason="tilt escape: reversing", mech_action=raw.mech_action, mech_seq=raw.mech_seq)
         if self.estop:
