@@ -173,6 +173,9 @@ class BrainNode(Node):
         self.ros_cfg = cfg["ros"]                  # GUI bridge settings (ros: block)
         self.bridge_cfg = cfg["ros_bridge"]        # drawing / odometry settings (ros_bridge: block)
         self.state_timeout = float(lc["state_timeout_s"])
+        from autonomy import simspeed
+        self.speed = simspeed.speed_factor(cfg)    # Webots at 1.5x, 2x ...; 1.0 on the rover: then every line below is as before
+        self.now = simspeed.clock(self.speed)      # waits that mean the rover's time (time.monotonic() at 1.0)
         self.frame_t = None
         self._goal = None
         self.last_cmd = DriveCommand()
@@ -184,7 +187,7 @@ class BrainNode(Node):
         self._hint_seen = False
         from adapters.ros_io import RosIO
         from autonomy.app import App
-        self.io = RosIO(cfg, self._publish_cmd, estop_state=self._estop, state_timeout_s=self.state_timeout,
+        self.io = RosIO(cfg, self._publish_cmd, estop_state=self._estop, state_timeout_s=self.state_timeout, wall=self.now,
                         stream_timeouts=lc["stream_timeout_s"], log=lambda m: self.get_logger().info(m),
                         real_rover=self.source == "hw")
         from autonomy.runinfo import start_lines
@@ -240,17 +243,21 @@ class BrainNode(Node):
         self.create_subscription(Image, "/camera/depth/image_rect_raw", self._on_depth, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, "/camera/depth/camera_info", self._on_depth_info, qos_profile_sensor_data)
         self.create_subscription(String, "/ai/hint", self._on_hint, RELIABLE5)
-        self.create_timer(1.0 / MAP_HZ, self._tick_map, clock=STEADY)
+        self._timer(1.0 / MAP_HZ, self._tick_map)
         if self.nav in ("native", "explorer"):       # in nav2 mode /plan is Nav2's planner's
-            self.create_timer(1.0 / PLAN_HZ, self._tick_plan, clock=STEADY)
+            self._timer(1.0 / PLAN_HZ, self._tick_plan)
         self.create_timer(1.0 / MARKER_HZ, self._tick_markers, clock=STEADY)
-        self.create_timer(1.0 / HAZARD_HZ, self._tick_hazards, clock=STEADY)
+        self._timer(1.0 / HAZARD_HZ, self._tick_hazards)
         self._wire_gui()
         if self.nav == "nav2":
             self.pub_mission = self.create_publisher(String, "/mission/command", RELIABLE5)
             self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, RELIABLE5)
         if explorer:
             self._wire_explorer()
+
+    def _timer(self, period_s, fn):
+        """A steady timer every `period_s` seconds of the rover's time."""
+        self.create_timer(period_s / self.speed, fn, clock=STEADY)
 
     def _wire_explorer(self):
         """nav == explorer: the core's ExternalDrive goes to Nav2 (NavigateToPose) and Nav2's velocity comes back into the core. Timers
@@ -281,11 +288,11 @@ class BrainNode(Node):
         self._map_wait = 0.0             # no goal before this time (monotonic): RTAB-Map was just started again
         self.align = {}                  # last alignment numbers (also in the "ALIGN" log line)
         self.create_subscription(Twist, "/cmd_vel", self._on_explorer_cmd_vel, RELIABLE5)
-        self.create_timer(1.0 / float(ex["goal_hz"]), self._tick_explorer, clock=STEADY)
-        self.create_timer(1.0 / float(ex["align_log_hz"]), self._tick_align, clock=STEADY)
+        self._timer(1.0 / float(ex["goal_hz"]), self._tick_explorer)
+        self._timer(1.0 / float(ex["align_log_hz"]), self._tick_align)
         if self.odom_fused:                  # frame odom is exact only then (see _tick_costs); another odom_source: nothing is published
             self.pub_costs = self.create_publisher(OccupancyGrid, TERRAIN_COSTS_TOPIC, MAP_QOS)
-            self.create_timer(1.0 / float(ex["terrain_costs"]["hz"]), self._tick_costs, clock=STEADY)
+            self._timer(1.0 / float(ex["terrain_costs"]["hz"]), self._tick_costs)
 
     def _wire_gui(self):
         # the stack's ros/ package (GUI bridge, topic names, QoS): the same objects ros/wrapper_node.py uses
@@ -463,9 +470,9 @@ class BrainNode(Node):
         if cancel:
             self._want = None
             self.chooser.reset()
-            if self.slot.cancel_now(time.monotonic()):
+            if self.slot.cancel_now(self.now()):
                 self._cancel_inflight()
-        if self._want is not None and time.monotonic() >= self._map_wait:
+        if self._want is not None and self.now() >= self._map_wait:
             self._advance_want()
 
     def _tick_navwatch(self):
@@ -492,7 +499,7 @@ class BrainNode(Node):
 
     def _advance_want(self):
         """One step towards sending self._want: send it when nothing is in flight, else cancel what is and wait for its answer."""
-        step = self.slot.step(time.monotonic())
+        step = self.slot.step(self.now())
         if step == "cancel":
             self._cancel_inflight()
         elif step == "send":
@@ -545,7 +552,7 @@ class BrainNode(Node):
             elif types == ["nav2_msgs/srv/ClearEntireCostmap"] and n.rsplit("/", 1)[-1].startswith("clear_entirely_"):
                 self.create_client(ClearEntireCostmap, n).call_async(ClearEntireCostmap.Request())
                 done.append(n)
-        self._map_wait = time.monotonic() + 1.5
+        self._map_wait = self.now() + 1.5
         if not self.lidar_only and not any("reset" in n for n in done):
             self.get_logger().error("explorer: RTAB-Map's reset service was not found: its map keeps the wrong start position")
         self.get_logger().info("explorer: start position found, maps started again: " + ", ".join(done))
@@ -760,7 +767,7 @@ class BrainNode(Node):
                     self.io.wait(0.05)
                     continue
                 fresh = self.io.wait(0.05)
-                now = time.monotonic()
+                now = self.now()
                 if not fresh and now - last < self.state_timeout:
                     continue
                 last = now

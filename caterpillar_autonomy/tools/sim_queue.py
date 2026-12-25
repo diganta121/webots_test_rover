@@ -5,7 +5,7 @@
 Another simulator starts only when the computer has room for it: free memory above zone_eval.parallel_free_mb and the CPU below
 zone_eval.parallel_cpu_pct, checked `settle_s` after the last start. An overloaded laptop makes false failures (late sensor data holds the rover), so every
 result line says how many simulators ran beside it and how often the motor link was lost; a run with more than 10 losses is marked OVERLOADED,
-one slower than zone_eval.parallel_min_speed SLOW: repeat it, it says nothing about the code.
+one slower than zone_eval.parallel_min_speed x the asked --speed-factor SLOW: repeat it, it says nothing about the code.
 Results: logs/results_<label>.txt, one line per run; runs in logs/eval/<label>_<case>_<seed>/. A file logs/STOP_QUEUE ends the queue after the running ones."""
 import argparse
 import glob
@@ -79,11 +79,11 @@ def link_losses(out):
     return n
 
 
-def marks(line, lost, min_speed):
+def marks(line, lost, min_speed, factor=1.0):
     """What makes a result worthless, for its line: too many link losses, or simulated time ran clearly slower than in a run alone."""
     m = re.search(r" speed=([\d.]+)", line)
-    slow = m is not None and float(m.group(1)) < min_speed
-    return (" OVERLOADED" if lost > 10 else "") + (f" SLOW (below {min_speed:g} x real time)" if slow else "")
+    slow = m is not None and float(m.group(1)) < min_speed * factor
+    return (" OVERLOADED" if lost > 10 else "") + (f" SLOW (below {min_speed * factor:g} x real time)" if slow else "")
 
 
 def main(argv=None):
@@ -97,6 +97,7 @@ def main(argv=None):
     ap.add_argument("--overrides", default="{}")
     ap.add_argument("--cycles", type=int, default=4)
     ap.add_argument("--sim-limit", type=int, default=1800)
+    ap.add_argument("--speed-factor", type=float, default=1.0, help="Webots at this many times real time (tools/zone_eval.py); 1.0 = as before")
     a = ap.parse_args(argv)
     need, max_cpu, settle = float(zc.get("parallel_free_mb", 3000)), float(zc.get("parallel_cpu_pct", 75)), float(zc.get("parallel_settle_s", 150))
     min_speed = float(zc.get("parallel_min_speed", 0.9))
@@ -116,7 +117,7 @@ def main(argv=None):
             with open(out + ".txt", encoding="utf-8", errors="replace") as fh:
                 line = next((ln for ln in reversed(fh.read().splitlines()) if ln.startswith(("PASS", "FAIL", "None", "refusing"))), "no result line")
             lost = link_losses(out)
-            note(f"{name} slot {slot} beside {run_beside(beside)} link lost {lost}{marks(line, lost, min_speed)}: {line[:1200]}")
+            note(f"{name} slot {slot} beside {run_beside(beside)} link lost {lost}{marks(line, lost, min_speed, a.speed_factor)}: {line[:1200]}")
         if todo and not os.path.exists(stop):
             free = [s for s in a.slots if s not in run]
             ok, why = may_start(len(run), min(a.max, len(a.slots)), free_mb(), cpu_pct(), need, max_cpu, time.time() - last, settle)
@@ -126,7 +127,7 @@ def main(argv=None):
                 out = os.path.join(ROOT, "logs", "eval", name)
                 with open(out + ".txt", "w", encoding="utf-8") as fh:
                     p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "zone_eval.py"), "--cycles", str(a.cycles), "--sim-limit", str(a.sim_limit), "--nav",
-                                          "explorer", "--render", "--stop-after", "9", "--label", name, "--overrides", a.overrides, "--case", case, "--seeds", seed,
+                                          "explorer", "--render", "--stop-after", "9", "--speed-factor", str(a.speed_factor), "--label", name, "--overrides", a.overrides, "--case", case, "--seeds", seed,
                                           "--slot", str(free[0]), "--out", out], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT)
                 run[free[0]], last = [p, name, out, len(run)], time.time()
                 print(f"started {name} in slot {free[0]} ({why})", flush=True)

@@ -580,6 +580,13 @@ def more_scores(rows, run, case, rec, tmp):
     return dict(berm=b, fails=old + b["fails"])
 
 
+def speed_overrides(factor):
+    """What `--speed-factor` adds to the settings of the brain AND the Webots controller (autonomy/simspeed.py). 1.0: nothing, the run is as before."""
+    from autonomy.simspeed import speed_factor
+    f = speed_factor({"webots": {"speed_factor": factor}})                   # refuses nonsense
+    return {} if f == 1.0 else {"webots": {"speed_factor": f}}
+
+
 def run_one(case, seed, args, extra):
     slot = getattr(args, "slot", None)                                      # other tools (moved_rocks.py) build their own args
     cfg0 = base_cfg()
@@ -599,7 +606,10 @@ def run_one(case, seed, args, extra):
     ov = deep_merge(run["rover"], {"mission": {"cycles_total": cycles}, "explorer": {"odom_source": "fused", "native_fallback": False}})
     if args.nav == "explorer":
         ov = deep_merge(ov, STEER)
-    ov = deep_merge(deep_merge(ov, extra), slot_overrides(plan))
+    fast = speed_overrides(getattr(args, "speed_factor", 1.0))
+    asked = fast["webots"]["speed_factor"] if fast else 1.0
+    ov = deep_merge(deep_merge(deep_merge(ov, extra), slot_overrides(plan)), fast)
+    rec["asked_speed"] = asked
     brain_ov = json.loads(json.dumps(ov))                                   # the brain (WSL on Windows) reads the layout file through its own path
     if os.name == "nt":
         brain_ov["world"]["arena_file"] = win_to_wsl(brain_ov["world"]["arena_file"])
@@ -615,7 +625,7 @@ def run_one(case, seed, args, extra):
     env = brain_env(text, tmp, plan if slot is not None else None, f"{case['name']}|{seed}")     # up AND down get the same one
     t_wall = time.time()
     try:
-        wb = WebotsRun("zone", world_text=run["text"], overrides=deep_merge(ov, run["host"]), dashboard=False, realtime=True, autostart=False, stage=6, render=args.render,
+        wb = WebotsRun("zone", world_text=run["text"], overrides=deep_merge(ov, run["host"]), dashboard=False, realtime=not fast, autostart=False, stage=6, render=args.render,
                        env={"CATERPILLAR_IO_SERVER": "1"}, rc=slot_run_config(plan))
         shutil.copytree(os.path.join(ROOT, "worlds", "textures"), os.path.join(wb.dir, "worlds", "textures"), dirs_exist_ok=True)
         wb.start(ready=lambda: True)
@@ -654,7 +664,7 @@ def run_one(case, seed, args, extra):
                                  lim=(st.get("safety") or {}).get("limit") if isinstance(st.get("safety"), dict) else None))
             if st.get("mission") in ("DONE", "FAULT") or t - t0 > limit_s:
                 break
-            time.sleep(args.poll)
+            time.sleep(args.poll / asked)                                    # the same number of rows per simulated second
         rec.update(state=st.get("mission"), reason=(note or st.get("reason") or "")[:160], t=round(rows[-1]["t"], 1) if rows else None, zone=st.get("zone_log"),
                    speed=round(rows[-1]["t"] / max(time.time() - (w0 or t_wall), 1), 2) if rows else None)
         with open(os.path.join(tmp, "rows.jsonl"), "w") as f:
@@ -726,6 +736,7 @@ def main():
     ap.add_argument("--distro", default=zc["distro"], help="Windows only: the WSL distro with the built ros2_ws (ignored on Linux)")
     ap.add_argument("--slot", type=int, default=None, help="run slot N for parallel runs: ports, ROS domain and the stop rules are separate (default: none = slot 0 as before)")
     ap.add_argument("--label", default="")
+    ap.add_argument("--speed-factor", type=float, default=1.0, help="Webots at this many times real time (autonomy/simspeed.py); 1.0 = real time as before")
     ap.add_argument("--overrides", default="{}", help="JSON or @file, merged into what the rover is told (experiments)")
     ap.add_argument("--stop-after", type=int, default=zc["stop_after"], help="stop a case after this many failed runs")
     ap.add_argument("--make-only", action="store_true", help="only write the world files")

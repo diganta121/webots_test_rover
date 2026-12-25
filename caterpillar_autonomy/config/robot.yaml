@@ -2072,6 +2072,7 @@ profiles:
       max_wheel_rad_s: 13.0
     webots:
       control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
+      speed_factor: 1.0        # simulated / real seconds of the ROS runs (tools/zone_eval.py --speed-factor); 1.0 = real time. Never read on the rover (autonomy/simspeed.py)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
     competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)

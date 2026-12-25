@@ -265,9 +265,38 @@ def fill(text, vals):
     return out
 
 
-def fill_file(template_path, vals, out_dir=None, name=None, blocks=None):
+def at_speed(text, factor, out_dir=None):
+    """The filled nav2_explorer.yaml for Webots at `factor` x real time. Nav2 1.3 paces these loops with the WALL clock even with use_sim_time:
+    controller_server, velocity_smoother, both costmaps and the replanning of the behaviour tree. Their rates go up by the factor, so that they stay the
+    same per simulated second. Controller and smoother take 1 / rate as their time step: their accelerations go up with it. 1.0 = `text` as it is."""
+    if factor == 1.0:
+        return text
+    import yaml
+    d = yaml.safe_load(text)
+    p = {k: d[k]["ros__parameters"] for k in ("bt_navigator", "controller_server", "velocity_smoother")}
+    if "RegulatedPurePursuit" not in p["controller_server"]["FollowPath"]["plugin"]:
+        raise ValueError("webots.speed_factor other than 1.0 needs explorer.controller pursuit")
+    p["controller_server"]["controller_frequency"] *= factor
+    p["controller_server"]["FollowPath"]["max_angular_accel"] *= factor
+    p["velocity_smoother"]["smoothing_frequency"] *= factor
+    for k in ("max_accel", "max_decel"):
+        p["velocity_smoother"][k] = [float(v) * factor for v in p["velocity_smoother"][k]]
+    for k in ("local_costmap", "global_costmap"):
+        c = d[k][k]["ros__parameters"]
+        c.update({f: float(c[f]) * factor for f in ("update_frequency", "publish_frequency") if f in c})
+    with open(p["bt_navigator"]["default_nav_to_pose_bt_xml"], encoding="utf-8") as f:
+        xml = f.read()
+    fast = re.sub(r'(<RateController hz=")([\d.]+)"', lambda m: f'{m.group(1)}{float(m.group(2)) * factor:g}"', xml)
+    path = os.path.join(out_dir or tempfile.mkdtemp(prefix="caterpillar_nav2_"), "bt_explorer.xml")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(fast)
+    p["bt_navigator"]["default_nav_to_pose_bt_xml"] = path
+    return yaml.safe_dump(d, sort_keys=False)
+
+
+def fill_file(template_path, vals, out_dir=None, name=None, blocks=None, speed=1.0):
     """Fill a template file and write the result. Returns the written path. The default folder is the system temp dir (per run).
-    blocks = names of the "#@if" blocks to keep (select_blocks), None = the template has none."""
+    blocks = names of the "#@if" blocks to keep (select_blocks), None = the template has none. speed: see at_speed."""
     with open(template_path, "r", encoding="utf-8") as f:
         text = f.read()
     if blocks is not None:
@@ -275,6 +304,7 @@ def fill_file(template_path, vals, out_dir=None, name=None, blocks=None):
     text = fill(text, vals)
     out_dir = out_dir or tempfile.mkdtemp(prefix="caterpillar_nav2_")
     os.makedirs(out_dir, exist_ok=True)
+    text = at_speed(text, speed, out_dir)
     path = os.path.join(out_dir, name or os.path.basename(template_path))
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
