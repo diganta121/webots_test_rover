@@ -26,9 +26,9 @@ import random
 from .arena_edge import walls_allowed
 from .mathutil import wrap
 
-DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, progress_m=0.10,
+DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, cycle_route_m=16.0, cycle_max_s=900.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, blocked_accept_s=2.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
-                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True,
+                max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True, search_drive=False,
                 run_s=1800.0, bank=True, leg_reserve_s=90.0, dump_reserve_s=15.0)
 
 
@@ -139,6 +139,7 @@ class ZoneRun:
     def reset(self):
         self.cyc = None                # cycle number the clock belongs to
         self.cyc_s = 0.0               # seconds of this cycle (manual / dead link not counted)
+        self.cyc_lim = None            # its time limit: worked out in the first tick with a known position
         self.near_s = 0.0              # seconds near the dig point without digging, this cycle
         self.near_best, self.stall_s = math.inf, 0.0       # closest so far on this dig leg, seconds since it got closer
         self.shifted = False           # the dig point of this cycle was already moved once
@@ -149,6 +150,7 @@ class ZoneRun:
         self.arm_failed = False
         self.done = False              # the dig / dump of the current step really happened
         self.block_s = 0.0
+        self.wait_s = 0.0              # seconds in a row that the safety layer keeps the rover from the dig point
         self.looked = False            # the start heading was checked against a tag (once per run)
         self.best, self.best_t, self.goal = math.inf, None, None
         self.rng = random.Random(self.dig_cfg["seed"])     # seed null = different spots every run
@@ -382,7 +384,7 @@ class ZoneRun:
         if self.t0 is None:
             self.t0 = t
         self.done = self.arm_failed = False
-        self.block_s = 0.0
+        self.block_s = self.wait_s = 0.0
         self.best, self.best_t, self.goal = math.inf, None, None
         st = self.step
         n = st.get("cycle")
@@ -400,7 +402,7 @@ class ZoneRun:
             self.took[ph], self.leg_t0 = t - self.leg_t0[2], None
         if n != self.cyc:
             self.redo = 0
-            self.cyc, self.cyc_s, self.near_s = n, 0.0, 0.0
+            self.cyc, self.cyc_s, self.cyc_lim, self.near_s = n, 0.0, None, 0.0
             self.near_best, self.stall_s = math.inf, 0.0
             self.shifted = self.reloc = self.late = False
             self.shift_n = 0
@@ -511,7 +513,7 @@ class ZoneRun:
         turn = self.rng.uniform(-math.pi, math.pi)
         dirs = [wrap(turn + i * math.radians(10.0)) for i in range(36)]
         self.rng.shuffle(dirs)
-        free = {h: self._free(p[0], p[1], h, rect, c.grid) for h in dirs}
+        free = {h: self._free_lane(p[0], p[1], h, rect, c.grid) for h in dirs}
         for f in (1.0, 0.85, 0.7, 0.5):
             for h in dirs:
                 x, y = p[0] + f * move * math.cos(h), p[1] + f * move * math.sin(h)
@@ -523,6 +525,17 @@ class ZoneRun:
             h = max(inside, key=lambda q: free[q])
             return p[0] + 0.5 * move * math.cos(h), p[1] + 0.5 * move * math.sin(h), " (little room: the freest direction)"
         return centre[0], centre[1], " (back to the excavation point)"
+
+    def cycle_limit(self):
+        """Time limit of this cycle: cycle_s, plus the planned time (the slow return speed) for every metre here -> dig -> dump beyond cycle_route_m.
+        36 x 20 m: 68 m of driving do not fit into the 400 s that a 9 x 5 m arena needs, the rover turned back before it had dug."""
+        L, a, b = self.c, self._wp(f"z_dig_{self.cyc}"), self._wp("z_dump")
+        lim, d = float(L["cycle_s"]), self._dist(f"z_dig_{self.cyc}")
+        if a is None or b is None or not math.isfinite(d):
+            return lim
+        far = d + math.hypot(a["x"] - b["x"], a["y"] - b["y"]) - float(L["cycle_route_m"])
+        v = max(float(self.m.cfg["approach"]["v_max_mps"]) * float(L["return_speed_frac"]), 0.02)
+        return max(lim, min(float(L["cycle_max_s"]), lim + max(0.0, far) / v))
 
     def _reloc_point(self):
         """Writes waypoint z_tags: reloc_dist_m in front of the start-zone tag nearest to the dump point, facing it. False without tags."""
@@ -556,6 +569,8 @@ class ZoneRun:
             return                                               # no clocks and no distances while the position is unknown
         self.cyc_s += c.dt
         self.ctx = c
+        if self.cyc_lim is None:
+            self.cyc_lim = self.cycle_limit()
         kind, state = st["kind"], m.state
         if kind == "excavate" and state in ("EXC_ARM_UP", "EXC_RETREAT", "SETTLE") and not self.done:
             self.done = True
@@ -566,9 +581,9 @@ class ZoneRun:
             if self.berm["enabled"]:
                 self.summary[-1].update(share=round(self.landing(), 2), t=round(t - self.t0, 1))
             self._note(f"dumped after {self.cyc_s:.0f} s" + ("" if self.summary[-1]["dug"] else f" (empty: {self.summary[-1]['why']})"), "INFO")
-        if not self.late and self.cyc_s > float(L["cycle_s"]):
+        if not self.late and self.cyc_s > self.cyc_lim:
             self.late = True
-            self._note(f"over the {L['cycle_s']:g} s cycle limit at {m.step_text()}")
+            self._note(f"over the {self.cyc_lim:.0f} s cycle limit at {m.step_text()}")
         if kind != "goto_waypoint" or not self.competition or state not in ("GOTO", "RECOVER"):
             return
         if st["phase"] == "reloc" and self.berm["enabled"]:
@@ -628,14 +643,14 @@ class ZoneRun:
                     return self.leg_blocked(t, why, d)
                 if self.stall_s > stall_lim:
                     return self.leg_blocked(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)", d)
-                if self.leg_s > float(L["cycle_s"]) - back:
+                if self.leg_s > self.cyc_lim - back:
                     return self.leg_blocked(t, f"{self.leg_s:.0f} s on this leg and the way back needs about {back:.0f} s", d)
             else:
                 if self.near_s > float(L["stuck_s"]):
                     return self.go_dump(t, f"stuck near the excavation point for {self.near_s:.0f} s")
                 if self.stall_s > stall_lim:
                     return self.go_dump(t, f"not getting closer to the excavation point for {self.stall_s:.0f} s ({self.near_best:.1f} m away at best)")
-                if self.cyc_s > float(L["cycle_s"]) - back and not self.bank:        # (bank: only the leg clock above; a second scoop is a short way)
+                if self.cyc_s > self.cyc_lim - back and not self.bank:        # (bank: only the leg clock above; a second scoop is a short way)
                     return self.go_dump(t, f"{self.cyc_s:.0f} s used and the way back needs about {back:.0f} s")
         elif st["phase"] == "dump" and self.bank and self.lanes["enabled"]:       # the way back: same "not getting closer" rule, the lane changes
             self.stall_s += c.dt
@@ -654,6 +669,13 @@ class ZoneRun:
             if math.dist(p[:2], self.scooped) >= float(st.get("move_m", math.inf)) - 0.03 and self._close_enough(st, wp, d, float(L["accept_margin_m"])):
                 self._work_here(t, d)                            # moved far enough: stop here (it is aimed further; Webots: one move was 0.68 m)
                 return
+        # the safety layer stops the last bit of the way (a wall's margin) and the place is good enough: dig here, waiting does not move the wall
+        self.wait_s = self.wait_s + c.dt if k is not None and k.safety.info.get("blocked") else 0.0
+        if st["phase"] == "dig" and state == "GOTO" and self.wait_s > float(L["blocked_accept_s"]) and self._close_enough(st, wp, d, float(L["accept_margin_m"])):
+            self._note(f"{d:.2f} m from the point (accepted within {wp['tol_m']:g} m) and blocked ({k.safety.info.get('limit')}): working here", "INFO")
+            self.wait_s = 0.0
+            self._work_here(t, d)                                # (berm: still turns to the dig heading first)
+            return
         # close enough for the rules and no longer getting closer: work here instead of fighting for the last centimetres
         if d < self.best - float(L["progress_m"]) or self.best_t is None:
             self.best, self.best_t = min(d, self.best), self.cyc_s
@@ -714,6 +736,12 @@ class ZoneRun:
                 more = [base + math.radians(20.0), base + math.radians(160.0)]
             best = max([best] + more, key=score)
         return wrap(best)
+
+    def _free_lane(self, x, y, h, rect, grid):
+        """_free for the whole width the safety supervisor keeps clear, not only the middle line: along a slanted wall a front corner is stopped first,
+        and the rover then stood 12 s in front of a dig spot it could not reach."""
+        hw = float(self.m.cfg["robot"]["width_m"]) / 2 + float(self.m.cfg["safety"]["margin_m"])
+        return min(self._free(x - o * math.sin(h), y + o * math.cos(h), h, rect, grid) for o in (0.0, -hw, -0.5 * hw, 0.5 * hw, hw))
 
     @staticmethod
     def _free(x, y, h, rect, grid, reach=2.0, step=0.05):

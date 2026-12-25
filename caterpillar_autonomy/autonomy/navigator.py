@@ -261,6 +261,7 @@ class Navigator:
         self.open_tried = False
         self.point_tol, self.pass_through = None, False
         self.search_time = 0.0        # seconds spent searching since the target was last usable (search.max_time_s)
+        self._pv_rate = 0.0           # turn rate from the measured heading, smoothed (rad/s)
         self.pivot_stall_t = 0.0      # seconds of pivot commands without rotation (search.pivot_stall_s)
         self.fault_reason = ""        # why the mode is TURN_FAULT
         self._pv_sign, self._pv_acc, self._pv_tot, self._pv_goal, self._pv_t = 0, 0.0, 0.0, 0.0, 0.0     # one pivot episode (approach / align)
@@ -390,9 +391,12 @@ class Navigator:
         # c.held: the safety supervisor zeroed the command (tilt, link lost, ...): no turn power reached the wheels, so no rotation is no
         # stall. Before: a tilt hold in AVOID used up the spot's turn budget and the rover crept on arcs for 15 s (tests/test_avoid_hold.py)
         if not (pivot and c.imu and stall_s > 0.0) or c.blocked or c.held:
-            self.pivot_stall_t = 0.0
+            self.pivot_stall_t = self._pv_rate = 0.0
             return v, w
-        if abs(c.wz) < max(0.2 * abs(w), 0.03):
+        # two witnesses, the gyro and the measured heading: one of them seeing the turn is enough. Webots since the CAD rover: the gyro reads 0, so every
+        # turn longer than 2.5 s was a "stall" and the rover crept on 0.05 m/s arcs (27 s of a 160 s run), and long turns at the goal ended half way
+        self._pv_rate += min(1.0, c.dt / 0.3) * (c.dth / max(c.dt, 1e-3) - self._pv_rate)
+        if max(abs(c.wz), abs(self._pv_rate) if c.measured else 0.0) < max(0.2 * abs(w), 0.03):
             self.pivot_stall_t += c.dt
         else:
             self.pivot_stall_t = max(0.0, self.pivot_stall_t - 2.0 * c.dt)
