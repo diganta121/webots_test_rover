@@ -189,6 +189,7 @@ class ImuHeading:
         self.sample = None
         self._ys_prev = None
         self._ys = 0.0
+        self.drift_rate, self.trim, self._t_trim = 0.0, 0.0, None      # rad/s learned while standing (tag_heading.DriftLearner), and what it has taken out so far
         self.steps, self.step_deg = 0, 0.0      # heading steps no rover can turn (board knocked round, sensor fusion restarted): taken out of the heading
 
     def update(self, raw_yaw, ok, t):
@@ -196,7 +197,10 @@ class ImuHeading:
         if raw_yaw is None or not ok:
             self.valid = (t - self.t_last) < self.cfg["max_age_s"] and self.valid
             return
-        raw_yaw = wrap(raw_yaw)
+        if self._t_trim is not None:
+            self.trim += self.drift_rate * min(max(t - self._t_trim, 0.0), 1.0)
+        self._t_trim = t
+        raw_yaw = wrap(raw_yaw - self.trim)
         if self._prev is not None:
             d = wrap(raw_yaw - self._prev)
             if abs(d) > 1.2:                       # >70 degrees in one step: reject as a glitch

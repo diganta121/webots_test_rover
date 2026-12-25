@@ -154,6 +154,14 @@ class PoseError:
         d, self.leg = new - self.leg, new
         return d
 
+    def along(self):
+        """S without the part a wrong heading makes: the pose filter carries that itself when the tags correct position and heading together."""
+        d = float(np.hypot(*self.D))
+        if d < 1e-6:
+            return self.S.copy()
+        n = np.array([-self.D[1], self.D[0]]) / d
+        return self.S - min(float(n @ self.S @ n), (YAW_STD * d) ** 2) * np.outer(n, n)
+
     def cov(self, ekf):
         return np.asarray(ekf.P)[:2, :2] + self.S + self.floor ** 2 * np.eye(2)
 

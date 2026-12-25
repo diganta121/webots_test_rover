@@ -24,6 +24,7 @@ from .pose_error import PoseError
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
+from .tag_heading import TagHeading
 from .explore import CoverageMap, SearchPlanner
 from .marker_memory import MarkerMemory
 from .ukf import filter_kind, make_pose_filter
@@ -102,6 +103,7 @@ class AutonomyCore:
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = make_pose_filter(cfg, self._event)
         self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id): tag noise self-test
+        self.tagh = TagHeading(cfg, self._event)      # position and heading together from the tags; gyro drift learned while standing (tag_heading.py)
         self.pose_error = PoseError()      # systematic part of the pose error + distance scale learned from tags (pose_error.py)
         self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
         self.tm = Timing()                 # per-section timing windows (p50 / p95 / max), dashboard timing card + graphs
@@ -534,6 +536,7 @@ class AutonomyCore:
         if self.f["imu"] and self.imu.raw is not None:
             self.imu.zero_world(r["yaw"], weight=1.0, t=t)
             self.pose_error.heading_gain(t, r["sigma_yaw"], 0.0, first=True)
+            self.tagh.age = 0.0
         self.clear_arena_memory("map", keep_rocks=True, keep_terrain=True)      # drawn around the wrong place (the rocks seen lately move with the fix instead)
         if pre is not None:
             self._rock_jump(pre, t)
@@ -1334,6 +1337,54 @@ class AutonomyCore:
         if self.md is not None:
             self.md.submit(img, t, self._ai_t)
 
+    # ------------------------------------------------------------------ heading (tag_heading.py)
+    def _joint(self, t):
+        """Zone mission with an IMU: tags correct position and heading together, the filter carries the heading's real uncertainty."""
+        return bool(self.tagh.c["enabled"] and self.mission.zone.active and not hasattr(self.ekf, "members") and self.f["imu"]
+                    and self.imu.fresh(t) and self.imu.world_yaw is not None)
+
+    def _filter_step(self, t, dt, ds, dth, noise, dl):
+        """One control step of the pose filter: the way driven, then the heading of the IMU."""
+        p22 = float(self.ekf.P[2, 2])
+        self.ekf.predict(ds, dth, noise, dt, dl)
+        if self._joint(t):
+            self.tagh.carry(self.ekf, self.imu.world_yaw, p22, dth, dt)
+            return
+        self.tagh.on = False
+        if self.f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
+            # one yaw measurement per control step: the same information per second at any control rate (20 Hz = reference)
+            self.ekf.update_yaw(self.imu.world_yaw, sigma=self.imu.drift_sigma(t) * math.sqrt(max(REF_DT / dt, 1.0)))
+
+    def _heading_still(self, t, dt, still):
+        """The rover stands: what the IMU heading does now is its drift. Learned at every stop, taken out from then on."""
+        if not self.tagh.c["enabled"] or self.imu.raw is None:
+            return
+        if self.tagh.drift.step(t, wrap(self.imu.raw + self.imu.trim), still):
+            r = math.degrees(self.tagh.drift.rate) * 60.0
+            if abs(self.tagh.drift.rate - self.imu.drift_rate) > math.radians(0.3) / 60.0:
+                self._event_once("imudrift", f"IMU: the heading drifts {r:+.1f} deg per minute while standing: taken out", "INFO", "imu", 30.0)
+            self.imu.drift_rate = self.tagh.drift.rate
+
+    def _joint_tags(self, tags, t):
+        """One picture's tags [(TagObs of now, marker)] into the filter: position and heading together."""
+        pe, pre = self.pose_error, self.ekf.x.copy()
+        size = float(self.cfg["vision"]["tag_size_m"])
+        r = self.tagh.update(self.ekf, [(o, m, float(m.get("size_m") or size)) for o, m in tags], t, self.motion.wz if self.motion.valid else self.w_prev,
+                             pe.along(), 0.5 * pe.floor)
+        ids = ", ".join(str(o.id) for o, _ in tags)
+        if not r["used"]:
+            self._event(f"tag {ids} fix rejected by the gate", "DEBUG", "ekf")
+            if r["opened"]:
+                self._event_once("tagopen", f"tag {ids} does not fit the position again and again: the position is less sure than believed "
+                                 f"(now +-{self.ekf.pos_std:.2f} m, heading +-{math.degrees(math.sqrt(self.ekf.P[2, 2])):.0f} deg)", "WARN", "ekf", 5.0)
+            return
+        self.imu.offset, self.imu.t_zero = wrap(float(self.ekf.x[2]) - self.imu.raw), t
+        o = min((q for q, _ in tags), key=lambda q: q.range_m)
+        x, y, yaw = (float(v) for v in self.ekf.x)
+        for q, _ in tags:
+            self.tag_fixes.append((t, x, y, yaw, q.range_m, q.id))
+        self._tag_used(o, t, x, y, yaw, pre, True)
+
     def _use_tags(self, raw, obs, delta, t):
         """Tag sightings of one picture (front or rear camera) -> start search / pose filter. raw: robot frame at capture time t; obs: robot frame of now."""
         ec = self.cfg["ekf"]
@@ -1347,6 +1398,7 @@ class AutonomyCore:
                 if pr is not None:
                     self._event_once(f"pair{pr[2]}", f"two tags in view ({pr[2][0]}, {pr[2][1]}, {pr[1]:.2f} m apart): heading from the pair "
                                      f"{math.degrees(pr[0]):.1f} deg", "INFO", "ekf", 30.0)
+        joint, tags = self.start_fix is None and self.ekf.initialised and self._joint(t), []
         for o0, o in zip(raw, obs):
             if self.ekf.initialised:
                 pre_pose = (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2]))
@@ -1366,6 +1418,9 @@ class AutonomyCore:
                 continue
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
+            if joint:
+                tags.append((o, m))
+                continue
             fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
             q = self._tag_angle_misread(o0, m, delta, (fx, fy)) if pr is None else None
             if q is not None:
@@ -1400,27 +1455,33 @@ class AutonomyCore:
                 self._event(f"tag {o.id} fix rejected by the gate (disagrees with the pose estimate by "
                             f"{math.hypot(fx - pre[0], fy - pre[1]):.2f} m)", "DEBUG", "ekf")
             if used:
-                self._rock_jump(pre, t)
-                if zone_on:
-                    self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
-                self._map3d_anchor()                                # the open 3-D tiles move by the correction (nothing is redrawn)
-                self._terrain_anchor(pre)                           # so do the floor map's just-measured cells
-                n0 = sum(self.pose_error.measured.values())
-                self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m, pose=self.ekf.x[:2])
-                if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
-                    for i in (0, 1):
-                        self.ekf.P[i, i] = max(self.ekf.P[i, i], (0.5 * self.pose_error.floor) ** 2)
-                if sum(self.pose_error.measured.values()) != n0:
-                    k = self.pose_error.factor("enc")
-                    self._event(f"distance scale measured between tags: {k:.3f} x the wheel data"
-                                + (f". To keep it: robot.wheel_radius_m = {k * float(self.cfg['robot']['wheel_radius_m']):.4f}" if abs(k - 1) > 0.03 else ""), "INFO", "ekf")
+                self._tag_used(o, t, fx, fy, fyaw, pre, zone_on)
             elif zone_on:
                 self.ekf.P[:2, :2] -= self.pose_error.S
-            if used:
-                self.sightings[o.id] = dict(pose=self.ekf.x.copy(), crumb_seq=self._crumb_base + len(self.crumbs), t=t)
-                if self.slam:
-                    sp, sy = self.ekf.tag_sigmas(o.range_m)
-                    self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
+        if tags:
+            self._joint_tags(tags, t)
+
+    def _tag_used(self, o, t, fx, fy, fyaw, pre, zone_on):
+        """A tag fix went into the filter (pre = the pose before it): tell everything that was placed with the old pose."""
+        self._rock_jump(pre, t)
+        if zone_on:
+            self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
+        self._map3d_anchor()                                # the open 3-D tiles move by the correction (nothing is redrawn)
+        self._terrain_anchor(pre)                           # so do the floor map's just-measured cells
+        n0 = sum(self.pose_error.measured.values())
+        self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m, pose=self.ekf.x[:2])
+        if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
+            for i in (0, 1):
+                self.ekf.P[i, i] = max(self.ekf.P[i, i], (0.5 * self.pose_error.floor) ** 2)
+        if sum(self.pose_error.measured.values()) != n0:
+            k = self.pose_error.factor("enc")
+            self._event(f"distance scale measured between tags: {k:.3f} x the wheel data"
+                        + (f". To keep it: robot.wheel_radius_m = {k * float(self.cfg['robot']['wheel_radius_m']):.4f}" if abs(k - 1) > 0.03 else ""), "INFO", "ekf")
+        self.sightings[o.id] = dict(pose=self.ekf.x.copy(), crumb_seq=self._crumb_base + len(self.crumbs), t=t)
+        if self.slam:
+            sp, sy = self.ekf.tag_sigmas(o.range_m)
+            self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
+
     def _rear(self, frame):
         """Tag sightings of the camera that looks backwards (adapters/rear_camera.py)."""
         d = frame.aux.get("rear_tags")
@@ -2469,6 +2530,8 @@ class AutonomyCore:
                 self._jump_t = t
                 self._event(f"pose jump {jm:.2f} m (pos std {self.ekf.pos_std:.2f} m)", "WARN", "ekf")
         ds, dth, osrc, noise, ds_cmd, enc_ok = self._odometry(frame, dt, t)
+        if f["imu"]:                          # no command, and the wheels (when they are counted) do not turn either
+            self._heading_still(t, dt, abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not (enc_ok and abs(self.odo.ds) + abs(self.odo.dth) > 1e-3))
         noise = self._odometry_watch(frame, t, dt, ds, dth, osrc, noise)
         osrc_key = osrc if osrc in ("enc", "imu", "vo", "vio") else "cmd"
         if self.mission.zone.active and self.cfg["ekf"].get("learn_scale", True):
@@ -2509,10 +2572,7 @@ class AutonomyCore:
             self.pose_error.moved(ds * math.cos(th) - dl * math.sin(th), ds * math.sin(th) + dl * math.cos(th), osrc_key)
             if f["imu"] and self.imu.fresh(t) and self.motion.valid:
                 self.pose_error.slid(dth, math.hypot(self.motion.roll, self.motion.pitch))
-            self.ekf.predict(ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dt, dl)
-            if f["imu"] and self.imu.fresh(t) and self.imu.world_yaw is not None:
-                # one yaw measurement per control step: the same information per second at any control rate (20 Hz = reference)
-                self.ekf.update_yaw(self.imu.world_yaw, sigma=self.imu.drift_sigma(t) * math.sqrt(max(REF_DT / dt, 1.0)))
+            self._filter_step(t, dt, ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dl)
             self._crumb()
             self._set_track("ekf", self.ekf.x)
         if frame.truth is not None:

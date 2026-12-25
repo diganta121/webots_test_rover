@@ -415,6 +415,28 @@ ekf:                           # pose filter (the section keeps its old name)
   tag_sigma_yaw_k: 0.015
   pair_fix: true               # two map tags in one frame: heading from the pair's positions (not each tag's orientation; 2026 rules allow
   pair_min_baseline_m: 0.5     # several tags in the start zone). Single-tag headings were 5-6 deg off (up to 17) in the simulator.
+  tag_heading:                 # zone missions with an IMU: position AND heading together from the tags (autonomy/tag_heading.py). Noise measured in two realistic
+                               # Webots runs (18 cm tags, 484 sightings at 3-8 m against the truth); UNVERIFIED on the rover
+    enabled: true              # false = the way before 2026-12-25 (position with the rover's own heading: a wrong heading confirmed itself)
+    bearing_deg: 0.7           # direction to a tag: scatter 0.5 deg + mount error
+    range_m: 0.03              # distance error: this ...
+    range_rel: 0.03            # ... + this share of the distance
+    lag_s: 0.04                # what is left in the picture's time stamp: x turn rate = more bearing error
+    share_s: 1.5               # pictures within this time share their errors and count as one
+    floor_yaw_deg: 0.7         # the heading is never called better than this (tags measured in by tape, camera mount)
+    near_sizes: 8.0            # nearer than this many tag sizes the tag's own angle counts, with this error at least ...
+    near_yaw_deg: 5.0
+    far_yaw_deg: 12.0          # ... farther away it flips; it helps only a heading that is worse than half of this
+    open_n: 5                  # this many pictures refused in a row, over at least open_s: the position is less sure than believed ...
+    open_s: 0.6
+    open_m: 0.4                # ... so this much is added to its uncertainty, and
+    open_deg: 8.0              # this much to the heading's, until the tags fit again
+    turn_rel: 0.01             # heading error per radian turned (gyro scale)
+    still_settle_s: 1.5        # standing: the heading's drift is learned from the time after this ...
+    still_min_s: 4.0           # ... when at least this long remains
+    still_prior_deg_min: 1.5   # what the drift may be before anything was learned (the rover's recordings: 0, 0.3 and 4.1; NOT imu.yaw_drift_deg_per_min)
+    still_noise_deg: 0.25      # heading noise while standing
+    still_max_deg_min: 8.0     # more than this is no drift: somebody turns the rover
   gate_chi2: 16.3              # 3 dof, p=0.999
   trusted_pos_std_m: 0.35
   tag_max_range_m: 6.0
