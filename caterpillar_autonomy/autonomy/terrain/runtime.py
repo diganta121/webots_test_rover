@@ -403,9 +403,9 @@ class TerrainRuntime:
             self.classes = np.where(m, np.uint8(self._class_consts().OBSTACLE), self.classes)
             self.seen_now = self.seen_now | m
 
-    def _remember_craters(self, craters, c, odo, t):
-        """Craters of the robot-frame crop `c` into the edge layer of the local map: it goes on when the measured cells are forgotten (local.keep_s)."""
-        iy, ix = np.nonzero(craters)
+    def _remember_things(self, things, c, odo, t):
+        """Craters and steps of the robot-frame crop `c` into the edge layer of the local map: it goes on when the measured cells are forgotten (local.keep_s)."""
+        iy, ix = np.nonzero(things)
         if not len(ix) or odo is None:
             return
         x, y = c.cell_to_world(ix, iy)
@@ -664,8 +664,8 @@ class TerrainRuntime:
         """Lethal cells of the robot-frame local map near the robot, as robot-frame points for the safety corridor."""
         half = float(self.tc.get("safety_half_m", 1.5))
         odo = core.hist.pose_at(t) if core.hist is not None else None
-        holes = None                                            # craters seen now (judge of the route only)
-        c = self.local.crop(odo, half, ("h", "var", "seen", "last_t", "terr", "hid", "hid_t"))
+        keep = None                                             # craters and steps seen now (judge of the route only)
+        c = self.local.crop(odo, half, ("h", "var", "seen", "last_t", "terr", "looks", "hid", "hid_t"))
         if self.trav_local is not None:
             c = c.despeckled()
             by_class = bool((self.tc.get("route") or {}).get("enabled", False) and self._classify)
@@ -683,7 +683,11 @@ class TerrainRuntime:
                 if doubt is not None:
                     thing &= ~doubt
                 m = c.seen & (thing | (slope > math.radians(float(self.tc["route"]["stop_slope_deg"]))))
-                holes = c.seen & thing & (cls == K.CRATER)
+                keep = cls == K.CRATER
+                looks = int(self.tc["hidden"]["step_looks"])
+                if looks > 0:                                 # an edge at the wheels is in the camera's blind zone: forgotten after keep_s, the rover drove over it
+                    keep |= (cls == K.OBSTACLE) & (c.looks >= looks)
+                keep &= c.seen & thing
             else:
                 m = self.trav_local.lethal & c.seen
                 r = getattr(self.trav_local, "reason", None)
@@ -697,8 +701,8 @@ class TerrainRuntime:
             m = c.seen & ((h > float(self.limits["max_step_m"])) | (h < -float(self.limits["max_drop_m"])))
         if self.tc["hidden"]["enabled"]:
             m = m | c.hidden(self.tc["hidden"]["looks"], t, self.tc["hidden"]["keep_s"])
-            if holes is not None:
-                self._remember_craters(holes, c, odo, t)
+            if keep is not None:
+                self._remember_things(keep, c, odo, t)
         iy, ix = np.nonzero(m)
         if len(ix) == 0:
             return np.zeros((0, 2))
