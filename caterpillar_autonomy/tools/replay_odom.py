@@ -108,7 +108,8 @@ class Attitude:
 
 
 # -------------------------------------------------------------------------------------------------------------------- extract
-def extract(path, out, start=0.0, secs=None, long_s=1.0, tags=True, quiet=False):
+def extract(path, out, start=0.0, secs=None, long_s=1.0, tags=True, quiet=False, att_age=0.0):
+    """att_age: level every picture with the attitude of this many seconds earlier (what the rover has when its IMU data come late)."""
     import cv2
 
     from autonomy.vision import CameraModel, TagDetector, to_gray
@@ -140,7 +141,7 @@ def extract(path, out, start=0.0, secs=None, long_s=1.0, tags=True, quiet=False)
         st["ran"] = t_img
         full = to_gray(cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR))
         g = cv2.resize(full, (st["small"].width, st["small"].height), interpolation=cv2.INTER_AREA) if k_small < 1.0 else full
-        att, fl = attitude(t_img), fit_floor(d, st["fitted"][0])
+        att, fl = attitude(t_img - att_age), fit_floor(d, st["fitted"][0])
         for m in MODES:
             if m not in vo:
                 vo[m] = GroundVO(vcfg, st["small"])
@@ -398,6 +399,9 @@ def run_fusion(a, att, cfg, ds, base, m="depth", yaw="live", delay=0.08):
     """OdomFuse over the recording. ds: distance per control step of the base source. delay: picture work in the vision worker.
     Returns (t, per step (fused forward, fused sideways, base forward), fuser, log lines, what became of the answers)."""
     T, dt, dth = base_steps(a, att, yaw)
+    k = np.searchsorted(np.maximum.accumulate(a["imu"][:, 11]), T, side="right") - 1
+    yaw_t = np.maximum.accumulate(a["imu"][np.maximum(k, 0), 0]) if yaw == "live" else T
+    late = cfg["odometry"]["fuse"].get("late_imu")
     logs, used = [], collections.Counter()
     fz = OdomFuse(cfg, lambda msg, *q, **k: logs.append(msg))
     c = cfg["odometry"]["fuse"]
@@ -415,7 +419,7 @@ def run_fusion(a, att, cfg, ds, base, m="depth", yaw="live", delay=0.08):
                 continue
             r, p, _ = att.at(np.array([v["t_prev"], v["t"]]))
             meas.append(("front", vo_measurement(v, c, math.degrees(float(np.hypot(r, p).max())), math.degrees(float(max(abs(r[1] - r[0]), abs(p[1] - p[0])))))))
-        o = fz.step(t, max(min(dt[i], 0.5), 1e-3), float(ds[i]), float(dth[i]), base, meas, True)
+        o = fz.step(t, max(min(dt[i], 0.5), 1e-3), float(ds[i]), float(dth[i]), base, meas, True, yaw_t=float(yaw_t[i]) if late else None)
         if meas:
             s = fz.src["front"]
             used["used" if s.t_used == s.t else s.reason if s.reason not in ("", "ok") else "dropped" if s.dropped else "gated"] += len(meas)
@@ -692,11 +696,12 @@ def main():
     e.add_argument("--secs", type=float)
     e.add_argument("--long", type=float, default=1.0)
     e.add_argument("--no-tags", action="store_true")
+    e.add_argument("--att-age", type=float, default=0.0, help="use attitudes this many seconds too old, as with late IMU data")
     r = s.add_parser("report")
     r.add_argument("npz")
     o = p.parse_args()
     if o.cmd == "extract":
-        extract(o.recording, o.out, o.start, o.secs, o.long, not o.no_tags)
+        extract(o.recording, o.out, o.start, o.secs, o.long, not o.no_tags, att_age=o.att_age)
     else:
         report(load(o.npz))
 

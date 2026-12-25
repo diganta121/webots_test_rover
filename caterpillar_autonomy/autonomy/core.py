@@ -1109,9 +1109,9 @@ class AutonomyCore:
         return ds, dth, src, scale, ds_cmd, enc_ok
 
     def _attitude(self, t):
-        """(roll, pitch) at time t from the control steps around it; None when the IMU says nothing."""
-        L = list(self._att_log)
-        if not L or not L[0][0] - 0.1 <= t <= L[-1][0] + 0.1:
+        """(roll, pitch) at time t from the control steps around it; None when the IMU says nothing. odometry.fuse.late_imu: the last one stands in for up to attitude_max_age_s."""
+        L, c = list(self._att_log), self.cfg["odometry"]["fuse"]
+        if not L or not L[0][0] - 0.1 <= t <= L[-1][0] + (float(c["attitude_max_age_s"]) if c["late_imu"] else 0.1):
             return None
         for i in range(len(L) - 1, 0, -1):
             if L[i - 1][0] <= t:
@@ -1191,7 +1191,8 @@ class AutonomyCore:
                 b = self._lodo_base or (fz.S, fz.TH)
                 self._lodo_base = (fz.S, fz.TH)
                 meas.append(("lidar", self.lodo.update(frame.lidar.xy, float(frame.lidar.t), ((fz.S - b[0]) * fz.x[0], 0.0, fz.TH - b[1]))))
-            out = fz.step(t, dt, ds, dth, src, meas, self.yaw_src in ("imu", "imu-rate"), base_ok=self.health.state == "OK" and not self.guard.enc_dead)
+            out = fz.step(t, dt, ds, dth, src, meas, self.yaw_src in ("imu", "imu-rate"), base_ok=self.health.state == "OK" and not self.guard.enc_dead,
+                          yaw_t=float(frame.imu.t) if c["late_imu"] and self.yaw_src in ("imu", "imu-rate") and frame.imu is not None else None)
             if meas:
                 line = "; ".join(fz.problems())
                 if line:

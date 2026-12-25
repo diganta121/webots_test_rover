@@ -491,6 +491,13 @@ odometry:
     quality_min: 0.12          # below: not an answer
     quality_overrule: 0.6      # needed on average to contradict sound wheels
     creep_mps: 0.15            # wheels slower than this: one source alone that says "standing" does not win
+    slip_way_m: 0.6            # a small slip is judged over this much driving (depth camera only) ...
+    slip_tol: 0.06             # ... and corrected when the wheels counted more than this share too much, beyond the scatter of the answers
+    slip_view: 0.5             # ... by answers whose view (features, their spread, turn rate) is at least this good; the noise of one answer does not count here
+    slip_catch_up_m: 0.15      # ... the way counted too much until it was noticed is taken back, at most this
+    late_imu: false            # IMU data that come late (0.34 s in the recording of 2026-12-16) are used by their time stamps. OFF: measured on that recording only, not driven yet
+    attitude_max_age_s: 0.5    # a picture newer than the newest IMU sample is levelled with that sample when it is at most this old, else the floor model has to do
+    hold_yaw_s: 0.6            # a picture waits at most this long for the IMU data of its moment (they came 0.34 s late on the rover)
     key_m: 0.25                # LiDAR: a new reference scan after this distance ...
     key_deg: 12.0              # ... or this turn
   # odometry watch (autonomy/odomwatch.py, docs/ODOMETRY_AUDIT.md)

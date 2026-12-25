@@ -145,7 +145,7 @@ class SmoothWallTests(unittest.TestCase):
     """Webots 2026-12-25, easy 3, t = 372-389: creeping and turning in front of the smooth arena wall. 34-53 features instead of 100, the picture 'stands', the wheels are sound:
     the position went 14 cm wrong in half a metre."""
 
-    def drive(self, n_feat, k, v=0.10, w=0.13, **extra):
+    def drive(self, n_feat, k, v=0.10, w=0.13, way=0.5, **extra):
         f, tot = OdomFuse(CFG), 0.0
         def go(t0, n, v, w, k, feat, **more):
             tot = 0.0
@@ -155,7 +155,7 @@ class SmoothWallTests(unittest.TestCase):
                 tot += f.step(t, DT, v * DT, w * DT, "enc", [("front", vo_measurement(raw, CFG["odometry"]["fuse"]))])["ds"]
             return tot
         go(0.0, 60, 0.3, 0.0, 1.0, 110, cells=20, spread=0.4, rms=0.005)          # proven on this ground
-        n = int(0.5 / v / DT)
+        n = int(way / v / DT)
         return f, go(10.0, n, v, w, k, n_feat, **{**dict(cells=9, spread=0.2, rms=0.01), **extra}), n * v * DT
 
     def test_a_weak_answer_does_not_overrule_sound_wheels(self):
@@ -164,9 +164,14 @@ class SmoothWallTests(unittest.TestCase):
             self.assertAlmostEqual(got, true, delta=0.02, msg=(feat, k))
             self.assertGreater(float(f.x[0]), 0.95)
 
-    def test_standing_at_a_crawl_does_not_win_alone_even_with_many_features(self):
-        _, got, true = self.drive(120, 0.2, w=0.0, cells=20, spread=0.4)
+    def test_standing_at_a_crawl_wins_only_after_a_longer_way(self):
+        """0.10 m/s is the real rover's normal speed (recording of 2026-12-16): wheels that turn on the spot there must be found, but not by a few pictures."""
+        _, got, true = self.drive(120, 0.2, w=0.0, way=0.25, cells=20, spread=0.4)
         self.assertAlmostEqual(got, true, delta=0.02)
+        _, got, true = self.drive(120, 0.2, w=0.0, way=3.0, cells=20, spread=0.4)
+        self.assertLess(got, 0.45 * true)
+        _, got, true = self.drive(45, 0.2, w=0.0, way=3.0)                            # the smooth wall: too few features, however long it goes on
+        self.assertAlmostEqual(got, true, delta=0.05)
 
     def test_a_good_answer_still_corrects_a_real_slip(self):
         _, got, true = self.drive(120, 0.7, v=0.3, w=0.0, cells=20, spread=0.4)
@@ -194,6 +199,110 @@ class SmoothWallTests(unittest.TestCase):
             vo._motion3d(px, px, None, None, out)
             self.assertTrue(out["ok"], out.get("reason"))
             self.assertEqual(out["spread"] < 0.02, line)
+
+
+class SmallSlipTests(unittest.TestCase):
+    """Realistic Webots runs, 2026-12-25: the wheels counted 17 % too much, the depth camera was right to 1-2 %, and half of the error stayed: every answer lay inside agree_tol."""
+
+    def drive(self, wheel, camera, secs=60.0, v=0.2, mode="depth", feat=120, noise=0.004):
+        r, f, tot = np.random.default_rng(1), OdomFuse(CFG), 0.0
+        for i in range(1, int(secs / DT) + 1):
+            t = i * DT
+            k = 1.0 if t < 4.0 else wheel                                         # the camera proves itself first
+            raw = dict(ok=True, dx=v * DT * camera + r.normal(0, noise), dy=0.0, dth=0.0, inliers=feat, ratio=0.85, t_prev=t - DT, t=t, cx=None, cy=None, reason="ok", mode=mode,
+                       cells=20, spread=0.4, rms=0.04)                                  # noisy single answers: rms 4 cm, quality 0.5
+            tot += f.step(t, DT, v * DT * k, 0.0, "enc", [("front", vo_measurement(raw, CFG["odometry"]["fuse"]))])["ds"]
+        return tot / (v * DT * int(secs / DT)), f
+
+    def test_a_slip_of_12_and_17_percent_is_found(self):
+        for k in (1.12, 1.17):
+            got, _ = self.drive(k, 1.0)
+            self.assertAlmostEqual(got, 1.0, delta=0.035, msg=k)
+
+    def test_the_camera_s_own_few_percent_do_not_move_sound_wheels(self):
+        for k in (0.96, 1.04, 1.10):                                              # 1.10: a wheel never counts too little, so the camera is wrong
+            got, f = self.drive(1.0, k, noise=0.002)
+            self.assertAlmostEqual(got, 1.0, delta=0.01, msg=k)
+            self.assertFalse(f.src["front"].slips)
+        got, _ = self.drive(1.0, 0.96)                                            # answers twice as noisy: its bias may get in, but never more than that
+        self.assertGreater(got, 0.955)
+
+    def test_the_floor_model_and_a_poor_view_cannot_claim_a_small_slip(self):
+        for more in (dict(mode="floor"), dict(feat=40)):
+            got, f = self.drive(1.12, 1.0, **more)
+            self.assertFalse(f.src["front"].slips, more)
+            self.assertAlmostEqual(got, 1.0 + 0.12 * 56 / 60, delta=0.02, msg=more)
+
+
+class LateImuTests(unittest.TestCase):
+    """Recording of 2026-12-16: the IMU data came 0.34 s late, with the right time stamps."""
+
+    def drive(self, late, stamps):
+        f, side, n = OdomFuse(CFG), 0.0, 0
+        yaw = lambda t: 0.25 * math.sin(1.2 * max(t, 0.0))                               # noqa: E731  swinging left and right on the spot
+        steps = int(40 / DT)
+        for i in range(1, steps + 1):
+            t = i * DT
+            th = yaw(t) - yaw(t - DT)
+            raw = dict(ok=True, dx=0.0, dy=0.0, dth=th, inliers=120, ratio=0.9, t_prev=t - DT, t=t, cx=1.5, cy=0.3, reason="ok", mode="depth", cells=20, spread=0.4, rms=0.005)
+            o = f.step(t, DT, 0.0, yaw(t - late) - yaw(t - DT - late), "enc", [("front", vo_measurement(raw, CFG["odometry"]["fuse"]))], yaw_t=t - late if stamps else None)
+            side += abs(o["dl"])
+            n = max(n, len(f.held))
+        return side, n
+
+    def test_the_turn_is_taken_from_the_moment_of_the_picture(self):
+        wrong, _ = self.drive(0.34, False)
+        right, held = self.drive(0.34, True)
+        self.assertGreater(wrong, 0.3)
+        self.assertLess(right, 0.05 * wrong)
+        self.assertLessEqual(held, 0.34 / DT + 2)
+
+    def test_data_that_are_not_late_wait_for_nothing(self):
+        for stamps in (True, False):
+            side, held = self.drive(0.0, stamps)
+            self.assertEqual(held, 0)
+            self.assertLess(side, 0.02)
+
+    def test_a_silent_imu_holds_a_picture_only_for_a_moment(self):
+        f = OdomFuse(CFG)
+        for i in range(1, 40):
+            t = i * DT
+            raw = dict(ok=True, dx=0.02, dy=0.0, dth=0.0, inliers=120, ratio=0.9, t_prev=t - DT, t=t, cx=1.5, cy=0.0, reason="ok", mode="depth", cells=20, spread=0.4, rms=0.005)
+            f.step(t, DT, 0.02, 0.0, "enc", [("front", vo_measurement(raw, CFG["odometry"]["fuse"]))], yaw_t=0.5)
+        self.assertLess(len(f.held), float(CFG["odometry"]["fuse"]["hold_yaw_s"]) / DT + 2)
+        self.assertGreater(f.src["front"].t_used, 1.0)
+
+    def test_an_attitude_a_little_too_old_is_better_than_none(self):
+        import collections
+        import types
+        from autonomy.core import AutonomyCore
+        fuse = dict(CFG["odometry"]["fuse"], late_imu=True)
+        k = types.SimpleNamespace(cfg=dict(odometry=dict(fuse=fuse)), _att_log=collections.deque([(1.0, 0.01, 0.02), (1.1, 0.02, 0.04)]))
+        self.assertEqual(AutonomyCore._attitude(k, 1.44), (0.02, 0.04))
+        self.assertIsNone(AutonomyCore._attitude(k, 1.7))
+        self.assertAlmostEqual(AutonomyCore._attitude(k, 1.05)[1], 0.03)
+        fuse["late_imu"] = False
+        self.assertIsNone(AutonomyCore._attitude(k, 1.44))
+        self.assertFalse(CFG["odometry"]["fuse"]["late_imu"])
+
+
+class DriftSplitTests(unittest.TestCase):
+    """tools/drift_split.py: each kind of error lands in its own column."""
+
+    def test_each_cause_has_its_column(self):
+        from tools.drift_split import split
+        t = np.arange(0, 40, 0.25)
+        x = 0.2 * t
+        for col, P in ((5, np.c_[1.1 * x, 0 * x, 0 * x]), (6, np.c_[x, 0.05 * x, 0 * x]), (4, np.c_[x * math.cos(0.1), x * math.sin(0.1), 0 * x + 0.1])):
+            A = np.c_[t, P, x, 0 * x, 0 * x, 0 * t]
+            r = split(A)[0]
+            self.assertAlmostEqual(r[col], r[3], delta=0.001)
+            self.assertAlmostEqual(sum(r[4:7]) - r[col], 0.0, delta=0.001)
+        A[80:, 7] = 1                                            # a tag fix in the middle: two stretches, the step of the fix belongs to neither
+        A[80:, 1] += 5.0
+        R = split(A, secs=15.0)
+        self.assertEqual(len(R), 2)
+        self.assertLess(R[:, 3].max(), 1.0)
 
 
 class DepthMotionTests(unittest.TestCase):

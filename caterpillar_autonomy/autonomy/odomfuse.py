@@ -33,6 +33,9 @@ class Source:
         self.weights = collections.deque(maxlen=5)              # quality of the last answers that contradicted the wheels
         self.recent, self.sides = collections.deque(maxlen=10), collections.deque(maxlen=20)      # the last (forward, by the wheels), (sideways, seconds)
         self.proof, self.proven = {}, set()     # depth: kinds of ground on which it agreed with the wheels
+        self.view = 1.0                         # quality without the noise of the single answer: what could make ALL answers wrong the same way
+        self.slips, self.late = False, 0.0      # wheels that count a little too much; what they counted too much until that was noticed
+        self.way = collections.deque()          # [forward, by the wheels, sigma, corrected the way] of the last slip_way_m of driving
         self.bias = [0.0, 0.0]                  # running mean of the last differences (forward, sideways) in sigmas
 
     @property
@@ -54,6 +57,8 @@ class OdomFuse:
         self._reset(None)
         self.fresh_t = -math.inf
         self.dl_total = 0.0
+        self.turns = collections.deque(maxlen=400)              # (time of the IMU sample, turn so far)
+        self.held = []                                          # answers that wait until the turn of their moment has come in
 
     def _reset(self, base):
         p = float((self.c["prior"] or {}).get(base, 0.15))
@@ -75,6 +80,17 @@ class OdomFuse:
                 return [p + f * (q - p) for p, q in zip(a, e)]
         return b[0]
 
+    def _turn(self, t):
+        """The turn so far at time t, by the time stamps of the IMU."""
+        q = self.turns
+        if t >= q[-1][0]:
+            return q[-1][1]
+        for i in range(len(q) - 1, 0, -1):
+            if q[i - 1][0] <= t:
+                a, b = q[i - 1], q[i]
+                return a[1] + (t - a[0]) / max(b[0] - a[0], 1e-9) * (b[1] - a[1])
+        return q[0][1]
+
     def _shift(self, t0, t1, d):
         """The way driven between t0 and t1 was longer by d = (forward, sideways, turn) than believed: a ramp inside, the whole of it after."""
         for i in range(len(self.buf) - 1, -1, -1):
@@ -86,8 +102,10 @@ class OdomFuse:
                 e[3 + k] += f * d[k]
 
     # ---------------------------------------------------------------- one control step
-    def step(self, t, dt, ds, dth, base, meas=(), imu_yaw=True, base_ok=True):
+    def step(self, t, dt, ds, dth, base, meas=(), imu_yaw=True, base_ok=True, yaw_t=None):
         """(ds, dth) = this step from the base source. meas: list of (source, dict(t_prev, t, dx, dy, dth, ok, sx, sy, sth, cx, cy, reason)).
+        yaw_t: time of the IMU sample behind dth. The rover's IMU data came 0.34 s late (recording of 2026-12-16): booked at the step's own time, the turn of a picture's interval was the
+        wrong one, and the lever of the features (1-2 m ahead) made sideways motion of it, 0.26 m per 20 s that nobody drove. A picture waits (hold_yaw_s) for its IMU data.
         Returns dict(ds, dl, dth, visual, noise): the step to drive the pose with."""
         c = self.c
         self.base_ok = bool(base_ok)
@@ -97,7 +115,12 @@ class OdomFuse:
             self.buf.append([t - dt, 0.0, 0.0, 0.0, 0.0, 0.0])
         self.S += ds
         self.TH += dth
-        if not meas and self._still(ds, dth):                   # standing: nothing to learn, nothing to forget (cheap)
+        ty = t if yaw_t is None or not t - 2.0 < yaw_t <= t else float(yaw_t)
+        if not self.turns or ty > self.turns[-1][0]:
+            self.turns.append((ty, self.TH))
+        else:
+            self.turns[-1] = (self.turns[-1][0], self.TH)
+        if not meas and not self.held and self._still(ds, dth):                   # standing: nothing to learn, nothing to forget (cheap)
             self.buf.append([t, self.S, self.TH, *self.buf[-1][3:6]])
             return dict(ds=0.0, dl=0.0, dth=dth, visual=t - self.fresh_t <= float(c["hold_s"]), noise=self._noise())
         fresh = t - self.fresh_t <= float(c["hold_s"])
@@ -114,7 +137,10 @@ class OdomFuse:
         b = self.buf[-1]
         was = b[3:6]
         self.buf.append([t, self.S, self.TH, b[3] + self.x[0] * ds + self.x[1] * dt, b[4] + self.x[2] * dt, b[5] + dth + (0.0 if imu_yaw else self.x[3] * dt)])
-        for name, m in sorted((q for q in meas if q[1] is not None), key=lambda q: float(q[1].get("t") or 0.0)):
+        self.held = sorted(self.held + [(n, m, t) for n, m in meas if m is not None], key=lambda q: float(q[1].get("t") or 0.0))
+        ready = self.turns[-1][0] + (0.005 if t - ty > 0.02 else 1.0) if imu_yaw else math.inf      # IMU data that are not late: nothing waits
+        while self.held and (float(self.held[0][1].get("t") or 0.0) <= ready or t - self.held[0][2] > float(c["hold_yaw_s"])):
+            name, m, _ = self.held.pop(0)
             self._measure(name, m, t, imu_yaw)
         now = self.buf[-1]
         out = dict(ds=now[3] - was[0], dl=now[4] - was[1], dth=now[5] - was[2])
@@ -129,6 +155,33 @@ class OdomFuse:
 
     def _noise(self):
         return 1.5 if any(s.dropped for s in self.src.values()) else 1.0
+
+    def _slips(self, s, D, dS, sigma):
+        """True when the depth camera has measured clearly less way than the wheels over the last slip_way_m. Wheels that slip a little count too much, never too little: 8-15 % of the
+        way stayed in the position because each answer lay inside agree_tol (Webots, realistic wheels, 2026-12-25)."""
+        c = self.c
+        if s.mode != "depth" or s.view < float(c["slip_view"]):
+            return s.slips
+        s.way.append([D, dS, sigma, False])
+        S = sum(abs(q[1]) for q in s.way)
+        while len(s.way) > 1 and S - abs(s.way[0][1]) >= float(c["slip_way_m"]):
+            S -= abs(s.way.popleft()[1])
+        if S < 0.9 * float(c["slip_way_m"]):
+            return False
+
+        def lost(way):                                          # share of the wheels' way that the rover did not drive, and its scatter
+            a, b, e = (sum(q) for q in zip(*((x if y >= 0 else -x, abs(y), z * z) for x, y, z, _ in way)))
+            return 1.0 - a / max(b, 1e-6), math.sqrt(e) / max(b, 1e-6)
+        way, run, k = list(s.way), 0.0, 0
+        while run < 0.5 * S:
+            run, k = run + abs(way[k][1]), k + 1
+        was, tol, (r, e) = s.slips, float(c["slip_tol"]) * (0.5 if s.slips else 1.0), lost(way)
+        # in both halves of the way: a few wrong pictures in front of a wall are over before that
+        s.slips = r > tol + e and (was or min(lost(way[:k])[0], lost(way[k:] or way)[0]) > 0.5 * tol)
+        if s.slips and not was:                                 # the way on which it was found out was too long as well
+            lim = float(c["slip_catch_up_m"])
+            s.late = min(max(sum(q[0] - q[1] for q in list(s.way)[:-1] if not q[3]), -lim), lim)
+        return s.slips
 
     def _grow(self):
         """The process noise of all steps since the last measurement into P."""
@@ -156,6 +209,8 @@ class OdomFuse:
             return None
         dS, dTH = p1[1] - p0[1], p1[2] - p0[2]
         dx, dy, th = float(m["dx"]), float(m["dy"]), float(m["dth"])
+        if imu_yaw:
+            dTH = self._turn(t1) - self._turn(t0)
         if imu_yaw and m.get("cx") is not None:                 # keep the IMU's turn: solve the shift again for it (the features turn about their centre)
             cx, cy = float(m["cx"]), float(m["cy"])
             dx += (math.cos(th) - math.cos(dTH)) * cx - (math.sin(th) - math.sin(dTH)) * cy
@@ -169,6 +224,7 @@ class OdomFuse:
         s.usual += max(1.0 / s.n_seen, 0.005) * (s.inliers - s.usual)
         few = min(s.inliers / min(max(s.usual, 25.0), float(c["quality_inliers"])), 1.0) if s.name != "lidar" else 1.0
         s.quality *= few
+        s.view = float(m.get("view", 1.0)) * (min(s.inliers / float(c["quality_inliers"]), 1.0) if s.name != "lidar" else 1.0)
         if s.quality < float(c["quality_min"]):
             s.ok, s.reason, s.t_ok = False, f"not usable here: {s.inliers} features, badly spread or turning", -math.inf
             return None
@@ -201,18 +257,21 @@ class OdomFuse:
                 differs = abs(sD / sS - 1.0) >= float(c["agree_tol"]) * (2.0 if turning else 1.0)
             else:                                               # the wheels (nearly) stand: a rover that moves all the same is sliding
                 differs = abs(sD - sS) >= 0.5 * way
-            if not differs:
+            slips = self._slips(s, D, dS, float(m["sx"]))        # a slip of a few per cent is seen only over a longer way
+            if not differs and not slips:
                 D = dS
             else:
                 s.weights.append(s.quality)
                 alone = not any(q is not s and not q.dropped and t1 - q.t_used < 1.0 and q.ratio is not None and abs(q.ratio - sD / sS if abs(sS) > 1e-9 else 9.0) < tol0
                                 for q in self.src.values())
-                creeping = abs(sS) > 0.2 * way and 0.02 < abs(dS) / dT < float(c["creep_mps"]) and sD / sS < 0.6
-                if float(np.mean(s.weights)) < float(c["quality_overrule"]) or (creeping and alone):
+                creeping = not slips and abs(sS) > 0.2 * way and 0.02 < abs(dS) / dT < float(c["creep_mps"]) and sD / sS < 0.6
+                if (not slips and float(np.mean(s.weights)) < float(c["quality_overrule"])) or (creeping and alone):
                     # Too weak a witness against sound wheels (few features on a smooth wall while turning; "standing" at a crawl). Really spinning wheels are
                     # found by the slower check of the core (_wheelspin), which goes on because this answer does not count as a look.
                     s.reason = "too weak a witness against the wheels here"
                     return None
+                if s.way and s.way[-1][0] == D:
+                    s.way[-1][3] = True                         # this answer corrects the way by itself: nothing to catch up later
             if abs(sL) < 0.4 * way or abs(sL) / sT < float(c["agree_side_mps"]):
                 Lat = 0.0
         H = np.array([[dS, dT, 0.0, 0.0], [0.0, 0.0, dT, 0.0], [0.0, 0.0, 0.0, dT]])
@@ -255,6 +314,9 @@ class OdomFuse:
         lim = float(c["max_step_m"])
         self._shift(t0, t1, (min(max(g[0] * (D - (p1[3] - p0[3])), -lim), lim), min(max(g[1] * (Lat - (p1[4] - p0[4])), -lim), lim),
                              0.0 if imu_yaw else 0.5 * g[1] * (th - (p1[5] - p0[5]))))
+        if base_ok and s.late:
+            self._shift(t0, t1, (s.late, 0.0, 0.0))
+            s.late = 0.0
         s.t_used = t1
 
     # ---------------------------------------------------------------- who is the odd one out
@@ -329,6 +391,7 @@ def vo_measurement(v, c, tilt_deg=0.0, d_tilt_deg=0.0):
     good = 1.0 / (1.0 + (w / float(c["quality_turn"])) ** 2)
     if v.get("cells") is not None:
         good *= min(v["cells"] / float(c["quality_cells"]), 1.0) * min(v["spread"] / float(c["quality_spread_m"]), 1.0)
+    view = good                                                 # noise averages out over many answers, a bad view does not
     if v.get("rms") is not None:
         good /= max(1.0, float(v["rms"]) / 0.02)
     f = 1.0 / max(float(v.get("ratio") or 0.0), 0.3)
@@ -340,7 +403,7 @@ def vo_measurement(v, c, tilt_deg=0.0, d_tilt_deg=0.0):
     else:                                                       # measured on rendered hills: 4-6 mm along, 4-13 mm sideways per picture
         s0 = max(s0, float(c["sigma_depth_m"]))
     s0 /= math.sqrt(max(good, 0.05))
-    return dict(v, quality=good, slope=tilt_deg > float(c["level_deg"]), sx=math.hypot(s0, rel * float(v["dx"])), sy=2.0 * math.hypot(s0, rel * float(v["dx"]) * 0.5),
+    return dict(v, quality=good, view=view, slope=tilt_deg > float(c["level_deg"]), sx=math.hypot(s0, rel * float(v["dx"])), sy=2.0 * math.hypot(s0, rel * float(v["dx"]) * 0.5),
                 sth=0.004 * f + 0.05 * abs(float(v["dth"])))
 
 
