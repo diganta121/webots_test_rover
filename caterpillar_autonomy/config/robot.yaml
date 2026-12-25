@@ -1363,7 +1363,7 @@ sensor_guard:                  # sensors that keep talking but lie (autonomy/sen
   doubt_v_mps: 0.1             # ... this speed; and not forward at all when the floor is off by more than ...
   hill_m: 0.35                 # ... this height, more than any ground we drive on
   noise_rel: 0.04              # neighbouring pixels of the floor differ by this share of the distance = noise: stand (real pictures: at most 0.007)
-  enc_jump: 1.6                # wheels suddenly count this many times more for the same command / the same IMU turn: divide by it (healthy: +-10 %)
+  enc_jump: 1.6                # wheels suddenly count this many times more for the same command: divide by it; the next turn confirms it or takes it back (healthy: +-10 %)
 
 watchdog:
   enabled: true

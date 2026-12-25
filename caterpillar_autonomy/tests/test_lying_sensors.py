@@ -212,6 +212,33 @@ class DoubleCounts(unittest.TestCase):
             self.drive(1.5, v=0, w=float(rng.choice([-0.8, 0.8])), skid=1.2 * float(rng.uniform(0.9, 1.1)))
             self.assertEqual(self.g.enc_k, 1.0, i)
 
+    def test_slip_alone_is_no_double_count(self):
+        """Webots easy3 with rover errors, 2026-12-25: told -1.2 rad/s, the wheels did it, the rover turned with -0.54 on a hill: "1.8 x", later 2.7 x and 2.1 x."""
+        self.drive(3, v=0, w=-1.2)
+        self.drive(6)
+        for real, skid in ((0.45, 2.3), (0.3, 3.4), (0.4, 2.6)):
+            self.drive(6, v=0, w=-1.2, real=real, skid=skid)
+            self.assertEqual(self.g.enc_k, 1.0, real)
+            self.drive(3)
+            self.assertEqual(self.g.enc_k, 1.0, real)
+
+    def test_standing_wheels_are_no_reference(self):
+        """Same run, t = 486 s: reversing after a stalled wheel, "2680206.9 x"."""
+        self.drive(3, v=0, w=0.8)
+        self.drive(12, v=-0.16, real=1e-6)
+        for real in (0.5, 1.0):
+            self.drive(4, v=-0.16, real=real)
+            self.assertEqual(self.g.enc_k, 1.0, real)
+        self.drive(12, v=-0.16)
+        self.drive(3, v=-0.16, k=2.0)                                                   # a real one is still found afterwards
+        self.assertAlmostEqual(self.g.enc_k, 2.0, delta=0.1)
+
+    def test_an_impossible_factor_is_not_used(self):
+        self.drive(3, v=0, w=0.8)
+        self.drive(6)
+        self.drive(3, k=50.0)
+        self.assertEqual(self.g.enc_k, 1.0)
+
 
 class InTheCore(IsolatedTest):
     """A tour in the simulator: the wrong pictures reach nobody, the rover stands, and it drives on when they are right again."""

@@ -12,7 +12,7 @@ from collections import deque
 import numpy as np
 
 DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0, side_way_m=0.2,
-                look_s=0.2, looks=3, noise_rel=0.04, floor_k=1.4, hill_m=0.35, doubt_way_m=2.0, doubt_v_mps=0.1, enc_jump=1.6)
+                look_s=0.2, looks=3, noise_rel=0.04, floor_k=1.4, hill_m=0.35, doubt_way_m=2.0, doubt_v_mps=0.1, enc_jump=1.6, enc_max=4.5, enc_ref_min=0.2)
 WRONG = "all distances of the depth camera are wrong"
 
 
@@ -250,7 +250,9 @@ class SensorGuard:
     def encoder_scale(self, ds, dth, v_cmd, w_cmd, dyaw, dt):
         """The wheels suddenly count double: twice the way at the SAME command, twice the turn for the same IMU turn. ds, dth: as counted. -> distance counted
         too much before this was noticed (m). enc_k: divide by this. Only 'too much' is judged: too little is a slipping or blocked wheel.
-        The command alone says nothing (the real rover drove 2.3 x as fast as told), only a jump of the ratio does."""
+        The command alone says nothing (the real rover drove 2.3 x as fast as told), only a jump of the ratio does. A turn alone
+        raises no alarm: slipping wheels also turn twice as far as the IMU says (Webots 2026-12-25: 1.26 and 0.54 rad/s). It confirms or takes back what
+        a straight run found. A stretch with (nearly) standing wheels is no reference: one gave the factor 2680206."""
         c = self.c
         if not c["enabled"] or dt <= 0:
             return 0.0
@@ -263,10 +265,12 @@ class SensorGuard:
                 q, self.pivot = self.pivot[0] / self.pivot[1], None
                 ref = float(np.median(self.pivots)) if len(self.pivots) >= 2 else None
                 if ref is None or q < 1.25 * ref:
-                    self.pivots.append(q)
+                    if q > c["enc_ref_min"]:
+                        self.pivots.append(q)
                     self.enc_k, self.enc_sure, self.fast = 1.0, True, []         # counts right (again), or the rover really drives faster
-                elif q > c["enc_jump"] * ref:
-                    self.enc_k, self.enc_sure = q / ref, True
+                elif self.enc_k != 1.0 and c["enc_jump"] * ref < q <= c["enc_max"] * ref:
+                    self.enc_sure = True
+                    self.enc_k = q / ref if abs(q / ref / self.enc_k - 1.0) < 0.3 else self.enc_k          # (another factor: this turn slipped as well)
         else:
             self.pivot = None
         if abs(v_cmd) < 0.06 or abs(w_cmd) > 0.1 + abs(v_cmd) or (self.run and abs(v_cmd - self.run[1]) > 0.15 * abs(self.run[1])):
@@ -284,12 +288,12 @@ class SensorGuard:
         self.run[2] = self.run[3] = 0.0
         same = [r for v, r in self.runs if abs(v - v_cmd) < 0.15 * abs(v_cmd)]
         if len(same) < 12:                                        # 1 m at this command
-            if self.enc_k == 1.0:
+            if self.enc_k == 1.0 and q > c["enc_ref_min"]:
                 self.runs.append((v_cmd, q))
             return 0.0
         fastest = q / float(np.percentile(same, 90))              # against its fast stretches: up a slope and then on flat ground is no jump
         q /= float(np.median(same))
-        if fastest > c["enc_jump"] and self.enc_k == 1.0:
+        if fastest > c["enc_jump"] and q <= c["enc_max"] and self.enc_k == 1.0:
             self.fast.append((q, way))
             if len(self.fast) >= 2:
                 self.enc_k, self.enc_sure = self.fast[-1][0], False          # (the first one may hold a part from before the jump)
@@ -299,6 +303,10 @@ class SensorGuard:
             self.fast = []
             if self.enc_k != 1.0:
                 self.enc_k, self.enc_sure = 1.0, True             # counts as before again
+            if q * float(np.median(same)) > c["enc_ref_min"]:
+                self.runs.append((v_cmd, q * float(np.median(same))))
+        elif self.enc_k == 1.0 and fastest < 1.25:                # as its fast stretches: the slow ones (a stalled wheel, a slope) must not stay the reference
+            self.fast = []
             self.runs.append((v_cmd, q * float(np.median(same))))
         return 0.0
 
