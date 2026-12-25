@@ -29,6 +29,16 @@ class ExternalDrive:
             from .ladder import BlockLadder, StandWatch
             self.lad = BlockLadder(lc, 0.5 * float((cfg.get("robot") or {}).get("length_m", 0.5)), log)
             self.stand = StandWatch(lc.get("stand"))
+        self.log = log
+        self.handover = {**dict(silent_s=2.0, route_wait_s=2.0), **(self.c.get("handover") or {})}
+        self.native = False           # this leg is driven by our own driver (native.py) on the same route; Nav2 gets the next leg again
+        self.driver = ""              # who gives the command in this tick: nav2 | native | ladder; "" = the navigator itself
+        self.seconds = dict(nav2=0.0, native=0.0, ladder=0.0)
+        self.switches = dict(to_native=0, to_nav2=0)
+        self._last_hand = None        # nav2 | native: who had the last leg or part of one
+        self._open = False            # Nav2's velocities count: only after it has accepted the goal that is current (/cmd_vel carries no goal number)
+        self._dropped = False         # idle() cancelled the action of a goal that is still the current one
+        self._noroute_t = 0.0         # seconds our own driver has waited for a route
         self._event = None            # (text, partial) of an ended Nav2 action the ladder has not looked at yet
         self._cmd = None              # (v, w, expires_t) of the last outside velocity
         self.seq = 0                  # goal number; brain_node sends each new one
@@ -52,12 +62,24 @@ class ExternalDrive:
 
     # ---------------------------------------------------------------- outside planner side (brain_node)
     def set_cmd(self, v, w, t):
-        """A Nav2 velocity at time t (core time). Zero clears it (Nav2 stops at the goal)."""
+        """A Nav2 velocity at time t (core time). Zero clears it (Nav2 stops at the goal). Dropped unless the current goal was accepted: after a cancel the
+        velocity smoother goes on for up to 1 s, and that belongs to the old goal."""
+        if not self._open or self.native:
+            return
         if abs(v) + abs(w) < 1e-3:
             self._cmd = None
             return
         self._cmd = (float(v), float(w), float(t) + float(self.c["cmd_ttl_s"]))
         self._last_cmd_t = float(t)
+
+    def accepted(self, seq):
+        """Nav2 has accepted goal seq: from now on its velocities are for this goal."""
+        if self.goal is not None and seq == self.goal["seq"] and not (self.cancel_wanted or self._dropped or self.native):
+            self._open = True
+
+    def _shut(self):
+        """The slot is emptied and stays shut until the next goal is accepted."""
+        self._cmd, self._open = None, False
 
     def pending(self):
         """The goal brain_node must send now (once), or None."""
@@ -77,7 +99,7 @@ class ExternalDrive:
         tolerance; it then never asks again. Otherwise (abort, or 'succeeded' while ours still says too far) count a failure and
         retry after retry_s."""
         self.results = (self.results + [(round(t, 2), int(seq), ("succeeded " if ok else "failed ") + text)])[-10:]
-        if self.goal is None or seq != self.goal["seq"]:
+        if self.goal is None or seq != self.goal["seq"] or self.native:
             return                                    # an old goal's result
         if not self.ready:                               # Nav2 is not up: no failure of this way
             self._cmd, self.retry_at = None, float(t) + float(self.c["retry_s"])
@@ -100,16 +122,21 @@ class ExternalDrive:
         self.retry_at = float(t) + float(self.c["retry_s"])
 
     # ---------------------------------------------------------------- navigator side (control thread)
-    def drive(self, t, key, S, yaw, pose, blocked=False, dt=0.0, env=None, held=False):
+    def drive(self, t, key, S, yaw, pose, blocked=False, dt=0.0, env=None, held=False, native=None):
         """One navigator tick that delegates. key: what the leg is (target, leg number); S: goal in the robot frame; yaw: final heading
         in the robot frame or None; pose: the core's Pose2D (only for the re-send distance); blocked: OUR safety is stopping the
         velocity this tick (dt = the tick length). Nav2 plans on its own costmap, which does not see our hazards: blocked for longer
         than explorer.blocked_s is a failure, and the goal is sent again at once so Nav2 replans with the new hazards.
+        native: native.NativeDrive that has looked at this tick, or None = Nav2 only.
         Returns ((v, w), failure text or None)."""
         self._active_t = float(t)
         self.cancel_wanted = False
-        if not self.ready:                              # Nav2 is not active: stand. The goal is new again when it is back
-            self.goal, self._cmd, self._pending = None, None, False
+        if not (self.c.get("native_fallback", False) and self.lad is not None and pose is not None and env is not None):
+            native = None
+        self.driver = "nav2"
+        if not self.ready and native is None:                              # Nav2 is not active: stand. The goal is new again when it is back
+            self.goal, self._pending = None, False
+            self._shut()
             return (0.0, 0.0), None
         world = pose.to_world(S) if pose is not None else None
         new_leg = self.goal is None or self.goal["key"] != key
@@ -121,7 +148,10 @@ class ExternalDrive:
             if self.lad is not None:
                 self.lad.stop()                         # what was tried at which spot is kept: a new leg from the same spot is no new information
         if self.lad is not None and pose is not None and env is not None:
-            return self._drive_ladder(float(t), key, S, yaw, pose, bool(blocked), float(dt), env, bool(held), new_leg, world)
+            out = self._drive_ladder(float(t), key, S, yaw, pose, bool(blocked), float(dt), env, bool(held), new_leg, world, native)
+            self.tally(self.driver, dt)
+            return out
+        self.tally("nav2", dt)
         moved = (not new_leg and world is not None and self.goal.get("world") is not None
                  and math.hypot(world[0] - self.goal["world"][0], world[1] - self.goal["world"][1]) > float(self.c["goal_resend_m"]))
         retry = self.retry_at is not None and t >= self.retry_at
@@ -146,13 +176,15 @@ class ExternalDrive:
             retry = True
         if self.fails >= int(self.c["max_fails"]):
             return (0.0, 0.0), f"{self.fails} tries failed ({self.last_reason}; explorer.max_fails {int(self.c['max_fails'])})"
-        if new_leg or moved or retry:
+        if new_leg or moved or retry or self._dropped:
             self.seq += 1
+            self._dropped = False
             self.retry_at = None
             self.blocked_t = 0.0
             self.goal = dict(seq=self.seq, x=float(S[0]), y=float(S[1]), yaw=None if yaw is None else float(wrap(yaw)), key=key,
                              world=None if world is None else (float(world[0]), float(world[1])), t=float(t))
             self._pending = True
+            self._shut()
             self._goal_t = float(t)
         if (self._cmd is None and self.retry_at is None and t - max(self._goal_t, self._last_cmd_t) > float(self.c["silent_s"])):
             return (0.0, 0.0), f"no Nav2 velocity for {t - max(self._goal_t, self._last_cmd_t):.0f} s after the goal (explorer.silent_s)"
@@ -167,9 +199,44 @@ class ExternalDrive:
         self.stand.reset()
         self.goal = dict(seq=self.seq, x=float(S[0]), y=float(S[1]), yaw=None if yaw is None else float(wrap(yaw)), key=key,
                          world=None if world is None else (float(world[0]), float(world[1])), t=float(t))
-        self._pending, self._goal_t, self._event = True, float(t), None
+        self._pending, self._goal_t, self._event = self.ready, float(t), None       # Nav2 not up: the goal is only noted, our own driver has the leg
+        self._dropped = False
+        self._shut()
 
-    def _drive_ladder(self, t, key, S, yaw, pose, blocked, dt, env, held, new_leg, world):
+    def tally(self, driver, dt):
+        """Seconds per driver and the number of switches between Nav2 and our own driver, for the status and the scorer."""
+        if driver in self.seconds:
+            self.seconds[driver] += float(dt)
+        if driver in ("nav2", "native"):
+            if self._last_hand not in (None, driver) or (self._last_hand is None and driver == "native"):
+                self.switches["to_" + driver] += 1
+            self._last_hand = driver
+
+    def _to_native(self, t, why):
+        self.native, self.driver, self._noroute_t = True, "native", 0.0
+        self._pending, self.cancel_wanted = False, True
+        self.blocked_t = self.held_t = 0.0
+        self.stand.reset()
+        self._shut()
+        if self.log is not None:
+            self.log(f"driver: Nav2 -> our own ({why}); same route, Nav2 gets the next leg", "WARN", "nav")
+
+    def _drive_native(self, dt, held, native):
+        """((v, w), why the ladder must act or None, end of a part-way route, what the body would touch or '') of our own driver."""
+        self.driver, self.cancel_wanted = "native", True         # cancel until brain_node has done it; nothing waits for the answer: the slot is shut
+        if not native.fresh:
+            self._noroute_t += 0.0 if held else dt
+            return (0.0, 0.0), (f"no route for {self._noroute_t:.0f} s" if self._noroute_t > float(self.handover["route_wait_s"]) else None), False, ""
+        self._noroute_t = 0.0
+        hit = native.check(0.2)
+        if hit:                                                  # the next route usually goes round it: stand, it counts like a stop of the safety check
+            return (0.0, 0.0), None, False, hit
+        cmd = native.cmd()
+        if native.at_end:
+            return (0.0, 0.0), "reached the nearest point, the goal is still further", True, ""
+        return cmd, None, False, ""
+
+    def _drive_ladder(self, t, key, S, yaw, pose, blocked, dt, env, held, new_leg, world, native=None):
         """drive() with explorer.ladder on: one block = one rung (autonomy/ladder.py). held = the rover is held whatever is commanded (E-STOP, link lost ...):
         no clock runs, nothing is concluded from standing still."""
         lad, c = self.lad, self.c
@@ -178,9 +245,11 @@ class ExternalDrive:
             self.blocked_t = 0.0
             lad.t0 = t if lad.active else 0.0
         stands = self.stand.add(t, dt, 0.0 if held or lad.active else env.v, env.seen_mps)
+        if new_leg:
+            self.native = False
         if lad.active:
-            self.cancel_wanted = True                    # Nav2 must not drive while the ladder does
-            self._cmd = None
+            self.driver, self.cancel_wanted = "ladder", True     # Nav2 must not drive while the ladder does
+            self._shut()
             if held:
                 return (0.0, 0.0), None
             cmd, state = lad.step(t, dt, pose, env, blocked)
@@ -188,37 +257,59 @@ class ExternalDrive:
                 return cmd, None
             if state != "go":
                 return (0.0, 0.0), state
+            if self.native:                              # our own driver goes on with the leg, on the new route
+                self.blocked_t = self.held_t = self._noroute_t = 0.0
+                self.stand.reset()
+                return (0.0, 0.0), None
             self.cancel_wanted = False
             self._send(t, key, S, yaw, world)
             return (0.0, 0.0), None
         moved = (not new_leg and self.goal.get("world") is not None and world is not None
                  and math.hypot(world[0] - self.goal["world"][0], world[1] - self.goal["world"][1]) > float(c["goal_resend_m"]))
-        if new_leg or moved:
+        if new_leg or ((moved or self._dropped) and not self.native):
             self._send(t, key, S, yaw, world)
         lad.progress(t, pose)
+        cmd, why, part, hit = self._drive_native(dt, held, native) if self.native else (None, None, None, "")
+        blocked = blocked or bool(hit and not held)
         self.blocked_t = self.blocked_t + dt if blocked else 0.0
         a = self._anchor                                 # blocked with short free moments in between counts as blocked while the rover stays where it is
         if a is None or math.hypot(pose.x - a[0], pose.y - a[1]) > 0.15 or abs(wrap(pose.yaw - a[2])) > math.radians(45):
             self._anchor, self.held_t = (pose.x, pose.y, pose.yaw), 0.0
         elif blocked:
             self.held_t += dt
-        why = part = None
-        if self._event is not None:
+        lost, silent = False, float(c["ladder"]["silent_s"] if native is None else self.handover["silent_s"])      # lost: Nav2 does not drive, the way may well be free
+        if why:
+            pass
+        elif not self.native and not self.ready:
+            why, lost, self._event = "Nav2 is not active", True, None
+        elif self._event is not None:
             (why, part), self._event = self._event, None
+            lost = not (part and native is not None and native.partial)          # at its goal, but not at ours: our own driver goes the last bit
         elif self.blocked_t > float(c["ladder"]["blocked_s"]) or self.held_t > 2.0 * float(c["ladder"]["blocked_s"]):
-            why = "the safety check stops the rover" + (f": {env.limit}" if env.limit else "")
+            why = "the safety check stops the rover" + (f": {env.limit}" if env.limit else "") if not hit else hit
         elif stands:
             why = f"told to drive, but the camera sees the rover standing for {self.stand.c['window_s']:g} s"
-        elif self._cmd is None and t - max(self._goal_t, self._last_cmd_t) > float(c["ladder"]["silent_s"]):
-            why = f"no Nav2 velocity for {t - max(self._goal_t, self._last_cmd_t):.0f} s"
+        elif not self.native and (self._cmd is None or t >= self._cmd[2]) and t - max(self._goal_t, self._last_cmd_t) > silent:
+            why, lost = f"no Nav2 velocity for {t - max(self._goal_t, self._last_cmd_t):.0f} s", True
+        if why and lost and native is not None:
+            hit = native.check() if native.fresh or self.ready else ""          # Nav2 dead and no route yet: our own driver waits for the route
+            if not hit:
+                self.fails += 1
+                self.last_reason, self._clear = why, self.ready
+                self._to_native(t, why)
+                return self._drive_native(dt, held, native)[0], None
+            why = f"{why}; {hit}"
         if why:
             self.fails += 1
             self.last_reason = why
             self._clear = self._clear or not part
-            self._cmd, self.blocked_t, self.held_t = None, 0.0, 0.0
+            self.blocked_t = self.held_t = self._noroute_t = 0.0
+            self._shut()
             self.cancel_wanted = True
             back = lad.block(t, pose, why, env, bool(part))
             return (0.0, 0.0), back
+        if self.native:
+            return cmd, None
         if self._cmd is not None and t < self._cmd[2]:
             return (self._cmd[0], self._cmd[1]), None
         return (0.0, 0.0), None
@@ -230,8 +321,9 @@ class ExternalDrive:
     def idle(self, t):
         """The navigator did not delegate in this tick (tag in view, aligning, search, end state): cancel any running Nav2 goal."""
         if self.goal is not None and t - self._active_t > 0.0:
-            self.cancel_wanted = True
-            self._cmd = None
+            self.cancel_wanted = self._dropped = True
+            self.driver = ""
+            self._shut()
             if self.lad is not None:
                 self.lad.stop()
 
@@ -242,7 +334,8 @@ class ExternalDrive:
         g = self.goal
         return dict(active=self.active(t), seq=self.seq, fails=self.fails, reason=self.last_reason,
                     goal=None if g is None else dict(x=round(g["x"], 2), y=round(g["y"], 2), world=g["world"]),
-                    driving=self._cmd is not None and t < self._cmd[2], results=list(self.results),
+                    driving=self._cmd is not None and t < self._cmd[2], driver=self.driver, native=self.native, switches=dict(self.switches),
+                    seconds={k: round(v, 1) for k, v in self.seconds.items()}, results=list(self.results),
                     ladder=None if self.lad is None else self.lad.status(t))
 
 

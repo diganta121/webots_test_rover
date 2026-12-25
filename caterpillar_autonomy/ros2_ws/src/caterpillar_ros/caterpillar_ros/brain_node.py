@@ -653,6 +653,9 @@ class BrainNode(Node):
         handle.get_result_async().add_done_callback(lambda f: self._on_goal_result(send_id, f))
         if c["cancel_t"] is not None:                # cancelled while it was being accepted
             handle.cancel_goal_async()
+            return
+        with self.app.lock:
+            self.app.core.ext.accepted(c["seq"])     # from now on /cmd_vel is for this goal
 
     def _on_goal_result(self, send_id, future):
         self._handles.pop(send_id, None)

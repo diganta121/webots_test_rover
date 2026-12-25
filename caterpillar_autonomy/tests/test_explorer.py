@@ -62,6 +62,7 @@ class ExternalDriveTests(unittest.TestCase):
     def test_command_ttl(self):
         e = self._ext()
         e.drive(0.0, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
+        e.accepted(e.seq)                            # a velocity counts once Nav2 has accepted the goal
         e.set_cmd(0.2, 0.1, 0.0)
         (v, w), why = e.drive(0.1, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
         self.assertEqual((v, w), (0.2, 0.1))
@@ -72,6 +73,7 @@ class ExternalDriveTests(unittest.TestCase):
     def test_zero_command_clears_the_velocity(self):
         e = self._ext()
         e.drive(0.0, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
+        e.accepted(e.seq)                            # a velocity counts once Nav2 has accepted the goal
         e.set_cmd(0.2, 0.1, 0.0)
         e.set_cmd(0.0, 0.0, 0.05)
         (v, w), _ = e.drive(0.06, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
@@ -189,9 +191,10 @@ class NavigatorIntegrationTests(IsolatedTest):
         out, t = None, 0.0
         for _ in range(60):
             t += 0.05
+            ext.accepted(ext.seq)
             ext.set_cmd(0.2, 0.1, t)
             out = nav.step(nv.make_ctx(t=t, dt=0.05, pose=pose, map_ok=True, ext=ext, fov=1.0))
-            if nav.mode == nv.MAP:
+            if nav.mode == nv.MAP and out != (0.0, 0.0):       # the first tick only sends the goal
                 break
         self.assertEqual(nav.mode, nv.MAP)
         self.assertEqual(out, (0.2, 0.1))

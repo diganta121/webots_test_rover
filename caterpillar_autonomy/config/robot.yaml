@@ -748,7 +748,12 @@ explorer:
   goal_resend_m: 0.30          # re-send the goal when OUR goal point moved this far in the world since it was sent (tag seen again, pose fix)
   retry_s: 2.0                 # wait after a Nav2 abort / "succeeded" short of OUR tolerance before sending the goal again
   max_fails: 3                 # aborts / short arrivals on one leg before the navigator gives up (NO_PATH: the mission faults, Retry continues)
-  native_fallback: true        # after max_fails / silence / blocked on one leg, our own A* + follower drives that leg instead of NO_PATH (new leg = Nav2 again)
+  native_fallback: true        # our own driver (autonomy/native.py) takes the leg over when Nav2 aborts, goes silent or is not active (handover below), and our older
+                               # planners when the ladder has used every rung, instead of NO_PATH. New leg = Nav2 again. UNVERIFIED on the rover
+  handover:                    # Nav2 -> our own driver on the SAME route, in the same tick (docs/agents/PLAN_NATIVE_NAV.md). Needs native_fallback and ladder. UNVERIFIED on the rover
+    silent_s: 2.0              # no Nav2 velocity this long after a goal or in mid-leg = our own driver (instead of ladder.silent_s)
+    check_m: 1.0               # the outline of the body must be free this far along the route on the live floor map, else the ladder: Nav2 often aborts because something IS there
+    route_wait_s: 2.0          # our own driver waits this long for a route, then the ladder
   nav2_start_s: 45.0           # Nav2 not active after this long: its lifecycle manager gave up, it is reset and started again ...
   nav2_restart_s: 40.0         # ... and again after this long. The rover stands until Nav2 is active
   silent_s: 6.0               # goal sent but no Nav2 velocity for this long = NO_PATH (Nav2 not driving)
@@ -2095,7 +2100,7 @@ profiles:
     # ONE key brings the old setup (NavFn + DWB) back: `explorer: {controller: dwb}` under `hardware:` in config/user_overrides.yaml.
     # The floor map above steers; `rover.sh up hw --nav explorer --floor-map record` = for ONE run it only records and shows (nothing is saved).
     # Sensors (RealSense only / LiDAR only / both) are depth.enabled and features.lidar in user_overrides.yaml (config/user_overrides.field.yaml: RealSense only).
-    explorer: {controller: pursuit, odom_source: fused, ladder: {stand: {enabled: true}}}      # fused: the floor map steers Nav2 only with it. stand: "the camera sees the rover standing" = blocked
+    explorer: {controller: pursuit, odom_source: fused, native_fallback: true, ladder: {stand: {enabled: true}}}      # fused: the floor map steers Nav2 only with it. stand: "the camera sees the rover standing" = blocked. native_fallback: our own driver when Nav2 fails
     map3d:                     # the 3D map only RECORDS and SHOWS (http://127.0.0.1:8765/mesh, "3D map (saved)"): it cannot steer, slow or stop the rover
       enabled: true
       planner: {enabled: false}

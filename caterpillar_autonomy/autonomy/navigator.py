@@ -210,6 +210,7 @@ class Navigator:
         self.reset()
         self.search = None
         self.leg = 0                  # counts begin() calls: the explorer hands Nav2 a new goal per leg
+        self._route_off = -1          # the leg on which the older planners took over from the route
         self._native_leg = -1         # the leg the explorer gave up on (our own planner drives it)
         self.marks = []               # (x, y, r, t_expire): where the safety corridor stopped the rover (ESCAPE cooldown); survives new targets
         self._steer_off_leg = -1      # phase 4: the leg on which the terrain planner failed (A* plans the rest of that leg: no chatter)
@@ -263,6 +264,7 @@ class Navigator:
         self.vantage_tried = False
         self.open_tried = False
         self.point_tol, self.pass_through = None, False
+        self._route_blocked = 0.0     # seconds our safety has stopped our own driver on the route after the ladder had given up
         self._turn_goal = 0.0         # the turn our own driver is making into the route (rad): the turn guard's request, 0 = the turn to the goal
         if self.native is not None:
             self.native.reset()
@@ -588,6 +590,7 @@ class Navigator:
         if self._delegate(c, fresh, d):
             return self._external(c, d)
         if c.ext is not None and self._native_leg == self.leg and self._leg_open(c, fresh, d):
+            c.ext.tally("native", c.dt)
             out = self._native_route(c)
             if out is not None:
                 return out
@@ -777,11 +780,15 @@ class Navigator:
         env = self.ladder_env(c) if (self.ladder_env is not None and c.ext.lad is not None) else None
         if c.ext.lad is not None:
             c.ext.lad.log = self.log
-        (v, w), why = c.ext.drive(c.t, (self.target, self.leg), tr.S, yaw, c.pose, blocked=c.blocked, dt=c.dt, env=env, held=bool(c.held))
+        c.ext.log = self.log
+        n = self.native
+        n.look(c.t, c.pose, c.route, self.goal_w, tr.S, c.floor)
+        (v, w), why = c.ext.drive(c.t, (self.target, self.leg), tr.S, yaw, c.pose, blocked=c.blocked, dt=c.dt, env=env, held=bool(c.held), native=n)
+        self._turn_goal = abs(n.err) if c.ext.driver == "native" else 0.0
         if c.ext.lad is not None and c.ext.lad.active:
             self._go(UNBLOCK, lambda: f"{c.ext.lad.last}")
         else:
-            self._go(MAP, lambda: self._pre() + "explorer: Nav2 drives to the goal our navigator chose")
+            self._go(MAP, lambda: self._pre() + ("explorer: our own driver follows the route" if c.ext.native else "explorer: Nav2 drives to the goal our navigator chose"))
         if why and c.ext.c.get("native_fallback", False) and self._native_leg != self.leg:
             self._native_leg = self.leg
             self.log(f"explorer gave up on this leg ({why}): our own planner drives it now (explorer.native_fallback)", "WARN", "nav")
@@ -798,7 +805,11 @@ class Navigator:
         the body would touch something that has come up since it was made: the older planners decide."""
         n = self.native
         n.look(c.t, c.pose, c.route, self.goal_w, self.tr.S, c.floor)
-        if not n.fresh or n.check(0.2) or (n.at_end and n.partial):
+        self._route_blocked = self._route_blocked + c.dt if c.blocked else 0.0
+        if self._route_blocked > self.cfg["lidar"].get("avoid_backoff_after_s", 1.5) and self._route_off != self.leg:
+            self._route_off = self.leg
+            self.log("our own driver: the safety check stops the rover on the route, the older planners drive the rest of this leg", "WARN", "nav")
+        if self._route_off == self.leg or not n.fresh or n.check(0.2) or (n.at_end and n.partial):
             self._turn_goal = 0.0
             return None
         self._planner_note("route", c)

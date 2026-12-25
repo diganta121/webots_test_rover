@@ -360,6 +360,27 @@ class TestExplorerActions:
         h2.result_future.finish(types.SimpleNamespace(status=brain_node.GoalStatus.STATUS_ABORTED))    # the current one fails: counted once
         assert n.core.ext.fails == 1 and len(n.core.ext.results) == 1
 
+    def test_velocities_count_from_the_acceptance_on(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        n.core.ext.set_cmd(0.2, 0.0, 10.0)                                   # the smoother still runs out for the goal before
+        assert n.core.ext._cmd is None
+        n.nav_client.sent[0][1].finish(_Handle())
+        n.core.ext.set_cmd(0.2, 0.0, 10.0)
+        assert n.core.ext._cmd is not None
+
+    def test_a_goal_cancelled_before_it_was_accepted_never_opens_the_slot(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        n.core.ext.idle(10.1)
+        n._tick_explorer()
+        h = _Handle()
+        n.nav_client.sent[0][1].finish(h)
+        n.core.ext.set_cmd(0.2, 0.0, 10.2)
+        assert h.cancelled and n.core.ext._cmd is None
+
     def test_navigator_stop_cancels_and_forgets_the_goal(self, stack):
         n = explorer_stub(stack)
         drive_goal(n, 10.0)

@@ -31,6 +31,11 @@ class HookTests(unittest.TestCase):
         self.assertNotIn("3 digs, planned 6", r["fails"])
         self.assertIn("the mission never started", r["fails"])
 
+    def test_who_drove_is_in_the_record(self):
+        st = dict(explorer=dict(driver="native", seconds=dict(nav2=5.0, native=2.0, ladder=0.0), switches=dict(to_native=1, to_nav2=0)))
+        self.assertEqual(Z.drivers(st)["drivers"]["seconds"]["native"], 2.0)
+        self.assertEqual(Z.drivers(dict(explorer=None)), {})
+
 
 if __name__ == "__main__":
     unittest.main()

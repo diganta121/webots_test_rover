@@ -567,6 +567,12 @@ def run_length(case, args):
     return int(c or zc["cycles"]), float(lim or zc["sim_limit_s"])
 
 
+def drivers(st):
+    """Who drove (explorer mode): seconds per driver and switches between Nav2 and our own driver, from the last /api/state. {} = another mode."""
+    e = st.get("explorer") or {}
+    return {"drivers": dict(seconds=e.get("seconds"), switches=e.get("switches"))} if e.get("seconds") else {}
+
+
 def more_scores(rows, run, case, rec, tmp):
     """Judges a run driven with a mission profile (mission.profiles.use, e.g. cac10) by what counts in the competition: how much of every dump lands on the berm
     target, from the TRUE pose (tools/berm_score.py). It replaces the older distance rule for dumps, which knew nothing about the heading."""
@@ -612,7 +618,7 @@ def run_one(case, seed, args, extra):
     rec.update(cycles=cycles, limit_s=limit_s)
     if case.get("real"):
         run["rover"]["mission"]["zones"]["limits"]["run_s"] = limit_s       # the rover knows how long an attempt lasts
-    ov = deep_merge(run["rover"], {"mission": {"cycles_total": cycles}, "explorer": {"odom_source": "fused", "native_fallback": False}})
+    ov = deep_merge(run["rover"], {"mission": {"cycles_total": cycles}, "explorer": {"odom_source": "fused", "native_fallback": True}})      # as on the rover
     if args.nav == "explorer":
         ov = deep_merge(ov, STEER)
     fast = speed_overrides(getattr(args, "speed_factor", 1.0))
@@ -670,7 +676,8 @@ def run_one(case, seed, args, extra):
             if st.get("truth") and (not rows or t > rows[-1]["t"]):
                 rows.append(dict(t=t - t0, truth=[float(v) for v in st["truth"][:3]], pose=[p["x"], p["y"], p["yaw"]] if p else None, err=p.get("err"),
                                  state=st.get("mission"), step=st.get("step"), nav=st.get("nav"), dist=float(st.get("dist_total") or 0.0), cmd=st.get("cmd"),
-                                 lim=(st.get("safety") or {}).get("limit") if isinstance(st.get("safety"), dict) else None))
+                                 lim=(st.get("safety") or {}).get("limit") if isinstance(st.get("safety"), dict) else None,
+                                 drv=(st.get("explorer") or {}).get("driver")))
             if st.get("mission") in ("DONE", "FAULT") or t - t0 > limit_s:
                 break
             time.sleep(args.poll / asked)                                    # the same number of rows per simulated second
@@ -680,6 +687,7 @@ def run_one(case, seed, args, extra):
             f.writelines(json.dumps(r) + "\n" for r in rows)
         rec.update(score(rows, run, case, cycles))
         rec.update(more_scores(rows, run, case, rec, tmp))
+        rec.update(drivers(st))
         if st.get("mission") != "DONE":
             rec["fails"].insert(0, f"ended in {st.get('mission')}: {rec['reason']}")
         rec.update(align_errors(_read(log).splitlines()) if args.nav == "explorer" else {})

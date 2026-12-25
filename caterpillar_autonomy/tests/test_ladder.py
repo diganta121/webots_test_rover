@@ -120,6 +120,7 @@ class LadderTests(unittest.TestCase):
         r = Rover(blocked=lambda v, w: v > 0.0)
         r.run(0.2)
         for _ in range(60):
+            r.e.accepted(r.e.seq)
             r.e.set_cmd(0.2, 0.0, r.t)
             r.run(DT)
             if r.e.lad.active:
@@ -138,6 +139,7 @@ class LadderTests(unittest.TestCase):
         r = self.start()
         r.run(1.0)
         self.assertTrue(r.e.lad.active and r.e.cancel_wanted)
+        r.e.accepted(r.e.seq)
         r.e.set_cmd(0.3, 0.0, r.t)
         r.run(DT)
         self.assertLessEqual(r.cmds[-1][0], 0.0)
@@ -188,6 +190,7 @@ class StandWatchTests(unittest.TestCase):
         r = Rover()
         r.e.stand.c["enabled"] = on
         for i in range(int(8.0 / DT)):
+            r.e.accepted(r.e.seq)
             r.e.set_cmd(0.18, 0.0, r.t)
             env = Env(rear_free=lambda d: True, route=dict(ok=True, t=r.t, path=STRAIGHT), v=0.18, seen_mps=seen)
             r.e.drive(r.t, ("w:a", 1), r.p.to_robot((5.9, 0.0)), None, r.p, blocked=False, dt=DT, env=env)
@@ -211,14 +214,16 @@ class StandWatchTests(unittest.TestCase):
 class WholeCoreTests(unittest.TestCase):
     """Core + mission + navigator in the kinematic simulator; Nav2 is played by a few lines that follow the route and abort where told."""
 
-    def test_a_block_on_the_way_is_worked_on_and_the_point_is_reached(self):
+    def go(self, native):
+        """One leg with one abort. Returns (modes, core)."""
         from autonomy.config import deep_merge
         from autonomy.core import AutonomyCore
         from autonomy.fsm_spec import resolve
         from autonomy.sim.kinsim import SimIO
         from tests.harness import test_overrides
         st = dict(x=1.5, y=2.5, yaw=0.0)
-        ov = deep_merge(test_overrides(st, False, True), {"explorer": {"enabled": True}, "features": {"lidar": False}, "depth": {"enabled": True},
+        ov = deep_merge(test_overrides(st, False, True), {"explorer": {"enabled": True, "native_fallback": native}, "features": {"lidar": False}, "depth": {"enabled": True},
+                                                          "terrain": {"enabled": native, "route": {"enabled": True}, "use": {"planner": True, "safety": True, "speed": False}},
                                                           "autonomy": {"mode": "competition"}, "runtime": {"deterministic": True}})
         cfg = load_config(profile="webots", stage=5, overrides=ov)
         cfg["waypoints"] = {"a": dict(x=5.0, y=2.5, yaw=None, tol_m=0.3, pass_through=False)}
@@ -235,6 +240,7 @@ class WholeCoreTests(unittest.TestCase):
             g = e.pending()
             if g:
                 seq = g["seq"]
+                e.accepted(seq)
             if e.cancel_wanted:
                 seq, e.cancel_wanted = None, False
             if seq is not None and core.ekf.initialised:
@@ -249,12 +255,24 @@ class WholeCoreTests(unittest.TestCase):
             if core.mission.state in ("DONE", "FAULT"):
                 break
         self.assertEqual(aborts, 1)
-        self.assertIn("UNBLOCK", modes)
         self.assertNotIn("NO_PATH", modes)
         self.assertEqual(core.mission.state, "DONE", core.mission.reason)
         for q in core.timeline.entries if hasattr(core.timeline, "entries") else list(core.timeline.ring):
             if q["which"] == "nav" and "UNBLOCK" in (q["frm"], q["to"]):
                 self.assertTrue(resolve("nav", q["frm"], q["to"]), q)
+        return modes, core
+
+    def test_a_block_on_the_way_is_worked_on_and_the_point_is_reached(self):
+        modes, core = self.go(native=False)                              # Nav2 alone: every abort is for the ladder
+        self.assertIn("UNBLOCK", modes)
+        self.assertEqual(core.ext.seconds["native"], 0.0)
+
+    def test_our_own_driver_takes_the_leg_over_and_reaches_the_point(self):
+        modes, core = self.go(native=True)
+        self.assertNotIn("UNBLOCK", modes)
+        self.assertEqual(core.ext.switches["to_native"], 1)
+        self.assertGreater(core.ext.seconds["native"], 5.0)
+        self.assertFalse({"AVOID", "ESCAPE"} & modes)
 
 
 if __name__ == "__main__":
