@@ -31,7 +31,11 @@ class ExternalDrive:
             self.stand = StandWatch(lc.get("stand"))
         self.log = log
         self.handover = {**dict(silent_s=2.0, route_wait_s=2.0), **(self.c.get("handover") or {})}
-        self.native = False           # this leg is driven by our own driver (native.py) on the same route; Nav2 gets the next leg again
+        self.back = {**dict(enabled=False, after_s=5.0, steady_s=1.0, give_up_s=5.0, max_per_leg=3, max_tilt_deg=12.0), **(self.handover.get("back") or {})}
+        self._shadow = None           # Nav2 is being tried while our own driver drives: dict(t0, since, last, cmd); its velocities are only looked at
+        self._native_t0 = 0.0         # when our own driver took over, or the last trial ended
+        self._tries = self._backs = 0         # trials of Nav2 on this leg, and how many of them gave it the leg back
+        self.native = False           # this leg is driven by our own driver (native.py) on the same route; Nav2 gets the next leg again, or this one after a trial
         self.driver = ""              # who gives the command in this tick: nav2 | native | ladder; "" = the navigator itself
         self.seconds = dict(nav2=0.0, native=0.0, ladder=0.0)
         self.switches = dict(to_native=0, to_nav2=0)
@@ -64,6 +68,13 @@ class ExternalDrive:
     def set_cmd(self, v, w, t):
         """A Nav2 velocity at time t (core time). Zero clears it (Nav2 stops at the goal). Dropped unless the current goal was accepted: after a cancel the
         velocity smoother goes on for up to 1 s, and that belongs to the old goal."""
+        if self._shadow is not None and self._open:
+            s, t = self._shadow, float(t)
+            good = v >= 0.0 and abs(v) + abs(w) >= 1e-3
+            if not good or s["last"] is None or t - s["last"] > float(self.c["cmd_ttl_s"]):
+                s["since"] = t                          # a stop, a reverse or a gap: the steady time starts again
+            s["last"], s["cmd"] = t, (float(v), float(w), t + float(self.c["cmd_ttl_s"])) if good else None
+            return
         if not self._open or self.native:
             return
         if abs(v) + abs(w) < 1e-3:
@@ -74,7 +85,7 @@ class ExternalDrive:
 
     def accepted(self, seq):
         """Nav2 has accepted goal seq: from now on its velocities are for this goal."""
-        if self.goal is not None and seq == self.goal["seq"] and not (self.cancel_wanted or self._dropped or self.native):
+        if self.goal is not None and seq == self.goal["seq"] and not (self.cancel_wanted or self._dropped or (self.native and self._shadow is None)):
             self._open = True
 
     def _shut(self):
@@ -99,6 +110,8 @@ class ExternalDrive:
         tolerance; it then never asks again. Otherwise (abort, or 'succeeded' while ours still says too far) count a failure and
         retry after retry_s."""
         self.results = (self.results + [(round(t, 2), int(seq), ("succeeded " if ok else "failed ") + text)])[-10:]
+        if self._shadow is not None and self.goal is not None and seq == self.goal["seq"]:
+            self._end_trial(float(t), f"Nav2 {'ended at once' if ok else text or 'aborted'}")
         if self.goal is None or seq != self.goal["seq"] or self.native:
             return                                    # an old goal's result
         if not self.ready:                               # Nav2 is not up: no failure of this way
@@ -215,11 +228,51 @@ class ExternalDrive:
     def _to_native(self, t, why):
         self.native, self.driver, self._noroute_t = True, "native", 0.0
         self._pending, self.cancel_wanted = False, True
+        self._shadow, self._native_t0 = None, t
         self.blocked_t = self.held_t = 0.0
         self.stand.reset()
         self._shut()
         if self.log is not None:
-            self.log(f"driver: Nav2 -> our own ({why}); same route, Nav2 gets the next leg", "WARN", "nav")
+            self.log(f"driver: Nav2 -> our own ({why}); same route", "WARN", "nav")
+
+    def _end_trial(self, t, why):
+        """Nav2 does not get the leg back this time. The next trial comes later, each time twice as long (at most 8 times after_s)."""
+        self._shadow, self._native_t0 = None, t
+        self._pending, self.cancel_wanted = False, True
+        self._shut()
+        if self.log is not None:
+            self.log(f"driver: our own goes on, Nav2 was tried and is not used ({why})", "INFO", "nav")
+
+    def _try_nav2(self, t, key, S, yaw, world, moved, calm):
+        """In a native leg: ask Nav2 for the same goal while our own driver goes on, look at its velocities, and hand the leg back after steady_s of good ones.
+        calm: nothing stops the rover, no ladder, little tilt. Returns True in the tick in which Nav2 takes over: its newest velocity is then in the slot."""
+        b, s = self.back, self._shadow
+        if s is None:
+            if (b["enabled"] and calm and self.ready and self._backs < int(b["max_per_leg"])
+                    and t - self._native_t0 >= float(b["after_s"]) * 2 ** min(self._tries, 3)):
+                self._tries += 1
+                self._send(t, key, S, yaw, world)
+                self._shadow, self.cancel_wanted = dict(t0=t, since=None, last=None, cmd=None), False
+            return False
+        if not (calm and self.ready):
+            self._end_trial(t, "the rover is stopped or tilted" if self.ready else "it is not active")
+            return False
+        if moved or self._dropped:                       # the goal has moved: the trial starts again with the new one
+            self._send(t, key, S, yaw, world)
+            self._shadow = s = dict(t0=s["t0"], since=None, last=None, cmd=None)
+        self.cancel_wanted = False
+        if s["cmd"] is not None and t < s["cmd"][2] and s["last"] - s["since"] >= float(b["steady_s"]):
+            self.native, self._shadow, self.driver = False, None, "nav2"
+            self._cmd, self._event, self._goal_t, self._last_cmd_t = s["cmd"], None, t, s["last"]
+            self._backs += 1
+            self.blocked_t = self.held_t = 0.0
+            self.stand.reset()
+            if self.log is not None:
+                self.log(f"driver: our own -> Nav2 (it drives again; {self._backs}. time on this leg)", "INFO", "nav")
+            return True
+        if t - s["t0"] > float(b["give_up_s"]):
+            self._end_trial(t, f"no steady velocity in {b['give_up_s']:g} s")
+        return False
 
     def _drive_native(self, dt, held, native):
         """((v, w), why the ladder must act or None, end of a part-way route, what the body would touch or '') of our own driver."""
@@ -246,7 +299,7 @@ class ExternalDrive:
             lad.t0 = t if lad.active else 0.0
         stands = self.stand.add(t, dt, 0.0 if held or lad.active else env.v, env.seen_mps)
         if new_leg:
-            self.native = False
+            self.native, self._shadow, self._tries, self._backs = False, None, 0, 0
         if lad.active:
             self.driver, self.cancel_wanted = "ladder", True     # Nav2 must not drive while the ladder does
             self._shut()
@@ -302,6 +355,7 @@ class ExternalDrive:
         if why:
             self.fails += 1
             self.last_reason = why
+            self._shadow, self._native_t0 = None, t
             self._clear = self._clear or not part
             self.blocked_t = self.held_t = self._noroute_t = 0.0
             self._shut()
@@ -309,6 +363,9 @@ class ExternalDrive:
             back = lad.block(t, pose, why, env, bool(part))
             return (0.0, 0.0), back
         if self.native:
+            calm = not (blocked or held) and native.fresh and env.tilt_deg < float(self.back["max_tilt_deg"])
+            if self._try_nav2(t, key, S, yaw, world, moved, calm):
+                return self._cmd[:2], None
             return cmd, None
         if self._cmd is not None and t < self._cmd[2]:
             return (self._cmd[0], self._cmd[1]), None
@@ -322,7 +379,7 @@ class ExternalDrive:
         """The navigator did not delegate in this tick (tag in view, aligning, search, end state): cancel any running Nav2 goal."""
         if self.goal is not None and t - self._active_t > 0.0:
             self.cancel_wanted = self._dropped = True
-            self.driver = ""
+            self.driver, self._shadow, self._native_t0 = "", None, float(t)
             self._shut()
             if self.lad is not None:
                 self.lad.stop()

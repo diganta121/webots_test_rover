@@ -187,7 +187,7 @@ class SwitchTests(unittest.TestCase):
     """Nav2 aborts, goes silent or dies: our own driver has the same leg in the same tick (GOAL item 3)."""
 
     def leg(self, act=lambda leg: None, **k):
-        return Leg(nav2=Nav2(act), native_fallback=True, **k)
+        return Leg(nav2=Nav2(act), native_fallback=True, handover=dict(back=dict(enabled=False)), **k)
 
     def drivers(self, r):
         return r.ext.status(r.t)["driver"]
@@ -288,12 +288,120 @@ class SwitchTests(unittest.TestCase):
         self.assertFalse(r.ext.lad.active)
 
 
+class TakeBackTests(unittest.TestCase):
+    """Nav2 gets the leg back in mid-leg, after a trial in which our own driver goes on."""
+    LONG = [(1.0 + 0.1 * i, 2.0) for i in range(41)]
+
+    def leg(self, act, tilt=0.0, **k):
+        r = Leg(nav2=Nav2(act), native_fallback=True, route=lambda t: answer(t, self.LONG), **k)
+        env = r.nav.ladder_env
+        r.tilt = tilt
+
+        def with_tilt(c):
+            e = env(c)
+            e.tilt_deg = r.tilt
+            return e
+        r.nav.ladder_env = with_tilt
+        return r
+
+    def test_a_healthy_nav2_gets_the_leg_back_without_a_stop(self):
+        r = self.leg(once(1.5))
+        r.run(20.0, until=lambda r: r.ext.native)
+        t0 = r.t
+        r.run(20.0, until=lambda r: not r.ext.native)
+        self.assertFalse(r.ext.native)
+        self.assertAlmostEqual(r.t - t0, 6.0, delta=0.4)                    # 5 s of our own driver, 1 s of good velocities
+        r.run(0.5)
+        i = len(r.cmds) - 10
+        self.assertGreater(min(v for v, _ in r.cmds[i - 40:]), 0.05)
+        self.assertEqual(r.ext.status(r.t)["driver"], "nav2")
+        r.run(40.0)
+        self.assertEqual(r.nav.mode, nv.ARRIVED, r.log)
+        self.assertEqual(r.ext.switches, dict(to_native=1, to_nav2=1))
+
+    def test_a_nav2_that_aborts_or_only_stops_in_the_trial_does_not_get_it(self):
+        for what in ("aborted", "silent"):
+            r = self.leg(lambda leg, what=what: what if leg.p.x > 1.5 else None)
+            r.run(60.0)
+            self.assertEqual(r.nav.mode, nv.ARRIVED, r.log)
+            self.assertEqual(r.ext.switches, dict(to_native=1, to_nav2=0))
+            self.assertNotIn(nv.UNBLOCK, r.modes)
+            i = r.modes.index(nv.MAP)
+            self.assertGreater(min(v for v, _ in r.cmds[i + 120:-40]), 0.0)          # the trials do not slow our own driver down
+
+    def ext(self, **back):
+        """ExternalDrive alone, standing still, our own driver at t = 0. good(n) = n ticks with a good Nav2 behind it."""
+        cfg = load_config(profile="webots", stage=4, overrides=dict(test_overrides(), explorer=dict(enabled=True, handover=dict(back=back))))
+        nav, e, p = nv.Navigator(cfg), ExternalDrive(cfg), Pose2D(1.0, 2.0, 0.0)
+        box = dict(t=0.0, tilt=0.0, blocked=False, cmd=(0.2, 0.0), accept=True)
+
+        def tick():
+            box["t"] += DT
+            t = box["t"]
+            nav.native.look(t, p, answer(t, self.LONG), GOAL, (4.0, 0.0), None)
+            out = e.drive(t, "k", (4.0, 0.0), None, p, blocked=box["blocked"], dt=DT, env=Env(tilt_deg=box["tilt"]), native=nav.native)[0]
+            if e.pending() and box["accept"]:
+                e.accepted(e.seq)
+            if box["cmd"]:
+                e.set_cmd(*box["cmd"], t)
+            return out
+        tick()
+        e.on_result(e.seq, False, box["t"], "aborted")
+        tick()
+        self.assertTrue(e.native)
+        return e, box, tick
+
+    def until(self, e, box, tick, native, limit=100.0):
+        t0 = box["t"]
+        while e.native != native and box["t"] - t0 < limit:
+            tick()
+        return round(box["t"] - t0, 1)
+
+    def test_twice_as_long_each_time_and_three_times_at_most(self):
+        e, box, tick = self.ext()
+        waits = []
+        for _ in range(3):
+            waits.append(self.until(e, box, tick, False))
+            e.on_result(e.seq, False, box["t"], "aborted")
+            tick()
+        for got, want in zip(waits, (6.0, 11.0, 21.0)):
+            self.assertAlmostEqual(got, want, delta=0.3)
+        self.assertGreaterEqual(self.until(e, box, tick, False), 99.0)
+
+    def test_no_trial_on_a_slope_or_while_the_way_is_blocked(self):
+        e, box, tick = self.ext()
+        box["tilt"] = 13.0
+        self.assertGreater(self.until(e, box, tick, False, 30.0), 29.0)
+        self.assertEqual(e.seq, 1)
+        box["tilt"] = 0.0
+        tick()
+        self.assertEqual(e.seq, 2)
+        box["tilt"] = 13.0                                                  # in the middle of a trial
+        tick()
+        self.assertTrue(e.cancel_wanted and e._shadow is None and e._cmd is None)
+
+    def test_a_velocity_before_the_acceptance_or_with_a_stop_in_between_is_not_steady(self):
+        e, box, tick = self.ext()
+        box["accept"] = False
+        self.assertGreater(self.until(e, box, tick, False, 9.0), 8.9)
+        e, box, tick = self.ext()
+        for i in range(200):
+            box["cmd"] = (0.0, 0.0) if i % 16 == 0 else (0.2, 0.0)
+            tick()
+        self.assertTrue(e.native)
+
+    def test_switched_off_nav2_waits_for_the_next_leg(self):
+        e, box, tick = self.ext(enabled=False)
+        self.assertGreater(self.until(e, box, tick, False, 60.0), 59.0)
+
+
 class ConfigTests(unittest.TestCase):
     def test_on_in_the_simulator_and_on_the_rover(self):
         for p in ("webots", "hardware"):
             e = load_config(profile=p)["explorer"]
             self.assertTrue(e["native_fallback"] and e["ladder"]["enabled"])
             self.assertEqual(e["handover"]["silent_s"], 2.0)
+            self.assertTrue(e["handover"]["back"]["enabled"])
 
 
 class SlotTests(unittest.TestCase):
