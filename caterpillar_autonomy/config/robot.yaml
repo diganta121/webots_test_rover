@@ -433,7 +433,8 @@ ekf:                           # pose filter (the section keeps its old name)
     lag_s: 0.04                # what is left in the picture's time stamp: x turn rate = more bearing error
     share_s: 1.5               # pictures within this time share their errors and count as one
     alone: 4.0                 # a single picture after a gap counts 1 / this: one bad look (rover turning, late time stamp) must not turn the heading
-    floor_yaw_deg: 0.7         # the heading is never called better than this (tags measured in by tape, camera mount)
+    floor_yaw_deg: 1.5         # the heading is never called better than this (tags measured in by tape, camera mount). 0.7 until 2026-12-26: at the last tag before the dig
+                               # point it was 1.9 deg off (rms of 80 drives, baseline 983a025), and that times the distance is most of the error across the track
     near_sizes: 8.0            # nearer than this many tag sizes the tag's own angle counts, with this error at least ...
     near_yaw_deg: 5.0
     far_yaw_deg: 12.0          # ... farther away it flips; it helps only a heading that is worse than half of this
