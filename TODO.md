@@ -8,7 +8,8 @@
 - [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
 
 ## Paused by the owner, 2026-12-25 evening: start here
-Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu.
+Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu. **Read `docs/HANDOVER.md` first.**
+- [ ] 🔴 Camera 20 deg down: can it still see the tags? (calculated: only just, not with the nose down; `docs/HANDOVER.md`). Simulator camera looks 12 deg down: make a run with 20
 - [ ] 🔴 **Owner: the 3D floor map must hold ONLY what the rover measured itself in this run.** In the competition nothing is known beforehand, so the fastest route may not come from a map of
   an earlier run or of the arena file. Found so far (settings read only, not tested): the rover profile has `competition.no_walls: true`, which skips the saved maps (`core.py`, "saved maps not
   loaded"; so did the cac10 Webots runs). The plain simulator profile has it off and DOES load `terrain.npz`, the saved grid and the saved layout. To do: (1) never load by default, in every

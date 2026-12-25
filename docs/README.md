@@ -184,6 +184,8 @@ This review covers every README-named file in the repository, including the vend
 
 ## Added 2026-12-25
 
+**[`HANDOVER.md`](HANDOVER.md): read first.** State, lessons, rover facts and rules on 2026-12-25; run scripts in `caterpillar_autonomy/tools/run_analysis/`.
+
 | Where | Content |
 |---|---|
 | `caterpillar_autonomy/reports/` | Finished analysis and result reports (`README.md` there says what was moved and what stayed). |
