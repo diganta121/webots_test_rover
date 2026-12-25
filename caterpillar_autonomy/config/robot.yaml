@@ -1357,7 +1357,11 @@ runtime:
 # rover at zero and faults the mission; the camera / vision worker only mark the tags as missing
 sensor_guard:                  # sensors that keep talking but lie (autonomy/sensor_guard.py): frozen / covered / wrongly scaled / noisy depth picture, frozen IMU, dead or double-counting encoders
   enabled: true                # it only takes motion away, drops a reading or takes a measured error out. Other limits: DEFAULTS in that file
-  floor_k: 1.4                 # the floor this many times too deep / too high under the camera = all distances wrong: stand (real pictures 2026-12-22: 0.88-1.12)
+  floor_k: 1.4                 # the floor this many times too deep / too high under the camera = a hill, or all distances wrong (real pictures 2026-12-22: 0.88-1.12).
+                               # The rover stands only with a witness: a tag seen now, the whole picture jumping by one factor, or the floor not coming back ...
+  doubt_way_m: 2.0             # ... over this many metres. Until then it drives with at most ...
+  doubt_v_mps: 0.1             # ... this speed; and not forward at all when the floor is off by more than ...
+  hill_m: 0.35                 # ... this height, more than any ground we drive on
   noise_rel: 0.04              # neighbouring pixels of the floor differ by this share of the distance = noise: stand (real pictures: at most 0.007)
   enc_jump: 1.6                # wheels suddenly count this many times more for the same command / the same IMU turn: divide by it (healthy: +-10 %)
 

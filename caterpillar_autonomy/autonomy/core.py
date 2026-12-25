@@ -1932,7 +1932,9 @@ class AutonomyCore:
     # ------------------------------------------------------------------ depth / yolo
     def _depth(self, frame, t):
         was = self.guard.state[0]
-        bad = self.guard.picture(self.depth, frame.depth, self.tagdepth.stats() if self.tagdepth is not None else None, t)
+        bad = self.guard.picture(self.depth, frame.depth, self.tagdepth.now(t) if self.tagdepth is not None else None, t, self.hist.pose_at(frame.depth.t))
+        if self.guard.doubt:
+            self._event_once("depth_doubt", "depth camera: " + self.guard.doubt, "WARN", "depth", 30.0)
         if self.guard.z_note:
             self._event_once("depth_z", self.guard.z_note, "WARN", "depth", 60.0)
         if bad:                                        # nobody may use it: not the safety corridor, not the map, not the position from the walls
@@ -2733,6 +2735,9 @@ class AutonomyCore:
         if self.ext is not None:
             self.ext.idle(t)             # no-op when the navigator delegated this tick
             raw = self._sensor_watch(t, raw)
+        cap = float(self.guard.c["doubt_v_mps"])
+        if self.guard.doubt and abs(raw.v) > cap:                # the depth distances may be wrong (sensor_guard.py): slowly, on the same curve
+            raw = dataclasses.replace(raw, v=math.copysign(cap, raw.v), w=raw.w * cap / abs(raw.v))
         self._toc("nav")
         self._ai_nav_note()
         self._collect(dt)
