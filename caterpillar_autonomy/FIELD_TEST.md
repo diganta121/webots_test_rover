@@ -1,4 +1,4 @@
-# Field test: the new navigation on the real rover (2026-12-24)
+# Field test: the new navigation on the real rover (2026-12-25)
 
 For a person who did not write the code. **UNVERIFIED** = never tried on the real rover (only in simulators). Today that is **everything on this page**
 except the old `main_real.py` start (section 7). One person keeps a hand on the power cut-off the whole time. More detail: **FIELD_TEST_DETAILS.md**.
@@ -28,21 +28,22 @@ An old build is **refused** on the real rover: the start names the changed files
 
 ## 3. Start
 ```bash
-bash scripts/rover.sh up hw --nav explorer
+bash scripts/rover.sh up hw --floor-map record      # first drives: the floor map only watches
+bash scripts/rover.sh up hw                         # the full setup, after the stop test (section 8)
 ```
 Dashboard: http://127.0.0.1:8765. Nothing moves until you press **Start** there. Everything printed is also saved in `logs/ros_run/ros.log`.
 
 **What must be visible before you press Start:**
-1. The block `EXPLORER SETUP` in the terminal says `Nav2 : Smac 2D planner + Regulated Pure Pursuit`, `floor map : ... records and shows only`, and the sensors you want (section 5).
+1. The block `EXPLORER SETUP` in the terminal says `Nav2 : Smac 2D planner + Regulated Pure Pursuit`, `floor map : ... STEERS` (with `--floor-map record`: `records and shows only`), and the sensors you want (section 5).
    If it says `EXPLORER CONFIG ERROR`, nothing was started: read the reason.
 2. After about a minute `ros.log` has both class names (the wording around them is UNVERIFIED; the names are what counts):
    `grep -E "SmacPlanner2D|RegulatedPurePursuit" logs/ros_run/ros.log`. If you see `NavfnPlanner` or `DWBLocalPlanner` only: it is the old setup, stop.
 3. Dashboard, Connections tab: motor board, IMU and camera connected, problems list empty. The **IMU** row shows roll and pitch that change when you tilt the rover.
 
 ## 4. The floor map (the ground map from the depth camera)
-- **Default, safe: it only records and shows.** It cannot steer, slow or stop the rover.
-- `bash scripts/rover.sh up hw --nav explorer --floor-map steer` lets it steer for **this run only** (nothing is saved). **Do not use it before the same run passed in Webots.**
-  `--floor-map record` is the default written out. Steering needs the depth camera; without it the start refuses.
+- **Default since 2026-12-25 (owner): it steers, slows and stops the rover**, as in Webots. UNVERIFIED on the rover.
+- `--floor-map record`: for **this run only** it records and shows, and cannot steer, slow or stop the rover. **Use it for the first drives and until the stop test of section 8 is passed.**
+- It needs the depth camera. In LiDAR-only mode there is no floor map.
 
 ## 5. Sensors: three modes (set once in `config/user_overrides.yaml`, under `hardware:`)
 | Mode | `depth: enabled:` | `features: lidar:` | Sees craters, slopes, low rocks |
@@ -68,33 +69,40 @@ Test 2 and 3 once with the wheels raised, before the first Start.
 - **To the old Nav2 setup (NavFn + DWB), same ROS start:** under `hardware:` in `config/user_overrides.yaml` add `explorer:` with `controller: dwb` below it (remove them to get Smac back).
   `EXPLORER SETUP` must then say `NavFn planner + DWB`.
 - **To the previous code (git):** `git status --short` empty (else `git stash`), then `git checkout <version from section 1>` and `bash scripts/rover.sh build`
-  (the start refuses to run until you do). `git checkout cb31bc3` is the older version that was tried. Settings and logs stay. Back to this version: `git checkout nav/realsense-explorer`.
+  (the start refuses to run until you do). `git checkout cb31bc3` is the older version that was tried. Settings and logs stay. Back to this version: `git checkout main`.
 
 ## 8. Not tried on the rover (all UNVERIFIED)
 Smac + Pure Pursuit on the real floor; the floor map (recording and steering); the three sensor modes; the build check on the rover; the `ros.log` wording.
 Also unmeasured: camera height and angle, wheel encoders (`counts_per_rev` 4096 comes from the owner, not checked by driving a measured distance), real speed against commanded (2.3 x too fast on 2026-12-22): do the steps in FIELD_TEST_DETAILS.md first.
-**Before the floor map may steer (`--floor-map steer`):** drive the rover slowly, with a hand on the power cut-off, at a real hole and at a low rock (5-10 cm). It must stop by itself both times. The safety stop and the route planner share the same rules for what is a hole or a rock, so one wrong rule would fool both. UNVERIFIED.
+**Stop test, before you leave out `--floor-map record`:** drive the rover slowly, with a hand on the power cut-off, at a real hole and at a low rock (5-10 cm). It must stop by itself both times. The safety stop and the route planner share the same rules for what is a hole or a rock, so one wrong rule would fool both. UNVERIFIED.
 
 First run: `cycles_total: 1`, plenty of space, clear ground, no rocks you mind touching.
 
 **Bring home:** `logs/` (ros.log, motor_lines.txt), `recordings/`, `config/user_overrides.yaml`, also after a bad run.
 
-## 9. The rover does not drive like the simulator yet: what is off, and the order to switch it on
+## 9. What is on now, and how to switch one thing off
 
-The simulator's trip counts were made with all of this ON and at 0.30 m/s. On the rover it is off, because nobody has tried it there. **All UNVERIFIED on the rover.**
+Since 2026-12-25 (owner) the rover starts with what the good Webots runs used. **All UNVERIFIED on the rover.** Off again: the key under `hardware:` in `config/user_overrides.yaml`.
+**An older settings file wins over these defaults:** compare it with `user_overrides.field.yaml` (section 1).
 
-| Setting (under `hardware:` in `config/user_overrides.yaml`) | Simulator | Rover now | What it does |
-|---|---|---|---|
-| `ekf.tag_heading.enabled` | on | off | the tags correct the heading together with the position. Webots, one run each: 3 trips on both courses with it, 1 and 2 without (a wall touched both times) |
-| `odometry.fuse.steer` + `vo.use_for_odometry` | on | off | the camera corrects the wheel distance (slip) |
-| `terrain.use.safety`, then `terrain.use.planner` | on | off | the floor map stops the rover / chooses the route. Now it only records |
-| `explorer.ladder.stand.enabled` | on | off | notices that the rover pushes against a stone |
-| `lanes.enabled` | on | off | prefers ground driven before. No time saved in Webots: last |
-| `robot.v_max_mps` | 0.30 in the runs | 0.15 | at 0.2 m/s the simulator got only 2 trips into 600 s, so 0.15 is too slow for 3. Raise it LAST, in small steps |
+| Setting | Rover | What it does |
+|---|---|---|
+| `ekf.tag_heading.enabled` | **on** | the tags correct the heading together with the position. Webots, one run each: 3 trips on both courses with it, 1 and 2 without (a wall touched both times) |
+| `odometry.fuse.steer` + `vo.use_for_odometry` | **on** | the camera corrects the wheel distance (slip) |
+| `terrain.use.planner / safety / speed`, `terrain.route.enabled` | **on** | the floor map chooses the route, slows and stops the rover. One run without: `--floor-map record` |
+| `explorer.ladder.stand.enabled` | **on** | notices that the rover pushes against a stone |
+| `safety.sweep.enabled` | **on** | checks the body along the curve it is told to drive; it can only stop the rover |
+| `mission.zones.limits.bank` | **on** | plans with the time left for the whole run |
+| `memory.load_map` | off | every run starts with an empty map |
+| `robot.v_max_mps` | 0.15 | on purpose: it drove 2.3 x too fast on 2026-12-22. Too slow for 3 trips in 600 s (in Webots 0.2 m/s gave 2). Raise it LAST, in small steps, after the 2 m tape drive |
+| `features.mechanism` | off | the arm: servo limits are not confirmed. **Until it is on, the rover digs and dumps nothing**, it only drives the trips |
+| `camera_rear.enabled` | off | its position is not measured |
+| `lanes.enabled` | off | no time saved in Webots |
+| `rockmap.enabled`, `jam.enabled` | off | bad results in Webots: leave them off |
 
 Order, one supervised session, power cut-off in reach:
 
-1. The DIRECTION CHECK of section 1. On 2026-12-16 the rover turned opposite to every command. **Until this is right nothing below means anything.**
-2. One slow cycle with everything as it is, `--record`. Measure by tape where the rover really stands at the end and which way it points: the reference.
-3. Switch on ONE row, from the top. The same cycle, the same measurement. Better or equal: keep it. Worse: off again, keep the recording.
-4. Any wrong turn, any contact: stop, switch the last row off.
+1. The DIRECTION CHECK of section 1. **Until this is right nothing below means anything.**
+2. One slow cycle with `--floor-map record`, recorded. Measure by tape where the rover really stands at the end and which way it points: the reference.
+3. The stop test of section 8. Passed: the same cycle without `--floor-map record`. Measure again.
+4. Worse, a wrong turn or any contact: stop, switch ONE row off, drive the same cycle again. Keep the recordings.

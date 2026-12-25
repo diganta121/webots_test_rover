@@ -20,7 +20,7 @@
 
 **Who.** The code was written by the owner's friend (GitHub `diganta121`, remote `origin`); `kl mithunvel` (the owner of this brief) is taking the project over. **Licence:** `LICENSE` (kept from the Claude template). **Version:** `VERSION` = 0.1 (not maintained by the friend's work).
 
-**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `docs/archive/PLAN_v8.md`). `v7-realsense-3d` is on GitHub since 2026-12-06 (carrying the other two); its work now lives on **`nav/realsense-explorer`** (the working branch since 2026-12-14; `main` = `20883de` is an ancestor of it, so the pull request is a fast-forward and is still to be opened) — see `docs/BRANCHES.md`.
+**History in one line.** v1 marker follower (`main`) → v3 `autonomy/` rewrite → v4 multi-rate/UKF → v5.1 Behaviour tab/YOLO/filter bank → v6 record-replay/Jetson → `ai-vlm` (local VLM, mono depth, RealSense). All of v3–`ai-vlm` is merged here. `rules-2026` and `calib-lab` (the friend's best code) are local branches on this laptop and are contained in **`v7-realsense-3d`** (V7 RealSense / terrain / VIO + the v8 work of 2026-12-06, `docs/archive/PLAN_v8.md`). `v7-realsense-3d` is on GitHub since 2026-12-06 (carrying the other two); its work now lives on **`nav/realsense-explorer`** (the working branch since 2026-12-14), which became `main` on 2026-12-25 — see `docs/BRANCHES.md`.
 
 ### Repository map
 
@@ -46,7 +46,7 @@ Cleared **in order** before writing or changing the code a gate covers; record t
 
 1. **Physical safety before any motor command.** Wheels lifted, a physical power cut-off within reach, lowest practical speed, dashboard E-STOP and RC channel CH5 (> 1500 = manual) working. The rover never moves until **Start** is pressed (or `--autostart`). Run the dashboard **Self-test** top to bottom on a new rover. *Why:* the friend found a closed-loop turn with no sign check that spun until timeout, and a wrong IMU sign that wiggled for 90 s.
 2. **Read the invariants.** `caterpillar_autonomy/CLAUDE.md` → Invariants (safety supervisor is the last step before the motors; any exception stops the rover; motor firmware protocol is the owner's; tests must not touch `user_overrides.yaml` or `data/`). *Why:* each exists because breaking it hurt in testing.
-3. **Confirm which branch/code the rover will run.** The current code is `nav/realsense-explorer` (contains `v7-realsense-3d`, `rules-2026`, `calib-lab`; see `docs/BRANCHES.md`); `main` is 117 commits behind it. Do not assume `main` is what ran on the rover. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
+3. **Confirm which branch/code the rover will run.** The current code is `main` (2026-12-25; see `docs/BRANCHES.md`). Do not assume it is what ran on the rover: the rover last ran an older version. *Why:* the friend's CONTEXT.md says the rover was last run from a different checkout.
 4. **Survey the environment before compute-heavy work** (`tools/compute_survey.py`) — YOLO/VLM/mono-depth are GPU-hungry; the stack targets Python 3.10 (Jetson) as a hard floor and runs on 3.13 here.
 5. **Confirm where it runs** — laptop + USB (default), Jetson (untested), Webots, kinematic sim. Hardware last (see `CLAUDE-COMMON.md` → Deployment Model).
 
@@ -97,7 +97,7 @@ Full detail in `caterpillar_autonomy/CLAUDE.md` and `FLOW.md`. Summary:
 ```
 
 - **Config is one dict:** `config/robot.yaml` → profile overlay (`webots|hardware`) → `config/user_overrides.yaml` (written by the dashboard) → code overrides → world injection. Code checks `core.f[...]` features, never the stage number.
-- **Default navigation (2026-12-25):** `rover.sh up` / `rover.ps1 up` start `--nav explorer`: Nav2 (Smac 2D + Regulated Pure Pursuit) drives on our 3D floor map (`autonomy/terrain/`, own-process route planner, `autonomy/ladder.py` for a blocked way); `--nav native` = our own navigator. The floor map steers in the simulators and only records on `hw` (`--floor-map record|steer`). Results and failures: `caterpillar_autonomy/EXPLORER.md`. Real rover: UNVERIFIED.
+- **Default navigation (2026-12-25):** `rover.sh up` / `rover.ps1 up` start `--nav explorer`: Nav2 (Smac 2D + Regulated Pure Pursuit) drives on our 3D floor map (`autonomy/terrain/`, own-process route planner, `autonomy/ladder.py` for a blocked way); `--nav native` = our own navigator. The floor map steers in the simulators and, since 2026-12-25, on `hw` (`--floor-map record` = one run without). Results and failures: `caterpillar_autonomy/EXPLORER.md`. Real rover: UNVERIFIED.
 - **Multi-rate:** camera thread, vision worker thread, serial reader threads and the control loop run at their own rates; every datum carries its measured time.
 - **Frames:** internal x right / y up / yaw CCW rad; layout/display y down. Most bugs come from here — read "Frames and units" in the stack's `CLAUDE.md`.
 - **Hardware:** ESP32 #1 motors (`motor_esp32.ino`, `HELLO,1` / `DRIVE,seq,l,r` / `STOP,seq` / `RC,ch5,l,r`, CH5 > 1500 = manual; **protocol is the owner's, do not change**); ESP32 #2 Delta2C-PRO LiDAR + BNO055 IMU (magnetometer **off**, rulebook) (`lidar_imu_esp32`); mechanism ESP32 NACKs every action until servo angles are set and `LIMITS_CONFIRMED = true`. SmartElex is no longer supported ("ESP32-only hardware").
@@ -154,15 +154,15 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 
 ## Known Technical Debt
 
-1. **`main` is behind:** all v7 and later work (incl. `rules-2026`, `calib-lab`) is on `nav/realsense-explorer` (117 commits ahead of `main`, which is its ancestor); pull request not yet opened. `perf/terrain-step` (same tip) and `update-main-2026-12-24` also wait for one (`docs/BRANCHES.md`).
+1. ~~`main` is behind~~: solved 2026-12-25, `main` is the current code (`docs/BRANCHES.md`).
 2. **Personal state** (`config/user_overrides.yaml`, `data/*`) is untracked since 2026-12-10 and `user_overrides.example.yaml` exists. Old clones may still hold the tracked copies: copy them away before merging.
 3. **Tests.** Historical full run on the merged branch (2026-12-03): 319 tests, 3 failures, 2 errors, 723 s. Rechecked selected items on Python 3.13.17 on 2026-12-12: `matplotlib` is in `requirements.txt`; `tests.test_runlog` passes 3/3; the old VO-scale and stage-1 standoff failures both pass. `test_imu_mount_calibration_on_a_rotated_imu` still fails: estimated mount matrix is 10.13° from truth vs an 8° limit. Investigate the calibration estimator; do not relax the threshold without a better estimate.
 4. **Back-off livelock next to a wall** (open item 1 in CONTEXT.md; reproduce with `tools/fuzz_core.py`, in `v7-realsense-3d`); Stage 1 is not wall-safe. `NO_PATH` reaches the mission since v8 (LEAD2 recovery, competition mode).
-5. **Provisional values:** `camera.pitch_deg` (-10°, never measured), `vision.tag_size_m` 0.2683 (probably a FOV compensation; printed tag must be measured), `depth.z_m/pitch_deg` defaults must equal the camera mount, tag positions in `arena.yaml`, mechanism servo angles/`LIMITS_CONFIRMED`, encoder feed (`USE_ENCODERS=false`).
+5. **Provisional values:** the camera mount `realsense_mount` (owner 2026-12-25: 0.60 m, 20 deg down; not by tape), tag positions in the arena files, `encoders.counts_per_rev` 4096, `full_pwm_speed_mps`, mechanism servo angles / `LIMITS_CONFIRMED`, arm reach.
 6. **Unverified on hardware:** ESP32 sketches uncompiled, BNO055 gyro units (self-test checks), Jetson, sunlight/sand for RealSense, YOLO pothole model (trained on road photos).
 7. **Duplicates:** `webots-sim1..4` and `components/` (copied into each sim). Owner instruction 2026-12-03: **do not edit them**; document only.
 8. **Superseded code kept:** `rover-waypoints-code/` (hardcoded `Config`, own protocol, no requirements file, no docs) and `esp-ARM-dump-automation/`.
-9. **Doc drift** (fixed 2026-12-06 on `v7-realsense-3d`: stack README doc list and test count, `docs/README.md` index; `CALIB_LAB.md`, `FINDINGS_FUZZ.md`, `RL_NOTES.md` are present there). `main` still has the old lists until the PR. Finished reports moved to `caterpillar_autonomy/reports/` on 2026-12-24; `TASKS_v7.json`, `PROMPT_v7_AUTONOMOUS.md` and code comments still name them without a path.
+9. **Doc drift** (fixed 2026-12-06 on `v7-realsense-3d`: stack README doc list and test count, `docs/README.md` index; `CALIB_LAB.md`, `FINDINGS_FUZZ.md`, `RL_NOTES.md` are present there). Finished reports moved to `caterpillar_autonomy/reports/` on 2026-12-24; `TASKS_v7.json`, `PROMPT_v7_AUTONOMOUS.md` and code comments still name them without a path.
 10. **No `requirements.txt` pins** — `numpy`, `opencv-python`, `pyyaml`, `pyserial` unpinned (`requirements-jetson.txt` exists).
 11. **Root-level `VERSION`/`LICENSE`** come from the Claude template and say nothing about the rover.
 12. **Webots marker 1 is not visually detected during the tag tour.** In an 80-second temporary Webots run (physical rocks/craters removed; internal arena map left unchanged), tags 0 and 2 were detected but tag 1 was never observed. The mission still marked the map standoff for tag 1 as arrived and completed, so completion does not prove every marker was seen. Check marker 1's placement/facing and camera visibility, and consider requiring a visual tag confirmation before counting a marker-tour step as complete. The same run produced no depth crater cells or newly learned obstacles after adding the local-floor fit band; real-camera noise remains unverified.
@@ -189,7 +189,7 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 3. **Dither detector:** going front/back in the same place with no task must switch to a different recovery mode and truly recover, hands-off.
 4. **Real-life sim assumptions:** high camera; many tiny obstacles and craters (smaller than the bot); no steep slopes; a crater deeper than about 30 cm is unrecoverable. Preset: `worlds/v7_terrain_real.wbt` (unverified). Human-placed tags are slightly shifted and rotated: test it.
 5. **Zone mission:** zones come as x,y offsets from the start origin; drive there as waypoints (no tag search); excavation tolerance 0.5 m or more and the dig spot shifts sideways each cycle; dump judged on distance alone; markers only in the start zone.
-6. **Hard limit: 4 full cycles (excavate then dump) DONE within 1800 s**, consistently, on v7_terrain easy, medium and hard, with a 3D map export. Randomise start orientation and rocks (`--randomize`).
+6. **Hard limit (2026-12-25): 3 full cycles within 600 s** (was: 4 full cycles (excavate then dump) DONE within 1800 s), consistently, on v7_terrain easy, medium and hard, with a 3D map export. Randomise start orientation and rocks (`--randomize`).
 7. **Verify by watching the behaviour** in a visible run (`tools/terrain_eval.py --webots --show`), not only by tests. Keep `EXPLORER.md` current. Never commit unless asked.
 
 (Also saved in the Claude memory files `explorer-owner-directives` and `explorer-run-state`.)
@@ -200,7 +200,7 @@ Do not duplicate the module list here — the authoritative per-module map is `c
 
 Legend: 🔴 Bug / rule violation  |  🟡 Incomplete feature  |  🟢 Not started  |  ✅ Done
 
-Live list: `TODO.md` (repo root). Top items: 🟡 PR `nav/realsense-explorer` (contains v7 / v8 / `rules-2026` / `calib-lab` / the Nav2 default) into `main`; 🟡 `medium` on the final code in Webots; 🔴 first rover run of the new navigation (everything UNVERIFIED); 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
+Live list: `TODO.md` (repo root). Top items: 🟡 `medium` on the final code in Webots; 🔴 first rover run of the new navigation (everything UNVERIFIED); 🟡 first rover run of the merged code (verify friend's "next steps"); 🟢 fix the known failing tests.
 
 ---
 

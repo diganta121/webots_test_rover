@@ -457,7 +457,7 @@ cmd_model:                     # command-model dead reckoning (not odometry). CA
 odometry:
   fuse:                        # both cameras and the LiDAR correct the wheel distance (autonomy/odomfuse.py, docs/PLAN_ODOM.md)
     enabled: true              # measure and show
-    steer: true                # ... and move the position with it (needs vo.use_for_odometry too). OFF in profiles.hardware: UNVERIFIED on the rover
+    steer: true                # ... and move the position with it (needs vo.use_for_odometry too). UNVERIFIED on the rover
     lidar: true                # scan-to-scan motion as a third source when the LiDAR is on
     prior: {enc: 0.15, imu: 0.4, cmd: 0.5, vo: 0.15}   # how far the true distance may be from the base source's, before anything was measured (share)
     q_slip: 0.4                # how fast the slip may change (share per root metre)
@@ -770,7 +770,7 @@ explorer:
     blocked_s: 0.8             # the safety check stops the rover this long = blocked (its short stops pass by themselves)
     silent_s: 3.0              # no Nav2 velocity this long after a goal = blocked
     stand:                     # told to drive, but the camera sees the rover standing = blocked (it pushes against a stone). Offline on 29 Webots runs (228 min):
-                               # 16 right alarms, 3 where it still crept, 1 wrong (tuned on the same runs). Nav2 alone needs 15 s. Off on the rover (profiles.hardware): UNVERIFIED there
+                               # 16 right alarms, 3 where it still crept, 1 wrong (tuned on the same runs). Nav2 alone needs 15 s. UNVERIFIED on the rover
       enabled: true
       window_s: 5.0            # over this long ...
       max_share: 0.25          # ... the camera measured less than this share of the commanded way ...
@@ -2052,20 +2052,22 @@ profiles:
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
     competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)
-    # New on 2026-12-24 and NOT yet proven on the real rover: OFF here (the simulators run them). Switch on one at a time, after a good run without.
-    rockmap: {enabled: false}  # rock memory: one more source that STOPS the rover, never driven closed-loop
+    # Owner 2026-12-25: what the good Webots runs needed is ON here too: terrain.use + route, ekf.tag_heading, odometry.fuse.steer, explorer.ladder.stand,
+    # safety.sweep, the time bank. All UNVERIFIED on the real rover. Switch one off: same key under `hardware:` in config/user_overrides.yaml.
+    # Still OFF: rockmap and jam (bad results in Webots), lanes (no time saved), rear camera (not measured), the mechanism (features.mechanism).
+    rockmap: {enabled: false}  # rock memory: in Webots the rover stood still most of the time with it
     jam: {enabled: false}
-    terrain: {enabled: true, max_std_m: 0.5, use: {planner: false, safety: false, speed: false}, attitude: {floor_offset: {enabled: true}}}   # the floor map only RECORDS and SHOWS (/mesh); it cannot steer, slow or stop the rover. Needs depth
+    terrain: {enabled: true, max_std_m: 0.5, use: {planner: true, safety: true, speed: true}, route: {enabled: true}, attitude: {floor_offset: {enabled: true}}}   # the floor map steers, slows and stops the rover, as in Webots. Needs depth
     # Explorer navigation on the real rover (`rover.sh up hw --nav explorer`, FIELD_TEST.md): Smac 2D + Regulated Pure Pursuit. UNVERIFIED on the real rover.
     # ONE key brings the old setup (NavFn + DWB) back: `explorer: {controller: dwb}` under `hardware:` in config/user_overrides.yaml.
-    # The floor map above stays record-only here; `rover.sh up hw --nav explorer --floor-map steer` turns it on for ONE run (nothing is saved).
+    # The floor map above steers; `rover.sh up hw --nav explorer --floor-map record` = for ONE run it only records and shows (nothing is saved).
     # Sensors (RealSense only / LiDAR only / both) are depth.enabled and features.lidar in user_overrides.yaml (config/user_overrides.field.yaml: RealSense only).
-    explorer: {controller: pursuit, ladder: {stand: {enabled: false}}}      # stand: "the camera sees the rover standing" = blocked; off here, UNVERIFIED on the rover
+    explorer: {controller: pursuit, odom_source: fused, ladder: {stand: {enabled: true}}}      # fused: the floor map steers Nav2 only with it. stand: "the camera sees the rover standing" = blocked
     map3d:                     # the 3D map only RECORDS and SHOWS (http://127.0.0.1:8765/mesh, "3D map (saved)"): it cannot steer, slow or stop the rover
       enabled: true
       planner: {enabled: false}
       safety: {slow: false, stop: false}
-    mission: {zones: {lanes: {enabled: false}, limits: {bank: false}}}
+    mission: {zones: {lanes: {enabled: false}, limits: {bank: true}}}
     encoders:
       counts_per_rev: 4096     # owner-supplied 2026-12-24, UNVERIFIED on the rover: check with a 2 m tape drive (the odometry watch also proposes a value from straight drives)
     robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
@@ -2092,13 +2094,13 @@ profiles:
       x_verified: false
     camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
-    vo: {enabled: true, downscale: 2}          # measured and shown; vo.use_for_odometry (user_overrides) lets the FRONT camera move the position, as before
-    ekf: {tag_heading: {enabled: false}}       # off on the rover until Webots shows a better position with it (2026-12-25: one full run, position not better)
-    lanes: {enabled: false}    # driven lanes and reversing up to 2 m on the own track: off here until the Webots runs prove it. UNVERIFIED on the rover
-    odometry: {fuse: {steer: false}}           # front + rear camera + LiDAR fusion: measured and shown only. true (with vo.use_for_odometry) = it moves the position. UNVERIFIED
+    vo: {enabled: true, use_for_odometry: true, downscale: 2}          # the FRONT camera may move the position (needed by odometry.fuse.steer)
+    ekf: {tag_heading: {enabled: true}}        # Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
+    lanes: {enabled: false}    # driven lanes and reversing up to 2 m on the own track: OFF, Webots showed no time saved. UNVERIFIED on the rover
+    odometry: {fuse: {steer: true}}            # camera (+ LiDAR when on) corrects the wheel distance (slip). false = measured and shown only
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
-    memory: {map_load_scale: 0.5}              # a reloaded map starts half as confident, so new scans fix old drift quickly
+    memory: {load_map: false, map_load_scale: 0.5}   # every run starts with an empty map (owner 2026-12-25: only what the rover measured in this run). If switched on: a reloaded map starts half as confident, so new scans fix old drift quickly
     hardware:
       full_pwm_speed_mps: 0.30 # CALIBRATE: loaded rim speed at PWM 255
       pwm_min: 70              # CALIBRATE: smallest PWM that moves the rover on this floor
@@ -2139,5 +2141,5 @@ profiles:
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.
     # grid_max_ray_m stays 4 m: beyond it a beam does not clear free space (the map is only as good as the clearing). mirror=true: A2 angles run clockwise.
     rplidar: {baud: 256000, mode: standard, motor: dtr+cmd, motor_pwm: 600, spinup_s: 1.0}   # A2M12 (measured on the rover): 256000 baud, DTR low AND SET_MOTOR_PWM. Express unverified.
-    safety: {cmd_delay_s: 0.25, margin_m: 0.08, sweep: {enabled: false}}   # margin_m 0.08 (owner 2026-12-09: loosened from 0.12): forward corridor 0.04 m narrower per side, pivot veto radius 0.02 m smaller, AND planned routes pass ~4 cm closer to every obstacle. Every clearance is computed from robot.length_m / width_m (0.8 x 0.7: UNMEASURED placeholders): measure the rover, and raise this toward 0.12 if it scrapes
+    safety: {cmd_delay_s: 0.25, margin_m: 0.08, sweep: {enabled: true}}   # sweep: one more check that can only stop the rover. margin_m 0.08 (owner 2026-12-09: loosened from 0.12): forward corridor 0.04 m narrower per side, pivot veto radius 0.02 m smaller, AND planned routes pass ~4 cm closer to every obstacle. Every clearance is computed from robot.length_m / width_m (0.8 x 0.7: UNMEASURED placeholders): measure the rover, and raise this toward 0.12 if it scrapes
     depth: {<<: *rs_mount, crater_max_range_m: 1.5}   # crater cap: D435i: beyond ~1.5 m glass / glossy floor / range noise put points 8-30 cm BELOW a flat floor (measured 2026-12-09); the rover (0.15 m/s) needs far less look-ahead

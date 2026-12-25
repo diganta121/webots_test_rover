@@ -4,7 +4,7 @@ What a new session needs that is not obvious from the code. Task list: top of `/
 Everything was made on Windows + WSL and Webots. **Nothing of December 24/25 has been driven on the real rover.**
 
 ## Where things are
-- Branch **`nav/realsense-explorer`** on GitHub (`perf/terrain-step` is the same). `main` is the state of 2026-12-11. The pull request from `update-main-2026-12-24` must be opened by the owner.
+- **`main`** on GitHub is the current code (owner's order, 2026-12-25). `nav/realsense-explorer` and `perf/terrain-step` are the same. `update-main-2026-12-24` is not needed any more.
 - Only on the Windows PC, not in git: recordings of the real rover, `config/user_overrides.yaml`, all run logs (`webots_floor/caterpillar_autonomy/logs/eval`), pictures from the recordings (they show
   the lab: they stay local). `mechanism_esp32_v2.ino` has a spacing change there that is not ours: not committed.
 - The Ubuntu path (`scripts/install_ubuntu.sh`, `rover.sh` without WSL) was never run on a real Ubuntu machine by us; only syntax-checked and used inside WSL.
@@ -28,7 +28,7 @@ The same course gives 1, 2 or 3 trips from run to run: **one run proves nothing,
 ## What we learned (do not find it out again)
 - **Root cause of most failures: position drift while turning on slopes or slipping.** 0.3 m in one hard turn (easy3 layout 2, 58 s), 0.27 m in 8 s (medium, 286 - 294 s: the crater was
   remembered, but seemed 0.69 m away when it was 0.04 m). Ideas not tried: slower turns on slopes, less trust in the wheels while turning, a look at the tags more often.
-- **Heading fix** (`ekf.tag_heading`): with it 3 trips on two courses, without it 1 and 2 and a wall touched. Off on the rover.
+- **Heading fix** (`ekf.tag_heading`): with it 3 trips on two courses, without it 1 and 2 and a wall touched. On on the rover since 2026-12-25.
 - **Lanes** save no time: they only lift the ground speed limit, which costs 1 - 7 m of driving per run. Time is lost in bends, at goals, by slip and by getting stuck.
 - **Stuck check:** Nav2 needs 15 s to notice a standstill, the camera 5 s. Tuned on the same 29 runs it was checked on. The older `jam.py` detector stays off (2 of 6 found, 3 false).
 - **A big tag correction** (> 1 m) threw away the freshly measured map with the crater in it. Dangerous cells are now moved and kept (`terrain.anchor.keep_grow_m`); not driven in Webots.
@@ -49,8 +49,8 @@ The same course gives 1, 2 or 3 trips from run to run: **one run proves nothing,
 - No motor command to a real port before the owner confirms wheels raised and cut-off in reach. The motor protocol is the owner's. SafetySupervisor last, never weakened.
 - No LiDAR in the explorer, no reversing blind (only on the own fresh track, 2 m at most), never give up a target, never tell the rover where rocks and craters are.
 - **The floor map holds only what the rover measured in this run** (owner 2026-12-25; not guaranteed in every profile yet: first item in `TODO.md`).
-- Every new thing is off in `profiles.hardware` until Webots proves it, then tried one at a time (`FIELD_TEST.md` section 9). Settings only in `config/robot.yaml`. Python 3.10.
-- Never push to `main`, no force push. At most two agents at a time, small tasks.
+- The rover starts with what the good Webots runs used (owner 2026-12-25; list and how to switch back: `FIELD_TEST.md` section 9). Anything newer stays off in `profiles.hardware` until Webots proves it. Settings only in `config/robot.yaml`. Python 3.10.
+- Push to `main` only when the owner says so (done once, 2026-12-25), no force push. At most two agents at a time, small tasks.
 
 ## Working notes
 - Never copy a work tree with unfinished edits into the simulator copy: runs then test nobody's code. Sync one exact commit (`git archive <commit>`).

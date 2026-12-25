@@ -93,13 +93,14 @@ class HwConfigCase(IsolatedTest):
 class DefaultOnHardwareTests(HwConfigCase):
     """`up hw --nav explorer` with no --floor-map: what the profile and the settings file give."""
 
-    def test_the_new_navigation_is_the_default_and_the_floor_map_only_records(self):
+    def test_the_new_navigation_is_the_default_and_the_floor_map_steers(self):
         cfg = self.load()
         self.assertEqual(cfg["explorer"]["controller"], "pursuit")
         use = cfg["terrain"]["use"]
-        self.assertTrue(cfg["terrain"]["enabled"])                                 # the map is built and saved ...
-        self.assertEqual((use["planner"], use["safety"], use["speed"]), (False, False, False))     # ... and cannot steer, slow or stop
-        self.assertFalse(cfg["terrain"]["route"]["enabled"])
+        self.assertTrue(cfg["terrain"]["enabled"])                                 # the map is built ...
+        self.assertEqual((use["planner"], use["safety"], use["speed"]), (True, True, True))        # ... and steers, slows and stops (owner 2026-12-25)
+        self.assertTrue(cfg["terrain"]["route"]["enabled"])
+        self.assertFalse(cfg["memory"]["load_map"])                                # only what this run measured
         self.assertFalse(cfg["map3d"]["planner"]["enabled"])
         self.assertFalse(cfg["map3d"]["safety"]["stop"])
 
@@ -108,19 +109,28 @@ class DefaultOnHardwareTests(HwConfigCase):
         self.assertEqual(params.range_sensors(cfg), (True, False))                 # RealSense only (the field file)
         self.assertEqual(cfg["stage"], 6)
         self.assertEqual(cfg["explorer"]["odom_source"], "fused")
-        self.assertFalse(cfg["rockmap"]["enabled"])                                # unproven 2026-12-24 features stay off
+        self.assertFalse(cfg["rockmap"]["enabled"])                                # bad results in Webots: stay off
         self.assertFalse(cfg["jam"]["enabled"])
+        self.assertFalse(cfg["lanes"]["enabled"])
+        self.assertFalse(cfg["features"]["mechanism"])                              # the arm stays off
+        self.assertEqual(cfg["robot"]["v_max_mps"], 0.15)
 
-    def test_blocks_and_rendered_nav2_file_are_smac_and_pure_pursuit_without_the_floor_layer(self):
+    def test_what_the_webots_runs_needed_is_on(self):
         cfg = self.load()
-        self.assertEqual(params.explorer_blocks(cfg), {"pursuit", "noterrain", "depth", "nolidar", "rawmap"})
-        self.assertFalse(params.terrain_layer_on(cfg))
-        self.assertEqual(params.plan_frame(cfg), "map")                            # RTAB-Map's grid is the global static layer
+        for on in (cfg["ekf"]["tag_heading"]["enabled"], cfg["odometry"]["fuse"]["steer"], cfg["vo"]["use_for_odometry"],
+                   cfg["explorer"]["ladder"]["stand"]["enabled"], cfg["safety"]["sweep"]["enabled"], cfg["mission"]["zones"]["limits"]["bank"]):
+            self.assertTrue(on)
+
+    def test_blocks_and_rendered_nav2_file_are_smac_and_pure_pursuit_on_the_floor_layer(self):
+        cfg = self.load()
+        self.assertEqual(params.explorer_blocks(cfg), {"pursuit", "terrain", "depth", "nolidar", "cleanmap"})
+        self.assertTrue(params.terrain_layer_on(cfg))
+        self.assertEqual(params.plan_frame(cfg), "odom")
         text = self.render(cfg)
         self.assertIn('plugin: "nav2_smac_planner::SmacPlanner2D"', text)                    # the two names FIELD_TEST.md tells you to look for in ros.log
         self.assertIn('plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"', text)
         self.assertNotIn('plugin: "dwb_core::DWBLocalPlanner"', text)
-        self.assertNotIn("terrain_layer:", text)
+        self.assertIn("terrain_layer:", text)
         self.assertIn("allow_reversing: false", text)
 
     def test_the_rendering_does_not_depend_on_ros_or_a_device(self):
@@ -138,13 +148,13 @@ class DefaultOnHardwareTests(HwConfigCase):
 class SwitchTests(HwConfigCase):
     """--floor-map record | steer: the JSON rover.sh puts into CATERPILLAR_OVERRIDES, applied by common.load_for on top of everything else."""
 
-    def test_record_changes_nothing_that_matters_on_hardware(self):
-        base = self.load()
+    def test_record_takes_the_wheel_from_the_floor_map(self):
         rec = self.load(switch_json("record"))
-        self.assertEqual(rec["terrain"]["use"], base["terrain"]["use"])
-        self.assertEqual(rec["terrain"]["route"], base["terrain"]["route"])
-        self.assertEqual(rec["explorer"]["controller"], "pursuit")
-        self.assertEqual(params.explorer_blocks(rec), params.explorer_blocks(base))
+        self.assertEqual(rec["terrain"]["use"], {"planner": False, "safety": False, "speed": False})
+        self.assertFalse(rec["terrain"]["route"]["enabled"])
+        self.assertTrue(rec["terrain"]["enabled"])
+        self.assertEqual(params.explorer_blocks(rec), {"pursuit", "noterrain", "depth", "nolidar", "rawmap"})
+        self.assertEqual(params.plan_frame(rec), "map")                            # RTAB-Map's grid is the global static layer
 
     def test_steer_turns_on_the_floor_map_the_route_and_the_pursuit_controller(self):
         cfg = self.load(switch_json("steer"))
@@ -170,10 +180,10 @@ class SwitchTests(HwConfigCase):
         self.assertEqual((cfg["explorer"]["controller"], cfg["explorer"]["odom_source"]), ("pursuit", "fused"))
 
     def test_the_switch_is_off_again_without_the_variable(self):
-        self.load(switch_json("steer"))
+        self.load(switch_json("record"))
         cfg = self.load()
-        self.assertEqual(cfg["terrain"]["use"], {"planner": False, "safety": False, "speed": False})
-        self.assertFalse(cfg["terrain"]["route"]["enabled"])
+        self.assertEqual(cfg["terrain"]["use"], {"planner": True, "safety": True, "speed": True})
+        self.assertTrue(cfg["terrain"]["route"]["enabled"])
 
     def test_steer_without_the_depth_camera_cannot_steer(self):
         # LiDAR only: no floor map is built, so the layer is off and rover.sh refuses the start (explorer_summary exit 1)

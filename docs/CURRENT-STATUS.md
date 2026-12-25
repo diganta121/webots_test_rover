@@ -1,5 +1,10 @@
 # Current Status
 
+Updated 2026-12-25. Results and lessons in full: `HANDOVER.md`. Current code: `main`.
+
+- **Webots, all measured rover errors on:** no course passes yet (goal 3 trips in 600 s). Best: 3 trips in 423 - 505 s, each with another fault. Without errors easy, easy2, easy3 and medium did 3 trips.
+- **Real rover:** this version has never driven on it. Since 2026-12-25 it starts with the same navigation as in Webots (list: `../caterpillar_autonomy/FIELD_TEST.md` section 9).
+
 ## Verified in this repository
 
 - kinematic simulator and mission behavior
@@ -23,29 +28,22 @@ The exact test state changes as code and dependencies change. Run the suite agai
 - RealSense while moving, in sunlight or on sand
 - Jetson TensorRT, V4L2/GStreamer and camera pipeline
 - YOLO pothole model on sand or lunar terrain
-- encoder feed and counts-per-revolution value
+- counts-per-revolution value of the encoders (4096 from the owner)
 - mechanism angles and `LIMITS_CONFIRMED`
 - real tag positions and uncertainty
-- real camera pitch and height
+- real camera pitch and height (owner: about 0.60 m, 20 deg down; not by tape)
 - physical LiDAR/camera alignment
 - acrylic-wall behavior for the 2026 arena
 
 ## Known risks
 
 - `camera.pitch_deg` and `camera.z_m` are provisional until measured.
-- `vision.tag_size_m` is provisional and may compensate for an incorrect camera model.
 - Arena tag positions are placeholders.
 - The pothole YOLO model was trained on road imagery.
 - The real arena may have random rocks that invalidate a layout-prior map.
 - Stage 1 is not wall-safe until the back-off livelock is resolved.
-- `NO_PATH` currently does not reliably reach a mission fault in the known open path.
 - Potential-field planning is more expensive than binary A* and is not used by all safety systems.
 - The PF filter has no separate scan-likelihood model.
-- Old or missing branches may contain newer rules and calibration fixes.
-
-## Missing branches
-
-None. `rules-2026` and `calib-lab` are contained in `v7-realsense-3d`, which is in `main` (see `BRANCHES.md`, "Update 2026-12-06"). For the real rover use `nav/realsense-explorer`.
 
 ## Duplicate and superseded code
 
@@ -71,12 +69,7 @@ Tests must redirect config and data state to temporary directories.
 
 ## Known test debt
 
-The latest merged-branch full run included 319 tests with failures and environment/logic issues. Recent work resolved the Matplotlib dependency and run-log PNG issue. Remaining work includes:
-
-- retrying and triaging the flaky IMU mount test
-- investigating camera-height and stage-1 heading thresholds
-- testing with Python 3.10
-- resolving or documenting the arena SLAM and search timing flakes
+2026-12-25: 171 test files. With the new rover defaults 40 were run before the push and pass, plus the files closest to the change (config, rover start, ladder, odometry fusion, lanes, run slots); the rest is still to be run. `test_rates` fails on a busy computer.
 
 Use focused tests while triaging. The full suite is slow and contains known edge cases.
 

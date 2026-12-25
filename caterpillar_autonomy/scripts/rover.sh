@@ -12,6 +12,18 @@
 #   bash scripts/rover.sh fix-opencv        no sudo: a newer OpenCV for this stack (Ubuntu's 4.6 crashes it)
 #   bash scripts/rover.sh setup-yolo         optional isolated YOLO runtime for brain_node
 #
+# Examples (every command and option: ROVER_SH.md):
+#   bash scripts/rover.sh up sim                                             simulator, all windows
+#   bash scripts/rover.sh up sim --no-rviz --no-gui                          website only: http://127.0.0.1:8765
+#   bash scripts/rover.sh up sim --nav native                                our own navigator instead of Nav2
+#   bash scripts/rover.sh up webots --world zones_2026 --headless            Webots, another world, no 3D view
+#   bash scripts/rover.sh up hw --max-pwm 51 --no-rviz --floor-map record    REAL rover, first start: 20 % power, the floor map only watches
+#   bash scripts/rover.sh up hw --no-rviz                                    REAL rover, everything on
+#   bash scripts/rover.sh up monitor --no-gui                                only watch a rover on another computer
+#   bash scripts/rover.sh calibrate --stage 5                                self-test website, without the arm
+#   bash scripts/rover.sh probe mission --timeout 600                        press Start in a running stack and wait for the end (it DRIVES)
+#   CATERPILLAR_SLOT=1 bash scripts/rover.sh down                            stop only parallel run 1
+#
 # Modes:
 #   sim      kinematic simulator: io_server.py --source sim, then the ROS nodes (bringup, source:=sim)
 #   hw       the real rover: io_server.py --source hw (wheels up, power cut-off in reach; see ROVER_DAY.md)
@@ -29,9 +41,9 @@
 # `up` refuses a STALE build (package sources differ from ros2_ws/install: colcon copies them): run `bash scripts/rover.sh build`.
 # Option --allow-stale starts anyway (the old copies run; not for evaluations; REFUSED for `up hw`: the real rover never runs an old build).
 # Option --floor-map (needs --nav explorer; one run only, nothing is written to a file; FIELD_TEST.md):
-#   record  the floor map is only recorded and shown; it cannot steer, slow or stop the rover (what profiles.hardware says; the default on `up hw`)
+#   record  the floor map is only recorded and shown; it cannot steer, slow or stop the rover
 #   steer   the floor map steers this run: terrain.use.planner / safety / speed, terrain.route.enabled, explorer.controller pursuit, odom_source fused.
-#           UNVERIFIED on the real rover: only after Webots passed. Without the option nothing is changed (the profile and user_overrides.yaml decide).
+#           The default everywhere since 2026-12-25 (on `up hw` from profiles.hardware; user_overrides.yaml may change it). UNVERIFIED on the real rover.
 #   The option is passed to every ROS node through CATERPILLAR_OVERRIDES (ros2_ws/.../common.py load_for), so brain and nodes see the same config.
 # Old Nav2 setup back (NavFn + DWB): explorer.controller: dwb under `hardware: explorer:` in config/user_overrides.yaml (profiles.hardware says pursuit).
 # `up hw` writes everything it prints to logs/ros_run/ros.log too (the lines FIELD_TEST.md tells you to look for).
@@ -444,8 +456,8 @@ cmd_up() {
     esac
   done
   case "$nav" in native|nav2|explorer) ;; *) die "--nav must be native, nav2 or explorer" ;; esac
-  # The default (2026-12-25): Nav2 with Smac 2D + Regulated Pure Pursuit on our 3D floor map. In the simulators the floor map steers; on the real
-  # rover it only records until --floor-map steer is typed. Back to our own planner: --nav native. Back to NavFn + DWB: explorer.controller: dwb.
+  # The default (2026-12-25): Nav2 with Smac 2D + Regulated Pure Pursuit on our 3D floor map. The floor map steers, in the
+  # simulators (set below) and on the real rover (profiles.hardware). For one run without: --floor-map record. Back to our own planner: --nav native. Back to NavFn + DWB: explorer.controller: dwb.
   if [ "$nav" = explorer ] && [ -z "$floor_map" ] && [ -z "${CATERPILLAR_OVERRIDES:-}" ] && { [ "$mode" = sim ] || [ "$mode" = webots ]; }; then
     export CATERPILLAR_OVERRIDES="$(floor_map_overrides steer | sed 's/^{/{"depth":{"enabled":true},/')"
   fi
@@ -474,6 +486,7 @@ cmd_up() {
     explorer_summary "$mode" "${stage:--1}" "$floor_map" || die "The explorer cannot start with this config (see above). Nothing was started."
     [ -n "$floor_map" ] && warn "--floor-map $floor_map: for THIS run only, nothing is saved. UNVERIFIED on the real rover."
   fi
+  if [ "$mode" = hw ] && [ "$nav" = explorer ] && [ "$floor_map" != record ]; then warn "The floor map may STEER this run (UNVERIFIED on the real rover). First drives: add --floor-map record."; fi
   if [ "$mode" = hw ]; then warn "REAL ROVER: wheels raised, power cut-off in reach. Nothing moves until you press Start."; fi
   if [ -s "$PIDS_FILE" ]; then
     warn "a previous run left $PIDS_FILE: stopping the groups it recorded"

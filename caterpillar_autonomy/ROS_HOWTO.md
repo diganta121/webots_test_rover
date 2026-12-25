@@ -4,6 +4,8 @@ Written 2026-12-11. This replaces the older single-node route (`ros/wrapper_node
 Design: `../docs/ROS2_DESIGN.md`. Every command below runs from the `caterpillar_autonomy` folder in **Windows PowerShell**,
 unless a line says WSL. The ROS nodes run in WSL (distro `cac-jazzy`); the hardware host runs on Windows.
 
+**Examples for every command and option of `rover.sh`:** `ROVER_SH.md`.
+
 **Just want to run it?** Click-by-click steps for `main_real.py`, this ROS stack and the old wrapper: top of `../docs/QUICKSTART.md`.
 
 **What you should see after `up`:** an RViz window (rover model, map, red scan points, STVL voxels, planned path, camera picture) and the
@@ -70,8 +72,8 @@ Not verified on a native Linux machine or a Jetson (section 11).
 ## 3a. Default navigation and the floor map (2026-12-25)
 * `up` without `--nav` starts **`explorer`**. Old behaviour: `--nav native` (our navigator) or `--nav nav2`. NavFn + DWB inside explorer: `explorer.controller: dwb`.
 * `--floor-map record|steer` (needs `--nav explorer`, one run only, nothing is saved):
-  * In `sim` and `webots` the default is **steer**: the floor map plans, limits the speed and takes part in the safety stop.
-  * On `hw` the default is **record**: the map is built and shown, it cannot steer, slow or stop the rover. `--floor-map steer` on the rover is **UNVERIFIED**; do the stop test at a real hole and a low rock first (`FIELD_TEST.md`).
+  * The default is **steer**, on `hw` too since 2026-12-25: the floor map plans, limits the speed and takes part in the safety stop.
+  * **record**: the map is built and shown, it cannot steer, slow or stop the rover. Use it for the first drives on the real rover: steering there is **UNVERIFIED**; do the stop test at a real hole and a low rock first (`FIELD_TEST.md`).
 * The start prints `EXPLORER SETUP` (planner, floor map, sensors). `EXPLORER CONFIG ERROR` = nothing was started.
 * Random courses for Webots runs: `python3 tools/zone_eval.py --out /tmp/z --case easy3:9x5:clutter8 --seeds 1 2 3`. The case option `clutterN` adds N random rocks (default 10) and N / 4 craters, a new layout per seed, always with a way through; the rover is told nothing about them. Other cases and options: the top of `tools/zone_eval.py`. Results of the Webots queue of 2026-12-24/25: `EXPLORER.md`.
 

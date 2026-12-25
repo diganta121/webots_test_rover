@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install_ubuntu.sh: set up a native Ubuntu 24.04 machine (laptop or Jetson Orin Nano, JetPack 6) for the Caterpillar rover stack:
-# ROS 2 Jazzy + the Nav2 / RTAB-Map / RealSense packages, serial and camera permissions (udev), and the Python venv. LF line endings.
+# ROS 2 Jazzy + the Nav2 / RTAB-Map / RealSense packages, serial and camera permissions (udev), the Python venv, and the rover's settings file if there is none. LF line endings.
 # Idempotent: every step checks first and does nothing when it is already done. Needs sudo for a few steps (listed before they run).
 #
 #   bash scripts/install_ubuntu.sh --dry-run    # print every action, change nothing (read-only checks still run)
@@ -226,6 +226,15 @@ else
   act python3 -m venv "${VENV_ARGS[@]}" "$VENV"
 fi
 act "$VENV/bin/python" -m pip install -r "$REQ"
+
+# ------------------------------------------------------------------ 7. the rover's settings file (motor directions, camera, zones)
+say "7. settings file: config/user_overrides.yaml"
+if [ -f "$STACK_DIR/config/user_overrides.yaml" ]; then
+  info "exists, kept. Compare: diff config/user_overrides.field.yaml config/user_overrides.yaml"
+else
+  act cp "$STACK_DIR/config/user_overrides.field.yaml" "$STACK_DIR/config/user_overrides.yaml"
+  info "made from user_overrides.field.yaml. Do the DIRECTION CHECK (FIELD_TEST.md section 1, wheels raised) before any drive"
+fi
 
 # ------------------------------------------------------------------ done
 say "done"

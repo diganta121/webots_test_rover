@@ -8,7 +8,7 @@
 - [ ] 🟢 Gazebo: a separate agent tries everything built so far in Gazebo as a second simulator
 
 ## Paused by the owner, 2026-12-25 evening: start here
-Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu. **Read `docs/HANDOVER.md` first.**
+`main` is the current code (2026-12-25). Work goes on in Ubuntu. **Read `docs/HANDOVER.md` first.**
 - [ ] 🔴 Camera 20 deg down: can it still see the tags? (calculated: only just, not with the nose down; `docs/HANDOVER.md`). Simulator camera looks 12 deg down: make a run with 20
 - [ ] 🔴 **Owner: the 3D floor map must hold ONLY what the rover measured itself in this run.** In the competition nothing is known beforehand, so the fastest route may not come from a map of
   an earlier run or of the arena file. Found so far (settings read only, not tested): the rover profile has `competition.no_walls: true`, which skips the saved maps (`core.py`, "saved maps not
@@ -21,7 +21,9 @@ Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu.
 - [ ] 🔴 Position drift while turning on slopes: 0.27 m in 8 s let the rover drive into a remembered crater (medium), 0.3 m in one hard turn (easy3 layout 2)
 - [x] Stuck check (17057fb), easy3 layout 2, all errors: FAIL, 2 trips in 487 s, no rock touched, 6 jams (34 s)
 - [ ] 🟡 Webots runs not made: stuck check on easy3 layout 3; crater memory (ef409cc) on medium and easy2; sand pile `easy3:9x5:pile:real`, seed 1
-- [ ] 🟡 Full test suite on the merged code (12 affected test files were run and pass)
+- [ ] 🟡 Full test suite with the new rover defaults: 40 of 171 test files done when it was pushed, all pass (`test_auth` failed once on a cut Windows network connection, passed when run again). Rest still to run
+- [ ] 🟡 `rover.sh fix-opencv` downloads only the Intel / AMD package (x86_64): it cannot work on the Jetson
+- [ ] 🟡 `mission.zones` dig `timeout_s` is 60 s and a real dig takes about 60 s: raise it before the arm is switched on
 - [ ] 🟡 Sand pile: no problem in the kinematic simulator with 1.10 m reach (0.37 m free). With 0.60 m reach the rover touches the foot of its own pile: measure the reach
 
 ## Next session: go on here
@@ -91,7 +93,7 @@ Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu.
 - [ ] 🟡 `medium` on the final code: not run. Last results (earlier code): 1 FAIL (728 s, 4 jams, 1 lethal entry), 1 PASS (852 s)
 - [ ] 🟡 Webots runs of the new `clutterN` courses (`tools/zone_eval.py --case easy3:9x5:clutter8`): written and unit-tested only
 - [ ] 🟡 Unexplained: `q10_easy_3` (dig 8 was 0.526 m off), `q1_easy3_1` (563 s); later runs of the same cases passed
-- [ ] 🟡 Pull request into `main`: `nav/realsense-explorer` (same tip as `perf/terrain-step`, c7bcdd8); `update-main-2026-12-24` (4573cc4, on origin) is waiting for a pull request too (`docs/BRANCHES.md`)
+- [x] `nav/realsense-explorer` into `main` (owner's order, 2026-12-25, fast-forward); `update-main-2026-12-24` is not needed any more
 - [ ] 🔴 Real rover: everything of this section is UNVERIFIED (Smac + Pure Pursuit, floor map, ladder, odometry fusion, `brain_fast`)
 - [ ] 🟢 Old references left on purpose: `TASKS_v7.json` and `PROMPT_v7_AUTONOMOUS.md` still name `V7_PROGRESS.md` / `V7_RESULTS.md` (now in `reports/`); code comments name `PLAN_v5..v9.md` without a path (now in `docs/archive/`)
 
@@ -116,7 +118,7 @@ Branch `nav/realsense-explorer` (= `perf/terrain-step`). Work goes on in Ubuntu.
 - [ ] 🟡 Fuzz case 30: camera + YOLO only (no range sensor) drives into a rock at 0.3 m/s (`caterpillar_autonomy/reports/FUZZ_RESULTS.md`)
 - [ ] 🟢 Map survives restart and a real tag correction, shown in Webots; `/mesh` pictures in `docs/img/`
 - [ ] 🟢 Hardware start with a simulated source: `rover.sh up sim --nav explorer --floor-map steer`; rover: everything UNVERIFIED
-- [ ] 🔴 Before `--floor-map steer` on the rover: stop test at a real hole and a low rock (safety and planner share the rules)
+- [ ] 🔴 Before the first mission without `--floor-map record` on the rover: stop test at a real hole and a low rock (safety and planner share the rules)
 
 ## Field-test readiness goal (2026-12-24; branch `nav/realsense-explorer`; Tracks A/B/C, see `caterpillar_autonomy/EXPLORER.md`)
 - [ ] 🟡 Fix the pattern tests (`tools/run_part.py pattern`, `PatternRunner`): the unit tests `tests.test_tools.PatternTests` + `AutoTuneTests` (8) and `test_pattern_preflight` (5) PASS in the kinematic simulator on 2026-12-24, so what fails is on the rover / in Webots: reproduce there (log the pattern result vs truth) and fix. (owner, 2026-12-24)
@@ -218,7 +220,7 @@ Legend: 🔴 bug / rule violation · 🟡 incomplete feature · 🟢 not started
 - [x] AI agent (`briefs/ai.md`) on `v10/ai`: visible AI panel (history, thumbnails, outcomes), editable server address with validation, live apply, Test connection; `AI_LAN.md` two-machine steps. Not verified on a second computer or a browser.
 - [ ] 🔴 Rover (owner): power-cycle the sensor board (LiDAR streams 0 scans), measure the real rover length / width and `robot.wheel_radius_m` / `track_width_m`, then the supervised scan-turn test.
 - [ ] 🟡 Decide: move the remaining rover-specific values out of the base of `robot.yaml` (v9 base is clean); `ros/` defaults to Jazzy but the owner's 2026-12-04 decision says Humble.
-- [ ] 🟡 Merge `integration/2026-12-10` into `main` by pull request (not pushed); copy local `user_overrides.yaml` / `data/` away first.
+- [x] Merge `integration/2026-12-10` into `main` (contained since 2026-12-25); copy local `user_overrides.yaml` / `data/` away first.
 
 ## v10 HW (branch `v10/hw`, 2026-12-10)
 - [x] **T1 RPLIDAR A2M12**: protocol defects fixed (0xF0 motor opcode, probe never writes to text boards, port closed on failed start, bad packets counted), hardware default `kind: rplidar` 256000 baud, device health in `lidar.rplidar`. Tests `tests/test_rplidar.py`. Rover check pending (mirror, yaw_deg, express unverified).
@@ -324,7 +326,7 @@ Plan in full (goal, steps, files, success, risks per part): `docs/archive/PLAN_v
 - [ ] Move `tools/calibrate_camera.py`, `sim_calib_check.py`, `calib_sweep.py` (+ yaml), `calib_lab.py`, `webots_calib_check.py`, `webots_launch.py`, `autonomy/extrinsics.py`, the calibration docs and tests into a new repo behind one coupling module; file list, stack interface, config keys and a package layout are in `CALIB_CROSSCHECK.md` ("Migrating the calibration tools"). First step: make `tests/apprun.py` + `tests/harness.py` importable as a small testkit. Do not delete the originals until the new repo's tests pass.
 
 ### 🔴 Must do before relying on `main`
-- [x] Merge `v7-realsense-3d` (+ the v8 workstreams) into `main` (contained in `origin/main`, checked 2026-12-23). `nav/realsense-explorer` is not merged yet.
+- [x] Merge `v7-realsense-3d` (+ the v8 workstreams) into `main` (contained in `origin/main`, checked 2026-12-23). `nav/realsense-explorer` followed on 2026-12-25.
 - [ ] **Stop tracking personal state:** `caterpillar_autonomy/config/user_overrides.yaml` and `caterpillar_autonomy/data/*` are committed, but CONTEXT.md says never commit/reset them. Gitignore + untrack, add `user_overrides.example.yaml`. (Needs the friend's agreement — it changes what they see after pulling.)
 - [x] Rechecked historical triage on Python 3.13.17 (2026-12-12): `matplotlib` is declared in `requirements.txt`; `test_runlog` passes (3 tests), and the previously listed `test_vo_scale_flags_a_wrong_camera_height` and `test_stage1_reaches_standoff_from_several_starts` both pass.
 - [ ] Investigate `test_imu_mount_calibration_on_a_rotated_imu`: reproduced 10.13° matrix error against the 8° limit on Python 3.13.17 (2026-12-12); do not loosen the tolerance without improving calibration accuracy.

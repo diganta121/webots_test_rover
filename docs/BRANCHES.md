@@ -2,6 +2,10 @@
 
 Written 2026-12-03 while merging the friend's branches into `main`. Remote: `origin` = `github.com/diganta121/webots_test_rover`.
 
+> **Now (2026-12-25): `main` = `nav/realsense-explorer` = `perf/terrain-step`.** By the owner's order `main` was moved forward to the work branch (fast-forward, no force). Everything below is history;
+> where it says "`main` is behind" or "waiting for a pull request", that is over. Not in `main`: `nav/nav2-3d-terrain`, `origin/wip/mission-timing`, and on the Windows PC only `trial/floor-nav`, `wip/main-2026-12-09`,
+> `rescue/2026-12-10-*`. `update-main-2026-12-24` (2 clean-up commits: old plans archived, scratch output untracked) was done on the work branch as well and is not needed.
+
 ## Why this file exists
 
 The project was developed by one person across several long-lived branches with no written map of them. This file records what each branch was, how they relate, what was merged and how, and what is still outside the repository.

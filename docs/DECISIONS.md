@@ -20,6 +20,9 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 **Open for the owner:** may the rover respect a boundary computed from its own position and the drawn arena size? Ask the judges.
 
 ## Taken by the owner
+- 2026-12-25: **the real rover gets everything it needs on by default**, and everything goes to `main`. Switched on in `profiles.hardware`: `terrain.use.*` + `terrain.route`, `ekf.tag_heading`, `odometry.fuse.steer`
+  + `vo.use_for_odometry`, `explorer.ladder.stand`, `safety.sweep`, the time bank; `memory.load_map` off. Our choice of "needed": what the good Webots runs used. Left off: `lanes` (no time saved), `rockmap`, `jam` (bad in
+  Webots), rear camera (not measured), arm (limits not confirmed), speed stays 0.15 m/s (it drove 2.3 x too fast). Replaces "off on the rover until Webots proves it". All UNVERIFIED on the rover. Undo: one key each.
 - 2026-12-25: **the 3D floor map may only hold what the rover measured itself in this run**; no map of an earlier run, no arena file knowledge. In TODO, not finished.
 - 2026-12-25: all work paused; goes on in Ubuntu. Rover facts (motors rewired, camera 60 cm / 20 deg down, dig one minute): `HANDOVER.md`.
 - 2026-12-25: a cost map of the ways already travelled (safe, preferred, faster), and **reversing up to 1 - 2 m, only within that region** (`lanes.*`). Built as: the whole tail must stay on the

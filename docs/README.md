@@ -8,13 +8,15 @@ Where every document in this repository lives and what it is for. The friend's d
 |---|---|
 | [`../README.md`](../README.md) | Overview, repo map and the current status line. |
 | [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
-| [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | **Next rover session:** the first-run checklist, in order (debug mode first), every step with Run / Expect / If not; uses `tools/rover_preflight.py` and `main_real.py --mode`. |
-| [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`v7-realsense-3d` is the current code** (contains `rules-2026` + `calib-lab` + v7 + v8; on GitHub since 2026-12-06, not yet merged into `main`). |
+| [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | The older first-run checklist for `main_real.py` (no ROS), in order (debug mode first), every step with Run / Expect / If not; uses `tools/rover_preflight.py` and `main_real.py --mode`. |
+| [`HANDOVER.md`](HANDOVER.md) | **Where the work stands (2026-12-25):** results, what we learned, the owner's facts and rules. |
+| [`../caterpillar_autonomy/START_HERE.md`](../caterpillar_autonomy/START_HERE.md), [`FIELD_TEST.md`](../caterpillar_autonomy/FIELD_TEST.md) | **Next rover session:** quick test, then the one-hour plan. |
+| [`../caterpillar_autonomy/ROVER_SH.md`](../caterpillar_autonomy/ROVER_SH.md) | **`rover.sh`: examples for every command and option.** |
+| [`BRANCHES.md`](BRANCHES.md) | Branch map and merge record. **`main` is the current code** since 2026-12-25. |
 | [`../caterpillar_autonomy/ROS_HOWTO.md`](../caterpillar_autonomy/ROS_HOWTO.md) | Current node-based ROS 2 run guide (`scripts/rover.ps1`): modes, safety, commands, verification status. |
 | [`ROS2_DESIGN.md`](ROS2_DESIGN.md) | Design of the current ROS 2 node stack: nodes, ports and data flow. |
 | [`NAVIGATION_V11_PLAN.md`](NAVIGATION_V11_PLAN.md) | **Plan only (no code yet):** navigation overhaul in phases 0-5 (global localisation, slope-aware map, AVOID livelock rewrite, terrain planner steers, Webots acceptance); per phase what it requires and how to do it. |
 | [`../caterpillar_autonomy/ROS_ROUTES.md`](../caterpillar_autonomy/ROS_ROUTES.md) | ROS route overview and route selection. |
-
 | [`OVERVIEW.md`](OVERVIEW.md) | Short project purpose, repository areas and entry points. |
 | [`GRILL-ME.md`](GRILL-ME.md) | Interview-driven workflow for resolving plans and designs into shared understanding. |
 | [`QUICKSTART.md`](QUICKSTART.md) | **Start here to run the real rover by hand** (`main_real.py`, ROS nodes, ROS wrapper), then simulator, Webots, replay. |
@@ -27,10 +29,9 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`DEVELOPMENT.md`](DEVELOPMENT.md) | Tests, module locations, invariants and contribution boundaries. |
 | [`CURRENT-STATUS.md`](CURRENT-STATUS.md) | Verified features, hardware gaps, known risks and open TODOs. |
 | [`../README.md`](../README.md) | Repository-level overview and quick commands. |
-| [`BRANCHES.md`](BRANCHES.md) | How the repo got into this state: which branches existed, what was merged, **what is still missing** (two unpushed branches). |
+| [`BRANCHES.md`](BRANCHES.md) | How the repo got into this state: which branches existed and what was merged. |
 | [`../.CLAUDE/CLAUDE.md`](../.CLAUDE/CLAUDE.md) | Project brief for AI sessions (rules, gates, architecture summary, debt). |
 | [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01, up to v6 / `calib-lab`): what was done, test status, open items. |
-| [`../caterpillar_autonomy/CONTEXT.md`](../caterpillar_autonomy/CONTEXT.md) | The friend's status dump (2026-12-01): what was done, test status, open items, next steps on the rover. Some parts are about branches not in this repo — see `BRANCHES.md`. |
 | [`NAV_ROBUSTNESS_PLAN.md`](NAV_ROBUSTNESS_PLAN.md) | Navigation robustness plan (never FAULT, never reverse blind, phases, self-test fixes). |
 | [`CAC2027_BUILD_ANALYSIS.md`](CAC2027_BUILD_ANALYSIS.md) | **The 2027 event rules in short, what this repo builds, and the gap table between the two.** Source PDF: [`CAC 2027 PS Updated.pdf`](CAC%202027%20PS%20Updated.pdf); arena drawing in `assets/`. |
 | [`ROS_GUI_PLAN.md`](ROS_GUI_PLAN.md) | **Plan for a ROS 2 wrapper GUI on the operator's laptop talking to a Jetson on the bot;** route A (update this stack) vs B (new stack), phases, open questions. Reference code: `../reference/ROS_LAB` (git submodule). |

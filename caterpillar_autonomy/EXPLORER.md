@@ -645,7 +645,7 @@ Every run: 8 digs, 4 dumps, "RECOVER" 4-12 s, still 6-11 s. No `medium` run is i
 - 10-30 s are still lost on hill crests per run (TODO.md). The jam detector is off (`jam.enabled: false`).
 - `final` was frozen at a time the logs do not state; whether it equals `c7bcdd8` is not recorded.
 - The ladder, the route levels and the camera odometry fusion have unit tests (`test_ladder.py`, `test_fastpath.py`, `test_odom_fusion.py`) and Webots runs only through this queue.
-- Real rover: **everything above is UNVERIFIED.** On the rover the floor map records only; before `--floor-map steer` do the stop test at a real hole and a low rock (`FIELD_TEST.md`).
+- Real rover: **everything above is UNVERIFIED.** On the rover the floor map steers by default since the evening of 2026-12-25 (owner); before the first mission do the stop test at a real hole and a low rock (`FIELD_TEST.md`).
 
 ## Clear walls and the 10-minute target (2026-12-25)
 3 cycles, limit 600 s, acrylic walls, `ekf.wall_fix: false`, no walls told to the wall checks; virtual walls (from the pose) still ON, up to 0.35 m/s, perfect IMU / depth, 40 cm tags.

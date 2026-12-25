@@ -203,9 +203,9 @@ class StandWatchTests(unittest.TestCase):
         self.assertIsNone(self.drive(0.18)[0])
         self.assertIsNone(self.drive(0.0, on=False)[0])
 
-    def test_off_on_the_rover(self):
+    def test_on_in_the_simulator_and_on_the_rover(self):
         self.assertTrue(load_config(profile="webots")["explorer"]["ladder"]["stand"]["enabled"])
-        self.assertFalse(load_config(profile="hardware")["explorer"]["ladder"]["stand"]["enabled"])
+        self.assertTrue(load_config(profile="hardware")["explorer"]["ladder"]["stand"]["enabled"])
 
 
 class WholeCoreTests(unittest.TestCase):

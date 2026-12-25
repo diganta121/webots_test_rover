@@ -19,7 +19,7 @@
     webots           Webots world with the controller in io-server mode (CATERPILLAR_IO_SERVER=1), ROS nodes with source:=webots
     monitor          no robot: RViz and the operator window only
 
-  Options: -FloorMap record|steer (with -Nav explorer: the floor map only records, or steers for this ONE run; UNVERIFIED on the rover), -Nav native|nav2|explorer, -World NAME (webots: the world, default lunar_arena), -NoRviz, -NoGui, -Stage N (passed to the hardware host and the bringup), -MaxPwm N (bench: cap every PWM of the
+  Options: -FloorMap record|steer (with -Nav explorer, this ONE run only: the floor map only records, or steers = the default; UNVERIFIED on the rover), -Nav native|nav2|explorer, -World NAME (webots: the world, default lunar_arena), -NoRviz, -NoGui, -Stage N (passed to the hardware host and the bringup), -MaxPwm N (bench: cap every PWM of the
   Windows hardware host), -Distro cac-jazzy, -Headless (webots: no 3D view).
 
 .EXAMPLE
@@ -33,7 +33,7 @@
   Ctrl+C in the window stops the ROS nodes (rover.sh traps it) and the finally block stops the hardware host.
 #>
 param(
-    [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'build', 'up', 'status', 'down', 'webots-start', 'webots-stop')] [string]$Command = 'check',
+    [Parameter(Position = 0)] [ValidateSet('check', 'setup', 'setup-yolo', 'build', 'up', 'status', 'down', 'webots-start', 'webots-stop')] [string]$Command = 'check',
     [Parameter(Position = 1)] [ValidateSet('sim', 'webots', 'hw', 'monitor')] [string]$Mode = 'sim',
     [ValidateSet('native', 'nav2', 'explorer')] [string]$Nav = 'explorer',
     [string]$World = 'lunar_arena',

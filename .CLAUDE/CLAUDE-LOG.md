@@ -370,3 +370,12 @@
 - Whole-map traversability + classes in a worker process (`terrain/judge.py`); everything else works on the window a picture covers. Results equal bit for bit (`tests/test_terrain_speed.py`).
 - `/mesh`: obstacle blocks and voxel layer have a source with `map3d` / `stvl` off; choosing a layer while another one loads is not ignored; a lost connection clears the old picture.
 - Not verified: Webots / WSL, Jetson, the page in a real browser (checked with node and a stubbed WebGL).
+
+## 2026-12-25 (evening) - rover defaults switched on, docs brought up to date, everything to `main`
+- Owner's order. `profiles.hardware` now runs what the good Webots runs used (list and reasons: `docs/DECISIONS.md`, `FIELD_TEST.md` section 9). Arm, rear camera, lanes, rockmap, jam stay off; speed stays 0.15 m/s.
+- `rover.ps1`: `setup-yolo` was documented but refused by the parameter check: fixed. The broken `param(` was only a local typing slip in the old `webots_test` folder, never on GitHub: undone there.
+- `install_ubuntu.sh` makes `config/user_overrides.yaml` from the field file when there is none. `rover.sh up hw` warns that the floor map steers.
+- Root README, docs index, BRANCHES, CURRENT-STATUS, QUICKSTART, HANDOVER, agent briefs, field-test pages: old branch names and old defaults corrected.
+- `caterpillar_autonomy/ROVER_SH.md`: examples for every command and option of `rover.sh`; all 69 `up` examples accepted by the script (nothing started).
+- Tests: 40 of 171 files done at the push, all pass (`test_auth` on the second try); the rest was still running. Pushed to `main` on the owner's word.
+- No motor command, no Webots run, nothing tried on the rover or on a native Ubuntu machine.

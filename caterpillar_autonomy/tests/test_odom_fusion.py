@@ -467,10 +467,10 @@ class FilterTests(IsolatedTest):
         c = load_config(profile="webots", stage=5, overrides={"features": {"lidar": False}, "ekf": {"kind": "ukf"}})
         self.assertEqual(make_pose_filter(c).kind, "ukf")
 
-    def test_hardware_only_measures(self):
+    def test_hardware_moves_the_position_with_it(self):
         c = load_config(profile="hardware")
         self.assertTrue(c["odometry"]["fuse"]["enabled"])
-        self.assertFalse(c["odometry"]["fuse"]["steer"])
+        self.assertTrue(c["odometry"]["fuse"]["steer"] and c["vo"]["use_for_odometry"])        # steer needs both
 
 
 class LidarOdomTests(unittest.TestCase):

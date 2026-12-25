@@ -7,7 +7,7 @@ construction zone with the berm).
 
 ## Branch and status (2026-12-25)
 
-Current branch: `nav/realsense-explorer` (on GitHub, 117 commits ahead of `main`; `main` is the 2026-12-11 state). It holds everything: v1 to v6, `ai-vlm`, `rules-2026`, `calib-lab`, V7 RealSense / terrain / VIO, the v8 / v9 work, the ROS 2 node stack, and since 2026-12-13 the Nav2 explorer on the persistent 3D floor map (the default start since 2026-12-25, `--nav explorer`; `--nav native` is our own navigator). Verified in the kinematic simulator and Webots; **not yet on the real rover with this version.** Timeline and branch table: the root `../README.md`; merge record of the early branches: `../docs/BRANCHES.md`; open work: `../TODO.md`. Finished run analyses and result reports are in `reports/`; old READMEs in `../docs/archive/readmes/`.
+Current code: `main` (since 2026-12-25 the same as the work branch `nav/realsense-explorer`). It holds everything: v1 to v6, `ai-vlm`, `rules-2026`, `calib-lab`, V7 RealSense / terrain / VIO, the v8 / v9 work, the ROS 2 node stack, and since 2026-12-13 the Nav2 explorer on the persistent 3D floor map (the default start since 2026-12-25, `--nav explorer`; `--nav native` is our own navigator). Verified in the kinematic simulator and Webots; **not yet on the real rover with this version.** Timeline and branch table: the root `../README.md`; merge record of the early branches: `../docs/BRANCHES.md`; open work: `../TODO.md`. Finished run analyses and result reports are in `reports/`; old READMEs in `../docs/archive/readmes/`.
 
 ## The rover now (2026-12-23)
 
@@ -29,7 +29,7 @@ The ROS 2 stack (Jazzy, in WSL `cac-jazzy`) runs the nodes; the hardware host (`
 .\scripts\rover.ps1 up webots -Nav native       # the default is -Nav explorer (Nav2 on the 3D floor map, since 2026-12-25); native = our own navigator
 ```
 
-Default start since 2026-12-25: `--nav explorer` (Nav2 with Smac 2D + Regulated Pure Pursuit on the 3D floor map). Our own navigator: `--nav native` / `-Nav native`. The floor map steers in the simulators; on the real rover it only records unless `--floor-map steer` is typed (UNVERIFIED on the rover). Webots course runs: `python3 tools/zone_eval.py --case easy3:9x5 --seeds 1 2 3 ...`; the case option `clutterN` (for example `easy3:9x5:clutter8`) adds N random rocks and N / 4 craters, a new layout per seed. Results: `EXPLORER.md`.
+Default start since 2026-12-25: `--nav explorer` (Nav2 with Smac 2D + Regulated Pure Pursuit on the 3D floor map). Our own navigator: `--nav native` / `-Nav native`. The floor map steers in the simulators and on the real rover (UNVERIFIED there; `--floor-map record` = one run without). Webots course runs: `python3 tools/zone_eval.py --case easy3:9x5 --seeds 1 2 3 ...`; the case option `clutterN` (for example `easy3:9x5:clutter8`) adds N random rocks and N / 4 craters, a new layout per seed. Results: `EXPLORER.md`.
 
 Full guide (modes, options, what each node does, topics, safety, the real rover checklist, troubleshooting): **`ROS_HOWTO.md`**. Design: `../docs/ROS2_DESIGN.md`.
 

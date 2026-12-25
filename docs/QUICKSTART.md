@@ -2,7 +2,8 @@
 
 ## Run the real rover by hand (start here)
 
-Every step below was run on this laptop on 2026-12-11 **without pressing Start**, so nothing has driven yet. Copy one line at a time.
+**On Ubuntu: go to "Directly on Linux" below, then `../caterpillar_autonomy/START_HERE.md`.** The Windows steps here were run on 2026-12-11 **without pressing Start**. Copy one line at a time.
+The Windows folder is `webots_test_int` on the owner's PC; on another machine use the folder you cloned into.
 
 ### 0. Every time, before anything
 
@@ -65,8 +66,10 @@ You do not open WSL yourself: the script does it. First time, and again after th
 `check` must end with `ALL NEEDED PARTS PRESENT.` (If it reports OpenCV, run `.\scripts\rover.ps1 setup`.) Then start:
 
 ```powershell
-.\scripts\rover.ps1 up hw -Stage 5 -MaxPwm 51 -NoRviz
+.\scripts\rover.ps1 up hw -MaxPwm 51 -NoRviz -FloorMap record
 ```
+
+`-FloorMap record`: the floor map only watches. Leave it out later and the map steers (the default since 2026-12-25, UNVERIFIED on the rover).
 
 * Wait about 30 seconds. A window **Caterpillar operator** opens with a green `connected` bar, and every 5 s the terminal prints
   `[io_server] nodes: base,lidar,imu,camera ... gate v=0.0 w=0.0`. `nodes: none` in the first 30 seconds is normal.
@@ -148,22 +151,19 @@ machine**: only inside WSL without devices (host, nodes and brain start and conn
 Once:
 
 ```bash
-git clone https://github.com/diganta121/webots_test_rover.git && cd webots_test_rover && git checkout integration/2026-12-10 && cd caterpillar_autonomy
-sudo apt install python3-pip python3-numpy python3-yaml python3-serial python3-pil python3-pil.imagetk python3-tk
-sudo apt install ros-jazzy-desktop ros-jazzy-navigation2 ros-jazzy-nav2-bringup ros-jazzy-spatio-temporal-voxel-layer ros-jazzy-xacro \
-                 python3-colcon-common-extensions
-python3 -m pip install --user --break-system-packages --no-deps pyrealsense2 pupil-apriltags     # --no-deps keeps ROS's numpy
-sudo usermod -aG dialout $USER                                                                  # then log out and in
+git clone https://github.com/diganta121/webots_test_rover.git && cd webots_test_rover/caterpillar_autonomy
+bash scripts/install_ubuntu.sh --dry-run      # shows every step, changes nothing
+bash scripts/install_ubuntu.sh                # ROS 2, Nav2, RealSense, serial + camera permissions, Python, settings file. Then log out and in
 bash scripts/rover.sh fix-opencv
 bash scripts/rover.sh build
 ```
 
-The RealSense also needs Intel's udev rules (`99-realsense-libusb.rules` from the librealsense project, into `/etc/udev/rules.d/`, then
-replug). Then, every time:
+Then, every time (`START_HERE.md` first: wheels raised, direction check):
 
 ```bash
-bash scripts/rover.sh check                                    # warns about missing ports, group or modules
-bash scripts/rover.sh up hw --stage 5 --max-pwm 51 --no-rviz   # Ctrl+C to stop
+bash scripts/rover.sh check                                               # warns about missing ports, group or modules
+bash scripts/rover.sh up hw --max-pwm 51 --no-rviz --floor-map record     # careful first start; Ctrl+C to stop
+bash scripts/rover.sh up hw                                               # the full setup: the floor map steers
 ```
 
 `main_real.py` also works on Linux (`python3 main_real.py --stage 5 --mode debug --camera-source realsense --depth`) after
@@ -184,7 +184,7 @@ bash scripts/rover.sh up hw --stage 5 --max-pwm 51 --no-rviz   # Ctrl+C to stop
 
 ## Development environment
 
-The folder above (`webots_test_int`, branch `integration/2026-12-10`) runs with the system Python (`py -3`). For a new machine, or to make a
+The folder above (`webots_test_int`) runs with the system Python (`py -3`). For a new machine, or to make a
 virtual environment:
 
 Windows PowerShell:

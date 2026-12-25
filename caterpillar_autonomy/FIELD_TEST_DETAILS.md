@@ -36,7 +36,8 @@ Nothing from this list has driven on the real rover. Tested in the simulators on
 | Wheel encoders start with `counts_per_rev` 4096 | **ON** | Before, the wheels gave no distance at all. If 4096 is wrong, every distance is wrong: do steps 5 and 7 before any mission. A value in your own `user_overrides.yaml` wins |
 | 3D map, saved between runs | **ON, records and shows only** | Open http://127.0.0.1:8765/mesh and choose "3D map (saved)". It cannot steer, slow or stop the rover. It is wrong until camera height and angle are right (step 6). **Clear map** (Arena card) deletes it |
 | Odometry watch | ON | Says when the distance no longer comes from the wheels, and makes the position less certain then |
-| Rock memory, check along the curve, jam detection, lanes, time bank, narrower planner clearance | **OFF** | In `config/robot.yaml`, `profiles: hardware:`. Try one at a time, only after a good run without it. Leave jam detection off: it gave false alarms |
+| Check along the curve, time bank, floor map steering, heading from the tags, camera corrects the wheels | **ON since 2026-12-25** | FIELD_TEST.md section 9: what each does and how to switch it off |
+| Rock memory, jam detection, lanes | **OFF** | Leave them off: bad results or no gain in Webots |
 
 Fixed in the code that does run: the planner could plan through a thin wall right beside the start; ground behind a rock counted as a drop; "Clear map" also covers the 3D map.
 
@@ -46,7 +47,7 @@ Fixed in the code that does run: the planner could plan through a thin wall righ
 - Closer than about 0.7 m the camera cannot see the ground (1.4 m if it still points up). Tilt it down (step 6).
 - `rover.sh up hw --nav explorer` (ROS, Smac + Pure Pursuit) is described on FIELD_TEST.md. Run `bash scripts/rover.sh build` first; `up hw` refuses an old build.
 
-**To go back to the version from before:** `git checkout cb31bc3` (your settings and logs stay). Back again: `git checkout nav/realsense-explorer`.
+**To go back to the version from before:** `git checkout cb31bc3` (your settings and logs stay). Back again: `git checkout main`.
 
 ## If it stops
 
@@ -185,9 +186,9 @@ Copy `recordings/`, `logs/*_hardware.jsonl` and `config/user_overrides.yaml`, ev
 Goal: **one complete dig and dump at 0.15 m/s, recorded.** This version has not driven on the real rover yet.
 Do the steps in order. One person keeps a hand on the power cut-off all the time. More help for every step: **FIELD_TEST_DETAILS.md**.
 
-**At home, first get this version** (branch `nav/realsense-explorer`; your settings file is kept):
+**At home, first get this version** (branch `main`; your settings file is kept):
 ```bash
-cd ~/webots_test_rover && git status --short && git checkout nav/realsense-explorer && git pull
+cd ~/webots_test_rover && git status --short && git checkout main && git pull
 cd caterpillar_autonomy && python3 tools/field_doctor.py --camera-source realsense --depth     # reads only, moves nothing
 ```
 What changed and what is switched off on the real rover: **FIELD_TEST_DETAILS.md**, "New on 2026-12-24".
@@ -234,20 +235,20 @@ through `common.load_for`. `io_server.py` does NOT read `CATERPILLAR_OVERRIDES` 
 | What | Value on hw without the switch | Comes from |
 |---|---|---|
 | `explorer.controller` | `pursuit` (Smac 2D + Regulated Pure Pursuit) | `profiles.hardware.explorer` (new 2026-12-24); the old default was `dwb` |
-| `explorer.odom_source` | `fused` | `user_overrides.field.yaml` (robot.yaml says `raw`) |
-| `terrain.enabled` / `terrain.use.planner,safety,speed` / `terrain.route.enabled` | true / false false false / false | `profiles.hardware.terrain` (use), robot.yaml (route) |
-| Nav2 map layer, plan frame | RTAB-Map grid, `map` (the floor-map layer needs `use.planner` AND `fused`) | `params.terrain_layer_on` |
+| `explorer.odom_source` | `fused` | `profiles.hardware.explorer` (robot.yaml says `raw`) |
+| `terrain.enabled` / `terrain.use.planner,safety,speed` / `terrain.route.enabled` | true / true true true / true (2026-12-25) | `profiles.hardware.terrain` |
+| Nav2 map layer, plan frame | floor map layer, `odom` (needs `use.planner` AND `fused`; with `--floor-map record`: RTAB-Map grid, `map`) | `params.terrain_layer_on` |
 | sensors | RealSense only: `depth.enabled` true, `features.lidar` false | settings file (robot.yaml: depth off, stage 1) |
 | stage | 6 | settings file (robot.yaml: 1) |
-| `rockmap`, `jam`, `map3d` planner / safety, mission lanes and bank | off | `profiles.hardware` |
+| `rockmap`, `jam`, `map3d` planner / safety, mission lanes | off | `profiles.hardware` |
 
 `--floor-map steer` = `explorer.controller pursuit`, `odom_source fused`, `terrain.enabled true`, `terrain.use.* true`, `terrain.route.enabled true` (the JSON is in `floor_map_overrides` in rover.sh;
 `record` = use.* and route false). It refuses to start when the floor-map layer would still be off (no depth camera). Windows: `.\scripts\rover.ps1 up hw -Nav explorer -FloorMap steer`.
 
-**Settings that are missing without `config/user_overrides.yaml`:** stage (1), depth (off), motor direction fixes (`swap_sides`, `invert_*`), `explorer.odom_source`, arena file and zones,
+**Settings that are missing without `config/user_overrides.yaml`:** stage (1), depth (off), motor direction fixes (`swap_sides`, `invert_*`), arena file and zones,
 mechanism off. A fresh checkout therefore stops at `EXPLORER CONFIG ERROR: explorer needs a range sensor`, and `up hw` stops earlier with the `cp -n` command.
 
-**Checked on the dev machine** (tests/test_hw_explorer_path.py, no ROS, no port): the config above for source hw, the rendered Nav2 file (Smac + RPP names, no DWB, no floor layer),
+**Checked on the dev machine** (tests/test_hw_explorer_path.py, no ROS, no port): the config above for source hw, the rendered Nav2 file (Smac + RPP names, no DWB, floor layer),
 switch on and off, the old controller key, the refusals of rover.sh. **Not checked:** that Nav2 really starts with this file (needs ROS), anything on the rover.
 Live test with a simulated source (no serial port): `bash scripts/rover.sh up sim --nav explorer --floor-map steer --no-rviz --no-gui` (uses the webots profile, so it proves the steering switch and the Nav2 files, not the hardware profile).
 
