@@ -1260,6 +1260,23 @@ pattern:                       # dashboard Tools > pattern test (autonomy/patter
   early_deg: 3.0               # a turn ends this many degrees early (the rover coasts on)
   settle_s: 0.6                # after a segment's target: stop and measure the coast too; the residual is made up by the next leg / turn
   timeout_factor: 3.0          # a segment fails after this many times its nominal duration (not counting held time)
+lanes:                         # ground driven in THIS run (autonomy/lanes.py, owner 2026-12-25): the next trip prefers it, drives faster on it, and the rover may reverse on it
+  enabled: true                # off on the rover until proven in Webots (profiles.hardware)
+  half_m: 0.18                 # a lane is this wide on each side of the way the rover's centre took
+  max_tilt_deg: 8.0            # only stretches driven this level at most, without wheel slip and without a jam
+  max_std_m: 0.15              # a stretch counts when a tag has confirmed the position to this ...
+  max_fix_m: 0.6               # ... and corrected it by less than this (more = nobody knows where the stretch was)
+  bonus: 0.2                   # a metre on a lane costs this share of easy ground less for the route planner
+  speed: true                  # the ground speed cap (terrain.use.speed) treats lane ground one grade easier: hard -> medium, medium / unseen -> easy. Never obstacles
+  reverse_max_m: 2.0           # one reverse run may be this long while the whole tail stays on the rover's own track (odometry, not the arena position). 0 = off
+  back_m: 1.0                  # blocked: back out this far on the track (explorer.ladder back_m elsewhere) ...
+  back_far_m: 2.0              # ... and this far when that did not help
+  back_mps: 0.2
+  track_m: 8.0                 # the track is remembered over this much driving ...
+  track_s: 180.0               # ... and this long: later the odometry has drifted too far
+  tol_m: 0.05                  # slack around the body outline
+  cover_min: 0.97              # share of the tail's width that must lie on the track
+
 safety:
   sweep:                       # the body outline is moved along the COMMANDED curve, in addition to every other check
     enabled: true
@@ -2058,6 +2075,7 @@ profiles:
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, downscale: 2}          # measured and shown; vo.use_for_odometry (user_overrides) lets the FRONT camera move the position, as before
     ekf: {tag_heading: {enabled: false}}       # off on the rover until Webots shows a better position with it (2026-12-25: one full run, position not better)
+    lanes: {enabled: false}    # driven lanes and reversing up to 2 m on the own track: off here until the Webots runs prove it. UNVERIFIED on the rover
     odometry: {fuse: {steer: false}}           # front + rear camera + LiDAR fusion: measured and shown only. true (with vo.use_for_odometry) = it moves the position. UNVERIFIED
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore

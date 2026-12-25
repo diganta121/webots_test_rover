@@ -181,6 +181,7 @@ calibration page. The rulebook forbids the BNO055 magnetometer.
 | full self-test without hands (quick check + the unattended steps, box for small motions, results page, Apply all proposals) | `selftest.UNATTENDED / MOTION_ANSWERS`, `SelfTest.run_full / _run(full=True) / _default_answer / full_report / apply_proposals`, `dashboard.api_post` action `full` / `apply_proposals`; UI `renderFull`, `stFullRun`, `stFullApply`; `tests/test_selftest_full.py` |
 | blocked way while Nav2 drives (rungs, skips, rounds) | `ladder.py`, `explorer.ladder.*`, node UNBLOCK in `fsm_spec.py`, `tests/test_ladder.py`, docs/PLAN_BT.md |
 | route (levels, speed by ground, marks) | `terrain/route.py`, `terrain/fastpath.py`, `terrain.route.*`, `explorer.ActionChooser`, `tests/test_fastpath.py` |
+| driven lanes, reversing on the own track | `lanes.py` (`Lanes.tag_fix / mask / behind`), `safety.reverse_limit`, `ladder._len`, `terrain/route.solve(lane)`, `runtime.ground_speed(lane)`, `lanes.*`, `tests/test_lanes.py` |
 | which attitude the floor map believes, floor offset, camera mount | `terrain/attitude.py`, `terrain.attitude.*`; mount: `realsense_mount` in `profiles.hardware` (`config.one_mount`) |
 | ground classes / floor map limits | `terrain/classes.py`, `terrain/elevation.py`, `terrain.*` in `robot.yaml` |
 | odometry sources / trust | `odomfuse.py`, `vo.py`, `odometry.fuse.*`, `tools/odom_drift.py`, `tests/test_odom_fusion.py`, docs/PLAN_ODOM.md |

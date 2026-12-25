@@ -502,10 +502,11 @@ class TerrainRuntime:
         self._layers = (key, hard, soft)
         return hard, soft
 
-    def ground_speed(self, pose, length_m, v_max_mps):
+    def ground_speed(self, pose, length_m, v_max_mps, lane=None):
         """Speed caps from the ground class under and just ahead of / behind the rover: (v_forward, v_backward), each a positive m/s or None.
         The table is terrain.speed_factor (the owner's, shared with the route planner): cap = factor(class) * v_max_mps, not below min_mps;
         easy = SMOOTH, medium = ROUGH, hard = HARSH, unknown = never seen. Impassable classes give no cap (planner / safety deal with them).
+        lane: cells driven before without trouble (lanes.py), one grade easier.
         Samples: the rover centre, the bumper and one body length from the centre, along the heading (reverse: behind)."""
         if self.classes is None:
             return None, None
@@ -521,7 +522,10 @@ class TerrainRuntime:
             for d in (0.0, 0.5 * length_m, length_m):
                 ix, iy = e.world_to_cell(x + sign * d * c, y + sign * d * s)
                 if 0 <= ix < e.nx and 0 <= iy < e.ny:
-                    f = fac.get(int(self.classes[iy, ix]))
+                    k = int(self.classes[iy, ix])
+                    if lane is not None and lane.shape == self.classes.shape and lane[iy, ix]:
+                        k = {C.ROUGH: C.SMOOTH, C.UNKNOWN: C.SMOOTH, C.HARSH: C.ROUGH}.get(k, k)
+                    f = fac.get(k)
                     if f is not None and f < 1.0 and (worst is None or f < worst):
                         worst = f
             out.append(None if worst is None else max(worst * float(v_max_mps), float(sf["min_mps"])))

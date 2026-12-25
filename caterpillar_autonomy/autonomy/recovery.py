@@ -322,7 +322,9 @@ class Recovery:
         rb = self.cfg["robot"]
         ok, _ = rear_known_free(getattr(c, "grid", None), getattr(c, "pose", None), rb["length_m"], rb["width_m"],
                                 dist + float(self.cfg["lidar"].get("avoid_backoff_margin_m", 0.15)))
-        return ok or self._rear_on_trail(dist) or self._rear_on_floor_map(dist)
+        ln = getattr(self.core, "lanes", None)
+        return (ok or self._rear_on_trail(dist) or self._rear_on_floor_map(dist)
+                or (ln is not None and ln.back_m(self.core.hist.pose_at(float("inf"))) >= dist))
 
     def _rear_on_floor_map(self, dist):
         """The floor map (when it may steer) measured the ground behind in this run and it is drivable."""
@@ -342,7 +344,10 @@ class Recovery:
         down = -math.degrees(float(m.pitch)) if m is not None and m.valid else 0.0
         sf = getattr(self.core, "safety", None)
         left = max(0.0, sf.reverse_limit(False) - sf.back_m) if sf is not None and hasattr(sf, "reverse_limit") else math.inf
-        return Env(rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""), nose_down_deg=down, back_left_m=left)
+        ln, lane = getattr(self.core, "lanes", None), None
+        if ln is not None:
+            lane = dict(m=ln.back_m(self.core.hist.pose_at(float("inf"))), back_m=ln.c["back_m"], back_far_m=ln.c["back_far_m"], mps=ln.c["back_mps"])
+        return Env(lane=lane, rear_free=self._rear_known_free, tilt_deg=tilt, route=getattr(c, "route", None), limit=info.get("limit", ""), nose_down_deg=down, back_left_m=left)
 
     def _rear_on_trail(self, dist):
         return rear_on_trail(getattr(self.core, "trail", None), getattr(self.c, "pose", None), self.cfg["robot"]["length_m"], dist,

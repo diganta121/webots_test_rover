@@ -231,8 +231,8 @@ class StuckTests(IsolatedTest):
         with self.assertRaises(StopIteration):
             next(g)
 
-    def test_whole_core_says_why_and_never_drives_forward(self):
-        """27 deg from 3 s to 33 s, the reverse run used up (the state of the run from 165 s on), then level again: it goes on by itself."""
+    def run_stuck(self, lanes):
+        """27 deg from 3 s to 33 s, the reverse run used up (the state of the run from 165 s on), then level again. -> core, seen, moved"""
         from adapters.fault_wrap import FaultWrap
         from autonomy.core import AutonomyCore
         from autonomy.sim.kinsim import SimIO
@@ -240,6 +240,7 @@ class StuckTests(IsolatedTest):
         start = front_of_cfg(1, 5.0)
         ov = test_overrides(start)
         ov["autonomy"], ov["mission"] = {"mode": "competition"}, {"mode": "tour", "tour": [1]}
+        ov["lanes"] = {"enabled": lanes}
         cfg = load_config(profile="webots", stage=5, overrides=ov)
         io = FaultWrap(SimIO(cfg, seed=0, start=start), [dict(kind="tilt", t=3, dur=30, deg=27)])
         core, seen, moved = AutonomyCore(cfg), [], []
@@ -255,10 +256,22 @@ class StuckTests(IsolatedTest):
                 seen.append((core.live_warn.get("tilt_stuck", ""), core.status.get("narrative", ""), cmd.v, cmd.w))
             elif f.t > 40.0:
                 moved.append(abs(cmd.v))
+        return core, seen, moved
+
+    def test_whole_core_says_why_and_never_drives_forward(self):
+        """Without a record of the driven track (lanes off) no move is left; when it is level again it goes on by itself."""
+        core, seen, moved = self.run_stuck(False)
         self.assertTrue(all("No allowed move is left" in s[0] for s in seen), seen[0])
         self.assertTrue(any("stuck on a slope of 27 deg" in s[1] for s in seen), seen[-1][1])
         self.assertTrue(all(abs(s[2]) < 1e-3 and abs(s[3]) < 1e-3 for s in seen))
         self.assertNotIn("tilt_stuck", core.live_warn)
+        self.assertGreater(max(moved), 0.05)
+
+    def test_backs_out_on_its_own_track(self):
+        """lanes on (owner 2026-12-25): it may reverse on the track it came on; still never forward and no turn while tilted."""
+        core, seen, moved = self.run_stuck(True)
+        self.assertLess(min(s[2] for s in seen), -0.03)
+        self.assertTrue(all(s[2] < 1e-3 and abs(s[3]) < 1e-3 for s in seen))
         self.assertGreater(max(moved), 0.05)
 
     def test_no_limit_was_raised(self):

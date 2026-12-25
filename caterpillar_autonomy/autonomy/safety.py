@@ -40,6 +40,9 @@ class SafetySupervisor:
         self.extra = {}               # name -> (t, points (N,2) robot frame): depth / yolo / crater footprints
         self.ground = None            # terrain classes: (t, v_forward or None, v_backward or None) speed caps for rough / harsh ground
         self.rear_seen = False        # the core says so every tick: the floor map measured the ground behind in this run and it is drivable
+        self.lane_back = 0.0          # the core says so every tick: metres behind the tail that lie on the rover's own fresh track (lanes.py; odometry, no position)
+        self._lane_back = 0.0         # ... as used in this cycle
+        self.lane_max = float((cfg.get("lanes") or {}).get("reverse_max_m", 0.0) or 0.0)
         self._rear_ok = False         # ... as used in this cycle (one answer counts for one cycle, so it can never be old)
         self.slow = None              # map3d: (t, points (N,2) robot frame, v_mps) remembered obstacles: a speed cap only, never a stop
         self.scan = None
@@ -69,6 +72,8 @@ class SafetySupervisor:
         lim = float(self.sc["reverse_max_work_m"] if work else self.sc["reverse_max_m"])
         if self._rear_ok:
             lim = max(lim, float(self.sc["reverse_max_seen_m"]))        # not blind: this run measured the ground behind (floor map)
+        if self._lane_back > 0.0:                                       # owner 2026-12-25: up to 2 m on ground the body itself covered, never beyond that track
+            lim = max(lim, min(self.lane_max, self.back_m + self._lane_back))
         return lim
 
     def _limit_reverse(self, v, work):
@@ -264,6 +269,7 @@ class SafetySupervisor:
 
     def filter(self, t, dt, cmd, frame):
         self._rear_ok, self.rear_seen = self.rear_seen, False
+        self._lane_back, self.lane_back = self.lane_back, 0.0
         info = self.info
         info.update(limit="", clearance=None, blocked=False, held=False, pre_v=0.0, pre_w=0.0, source="")
         if frame.estop:

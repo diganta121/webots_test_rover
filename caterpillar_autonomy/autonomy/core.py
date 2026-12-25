@@ -25,6 +25,7 @@ from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
 from .tag_heading import TagHeading
+from .lanes import Lanes, settings as lane_settings
 from .explore import CoverageMap, SearchPlanner
 from .marker_memory import MarkerMemory
 from .ukf import filter_kind, make_pose_filter
@@ -128,6 +129,7 @@ class AutonomyCore:
         self._depth_scan_n = 0
         self._tr_step_t = -1e9                       # time of the last picture that went into the floor map
         self.route = None                            # terrain.route: the time-optimal way (built with the first floor map)
+        self.lanes = Lanes(cfg) if lane_settings(cfg)["enabled"] else None      # ground driven in this run: faster next time, and reversing up to 2 m on it
         self.terrain = None                          # V7 3D terrain (terrain.enabled + depth): local map -> safety, global map -> planner
         if self.f.get("depth") and (cfg.get("terrain") or {}).get("enabled"):
             from .terrain.runtime import TerrainRuntime
@@ -460,7 +462,8 @@ class AutonomyCore:
                     blank = np.zeros((emap.ny, emap.nx), np.uint8)           # class 0 = unknown: slower than easy ground, never a wall
                     return self.route.update(t, emap, blank, None, occ, (pose.x, pose.y), self.nav.goal_w, self.grid.body_radius_m() - float(self.grid.extra))
                 return self.route.update(t, tr.emap, tr.classes, tr.seen_now, occ, (pose.x, pose.y), self.nav.goal_w,
-                                         self.grid.body_radius_m() - float(self.grid.extra), tr.suspect(), tr.trav.slope)       # extra: swelling while stuck, not the body
+                                         self.grid.body_radius_m() - float(self.grid.extra), tr.suspect(), tr.trav.slope,
+                                         None if self.lanes is None else self.lanes.mask(tr.emap))       # extra: swelling while stuck, not the body
             finally:
                 self.route.marks = ladder
         except Exception as e:                                              # noqa: BLE001
@@ -592,6 +595,8 @@ class AutonomyCore:
             self.stvl.clear_all()
         if self.terrain is not None and not keep_terrain:
             self.terrain.clear()
+        if self.lanes is not None and not keep_terrain:
+            self.lanes.clear()
         self.coverage.clear()
         # sightings point into the breadcrumb list (crumb_seq), so they go with it
         cleared["sightings"] = len(self.sightings)
@@ -1465,6 +1470,8 @@ class AutonomyCore:
 
     def _tag_used(self, o, t, fx, fy, fyaw, pre, zone_on):
         """A tag fix went into the filter (pre = the pose before it): tell everything that was placed with the old pose."""
+        if self.lanes is not None:
+            self.lanes.tag_fix(pre, self.ekf.x, float(self.ekf.pos_std))
         self._rock_jump(pre, t)
         if zone_on:
             self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
@@ -2043,6 +2050,8 @@ class AutonomyCore:
             return
         try:
             if pre is None:
+                if self.lanes is not None:
+                    self.lanes.pending = []                  # nobody knows where that was
                 tr.restart()
             else:
                 tr.anchor(tuple(float(v) for v in pre[:3]), tuple(float(v) for v in self.ekf.x[:3]), self)
@@ -2060,10 +2069,11 @@ class AutonomyCore:
                 self._rear_free = bool(tr.use("safety") and tr.trusted(self) and tr.free_behind(
                     tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["width_m"]), 0.35))
             self.safety.rear_seen = self._rear_free
+            lane = self.lanes.mask(tr.emap) if self.lanes is not None and self.lanes.c["speed"] else None
             if tr.use("speed") and tr.trusted(self):
                 if t - self._tr_use_t >= 0.1:
                     self._tr_use_t = t
-                    self._tr_cap = tr.ground_speed(tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["v_max_mps"]))
+                    self._tr_cap = tr.ground_speed(tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["v_max_mps"]), lane)
                 fwd, back = getattr(self, "_tr_cap", (None, None))
                 self.safety.set_ground_speed(t, fwd, back)
             else:
@@ -2668,6 +2678,7 @@ class AutonomyCore:
         self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
         tilt_now = bool(f["imu"] and self.motion.valid and self.motion.tilt_stop)
         gate_hold = self.mission.recovery.gate(frame, tilt_now, t)
+        self.safety.lane_back = self.lanes.back_m(self.hist.pose_at(float("inf"))) if self.lanes is not None else 0.0
         tilt_escape = bool(tilt_now and not gate_hold and self.mission.recovery.tilt_escape)
         self.safety.hold = (gate_hold or ("tilt too large" if tilt_now and not tilt_escape else
                             (self.wd.text() if self.wd.critical else (self._depth_stale(t) or (self.terrain.hold(t) if self.terrain is not None else "")
@@ -2809,6 +2820,11 @@ class AutonomyCore:
             self._event(f"nav {self._prev_nav} -> {nm}", "DEBUG", "nav", **({k: v for k, v in self.nav.info.items() if v is not None}))
             self._prev_nav = nm
         e = self.ekf
+        if self.lanes is not None:
+            m, ok = self.motion, self.motion.valid
+            self.lanes.add(t, self.hist.pose_at(float("inf")), tuple(e.x[:3]) if e.initialised and (not self.mission.zone.active or self.pose_found) else None,
+                           ok and not m.slip and math.degrees(max(abs(float(m.roll)), abs(float(m.pitch)))) <= self.lanes.c["max_tilt_deg"],
+                           not (self.jam is not None and self.jam.jammed))
         if e.initialised and not (self.jam is not None and self.jam.jammed):          # jammed: no new trail points (the pose does not move)
             if self.driven is not None:
                 try:
@@ -2891,6 +2907,7 @@ class AutonomyCore:
             filters=self.filters_status(),
             timing={k: round(v, 2) for k, v in self.timing.items()},
             terrain=(self.terrain_stats if self.terrain is not None else None),
+            lanes=(self.lanes.status() if self.lanes is not None else None),
             stvl=(self.stvl.status() if self.stvl is not None else None),
             map3d=(self.map3d.status() if self.map3d is not None else dict(enabled=False, off=self.map3d_off)),
             rockmap=(self.rockmap.status() if self.rockmap is not None else dict(enabled=False, off=self.rock_off)),

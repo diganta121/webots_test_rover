@@ -75,13 +75,18 @@ class MeshService:
                 rover = (float(ekf.x[0]), float(ekf.x[1]), float(ekf.x[2]), float(rb.get("length_m", 0.47)), float(rb.get("width_m", 0.51)))
             rev = (snap.rev, None if r is None else round(r["t"], 2), None if rover is None else tuple(round(q, 1) for q in rover[:2]) + (round(rover[2], 1),))
             meta = dict(z_scale=self.Z_SCALE)
+            ln = getattr(c, "lanes", None)
+            lane = ln.mask(snap) if ln is not None else None
+            if ln is not None:
+                rev += (ln.rev,)
+                meta["lanes_m"] = round(ln.length_m(), 1)
             if rover is not None:
                 meta["rover"] = dict(x=rover[0], y=rover[1], yaw=rover[2])
             if r is not None:                   # what the legend shows: the time and length of each way
                 lens = {m: float(np.hypot(*np.diff(np.asarray(p, float), axis=0).T).sum()) for m, p in (r.get("shown") or {}).items() if p is not None and len(p) > 1}
                 meta["routes"] = {m: dict(time_s=_fin((r.get("times") or {}).get(m)), length_m=_fin(lens.get(m))) for m in (r.get("shown") or {})}
                 meta["route_driven"] = r.get("mode")
-            return rev, lambda: M.terrain_mesh(snap, cls, routes, z_scale=self.Z_SCALE, rover=rover, meta=meta)
+            return rev, lambda: M.terrain_mesh(snap, cls, routes, z_scale=self.Z_SCALE, rover=rover, meta=meta, lane=lane)
         if kind == "map3d":
             m = getattr(c, "map3d", None)
             if m is None:                       # not switched on: the obstacle cells of the floor map as blocks

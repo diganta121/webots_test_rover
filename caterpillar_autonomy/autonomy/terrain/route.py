@@ -67,7 +67,17 @@ def own_track(trail, shape, res, origin, half_m):
     return cv2.distanceTransform(own, cv2.DIST_L2, 5) * res <= half_m
 
 
-def solve(cfg, modes, t, cls, last, res, origin, blocked, start, goal, radius, marks=(), yaw=None, trail=None, prev=None):
+def on_lane(path, lane, res, origin):
+    """Share (0..1) of the route that lies on ground driven before."""
+    if lane is None or path is None:
+        return 0.0
+    P = np.array(dense(path))
+    i, j = ((P[:, 0] - origin[0]) / res).astype(int), ((P[:, 1] - origin[1]) / res).astype(int)
+    k = (i >= 0) & (j >= 0) & (i < lane.shape[1]) & (j < lane.shape[0])
+    return round(float(lane[j[k], i[k]].sum()) / len(P), 2)
+
+
+def solve(cfg, modes, t, cls, last, res, origin, blocked, start, goal, radius, marks=(), yaw=None, trail=None, prev=None, lane=None, lane_bonus=0.0):
     """One answer (a dict, see Route.result). cfg = plain dict(terrain, robot); modes = which ways to compute, the driven one first. A pure function of
     its arguments: it also runs in the worker process."""
     drive, rc = modes[0], cfg["terrain"]["route"]
@@ -82,6 +92,8 @@ def solve(cfg, modes, t, cls, last, res, origin, blocked, start, goal, radius, m
         own = own_track(trail, cls.shape, res, origin, float(rc.get("trail_m", 0.18)))
         cls = np.where(own & np.isin(cls, K.IMPASSABLE), K.HARSH, cls).astype(np.uint8)
         blocked = None if blocked is None else blocked & ~own
+    if lane is not None and lane.any():                                  # driven before without trouble: a little cheaper, so the route settles on it
+        extra = (0.0 if extra is None else extra) - np.where(lane, np.float32(min(max(lane_bonus, 0.0), 0.5)), np.float32(0.0))
     P = lambda c, rad, m, g=goal: F.plan(c, res, origin, start, g, cfg, rad, blocked, m, extra, yaw)      # noqa: E731
     ways = {m: P(cls, radius, m) for m in modes}
     steep = False
@@ -124,6 +136,7 @@ def solve(cfg, modes, t, cls, last, res, origin, blocked, start, goal, radius, m
     better = level != "full" or bool(w["ok"] and line_c > (1.0 + float(cfg["terrain"]["route"]["min_gain"])) * w["cost"])
     return dict(t=t, goal=goal, start=start, ok=w["ok"], why=w["why"], steep=steep, level=level, kept=kept, mode=w["mode"], path=dense(w["path"]) if w["ok"] else [],
                 time_s=w["time_s"], length_m=w["length_m"], straight_s=line_t, better=better,
+                on_lane=on_lane(w["path"], lane, res, origin) if w["ok"] else None,
                 shown={m: (None if q["path"] is None else np.asarray(q["path"])) for m, q in ways.items()},
                 times={m: q["time_s"] for m, q in ways.items()})
 
@@ -158,7 +171,7 @@ class Route:
     def clear(self):
         self.result, self._last = None, (-1e9, None)
 
-    def update(self, t, emap, cls, seen_now, blocked, start, goal, radius_m, suspect=None, slope=None):
+    def update(self, t, emap, cls, seen_now, blocked, start, goal, radius_m, suspect=None, slope=None, lane=None):
         """goal None = no leg: the last route is dropped. Returns `result` (None until the first answer for this goal)."""
         if goal is None:
             self.clear()
@@ -180,12 +193,16 @@ class Route:
                 cls[old & ~np.asarray(seen_now, bool)] = K.HARSH
             if suspect is not None:                           # not seen, may be a hole: only when needed, and slowly
                 cls[np.asarray(suspect, bool) & (cls == K.UNKNOWN)] = K.HARSH
+            if lane is not None:
+                from ..lanes import easier
+                cls = easier(cls, lane)
             last = None                                       # last resort: too steep for the planner, not yet for the safety stop
             if slope is not None:
                 last = (cls == K.STEEP) & (np.nan_to_num(slope, nan=9.0) <= math.radians(float(c["stop_slope_deg"])))
             prev = r["path"] if r is not None and r["ok"] and r["level"] != "partial" else None
             job = (t, cls, last, float(emap.res), (float(emap.ox), float(emap.oy)), None if blocked is None else np.array(blocked, bool), tuple(start),
-                   tuple(goal), float(radius_m), list(self.marks), self.yaw, list(self.trail), prev)
+                   tuple(goal), float(radius_m), list(self.marks), self.yaw, list(self.trail), prev,
+                   None if lane is None else np.array(lane, bool), float((self.cfg.get("lanes") or {}).get("bonus", 0.0)))
             self._busy = True
             if self.inline:
                 self._run(job)
@@ -251,5 +268,5 @@ class Route:
         if r is None:
             return dict(on=True, ok=False, error=self.error, ms=round(self.ms))
         f = lambda x: round(float(x), 1) if np.isfinite(x) else None                       # noqa: E731
-        return dict(on=True, ok=r["ok"], why=r["why"], mode=r["mode"], level=r["level"], better=r["better"], steep=r["steep"], time_s=f(r["time_s"]), length_m=f(r["length_m"]),
+        return dict(on=True, ok=r["ok"], why=r["why"], mode=r["mode"], level=r["level"], on_lane=r.get("on_lane"), better=r["better"], steep=r["steep"], time_s=f(r["time_s"]), length_m=f(r["length_m"]),
                     straight_s=f(r["straight_s"]), fastest_s=f(r["times"].get("fastest", np.nan)), optimal_s=f(r["times"].get("optimal", np.nan)), ms=round(self.ms), error=self.error)

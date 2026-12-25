@@ -40,6 +40,7 @@ map (`terrain/`), mission + navigator, **SafetySupervisor last**. Default naviga
 23. On hardware the floor map only records unless `--floor-map steer`; `odometry.fuse.steer` false. All UNVERIFIED on the rover.
 24. No attitude is better than a wrong one: the floor map takes roll / pitch only from `terrain/attitude.py` (picture time, checked against gravity and gyro).
 25. A RealSense has ONE mount (`realsense_mount`); depth keeps the cautious forward position 0 until `x_verified: true` (tape). New times in `aux`: add to `ros_io.shift_aux`.
+26. Reversing up to `lanes.reverse_max_m` (2 m, owner 2026-12-25) only while the whole tail stays on the rover's own fresh track (`lanes.py`, odometry frame, never the arena position). Sensors behind, tilt stop and E-STOP still win. Elsewhere the old limits.
 
 ## Where to start
 | Change | File |

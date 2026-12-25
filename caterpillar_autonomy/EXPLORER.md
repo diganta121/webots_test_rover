@@ -2,6 +2,15 @@
 
 Living document: plan, decisions, progress, failures. Updated while working. Newest progress at the bottom of "Progress log".
 
+## Lanes: ground driven before (2026-12-25, owner request; `autonomy/lanes.py`, `lanes:` in robot.yaml)
+
+- **Map:** level stretches without slip or jam become a lane once a tag has confirmed the position. The next trip prefers them (20 % cheaper) and the ground there counts one grade
+  easier, so the speed cap is higher. Rocks, craters and too steep ground stay forbidden, also on a lane. Shown in `/mesh` (turquoise) and in the status (`lanes`).
+- **Reversing:** up to 2 m in one run while the whole tail stays on the rover's own track of the last 180 s / 8 m. Odometry only: a wrong arena position cannot move it. A blocked rover backs
+  out 1 m, then 2 m there (0.35 / 0.6 m elsewhere), and it can leave a slope backwards when the 0.5 m limit is used up.
+- **Weak point:** wheels that spin without being noticed (`vo.still_check`, `jam`) make the recorded track longer than the real one.
+- On in the simulators, **off on the rover** (`profiles.hardware.lanes`). Not in Webots yet at the time of writing. Tests: `tests/test_lanes.py`.
+
 ## Goal (owner, 2026-12-14)
 Take the **mapping and navigation** of [fazildgr8/realsense_explorer_bot](https://github.com/fazildgr8/realsense_explorer_bot)
 (and the ROS 2 pattern of [AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2](https://github.com/AI-Geniuses/Autonomous-Robot-Obstacle-Avoidance-with-ROS2)),

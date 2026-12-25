@@ -162,7 +162,10 @@ def rover_box(pose, length, width, height_at, lift=0.02, h=0.22):
     return (np.array(v, np.float32), np.array(f, np.int32), np.array(nrm, np.float32), np.clip(np.array(col), 0, 255).astype(np.uint8))
 
 
-def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None, meta=None):
+LANE_RGB = (0, 190, 175)
+
+
+def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None, meta=None, lane=None):
     """The floor as ONE surface, coloured by difficulty (classes.COLORS); routes: [(path, rgb)] drawn as ribbons on it;
     rover: (x, y, yaw, length_m, width_m) drawn as a box with a nose."""
     from types import SimpleNamespace
@@ -183,6 +186,9 @@ def terrain_mesh(emap, cls, routes=(), z_scale=1.0, rover=None, meta=None):
     pal = K.COLORS.copy()
     pal[K.STEEP] = STEEP_RGB
     m.c = pal[c[iy, ix]]
+    if lane is not None and lane.shape == h.shape:                # driven before: tinted
+        on = lane[iy, ix]
+        m.c[on] = (0.45 * m.c[on] + 0.55 * np.array(LANE_RGB)).astype(np.uint8)
 
     def height_at(x, y):
         i, j = int((x - emap.ox) / emap.res), int((y - emap.oy) / emap.res)

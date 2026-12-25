@@ -77,7 +77,7 @@
   }
   var shown = "", busy = false;
   var PAL = [["easy", 84, 160, 92], ["medium", 236, 200, 64], ["hard", 236, 124, 36], ["obstacle", 200, 40, 52], ["crater", 122, 74, 176],
-             ["too steep", 150, 20, 110], ["not seen (filled)", 92, 98, 106], ["rover", 255, 0, 200], ["fastest way", 255, 255, 255], ["optimal way", 60, 200, 255]];
+             ["too steep", 150, 20, 110], ["not seen (filled)", 92, 98, 106], ["rover", 255, 0, 200], ["driven before (lane)", 0, 190, 175], ["fastest way", 255, 255, 255], ["optimal way", 60, 200, 255]];
   var ROUTE_NAME = { fastest: "fastest way", optimal: "optimal way" };
   function fmtRoute(r) { return r && (r.time_s || r.length_m) ? (r.time_s != null ? r.time_s.toFixed(0) + " s" : "no time") + (r.length_m != null ? ", " + r.length_m.toFixed(1) + " m" : "") : "not planned"; }
   function setLegend() {
@@ -85,6 +85,7 @@
     PAL.forEach(function (c) {
       var extra = "";
       if (c[0] === "fastest way") extra = " <b>" + fmtRoute(r.fastest) + "</b>"; else if (c[0] === "optimal way") extra = " <b>" + fmtRoute(r.optimal) + "</b>";
+      else if (c[0].indexOf("driven") === 0) extra = info.lanes_m != null ? " <b>" + info.lanes_m + " m</b>" : " <small>off</small>";
       else if (a[c[0].split(" (")[0]] != null) extra = " <small>" + a[c[0].split(" (")[0]] + " m\u00b2</small>";
       h += '<span class="it"><i style="background:rgb(' + c[1] + "," + c[2] + "," + c[3] + ')' + (c[0].indexOf("way") > 0 ? ";height:5px" : "") + '"></i>' + c[0] + extra + "</span>";
     });
