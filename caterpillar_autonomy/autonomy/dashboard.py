@@ -483,6 +483,8 @@ def api_post(app, path, body):
             r = st.discard(body.get("value"))
         elif a == "quick":                                     # v8 CAL: read-only quick check
             r = st.run_quick()
+        elif a == "still":                                     # all standing-still measurements at once, in front of a tag it looks for itself
+            r = st.run_still(turn=bool(body.get("turn", True)))
         elif a == "full":                                      # v10 GUI: full self-test without hands (allow_small: pivots of 20-35 deg)
             r = st.run_full(allow_small=bool(body.get("allow_small", False)))
         elif a == "apply_proposals":                           # v10 GUI: the one confirmed button of the full self-test
@@ -490,7 +492,7 @@ def api_post(app, path, body):
             return 200, {"ok": bool(r.get("ok")), "result": r}
         else:
             r = False
-        if not r and a in ("run", "quick", "full"):
+        if not r and a in ("run", "quick", "still", "full"):
             return 200, {"ok": False, "msg": st.last_refusal or "not started"}
         return 200, {"ok": r}
     return 404, {"error": "not found"}

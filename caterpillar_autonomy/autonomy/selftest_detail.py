@@ -131,7 +131,7 @@ INFO = {
     "depth_floor": dict(
         does="Fits the floor plane in front of the depth camera. Sets the depth camera's height and pitch (needed for crater detection).",
         needs="Clear flat floor 0.5-3 m in front of the depth camera, nothing standing on it, rover still.",
-        measures="Camera height (m), pitch (deg), flatness (RMS of the fit, mm), repeatability of the height over several fits.",
+        measures="Camera height (m), pitch (deg), sideways lean (deg), how far away the tags are still whole in the picture (RealSense), flatness (RMS of the fit, mm), repeatability of the height over several fits.",
         proposes="depth.z_m and depth.pitch_deg (applied live), with a RealSense the same for camera.* (one device, one mount). Refused when the plane is far from the mounted camera (a wall, not the floor)."),
     "depth_tag": dict(
         does="Compares the range of a flat tag from the picture with the depth camera at several distances: finds a wrong tag size, focal length or depth scale.",

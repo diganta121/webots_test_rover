@@ -95,7 +95,7 @@ class YawScaleTests(unittest.TestCase):
         yaw, t = 0.0, 0.0
 
         def feed(y, t):
-            h.update_frame(SimpleNamespace(imu=SimpleNamespace(q=_quat_yaw(y), cal=(3, 3, 3, 3)), t=t, imu_yaw=None, imu_ok=False))
+            h.update_frame(SimpleNamespace(imu=SimpleNamespace(q=_quat_yaw(y), gyro=None, cal=(3, 3, 3, 3)), t=t, imu_yaw=None, imu_ok=False))
 
         for _ in range(600):                          # 600 deg of turning in 1 deg steps: scaled heading ~60 deg off the raw one
             yaw += math.radians(1.0)

@@ -287,7 +287,7 @@ class DepthProcessor:
         height = float(abs(n @ cen))
         pitch = math.degrees(math.atan2(-n[2], -n[1]))
         rms = float(np.sqrt(np.mean((Q @ n - n @ cen) ** 2)))
-        return dict(z_m=round(height, 3), pitch_deg=round(pitch, 2), rms=round(rms, 4), n=int(len(Q)))
+        return dict(z_m=round(height, 3), pitch_deg=round(pitch, 2), roll_deg=round(math.degrees(math.asin(max(-1.0, min(1.0, float(n[0]))))), 2), rms=round(rms, 4), n=int(len(Q)))
 
 
 def colorize(depth, max_m=4.0):

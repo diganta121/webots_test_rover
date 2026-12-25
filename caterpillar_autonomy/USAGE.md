@@ -213,6 +213,9 @@ Every step: **Run** (on its own), **Skip**, **Disable** (turns that sensor off).
 
 Since v8 the page also has **Run all** (guided order), **Quick check**, **Discard** per proposal and a printable **Report**, and the
 list has three new steps (Encoders, Self-detection mask, Depth marker and field of view) that the table below does not show.
+**Standing-still test (all at once)** (2026-12-26) runs IMU drift, tag scatter, IMU stream, camera, depth floor, depth marker, body mask and LiDAR rate at
+the same time: about 25 s instead of 64 s. It starts at once, without a Ready button, and so does every single step that only needs a rover standing still. If no tag is in view the rover turns slowly on the spot, one lap at most, until it sees one 0.7-4 m away (3 s after
+saying so; Cancel stops it, the tick box forbids it); it stops at once when it drives instead of turning. It cannot drive nearer to a tag. **Run all** uses the same single stop.
 See section 20.7 and `CALIBRATION.md` (v8 part). Open the page directly with `http://127.0.0.1:8765/#selftest`.
 
 | Step | What you do | What it sets |
