@@ -2,16 +2,15 @@
 
 The arm does not move in the simulators (features.mechanism only waits), so the AREA IT WOULD SWEEP is checked, from the true pose during the arm step.
 ASSUMPTION, two arms, because nobody has measured the real one: a touch of either is a touch.
-  config  the arm of robot.yaml `arm:` (CALIBRATE placeholders, bucket 1.00 - 1.10 m ahead of the rover's middle): the planned path of autonomy/arm/excavate.py,
-          every link at every step, stow -> dig -> stow and stow -> dump -> stow
-  cad     the arm of the CAD model (tools/cad_rover.py; front right corner, 0.62 m long): swung from upright straight forward down to the ground
-Widths of links and bucket are those of the CAD shapes. The rover's roll and pitch, a scoop that is retried shallower and an arm turned to the side are left out.
+  config  the arm of robot.yaml `arm:` (CALIBRATE placeholders): the rectangle from the front of the body to arm.dig.reach_x_m / arm.dump.x_m, as wide as
+          zone_eval.arm_width_m, at its end as wide as zone_eval.bucket_width_m
+  cad     the arm of the CAD model (tools/cad_rover.py; front right corner, 0.62 m long): from its yaw axis straight ahead to its full length
+Both lie on the GROUND (strict: a low rock under a raised arm counts as a touch). Roll, pitch and an arm turned to the side are left out.
 
 Touch = a wall within the swept area at any height (an arm above a wall is outside the arena); a rock when the arm is there no higher than the top of the
 rock + SLACK_M; a crater when the arm is over the bowl or its rim no higher than the ground beside it + SLACK_M (the bucket scoops there).
 """
 import functools
-import json
 import math
 import os
 import sys
@@ -22,7 +21,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import cad_rover  # noqa: E402
-from autonomy.arm.excavate import Excavator  # noqa: E402
 
 ASSUMPTION = "the arm is off in the simulator: the area it would sweep, arm of robot.yaml (placeholders) and arm of the CAD model"
 MARK = "the arm would touch"
@@ -41,30 +39,22 @@ def cad_arm():
     return dict(x=float(base[0]), y=float(base[1]), reach=float(base[1] - bucket[:, 1].min()), link=float(np.ptp(link[:, 0])) / 2, bucket=float(np.ptp(bucket[:, 0])) / 2)
 
 
-def _lowest(P):
-    """(N, 3) points -> one per CELL_M cell of the ground plan, the lowest."""
-    k = np.round(P[:, :2] / CELL_M).astype(int)
-    o = np.lexsort((P[:, 2], k[:, 1], k[:, 0]))
-    k, P = k[o], P[o]
-    return P[np.r_[True, np.any(k[1:] != k[:-1], axis=1)]]
+def _rect(x0, x1, y, width):
+    x = np.linspace(x0, x1, max(2, int(math.ceil((x1 - x0) / CELL_M)) + 1))
+    Y, X = np.meshgrid(np.linspace(y - width / 2, y + width / 2, max(2, int(math.ceil(width / CELL_M)) + 1)), x)
+    return np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], -1)
 
 
 def config_sweep(cfg, task):
-    """The robot-frame points (x, y, z above the ground) the arm of robot.yaml passes during `task` (dig | dump), as wide as links and bucket are."""
-    ex, w = Excavator(cfg), cad_arm()
-    segs, why = (ex.plan_dig if task == "dig" else ex.plan_dump)(ex.chain.home_servo())
-    if why:
-        raise ValueError(f"arm: in robot.yaml cannot {task}: {why}")            # no silent pass: without a plan there is nothing to judge
-    out = []
-    for q in (q for s in segs for q in s.qs):
-        pts, R = ex.chain.fk_points(q)
-        side = R[:, 1]
-        for i, (a, b) in enumerate(zip(pts[:-1], pts[1:])):
-            half = w["bucket"] if i == len(pts) - 2 else w["link"]
-            f = np.linspace(0.0, 1.0, max(2, int(math.ceil(np.linalg.norm(b - a) / CELL_M)) + 1))[:, None]
-            s = np.linspace(-half, half, int(math.ceil(2 * half / CELL_M)) + 1)
-            out.append(((a + f * (b - a))[:, None, :] + s[None, :, None] * side).reshape(-1, 3))
-    return _lowest(np.concatenate(out))
+    """The robot-frame points (x, y, z = 0, the ground) under the arm of robot.yaml during `task` (dig | dump): a strip as wide as the arm from the front of the
+    body to the bucket's point, and one as wide as the bucket where the bucket works (dig: also the drag towards the rover)."""
+    a, z, front = cfg["arm"], cfg["zone_eval"], cfg["robot"]["length_m"] / 2
+    dig = task == "dig"
+    reach, y = (float(a["dig"]["reach_x_m"]), float(a["dig"]["reach_y_m"])) if dig else (float(a["dump"]["x_m"]), float(a["dump"]["y_m"]))
+    if reach <= front:
+        raise ValueError(f"arm.{task}: the bucket's point ({reach} m) is not ahead of the body ({front} m)")       # no silent pass: nothing would be judged
+    back = (float(a["dig"]["drag_m"]) if dig else 0.0) + z["bucket_width_m"] / 2
+    return np.concatenate([_rect(front, reach, y, z["arm_width_m"]), _rect(max(front, reach - back), reach, y, z["bucket_width_m"])])
 
 
 def cad_sweep():
@@ -76,14 +66,8 @@ def cad_sweep():
     return np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], -1)
 
 
-@functools.lru_cache(maxsize=8)
-def _sweeps(arm_json):
-    cfg = {"arm": json.loads(arm_json)}
-    return {t: {"config": config_sweep(cfg, t), "cad": cad_sweep()} for t in ("dig", "dump")}
-
-
 def sweeps(cfg):
-    return _sweeps(json.dumps(cfg["arm"], sort_keys=True))
+    return {t: {"config": config_sweep(cfg, t), "cad": cad_sweep()} for t in ("dig", "dump")}
 
 
 def clearances(pose, points, T, W=None, H=None):

@@ -1503,6 +1503,8 @@ zone_eval:
   accept_dig_old_m: 0.5        # the rule before: reported beside the new one (fails_old_rule), so old and new runs can be compared
   dig_tol_told_m: 0.5          # the zone tolerance the rover is told. Not widened with the score: it still aims as exactly as before
   accept_dump_m: 0.3           # the same for the dump point
+  arm_width_m: 0.12            # tools/arm_reach.py: the arm of `arm:` as a strip on the ground from the front of the body to arm.dig.reach_x_m / arm.dump.x_m ...
+  bucket_width_m: 0.26         # ... and its bucket at the end. CALIBRATE both: rounded up from the CAD shapes, nobody has measured the arm
   distro: cac-jazzy            # Windows only: the WSL distro with the built ros2_ws (ignored on Linux)
   sim_limit_s: 1800.0          # simulated seconds one run may take before it is stopped
   wall_s: 3600.0               # wall-clock seconds one run may take before it is stopped

@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -27,12 +29,14 @@ def one(pose, T, state="EXC_ARM_DOWN", **walls):
 
 
 class SweepTests(unittest.TestCase):
-    def test_config_arm_reaches_the_dig_and_the_dump_point(self):
-        s = A.sweeps(CFG)
-        a = CFG["arm"]
-        self.assertAlmostEqual(s["dig"]["config"][:, 0].max(), a["dig"]["reach_x_m"], delta=0.12)
-        self.assertGreaterEqual(s["dump"]["config"][:, 0].max(), a["dump"]["x_m"] - 0.02)
-        self.assertLess(s["dig"]["config"][:, 2].min(), 0.0)                     # the bucket goes into the sand
+    def test_config_arm_is_a_strip_from_the_body_to_the_dig_and_the_dump_point(self):
+        s, a, z = A.sweeps(CFG), CFG["arm"], CFG["zone_eval"]
+        for task, reach in (("dig", a["dig"]["reach_x_m"]), ("dump", a["dump"]["x_m"])):
+            p = s[task]["config"]
+            self.assertAlmostEqual(p[:, 0].min(), CFG["robot"]["length_m"] / 2)
+            self.assertAlmostEqual(p[:, 0].max(), reach)
+            self.assertAlmostEqual(np.ptp(p[p[:, 0] > reach - 0.05, 1]), z["bucket_width_m"])
+            self.assertAlmostEqual(np.ptp(p[p[:, 0] < 0.4, 1]), z["arm_width_m"])
 
     def test_cad_arm_sits_front_right_and_is_as_long_as_its_shapes(self):
         c = A.cad_arm()
@@ -40,8 +44,8 @@ class SweepTests(unittest.TestCase):
         self.assertLess(c["y"], -0.2)
         self.assertAlmostEqual(c["reach"], 0.62, delta=0.02)
 
-    def test_an_arm_that_cannot_dig_is_an_error_not_a_pass(self):
-        bad = Z.deep_merge({"arm": CFG["arm"]}, {"arm": {"dig": {"reach_x_m": 3.0}}})
+    def test_a_point_that_is_not_ahead_of_the_body_is_an_error_not_a_pass(self):
+        bad = Z.deep_merge(CFG, {"arm": {"dig": {"reach_x_m": 0.1}}})
         with self.assertRaises(ValueError):
             A.config_sweep(bad, "dig")
 
@@ -61,12 +65,12 @@ class TouchTests(unittest.TestCase):
     def test_no_walls_nothing_to_touch(self):
         self.assertEqual(one((8.0, 3.0, 0.0), ground(), W=None, H=None)[0]["touch"], [])
 
-    def test_rock_at_the_bucket_is_a_touch_and_one_under_the_raised_arm_is_not(self):
-        rock = lambda x, h: dict(type="rock", x=x, y=2.0, r=0.10, h=h)           # noqa: E731
-        self.assertIn("rock (config arm)", one((4.0, 2.0, 0.0), ground(rock(5.0, 0.15)))[0]["touch"])
-        dump = lambda h: one((4.0, 2.0, 0.0), ground(rock(5.1, h)), "DUMP")[0]["config"]["rock"]      # noqa: E731
-        self.assertGreater(dump(0.10), 0.0)                                      # the bucket opens 0.55 m above the ground
-        self.assertLessEqual(dump(0.60), 0.0)
+    def test_a_rock_anywhere_under_the_arm_is_a_touch(self):
+        rock = lambda x, y: ground(dict(type="rock", x=x, y=y, r=0.10, h=0.10))  # noqa: E731
+        for state in ("EXC_ARM_DOWN", "DUMP"):
+            self.assertIn("rock (config arm)", one((4.0, 2.0, 0.0), rock(5.0, 2.0), state)[0]["touch"])      # at the bucket
+            self.assertIn("rock (config arm)", one((4.0, 2.0, 0.0), rock(4.5, 2.0), state)[0]["touch"])      # between bucket and body
+            self.assertNotIn("rock (config arm)", one((4.0, 2.0, 0.0), rock(4.5, 2.3), state)[0]["touch"])   # beside the arm
 
     def test_bucket_in_a_crater(self):
         c = dict(type="crater", x=5.0, y=2.0, r=0.25, depth=0.12, rim_h=0.02)
