@@ -46,7 +46,7 @@ mission:
       keep_in_m: 0.15          # planned spots stay this far inside excavation.tol_m (room for arrival and position error)
       arrive_m: 0.12
       action: EXCAVATE         # ACTION,<seq>,EXCAVATE to the mechanism board, DONE when the arm is stowed again. NOT in the firmware yet: see ARM_FIRMWARE_NOTES.md
-      timeout_s: 60.0
+      timeout_s: 90.0          # an arm that has not answered DONE by then failed. Must be well above clock.arm_dig_s: at 60 s it cut off a dig of a minute
       hold_s: 3.0              # mechanism off: stand still this long instead
       seed: null               # a number = the same "random" spots every run
     dig_shift_m: 0.15          # small enough that shift + arrival + pose error stays inside excavation.tol_m
@@ -1164,8 +1164,8 @@ sim_real:                      # REALISTIC WEBOTS MODE (2026-12-25): healthy but
   cycles: 3                    # what a real-... case runs unless told otherwise (owner 2026-12-25: 3 full cycles in 600 s) ...
   limit_s: 600.0               # ... the rover's own time bank (mission.zones.limits.run_s) gets the same number
   arm:                         # standing still while the arm works, per scoop and per dump; from our own arm simulation with the speeds of `arm.dig` / `arm.dump`
-    dig_s: 24.0                # (tests/test_arm.run_dig: 24.0 s and 11.5 s; the arm lengths there are placeholders, never timed on the rover: GUESS)
-    dump_s: 11.5
+    dig_s: 60.0                # owner 2026-12-25: a dig takes about a minute on the real rover (= mission.zones.clock.arm_dig_s; before: 24.0 from our arm simulation)
+    dump_s: 11.5               # GUESS: tests/test_arm.run_dig; the arm lengths there are placeholders, never timed on the rover
   mount:                       # true mount minus configured mount, front and rear camera each; size from .. to, random sign
     pitch_deg: [1.0, 2.0]      # [real] 2 deg between two days
     roll_deg: [0.5, 1.6]       # [real] 1.6 deg after a bump, 0.2-2.5 deg while the config knows no roll at all
