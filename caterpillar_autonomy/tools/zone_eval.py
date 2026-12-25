@@ -532,6 +532,7 @@ def brain_env(text, tmp, plan=None):
         vals = {k: (v if k == "CATERPILLAR_OVERRIDES" else win_to_wsl(v)) for k, v in vals.items()}
     if plan is not None:
         vals.update(CATERPILLAR_SLOT=str(plan["slot"]), ROS_DOMAIN_ID=str(plan["domain"]))
+        vals["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"                  # everything of a run is on this computer: never meet a rover on the same network and domain
     env = dict(os.environ, **vals)
     if os.name == "nt":
         env["WSLENV"] = _wslenv(os.environ.get("WSLENV"), tuple(vals))
