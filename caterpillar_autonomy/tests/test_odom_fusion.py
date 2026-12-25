@@ -142,6 +142,18 @@ class WheelsFirstTests(unittest.TestCase):
         self.assertIn("slope", f.src["front"].proven)
         self.assertAlmostEqual(go(20.0, 60, 0.6, True), 0.72, delta=0.06)        # proven: now it corrects a real slip
 
+    def test_the_way_compared_for_the_depth_scale_is_only_the_level_one(self):
+        """Down a crater wall the rover slides 1.5 x as far as the wheels count: no sign of wrong distances (sensor_guard._see_drive)."""
+        c = load_config(profile="webots", stage=5)
+        fz = OdomFuse(c)
+        for i in range(200):
+            t, slope = 1.0 + 0.05 * i, i >= 100
+            m = dict(ok=True, reason="ok", t_prev=t - 0.05, t=t, dx=0.01 * (1.5 if slope else 1.0), dy=0.0, dth=0.0, inliers=120, ratio=0.9, speed=0.2, cells=30, spread=0.6, mode="depth")
+            fz.step(t, 0.05, 0.01, 0.0, "enc", [("front", vo_measurement(m, c["odometry"]["fuse"], 15.0 if slope else 0.0))], True, base_ok=True)
+        cam, wheels = fz.src["front"].level_way
+        self.assertAlmostEqual(cam / wheels, 1.0, delta=0.02)
+        self.assertAlmostEqual(wheels, 1.0, delta=0.1)
+
 
 class SmoothWallTests(unittest.TestCase):
     """Webots 2026-12-25, easy 3, t = 372-389: creeping and turning in front of the smooth arena wall. 34-53 features instead of 100, the picture 'stands', the wheels are sound:

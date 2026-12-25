@@ -12,7 +12,7 @@ from collections import deque
 import numpy as np
 
 DEFAULTS = dict(enabled=True, frozen_move_m=0.05, frozen_turn_deg=5.0, min_valid=0.02, band_min=0.05, near_m=1.0, blind_s=0.4, part_s=0.15, imu_frozen_s=0.5, enc_dead_deg=25.0, side_way_m=0.2,
-                look_s=0.2, looks=3, noise_rel=0.04, floor_k=1.4, hill_m=0.35, doubt_way_m=2.0, doubt_v_mps=0.1, enc_jump=1.6, enc_max=4.5, enc_ref_min=0.2)
+                look_s=0.2, looks=3, noise_rel=0.04, floor_k=1.4, hill_m=0.35, doubt_way_m=2.0, doubt_v_mps=0.1, doubt_see_m=0.4, doubt_see=1.2, enc_jump=1.6, enc_max=4.5, enc_ref_min=0.2)
 WRONG = "all distances of the depth camera are wrong"
 
 
@@ -31,7 +31,7 @@ class SensorGuard:
         self.side_dead, self.side_s, self.side_yaw, self.side_n = "", [0.0, 0.0], 0.0, 0.0
         self.look_t, self.bad, self.good_n, self.wrong = -9.0, [], 0, ""      # last look at the distances; bad looks in a row (kind, factor); good ones; why the pictures are dropped
         self.floor_z, self.floor_n, self.floor_pitch, self.pitch_t = None, 0, None, 0.0       # height of the camera above the floor as this run has seen it; its last tilt
-        self.doubt, self.doubt_t, self.doubt_way, self.doubt_ks, self.doubt_pose = "", -9.0, 0.0, [], None     # the floor does not fit, but it may be a hill: drive slowly
+        self.doubt, self.doubt_t, self.doubt_way, self.doubt_ks, self.doubt_pose, self.doubt_drive = "", -9.0, 0.0, [], None, None     # the floor does not fit, but it may be a hill: drive slowly
         self.before, self.jump, self.jump_good, self.jump_pose = None, 1.0, 0, None                             # the look before this one; factor by which the whole picture jumped and did not jump back
         self.z_note = ""                                                      # the floor is not where depth.z_m says, and nothing tells which one is right
         self.enc_k, self.enc_sure = 1.0, True                                 # the wheels count this many times too much; confirmed by a turn against the IMU
@@ -39,10 +39,11 @@ class SensorGuard:
         self.run, self.pivot, self.fast = None, None, []
 
     # ------------------------------------------------------------------ depth picture
-    def picture(self, proc, fr, tag, t, pose=None):
+    def picture(self, proc, fr, tag, t, pose=None, drive=None):
         """'' or why the distances of this picture cannot be used at all (then nobody may see it). Every new picture, before anything else uses it.
         The floor is the ruler: its height below the camera is known, and distances that are all k times too long put it k times too deep, at the same
-        tilt. Recording of 2026-12-22 (2287 pictures): 0.88-1.12 x. proc: DepthProcessor; tag: tagdepth stats (tag range / depth); pose: odometry.
+        tilt. Recording of 2026-12-22 (2287 pictures): 0.88-1.12 x. proc: DepthProcessor; tag: tagdepth stats (tag range / depth); pose: odometry;
+        drive: way so far on level ground by the camera with its depth, by the wheels (odomfuse Source.level_way).
         On top of a hill the floor ahead really is deeper (Webots 2026-12-25: 0.82 m instead of 0.60 = 1.4 x, the rover stood there for good). So a
         floor that does not fit is a doubt; it needs a witness, see _proven()."""
         c = self.c
@@ -56,9 +57,9 @@ class SensorGuard:
             known = self.floor_n >= 5                             # (before: floor_look asked a tag itself)
             why, k = self._floor_scale(proc, fr, tag, t)
             if why == WRONG and known:
-                why, k = self._doubt(k, tag, pose, t)
+                why, k = self._doubt(k, tag, pose, t, drive)
             elif why == "" or t - self.doubt_t > 3.0:
-                self.doubt, self.doubt_way, self.doubt_ks, self.doubt_pose = "", 0.0, [], None
+                self.doubt, self.doubt_way, self.doubt_ks, self.doubt_pose, self.doubt_drive = "", 0.0, [], None, None
         if why == "":                                             # the floor is where it belongs
             self.good_n, self.bad = self.good_n + 1, []
             if self.good_n >= c["looks"]:
@@ -98,6 +99,17 @@ class SensorGuard:
                 self.jump = 1.0
                 self.wrong = "" if self.wrong.startswith(WRONG) else self.wrong
 
+    def _see_drive(self, k, drive):
+        """The camera's own motion is measured with its distances: k times too long = it sees the rover drive further than the wheels do. Only on LEVEL ground
+        and only 'too long': down a crater wall the rover really slides (Webots medium 3, 2026-12-25: 1.5 x at 19 deg, while the floor also looked 1.5 x too
+        deep), and slipping wheels look like distances that are too short. Level, in 12 Webots runs: 99 % of 411 stretches of 0.4 m below 1.1 x."""
+        if drive is None:
+            return False
+        if self.doubt_drive is None or drive[1] < self.doubt_drive[1]:
+            self.doubt_drive = drive
+        cam, wheels = drive[0] - self.doubt_drive[0], drive[1] - self.doubt_drive[1]
+        return k > 1.0 and wheels >= self.c["doubt_see_m"] and self.c["doubt_see"] < cam / wheels < 1.2 * k
+
     def _proven(self, k, r):
         """Is it the camera and not the ground? Witnesses: a tag seen just now (its own range against its depth), a jump of the whole picture, or the floor
         not coming back over doubt_way_m of driving (no hill is that long in front of the bumper: the camera looks 1-3 m ahead)."""
@@ -105,18 +117,18 @@ class SensorGuard:
             return True
         return (self.jump != 1.0 and (self.jump > 1.0) == (k > 1.0)) or (self.doubt_way >= self.c["doubt_way_m"] and max(self.doubt_ks) < 1.6 * min(self.doubt_ks))
 
-    def _doubt(self, k, tag, pose, t):
+    def _doubt(self, k, tag, pose, t, drive=None):
         """The floor is k times too deep / too high -> as _floor_scale: (WRONG, k) = do not use the picture, ("", 1) = use it, slowly (self.doubt)."""
         r = tag.get("now") if tag and tag.get("now_n", 0) >= 3 else None
         if r is not None and abs(r - 1.0) < 0.15:                 # the tag says the distances are right: it is the ground
-            self.jump, self.doubt, self.doubt_way, self.doubt_ks, self.doubt_pose = 1.0, "", 0.0, [], None
+            self.jump, self.doubt, self.doubt_way, self.doubt_ks, self.doubt_pose, self.doubt_drive = 1.0, "", 0.0, [], None, None
             return "", 1.0
         if pose is not None:
             if self.doubt_pose is not None:
                 self.doubt_way += math.hypot(pose[0] - self.doubt_pose[0], pose[1] - self.doubt_pose[1])
             self.doubt_pose = tuple(pose)
         self.doubt_ks, self.doubt_t = self.doubt_ks[-300:] + [k], t
-        if self.wrong.startswith(WRONG) or self._proven(k, r):
+        if self.wrong.startswith(WRONG) or self._see_drive(k, drive) or self._proven(k, r):
             self.doubt = ""
             return WRONG, k
         self.doubt = (f"the floor looks {k:.1f} x as far below the depth camera as it should: a hill or a hollow, or all its distances are wrong. "

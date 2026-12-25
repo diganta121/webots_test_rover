@@ -91,6 +91,7 @@ class OnAHill(unittest.TestCase):
     def setUp(self):
         self.cfg = load_config(profile="webots", stage=6)
         self.proc, self.g, self.t, self.x = DepthProcessor(self.cfg), SensorGuard(self.cfg), 0.0, 2.0
+        self.seen, self.seen_x = (0.0, 0.0), self.x
         self.hill = Terrain([{"type": "hill", "x": 4.6, "y": 2.5, "yaw_deg": 90, "height": 0.2, "angle_deg": 9, "top_m": 0.5, "width_m": 1.0, "side_deg": 9}], jitter=False)
         self.flat, self.rng = Terrain([], jitter=False), np.random.default_rng(0)
 
@@ -107,9 +108,13 @@ class OnAHill(unittest.TestCase):
         d = d * (1 + self.rng.normal(0, 0.006, d.shape))
         return DepthFrame(t=0.0, depth=(d * scale).astype(np.float32), fx=f, fy=f, cx=w / 2, cy=h / 2)
 
-    def look(self, ground, scale=1.0, tag=None):
+    def look(self, ground, scale=1.0, tag=None, sees=None):
+        """sees: way the camera sees / way the wheels count, on level ground (None = no answer)"""
         self.t += 0.21
-        return self.g.picture(self.proc, self.shot(ground, scale), tag, self.t, (self.x, 2.5, 0.0))
+        if sees is not None:
+            self.seen = (self.seen[0] + sees * (self.x - self.seen_x), self.seen[1] + self.x - self.seen_x)
+        self.seen_x = self.x
+        return self.g.picture(self.proc, self.shot(ground, scale), tag, self.t, (self.x, 2.5, 0.0), self.seen)
 
     def drive(self, to, ground, **k):
         """-> looks with a doubt, looks that hold the rover"""
@@ -153,6 +158,23 @@ class OnAHill(unittest.TestCase):
             self.drive(8.0, self.flat, scale=scale)
             self.assertTrue(self.g.wrong, scale)
             self.assertLess(self.x - x0, 2.3)
+
+    def test_the_motion_the_camera_sees_finds_it_within_half_a_metre(self):
+        for scale, slip in ((1.5, 0.84), (1.6, 1.0)):                                   # (the wheels count up to 1 / 0.84 too much: normal slip)
+            self.setUp()
+            self.drive(3.0, self.flat, sees=slip)
+            self.x += 0.8
+            self.t += 3.0
+            x0 = self.x
+            self.drive(8.0, self.flat, scale=scale, sees=slip * scale)
+            self.assertTrue(self.g.wrong, scale)
+            self.assertLess(self.x - x0, 0.6)
+
+    def test_on_a_hill_the_motion_the_camera_sees_is_no_alarm(self):
+        for sees in (0.8, 1.0, 1.15):
+            self.setUp()
+            _, held = self.drive(7.0, self.hill, sees=sees)
+            self.assertEqual((held, self.g.wrong, self.g.doubt), (0, "", ""), sees)
 
     def test_a_scale_error_that_is_seen_coming_stops_at_once(self):
         self.drive(3.0, self.flat)
