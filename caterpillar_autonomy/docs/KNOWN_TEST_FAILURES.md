@@ -103,7 +103,8 @@ Risks: a 0.57 x 0.61 Nav2 footprint (inscribed 0.355 m) leaves 0.39 m clearance 
 | segmentation faults (rc 139 / 134) in test_arena_reset, ai_panel, record_replay, search, tagdepth, vision_models, recovery | two memory errors of the package pupil_apriltags 1.0.4.post11: the destructor frees the tag family before the detector reads it; the first search of a detector with threads reads a task list that is still growing | CODE `autonomy/pupil_safe.py` | fixed |
 | test_rates rc 134 | Python ended while the vision thread was inside OpenCV (program end only) | CODE `autonomy/workers.py` | fixed |
 | test_rates `..._reaches_the_rate`, `..._is_cheap...` | time limits; fail on a loaded machine (also on ec93f4f), pass alone | none | load dependent |
-| test_fuzz_stop_memory case 30 | a rock box cut off by the picture replaced the exact earlier reading by one up to 0.2 m too far | CODE `autonomy/stop_memory.py`; TEST: only the first burst of manual driving | fixed |
+| test_fuzz_stop_memory case 30, first rock | a rock box cut off by the picture replaced the exact earlier reading by one up to 0.2 m too far: the rover stopped with its nose beside the rock | CODE `autonomy/stop_memory.py`; new test `test_case_30_first_rock_only` | fixed |
+| test_fuzz_stop_memory `test_case_30_rover_stops_before_the_rock_it_saw` | contact in the third burst of manual driving, see below | none | **open, fails** |
 | test_arena known crater | written for the 0.50 m planner radius; with `lidar.footprint_mode: real` there is a way round | TEST (mode pinned) | fixed |
 | test_arena unknown craters | `passable_layout()` has no crater on the way driven | TEST (full layout again) | fixed |
 | test_perception real pit | `depth.target_rows` overrides the `stride: 1` of the test | TEST | fixed |
@@ -116,3 +117,10 @@ Risks: a 0.57 x 0.61 Nav2 footprint (inscribed 0.355 m) leaves 0.39 m clearance 
 
 Open: with `pitch_deg: 20`, `z_m: 0.60` and `hfov_rad: 1.05` the top edge of the picture looks 2 deg DOWN, so the top of a start tag (centre 0.45 m, 0.18-0.2 m wide) is cut off beyond about 1.5-1.8 m (by calculation) and
 `ZoneRun.first_tag` always returns None on the hardware profile. Measure pitch and field of view on the rover.
+
+**Case 30, third burst of manual driving (57.2 - 62.9 s), open.** The simulated person reverses at 0.21 m/s while turning and touches the rock at (6.61, 2.13) at 58.5 s. It
+is the same rock the rover stopped for at 11 s. It was seen (0.1 - 8.8 s) and is still remembered: just before the burst the rover stands with the rock 0.37 m behind its middle
+and refuses to turn ("pivot blocked", source `yolo:rocks`). No rule on the laptop can stop this: in manual the supervisor answers zero and the radio drives the motors
+through the ESP32 (`motor_esp32.ino`: CH5 > 1500 = `drive(rcL, rcR)`); the harness copies that. So the reverse limit (0.5 m) and the remembered rocks do not act.
+b14df1c does the same and comes closer in this burst (0.04 m from the middle to the rock's surface, now 0.15 m); its report names only the first contact, at 13.4 s. A stop would
+mean limiting manual driving in the motor firmware: the owner's decision.

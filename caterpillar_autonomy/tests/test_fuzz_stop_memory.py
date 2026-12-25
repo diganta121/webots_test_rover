@@ -129,9 +129,14 @@ def _fuzz():
 class FuzzCaseReplayTests(tests.IsolatedTest):
     def test_case_30_rover_stops_before_the_rock_it_saw(self):
         f = _fuzz()
+        r = f.run_case(f.make_case(30, 3))
+        codes = [x["code"] for x in r["findings"] if x["code"] not in ("I7", "H1")]
+        self.assertNotIn("S1", codes, r["findings"])
+
+    def test_case_30_first_rock_only(self):
+        """Case 30 with only the first of its three bursts of manual driving: the stop before the first rock, whatever a person does later."""
+        f = _fuzz()
         case = f.make_case(30, 3)
-        # Only the first of the three bursts of manual driving: in the third the person reverses 1.1 m by hand. Since the rover stops 0.2 m earlier at the
-        # first rock (2026-12-25) that way ends at another rock, 0.37 m behind a rover that stood and refused to turn there ("pivot blocked").
         case["teleop"] = case["teleop"][:1]
         r = f.run_case(case)
         codes = [x["code"] for x in r["findings"] if x["code"] not in ("I7", "H1")]
