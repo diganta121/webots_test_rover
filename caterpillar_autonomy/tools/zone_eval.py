@@ -18,6 +18,7 @@ real-slip real-grip real-time real-start real-arm; a speed: real-v0.25 (real-slo
 A real case runs 3 cycles in 600 s (config sim_real.cycles / limit_s) unless --cycles / --sim-limit say otherwise.
 """
 import argparse
+import hashlib
 import heapq
 import json
 import math
@@ -39,6 +40,7 @@ import yaml  # noqa: E402
 
 from autonomy.config import load_config  # noqa: E402
 from autonomy.mathutil import wrap  # noqa: E402
+from autonomy import runinfo  # noqa: E402
 from autonomy.sim.sensor_errors import REAL_SWITCHES, RealWorld, real_mount, real_start  # noqa: E402
 from autonomy.sim.terrain import PRESETS, Terrain, deep_merge, lookup  # noqa: E402
 from make_terrain_world import build  # noqa: E402
@@ -524,12 +526,14 @@ def detection_report(learned, rocks, craters, H, zc=None):
     return out
 
 
-def brain_env(text, tmp, plan=None):
+def brain_env(text, tmp, plan=None, name=""):
     """The environment for `rover.sh up` AND `rover.sh down` of one run. On Windows the brain runs in WSL: it gets WSL paths, and WSLENV carries the
     variables across. With a slot plan it also carries the slot (the kill filter of rover.sh) and the ROS domain; without one nothing changes."""
     vals = {"CATERPILLAR_OVERRIDES": text, "CATERPILLAR_LOG_DIR": os.path.join(tmp, "logs"), RTAB_DB_ENV: os.path.join(tmp, "rtabmap.db")}
     if os.name == "nt":
         vals = {k: (v if k == "CATERPILLAR_OVERRIDES" else win_to_wsl(v)) for k, v in vals.items()}
+    if name:
+        vals[runinfo.ENV_CASE] = name                                        # for the log only
     if plan is not None:
         vals.update(CATERPILLAR_SLOT=str(plan["slot"]), ROS_DOMAIN_ID=str(plan["domain"]))
         vals["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"                  # everything of a run is on this computer: never meet a rover on the same network and domain
@@ -585,8 +589,9 @@ def run_one(case, seed, args, extra):
         raise SystemExit("refusing to start: " + "; ".join(bad))
     tmp = tempfile.mkdtemp(prefix="zeval_", dir=args.out)
     tag = f"{case['name']}_{args.nav}_s{seed}{args.label}"
-    rec = dict(case=case["name"], seed=seed, nav=args.nav, label=args.label, dir=tmp)
+    rec = dict(case=case["name"], seed=seed, nav=args.nav, label=args.label, dir=tmp, overrides=extra, run=runinfo.git_info())
     run = make_run(case, seed, tmp)
+    rec["world_sha"] = hashlib.sha256(run["text"].encode()).hexdigest()[:12]
     cycles, limit_s = run_length(case, args)
     rec.update(cycles=cycles, limit_s=limit_s)
     if case.get("real"):
@@ -607,7 +612,7 @@ def run_one(case, seed, args, extra):
     log = os.path.join(tmp, "ros.log")
     zc = run["cfg"]["zone_eval"]
     port, rows, st, wb, ros, fh, note = plan["dashboard"], [], {}, None, None, None, ""
-    env = brain_env(text, tmp, plan if slot is not None else None)     # up AND down get the same one
+    env = brain_env(text, tmp, plan if slot is not None else None, f"{case['name']}|{seed}")     # up AND down get the same one
     t_wall = time.time()
     try:
         wb = WebotsRun("zone", world_text=run["text"], overrides=deep_merge(ov, run["host"]), dashboard=False, realtime=True, autostart=False, stage=6, render=args.render,
@@ -689,7 +694,21 @@ def run_one(case, seed, args, extra):
         if wb is not None:
             wb.stop(cleanup=True)
     rec["wall_s"] = round(time.time() - t_wall)
+    rec["run"] = brain_run_info(tmp) or rec["run"]
     return rec
+
+
+def brain_run_info(tmp):
+    """What the brain itself wrote at the top of its run log (autonomy/runinfo.py): the code and settings that really drove. None = no such log."""
+    try:
+        for f in sorted(os.listdir(os.path.join(tmp, "logs"))):
+            with open(os.path.join(tmp, "logs", f), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if '"world"' in line[:60]:
+                        return json.loads(line)["world"].get("run")
+    except (OSError, ValueError, KeyError, AttributeError):
+        pass
+    return None
 
 
 def main():
@@ -728,7 +747,7 @@ def main():
                 f.write(json.dumps(rec, default=str) + "\n")
             print(f"{'PASS' if not rec['fails'] else 'FAIL'} {c} {a.nav} s{seed}{a.label}: {rec.get('state')} t={rec.get('t')} digs={[d['err'] for d in rec.get('digs', [])]} "
                   f"dumps={[d['err'] for d in rec.get('dumps', [])]} wall={rec.get('wall_clear_m')} rock={rec.get('rock_clear_m')} path x{rec.get('path_ratio')} ellipse={rec.get('ellipse_in')} "
-                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} berm={[round(100 * d['share']) for d in (rec.get('berm') or {}).get('dumps', [])]} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {'; '.join(rec['fails'])}", flush=True)
+                  f"dist%={rec.get('dist_err_pct')} yaw={rec.get('yaw_err_max_deg')} time={rec.get('time_s')} speed={rec.get('speed')} berm={[round(100 * d['share']) for d in (rec.get('berm') or {}).get('dumps', [])]} rock_touches={rec.get('rock_touches')} jams={rec.get('jams')} ({rec.get('jam_s')} s) (wall {rec.get('wall_s')} s) {runinfo.code_text(rec['run'])} world {rec.get('world_sha')} {'; '.join(rec['fails'])}", flush=True)
             d = rec.get("detect")
             if isinstance(d, dict):
                 print(f"   learned by itself: rocks {d['rock']['found']}/{d['rock']['truth']}, craters {d['crater']['found']}/{d['crater']['truth']}, "

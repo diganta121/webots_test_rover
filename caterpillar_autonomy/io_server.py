@@ -20,6 +20,7 @@ sys.path.insert(0, ROOT)
 from autonomy.config import load_config                    # noqa: E402
 from autonomy.ioserver import IoServer                     # noqa: E402
 from autonomy.ros_profile import ros_overrides             # noqa: E402
+from autonomy.runinfo import start_lines                   # noqa: E402
 
 
 def build(args, log=print):
@@ -29,6 +30,7 @@ def build(args, log=print):
         ov = ros_overrides("sim", clean=args.clean)
         stage = args.stage if args.stage is not None else 6
         cfg = load_config(profile="webots", stage=stage, overrides=ov)
+        log("\n".join(start_lines(cfg)))
         return cfg, SimIO(cfg, seed=args.seed), "webots", stage, "source"
     from adapters.hardware import HardwareIO
     ov = ros_overrides("hw")
@@ -37,6 +39,7 @@ def build(args, log=print):
         if flag:
             ov["hardware"][key] = flag
     cfg = load_config(profile="hardware", stage=args.stage, overrides=ov)
+    log("\n".join(start_lines(cfg)))
     io = HardwareIO(cfg, log=log).connect()
     for p in io.problems:
         log("[warn] " + p)

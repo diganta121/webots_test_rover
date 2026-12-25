@@ -106,7 +106,7 @@ def main(argv=None):
             with open(out + ".txt", encoding="utf-8", errors="replace") as fh:
                 line = next((ln for ln in reversed(fh.read().splitlines()) if ln.startswith(("PASS", "FAIL", "None", "refusing"))), "no result line")
             lost = link_losses(out)
-            note(f"{name} slot {slot} beside {run_beside(beside)} link lost {lost}{' OVERLOADED' if lost > 10 else ''}: {line[:460]}")
+            note(f"{name} slot {slot} beside {run_beside(beside)} link lost {lost}{' OVERLOADED' if lost > 10 else ''}: {line[:1200]}")
         if todo and not os.path.exists(stop):
             free = [s for s in a.slots if s not in run]
             ok, why = may_start(len(run), min(a.max, len(a.slots)), free_mb(), cpu_pct(), need, max_cpu, time.time() - last, settle)
