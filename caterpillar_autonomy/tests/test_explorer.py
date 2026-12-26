@@ -62,6 +62,7 @@ class ExternalDriveTests(unittest.TestCase):
     def test_command_ttl(self):
         e = self._ext()
         e.drive(0.0, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
+        e.accepted(e.seq)                            # a velocity counts once Nav2 has accepted the goal
         e.set_cmd(0.2, 0.1, 0.0)
         (v, w), why = e.drive(0.1, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
         self.assertEqual((v, w), (0.2, 0.1))
@@ -72,6 +73,7 @@ class ExternalDriveTests(unittest.TestCase):
     def test_zero_command_clears_the_velocity(self):
         e = self._ext()
         e.drive(0.0, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
+        e.accepted(e.seq)                            # a velocity counts once Nav2 has accepted the goal
         e.set_cmd(0.2, 0.1, 0.0)
         e.set_cmd(0.0, 0.0, 0.05)
         (v, w), _ = e.drive(0.06, ("w:g", 1), self.S, None, Pose2D(1.0, 2.0, 0.0))
@@ -189,9 +191,10 @@ class NavigatorIntegrationTests(IsolatedTest):
         out, t = None, 0.0
         for _ in range(60):
             t += 0.05
+            ext.accepted(ext.seq)
             ext.set_cmd(0.2, 0.1, t)
             out = nav.step(nv.make_ctx(t=t, dt=0.05, pose=pose, map_ok=True, ext=ext, fov=1.0))
-            if nav.mode == nv.MAP:
+            if nav.mode == nv.MAP and out != (0.0, 0.0):       # the first tick only sends the goal
                 break
         self.assertEqual(nav.mode, nv.MAP)
         self.assertEqual(out, (0.2, 0.1))
@@ -321,12 +324,22 @@ class NavWatchTests(unittest.TestCase):
         self.assertEqual([t for t, a in acts if a], [46, 86, 126])
         self.assertFalse(w.active)
 
-    def test_an_active_nav2_is_left_alone_and_a_missing_answer_is_no_failure(self):
+    def test_an_active_nav2_is_left_alone_and_one_missing_answer_is_no_failure(self):
         w = self.watch()
         self.assertIsNone(w.update(0.0, None))
         self.assertIsNone(w.update(10.0, True))
         self.assertTrue(w.active)
-        self.assertTrue(all(w.update(10.0 + t, None) is None for t in range(1, 200)))
+        for t in range(11, 200):
+            self.assertIsNone(w.update(float(t), True if t % 4 == 0 else None))
+            self.assertTrue(w.active)
+
+    def test_no_answer_at_all_is_a_dead_nav2(self):
+        w = self.watch()
+        w.update(0.0, True)
+        acts = [(t, w.active, w.update(float(t), None)) for t in range(1, 40)]
+        self.assertEqual([t for t, a, _ in acts if not a][0], 7)            # noticed in the tick at 6 s
+        self.assertEqual([t for t, _, a in acts if a], [26])               # it had 20 s to come back by itself
+        w.update(41.0, True)
         self.assertTrue(w.active)
 
     def test_going_down_later_is_noticed(self):
@@ -334,8 +347,8 @@ class NavWatchTests(unittest.TestCase):
         w.update(0.0, True)
         w.update(100.0, False)
         self.assertFalse(w.active)
-        self.assertIsNone(w.update(120.0, False))
-        self.assertEqual(w.update(146.0, False), "restart")
+        self.assertIsNone(w.update(119.0, False))                          # the manager brings it up by itself, usually
+        self.assertEqual(w.update(121.0, False), "restart")
 
     def test_the_rover_stands_and_counts_nothing_until_nav2_is_active(self):
         from autonomy.explorer import ExternalDrive
