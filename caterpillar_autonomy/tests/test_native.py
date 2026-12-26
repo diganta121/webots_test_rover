@@ -118,6 +118,26 @@ class CoreTests(tests.IsolatedTest):
         self.assertAlmostEqual(core.route.seen[1], float(core.ekf.x[2]))
 
 
+    def test_the_own_track_is_open_for_the_body_check_as_for_the_route(self):
+        """The rover came over a wall of rock / hole / too steep ground: the route goes back over it, so the check must let it."""
+        from types import SimpleNamespace as NS
+        from autonomy.core import AutonomyCore
+        from autonomy.terrain import classes as K
+        from autonomy.terrain.route import solve
+        cfg, n = load_config(profile="webots", stage=5), 120
+        for c in (K.OBSTACLE, K.CRATER, K.STEEP):
+            cls = np.full((n, n), K.SMOOTH, np.uint8)
+            cls[:, 60:62] = c
+            for trail in ([(1.5 + 0.1 * i, 3.0) for i in range(30)], []):
+                no = np.zeros((n, n), bool)
+                r = solve(dict(terrain=cfg["terrain"], robot=dict(v_max_mps=0.3)), ["optimal"], 0.0, cls, None, 0.05, (0.0, 0.0), no, (3.9, 3.0), (1.5, 3.0), 0.335, trail=trail)
+                core = NS(terrain=NS(classes=cls, seen_now=~no, emap=NS(res=0.05, ox=0.0, oy=0.0, nx=n, ny=n)), grid=NS(), f=dict(lidar=False), cfg=cfg,
+                          route=NS(trail=trail), _route_occ=lambda e, f: no)
+                way = r["path"] if trail else [(3.9 - 0.1 * i, 3.0) for i in range(25)]
+                hit = sweep(way, Pose2D(3.9, 3.0, math.pi), AutonomyCore._floor_now(core), 0.25, 0.1, 1.0)      # narrow body: the track is 0.36 m wide
+                self.assertEqual(bool(hit), not trail, (K.NAMES[c], hit))
+
+
 class NativeLegTests(unittest.TestCase):
     def native(self, **k):
         r = Leg(native_fallback=True, **k)
@@ -137,6 +157,28 @@ class NativeLegTests(unittest.TestCase):
         self.assertGreater(len(r.track), 60)
         gap = min(math.hypot(x - 2.0, y - 2.566) for x, y in r.track)
         self.assertGreater(gap, 0.15 + 0.255)
+
+    def test_no_floor_map_to_check_on_is_a_hit(self):
+        r = self.native()
+        r.floor = None
+        r.run(1.0)
+        self.assertIn("no floor map", r.nav.native.check())
+        self.assertNotEqual(r.nav.planner_used, "route")
+
+    def test_once_the_older_planners_go_round_or_back_off_they_keep_the_leg(self):
+        for mode in (nv.AVOID, nv.ESCAPE):
+            r = self.native()
+            r.run(3.0, until=lambda r: r.nav.planner_used == "route")
+            c = lambda: nv.make_ctx(t=r.t, dt=DT, pose=r.p, map_ok=True, ext=r.ext, fov=1.0, route=answer(r.t), floor=lambda: r.floor, measured=True)      # noqa: E731
+            self.assertIsNotNone(r.nav._native_route(c()))
+            r.nav.mode, r.nav.backoff = mode, 0.4                           # a rock came up, the older planners act
+            for _ in range(3):                                              # and it is gone again: no taking turns, also when they are done
+                self.assertIsNone(r.nav._native_route(c()))
+                self.assertEqual((r.nav.mode, r.nav.backoff), (mode, 0.4))
+            r.nav.mode = nv.MAP
+            self.assertIsNone(r.nav._native_route(c()))
+            r.nav.begin("w:g", {"distance_m": 1.0}, point=(*GOAL, None))
+            self.assertNotEqual(r.nav._route_off, r.nav.leg)                # the next leg starts fresh
 
     def test_the_old_native_mode_without_explorer_is_untouched(self):
         cfg = load_config(profile="webots", stage=4, overrides=test_overrides())

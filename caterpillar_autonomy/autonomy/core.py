@@ -505,9 +505,11 @@ class AutonomyCore:
         from .terrain.route import own_track
         e = tr.emap
         solid = (np.isin(tr.classes, (K.OBSTACLE, K.CRATER)) & tr.seen_now) | self._route_occ(e, False)
-        if self.route is not None and self.route.trail:                      # the rover stood there itself (route.solve opens it in the same way)
-            solid &= ~own_track(self.route.trail, solid.shape, e.res, (e.ox, e.oy), float(self.cfg["terrain"]["route"].get("trail_m", 0.18)))
-        return Floor(solid, (tr.classes == K.STEEP) & tr.seen_now, e.res, (e.ox, e.oy))
+        steep = (tr.classes == K.STEEP) & tr.seen_now
+        if self.route is not None and self.route.trail:                      # the rover stood there itself (route.solve opens rock, hole and steep in the same way)
+            free = ~own_track(self.route.trail, solid.shape, e.res, (e.ox, e.oy), float(self.cfg["terrain"]["route"].get("trail_m", 0.18)))
+            solid, steep = solid & free, steep & free
+        return Floor(solid, steep, e.res, (e.ox, e.oy))
 
     def _steer_trav(self):
         """Traversability for the navigator's route planner (v11 phase 4, terrain.steer), or None = plain A* on the grid."""

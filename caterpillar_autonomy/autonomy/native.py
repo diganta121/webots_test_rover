@@ -96,7 +96,8 @@ class NativeDrive:
         self.at_end = False                # the end of a part-way route
 
     def look(self, t, pose, route, goal_w, S, floor=None):
-        """The rover, the newest route and the goal (arena frame; S = the same in the robot frame) of this tick. floor: () -> Floor or None."""
+        """The rover, the newest route and the goal (arena frame; S = the same in the robot frame) of this tick. floor: () -> Floor; None from it = nothing
+        to check the route on, which counts as a hit."""
         self.t, self.pose, self.S, self.floor, self.rest = t, pose, S, floor, None
         r = route
         if not r or not r.get("ok") or pose is None or goal_w is None or t - r["t"] > self.max_age_s or math.dist(r["goal"], goal_w) > self.goal_tol_m:
@@ -124,7 +125,8 @@ class NativeDrive:
             return "no fresh route"
         t0, r0, why = self._check
         if r0 != self.route["t"] or self.t - t0 >= every_s:
-            why = sweep(self.rest, self.pose, None if self.floor is None else self.floor(), self.half_len, self.half_wid, self.ahead_m, bool(self.route.get("steep")))
+            floor = None if self.floor is None else self.floor()
+            why = "no floor map to check the route on" if self.floor is not None and floor is None else sweep(self.rest, self.pose, floor, self.half_len, self.half_wid, self.ahead_m, bool(self.route.get("steep")))
             self._check = (self.t, self.route["t"], why)
         return why
 

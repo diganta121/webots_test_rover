@@ -809,6 +809,8 @@ class Navigator:
         if self._route_blocked > self.cfg["lidar"].get("avoid_backoff_after_s", 1.5) and self._route_off != self.leg:
             self._route_off = self.leg
             self.log("our own driver: the safety check stops the rover on the route, the older planners drive the rest of this leg", "WARN", "nav")
+        if self.mode in (AVOID, ESCAPE):                 # the older planners have started a way round or a back-off: they finish it and keep the leg, no taking turns
+            self._route_off = self.leg
         if self._route_off == self.leg or not n.fresh or n.check(0.2) or (n.at_end and n.partial):
             self._turn_goal = 0.0
             return None
