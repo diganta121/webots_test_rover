@@ -200,6 +200,21 @@ class CraterMemoryTests(IsolatedTest):
         rt.local.expire(25.0)
         self.assertEqual(len(self.ahead(self.judge(rt, 25.0))), 0)
 
+    def test_somebody_walking_past_leaves_no_mark_on_the_floor_beside_him(self):
+        """The floor beside a thing is an obstacle cell too, and 12 pictures have shown it: 16 stop points came back for 60 s (review 2026-12-26)."""
+        for shown, there in ((2, False), (3, False), (4, True)):
+            cfg, rt = self.runtime(enabled=True)
+            m, x, y = self.measured(rt)
+            thing = (np.abs(x - 0.6) < 0.1) & (np.abs(y) < 0.1)
+            m.h[:], m.looks[:] = np.where(thing, 0.3, 0.0), np.where(thing, shown, 12)
+            self.assertGreater(len(self.ahead(self.judge(rt, 10.0))), 5)                    # it stops while it is there
+            b = cfg["terrain"]["blind"]
+            n = m.forget_unconfirmed((0.0, 0.0, 0.0), 1.0, b["looks"], b["after_s"], b["min_h_m"], 13.5)
+            self.assertEqual(n == 0, there)
+            for t in (13.5, 25.0, 60.0):
+                rt.local.expire(t)
+                self.assertEqual(len(self.ahead(self.judge(rt, t))) > 5, there, (shown, t))
+
     def test_new_pictures_of_plain_ground_take_a_remembered_step_away(self):
         cfg, rt = self.runtime(enabled=True)
         self.step_ahead(rt, 4)

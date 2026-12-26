@@ -405,6 +405,16 @@ class TerrainRuntime:
             self.classes = np.where(m, np.uint8(self._class_consts().OBSTACLE), self.classes)
             self.seen_now = self.seen_now | m
 
+    def _shown_step(self, c, looks):
+        """Cells of the crop `c` at a step that at least `looks` pictures have shown (bool): both sides of it, within 10 cm, in cells with that many looks each.
+        The floor beside a thing is OBSTACLE too and has been seen for long, also when the thing itself was somebody walking past (2 pictures): its looks say
+        nothing about the thing. A thing `forget_unconfirmed` takes away has fewer looks, so it never left a mark here."""
+        ok = c.seen & (c.looks >= looks)
+        ker = np.ones((5, 5), np.uint8)
+        hi = cv2.dilate(np.where(ok, c.h, np.float32(-1e9)).astype(np.float32), ker)
+        lo = cv2.erode(np.where(ok, c.h, np.float32(1e9)).astype(np.float32), ker)
+        return ok & (hi - lo > float(self.limits["max_step_m"]))
+
     def _remember_things(self, things, c, odo, t):
         """Craters and steps of the robot-frame crop `c` into the edge layer of the local map: it goes on when the measured cells are forgotten (local.keep_s)."""
         iy, ix = np.nonzero(things)
@@ -688,7 +698,7 @@ class TerrainRuntime:
                 keep = cls == K.CRATER
                 looks = int(self.tc["hidden"]["step_looks"])
                 if looks > 0:                                 # an edge at the wheels is in the camera's blind zone: forgotten after keep_s, the rover drove over it
-                    keep |= (cls == K.OBSTACLE) & (c.looks >= looks)
+                    keep |= (cls == K.OBSTACLE) & self._shown_step(c, looks)
                 keep &= c.seen & thing
             else:
                 m = self.trav_local.lethal & c.seen
