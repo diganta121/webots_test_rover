@@ -757,9 +757,23 @@ explorer:
   goal_resend_m: 0.30          # re-send the goal when OUR goal point moved this far in the world since it was sent (tag seen again, pose fix)
   retry_s: 2.0                 # wait after a Nav2 abort / "succeeded" short of OUR tolerance before sending the goal again
   max_fails: 3                 # aborts / short arrivals on one leg before the navigator gives up (NO_PATH: the mission faults, Retry continues)
-  native_fallback: true        # after max_fails / silence / blocked on one leg, our own A* + follower drives that leg instead of NO_PATH (new leg = Nav2 again)
+  native_fallback: true        # our own driver (autonomy/native.py) takes the leg over when Nav2 aborts, goes silent or is not active (handover below), and our older
+                               # planners when the ladder has used every rung, instead of NO_PATH. New leg = Nav2 again. UNVERIFIED on the rover
+  handover:                    # Nav2 -> our own driver on the SAME route, in the same tick (docs/agents/PLAN_NATIVE_NAV.md). Needs native_fallback and ladder. UNVERIFIED on the rover
+    silent_s: 2.0              # no Nav2 velocity this long after a goal or in mid-leg = our own driver (instead of ladder.silent_s)
+    check_m: 1.0               # the outline of the body must be free this far along the route on the live floor map, else the ladder: Nav2 often aborts because something IS there
+    route_wait_s: 2.0          # our own driver waits this long for a route, then the ladder
+    back:                      # Nav2 gets the leg back in mid-leg: it is asked for the same goal while our own driver goes on, its velocities are only looked at first
+      enabled: true            # false = Nav2 again only on the next leg. UNVERIFIED on the rover
+      after_s: 5.0             # our own driver has the leg at least this long before the first trial; then 10, 20, 40 s
+      steady_s: 1.0            # good velocities (no stop, no reverse, no gap) for this long = Nav2 takes over
+      give_up_s: 5.0           # none of that after this long = our own driver goes on
+      max_per_leg: 3           # then the leg stays with our own driver
+      max_tilt_deg: 12.0       # tilted more than this: no trial, no change of the driver
   nav2_start_s: 45.0           # Nav2 not active after this long: its lifecycle manager gave up, it is reset and started again ...
-  nav2_restart_s: 40.0         # ... and again after this long. The rover stands until Nav2 is active
+  nav2_restart_s: 40.0         # ... and again after this long. Until Nav2 is active our own driver has the legs (native_fallback), else the rover stands
+  nav2_no_answer_s: 5.0        # its lifecycle manager has not answered for this long = not active (crashed or hangs)
+  nav2_down_s: 20.0            # was active and is not any more: the launch file starts a dead node again and the manager brings Nav2 up by itself; if not after this long it is reset
   silent_s: 6.0               # goal sent but no Nav2 velocity for this long = NO_PATH (Nav2 not driving)
   blocked_s: 4.0             # our safety stopped Nav2's velocity this long on one leg = a failure + a new goal (Nav2 replans)
   inflation_margin_m: 0.25     # Nav2 inflation radius = our pivot-veto radius (half diagonal + safety.margin_m/2) + this (0.5x0.45 rover: 0.63 m, was a fixed 0.45). 0.15 -> 0.25 (2026-12-16): profiling showed our safety stopping Nav2 "obstacle ahead" ~110 s per run and 6 legs given up; wider keeps its paths outside our corridor. UNVERIFIED until the next easy run
@@ -1822,8 +1836,8 @@ arm:
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
 # ---------------------------------------------------------------- competition rules (docs/NO_WALLS.md; tools/no_wall_proof.py shows what is off)
 competition:
-  no_walls: false              # true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
-                               # in front of the safety check. The rules forbid it. true in profiles.hardware; false in the simulators for now.
+  no_walls: false              # (--no-walls or env CATERPILLAR_NO_WALLS=1 sets true, whatever a file says.) true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
+                               # in front of the safety check. The rules forbid using them. false everywhere since 2026-12-26 (owner).
                                # A wall the depth camera really sees still stops the rover, like any rock.
   keep_in_box: false           # the route planner prefers to stay inside the drawn arena size, judged only by the rover's own position. No sensing, no stop.
                                # OFF until the judges have said that this is allowed
@@ -2071,6 +2085,37 @@ platforms:
     camera: {backend: v4l2}
   windows: {}
 
+# ---------------------------------------------------------------- other robots on the hardware profile
+# `bash scripts/rover.sh up hw --bot testbot` or `python main_real.py --bot testbot`. On top of profiles.hardware, so all safety rules stay.
+# What the dashboard saves goes into the block `testbot:` of user_overrides.yaml, never into the rover's `hardware:`. docs/TESTBOT.md
+bots:
+  testbot:                     # small temporary bot (owner 2026-12-26): Delta2C LiDAR on the sensor ESP32 + FPV camera on a USB receiver, 2 motor channels (motor_esp32_test)
+    stage: 5
+    features: {imu: true, encoders: false, mechanism: false, lidar: true}       # imu: the BNO055 on the sensor board (found 2026-12-26)
+    robot:
+      wheel_radius_m: 0.025    # owner: 5 cm wheels
+      track_width_m: 0.10      # owner, wheel to wheel. CALIBRATE: skid steering turns as if it were wider (self-test 'Turn direction and size')
+      length_m: 0.30           # owner: 30 x 15 x 10 cm
+      width_m: 0.15
+      v_max_mps: 0.12
+      w_max_rad_s: 0.8
+    hardware: {motor_port: auto, lidar_port: auto, lidar_baud: 921600, camera_name: "USB Video", pwm_min: 70, full_pwm_speed_mps: 0.30}   # CALIBRATE the last two
+    lidar: {kind: delta2c, x_m: 0.0, y_m: 0.0, yaw_deg: 0.0, mirror: false, min_range_m: 0.15, max_range_m: 4.0, footprint_mode: real}     # CALIBRATE place, yaw_deg, mirror
+    camera: {source: webcam, width: 640, height: 480, fps: 30, hfov_rad: 1.60, x_m: 0.12, y_m: 0.0, z_m: 0.10, pitch_deg: 0.0}  # GUESSED. CALIBRATE all (tools/calibrate_camera.py)
+    camera_rear: {enabled: false}
+    depth: {enabled: false}
+    terrain: {enabled: false, use: {planner: false, safety: false, speed: false}, route: {enabled: false}}     # all of this needs a depth camera
+    map3d: {enabled: false}
+    stvl: {enabled: false}
+    vo: {enabled: false, use_for_odometry: false}
+    yolo: {enabled: false}
+    odometry: {fuse: {steer: false}}
+    imu: {source: bno055, gyro_scale: 0.017453}      # this board sends deg/s (steps of 1/16, measured 2026-12-26)
+    world: {arena_file: config/arena_testbot.yaml, kind: learned, learned: {box: [-2.0, -2.0, 12.0, 10.0]}}    # an unknown room, no tags needed
+    competition: {no_walls: false}      # an ordinary room: no encoders and no tags, so matching the LiDAR to the room is its only position
+    memory: {dir: data_testbot}
+    mission: {mode: tour, zones: {enabled: false}}
+
 # ---------------------------------------------------------------- profiles
 profiles:
   webots:
@@ -2095,7 +2140,7 @@ profiles:
       speed_factor: 1.0        # simulated / real seconds of the ROS runs (tools/zone_eval.py --speed-factor); 1.0 = real time. Never read on the rover (autonomy/simspeed.py)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
-    competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)
+    competition: {no_walls: false}      # owner 2026-12-26: "use walls". NOT ALLOWED in a CAC 2027 run (autonomy rules 3 and 4): start those with --no-walls
     # Owner 2026-12-25: what the good Webots runs needed is ON here too: terrain.use + route, ekf.tag_heading, odometry.fuse.steer, explorer.ladder.stand,
     # safety.sweep, the time bank. All UNVERIFIED on the real rover. Switch one off: same key under `hardware:` in config/user_overrides.yaml.
     # Still OFF: rockmap and jam (bad results in Webots), rear camera (not measured), the mechanism (features.mechanism).
@@ -2106,7 +2151,7 @@ profiles:
     # ONE key brings the old setup (NavFn + DWB) back: `explorer: {controller: dwb}` under `hardware:` in config/user_overrides.yaml.
     # The floor map above steers; `rover.sh up hw --nav explorer --floor-map record` = for ONE run it only records and shows (nothing is saved).
     # Sensors (RealSense only / LiDAR only / both) are depth.enabled and features.lidar in user_overrides.yaml (config/user_overrides.field.yaml: RealSense only).
-    explorer: {controller: pursuit, odom_source: fused, ladder: {stand: {enabled: true}}}      # fused: the floor map steers Nav2 only with it. stand: "the camera sees the rover standing" = blocked
+    explorer: {controller: pursuit, odom_source: fused, native_fallback: true, ladder: {stand: {enabled: true}}}      # fused: the floor map steers Nav2 only with it. stand: "the camera sees the rover standing" = blocked. native_fallback: our own driver when Nav2 fails
     map3d:                     # the 3D map only RECORDS and SHOWS (http://127.0.0.1:8765/mesh, "3D map (saved)"): it cannot steer, slow or stop the rover
       enabled: true
       planner: {enabled: false}
@@ -2176,6 +2221,7 @@ profiles:
       imu_baud: 115200
       mechanism_baud: 115200
       camera_index: 0
+      camera_name: ""          # Linux: take the webcam whose name contains this (v4l2-ctl --list-devices) instead of camera_index. "" = by index
     slam: {max_match_range_m: 3.8}
     # IMU: fused = the D435i IMU and the BNO055 both drive the yaw rate (IMU_FUSION.md). Each one alone is the fallback when the other is silent.
     # No magnetometer anywhere (rulebook). Set source: bno055 to go back to the sensor board alone.

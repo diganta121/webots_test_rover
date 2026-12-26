@@ -757,6 +757,7 @@ class PathFollower:
         self.k_w = cfg["approach"]["k_w"]
         self.turn_only = math.radians(cfg["approach"]["turn_only_deg"])
         self.path, self.idx = [], 0
+        self.target = (0.0, 0.0)      # the point steered at in the last step
 
     def set_path(self, path):
         self.path, self.idx = path or [], 0
@@ -788,6 +789,7 @@ class PathFollower:
                 break
         if grid is not None and not _line_free(grid, (pose.x, pose.y), (tx, ty), skip_start=0.2):
             tx, ty = self.path[min(self.idx, len(self.path) - 1)]
+        self.target = (tx, ty)
         err = wrap(math.atan2(ty - pose.y, tx - pose.x) - pose.yaw)
         err_w = err                                   # the steering error; the speed keeps following the plain pure-pursuit error (no stopping to turn away)
         if grid is not None and grid.map_mode == "potential":

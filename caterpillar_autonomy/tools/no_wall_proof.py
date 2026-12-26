@@ -384,6 +384,7 @@ def main():
         d = tempfile.mkdtemp(prefix="nowall_cfg_")
         shutil.copy(a.overrides, os.path.join(d, "user_overrides.yaml"))
         os.environ["CATERPILLAR_CONFIG_DIR"] = d
+    os.environ["CATERPILLAR_NO_WALLS"] = "1"             # the proof is about a run started with --no-walls
     ok = report(load_config(profile=a.profile), f"1. Profile {a.profile}, settings {a.overrides or 'as saved on this computer'}")
     found = scan_source()
     bad = unknown_reads(found)

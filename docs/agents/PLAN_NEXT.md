@@ -66,7 +66,8 @@
 - Mask off the arm in every position it can take, not just parked. The masked directions count as **not seen**, never as free.
 - On the rover: the self-test already covers its rate, front/left direction and own-body mask; the mask has to be taken with the arm in its different positions.
 
-## Step 5b: a second simulator in Godot (owner's idea, to catch bugs Webots hides)
+## Step 5b: a second simulator in Gazebo (owner 2026-12-26: Gazebo now, Godot saved for later)
+- Gazebo works with ROS 2 directly. Everything below stays as written, with Gazebo in place of Godot.
 - Same arena, rocks, craters, tags and rover size as in Webots, but another physics engine and other camera pictures. A fault that shows in only one of them points to code that was tuned to that simulator.
 - **The rover gets only what real hardware would give:** wheel encoder ticks, raw gyro and accelerometer, front and rear camera pictures, depth picture, LiDAR distances. All with noise and delay. **No x/y position and no true heading**; it has to work those out itself.
 - It takes only motor commands back. The true position goes to a separate file that only the scorer reads, and a test proves that the rover's side can't see it.

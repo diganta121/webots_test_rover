@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -19,15 +20,21 @@ from autonomy.types import DriveCommand, SensorFrame  # noqa: E402
 from autonomy.zones import ZoneMap  # noqa: E402
 
 
+def rules_run():
+    """The rover started with --no-walls. Even a setting that says otherwise does not switch the walls on."""
+    with mock.patch.dict(os.environ, {"CATERPILLAR_NO_WALLS": "1"}):
+        return load_config(profile="hardware", overrides={"competition": {"no_walls": False}})
+
+
 def cfg(no_walls=True, box=False, **over):
     return load_config(profile="webots", stage=6, overrides=dict({"competition": {"no_walls": no_walls, "keep_in_box": box}}, **over))
 
 
 class SwitchTests(IsolatedTest):
     def test_defaults(self):
-        self.assertFalse(walls_allowed(load_config(profile="hardware")))
+        self.assertFalse(walls_allowed(rules_run()))
         self.assertTrue(walls_allowed(load_config(profile="webots")))
-        self.assertIsNone(keep_in_box(load_config(profile="hardware")))
+        self.assertIsNone(keep_in_box(rules_run()))
         self.assertFalse(walls_allowed({"profile": "hardware"}))                 # no such key: never on the rover
         self.assertTrue(walls_allowed({"profile": "webots"}))
 
@@ -36,7 +43,7 @@ class SwitchTests(IsolatedTest):
         d = tempfile.mkdtemp(prefix="cat_cfg_")
         shutil.copy(os.path.join(N.ROOT, "config", "user_overrides.field.yaml"), os.path.join(d, "user_overrides.yaml"))
         os.environ["CATERPILLAR_CONFIG_DIR"] = d
-        self.assertFalse(walls_allowed(load_config(profile="hardware")))
+        self.assertFalse(walls_allowed(rules_run()))
 
     def test_every_function_is_off_with_the_switch_and_the_question_is_a_real_one(self):
         zone = {"mission": {"zones": {"enabled": True}}}
