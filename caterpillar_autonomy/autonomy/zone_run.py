@@ -700,12 +700,14 @@ class ZoneRun:
         if k is None or p is None or sum(1 for f in k.tag_fixes if t - f[0] < 5.0) >= 8:
             return None
         out, cc = [], self.m.cfg["camera"]
-        up = math.atan2(k.cam.cy, k.cam.fy) - math.radians(float(cc["pitch_deg"]))      # highest ray of the camera
+        pitch, lens = math.radians(float(cc["pitch_deg"])), float(cc.get("x_m", 0.0))
+        up, down = math.tan(math.atan2(k.cam.cy, k.cam.fy) - pitch), math.tan(-math.atan2(k.cam.height - k.cam.cy, k.cam.fy) - pitch)      # edges of the picture (slopes)
         for v in (self.m.cfg.get("markers") or {}).values():
             dx, dy = v["x"] - p[0], v["y"] - p[1]
-            top = float(v.get("center_z", 0.45)) + 0.5 * float(v.get("size_m", 0.2)) - float(cc["z_m"])
-            near = max(0.7, 1.15 * top / math.tan(up)) if up > 0.05 else math.inf       # closer than this its top is cut off
-            if near < math.hypot(dx, dy) < float(self.c["tag_view_m"]) and abs(wrap(v["normal_yaw"] - math.atan2(-dy, -dx))) < math.radians(50.0):
+            size, mid, d = float(v.get("size_m", 0.2)), float(v.get("center_z", 0.45)) - float(cc["z_m"]), math.hypot(dx, dy)
+            half = 0.55 * size                                                        # with a strip of its white border; all of it must be in the picture:
+            whole = down * (d - lens) < mid - half and mid + half < up * (d - lens)     # above the lens: not too near, below it: not too far
+            if whole and 0.7 < d < float(self.c["tag_view_m"]) and abs(wrap(v["normal_yaw"] - math.atan2(-dy, -dx))) < math.radians(50.0):
                 out.append(wrap(math.atan2(dy, dx) - p[2]))
         return min(out, key=abs) if out else None
 

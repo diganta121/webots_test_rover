@@ -61,6 +61,21 @@ class PatternTests(IsolatedTest):
         finally:
             sa.stop()
 
+    def test_a_leg_is_as_long_as_asked(self):
+        """Until 2026-12-26 the IMU track ended the legs: it reads 16 % too much in this simulator, so 0.8 m became 0.75 m while the wheels were right."""
+        sa = SimApp(stage=3, speed=20).start()
+        try:
+            sa.wait_sim(1.0)
+            self.assertTrue(sa.app.pattern.start("straight", size=0.8, speed=0.15))
+            sa.wait_thread(lambda: sa.app.pattern.thread, 120)
+            r = sa.app.pattern.state["result"]
+            self.assertTrue(r["complete"], sa.app.pattern.state["msg"])
+            leg, src = r["segments"][0], r["sources"]
+            self.assertAlmostEqual(leg["measured"], src["truth"]["path_m"], delta=0.03)      # what ended the leg is what was driven
+            self.assertGreaterEqual(src["truth"]["path_m"], 0.79)
+        finally:
+            sa.stop()
+
     def test_safety_hold_mid_turn_pauses_then_resumes_never_skips(self):
         sa = SimApp(stage=3, speed=20).start()
         try:

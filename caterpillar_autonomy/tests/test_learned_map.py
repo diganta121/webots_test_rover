@@ -125,7 +125,8 @@ class MapSafetyTests(IsolatedTest):
 class GarageRunTests(IsolatedTest):
     def setUp(self):
         super().setUp()
-        self.room = {"world": {"arena_file": wide_garage()}}                 # the 0.51 m wide rover needs more than the 1.1 m passage
+        self.room = {"world": {"arena_file": wide_garage()},                 # the 0.51 m wide rover needs more than the 1.1 m passage
+                     "runtime": {"deterministic": True}}                     # else the map depends on the load of the computer (2026-12-26: 0.879 at load 30, limit 0.9; seeds 1-3 give 0.91, 0.96, 1.00)
 
     def test_run2_loads_run1_map_and_drives_collision_free_with_lidar(self):
         mem = tempfile.mkdtemp(prefix="cat_garage_")

@@ -3,9 +3,12 @@
 Found in Webots: at stage 1 (camera only) the rover drove into a rock and pushed it for 2 minutes, nothing noticed. A wall bump
 costs 50 points in the competition. The simulator lets the robot pass through rocks, so the test freezes the true pose instead.
 """
+import math
 import os
 import sys
 import unittest
+
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: F401,E402
@@ -70,6 +73,22 @@ class CameraStallDecisionTests(unittest.TestCase):
         self.assertIsNone(camera_stall_check(both, 3.0))
         still = window(0.3, r0=6.95, gain=0.0, bearing=-0.2)
         self.assertIsNotNone(camera_stall_check([(t, v, {**a, 1: b[0]}) for (t, v, a), (_, _, b) in zip(still, stuck)], 3.0))      # both stand still: stuck
+
+    def test_a_tag_that_enters_the_picture_with_two_bad_ranges_is_not_a_stall(self):
+        """Measured (test_sim_missions seed 4, 2026-12-26): tag 2 came into the picture at the end of the first quarter with two ranges 0.2 m too short,
+        then went 6.50 -> 6.21 m at 0.15 m/s."""
+        r = [6.29, 6.29] + list(np.linspace(6.50, 6.21, 45))
+        cs = [(44.95 + 0.05 * i, 0.15, {2: (r[i - 13], math.radians(-23.5))} if i >= 13 else {}) for i in range(60)]
+        self.assertIsNone(camera_stall_check(cs, 3.0))
+
+    def test_a_stuck_rover_is_still_found_with_noisy_ranges(self):
+        """Noise as measured for far tags, some pictures bad: whoever stands still is stopped, also when it moved a little first."""
+        for seed in range(20):
+            r = np.random.default_rng(seed)
+            R = 6.3 + r.normal(0, 0.03, 60)
+            R[r.choice(np.arange(15, 45), 8, replace=False)] += 0.3
+            R[:10] += np.linspace(0.05, 0.0, 10)
+            self.assertIsNotNone(camera_stall_check([(0.05 * i, 0.15, {2: (R[i], -0.4)}) for i in range(60)], 3.0), seed)
 
     def test_normal_closing_does_not_fault(self):
         self.assertIsNone(camera_stall_check(window(0.2), 3.0))

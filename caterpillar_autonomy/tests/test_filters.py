@@ -207,13 +207,25 @@ class ModeTests(IsolatedTest):
         for m in st["members"]:
             self.assertIn("dist_to_output_m", m)
 
-    def test_fuse_lies_between_the_members_and_is_never_more_certain_than_the_best(self):
-        b = FilterBank(cfg_(mode="fuse", bank=["ukf", "ekf", "pf"]))
-        self.run_stream(b)
-        xs = np.array([m.x[:2] for m in b.members.values()])
-        self.assertTrue((b.x[:2] >= xs.min(axis=0) - 1e-6).all() and (b.x[:2] <= xs.max(axis=0) + 1e-6).all())
-        best = min(float(np.trace(m.P[:2, :2])) for m in b.members.values())
-        self.assertGreaterEqual(float(np.trace(b.P[:2, :2])), best - 1e-9)
+    def test_fuse_is_the_best_compromise_and_never_more_certain_than_any_member(self):
+        """Not 'between the members on each axis': with full covariances (x and y correlated) the fused place may lie outside the box of the members
+        (6 of 40 seeds, 0.64 mm), and the smallest trace is no lower bound either (two thin crossed ellipses). True for every input: the weighted
+        distance to all members, each measured in its own covariance, is smallest there, and no direction gets more certain than the most certain
+        direction of any member (information is averaged, never added: the members share their inputs)."""
+        for seed in range(6):
+            b = FilterBank(cfg_(mode="fuse", bank=["ukf", "ekf", "pf"]))
+            self.run_stream(b, seed=seed)
+            ms = list(b.members.values())
+            w = np.array([1.0 / np.trace(m.P[:2, :2]) for m in ms])
+            w /= w.sum()
+
+            def cost(x):
+                d = [np.append(x[:2] - m.x[:2], wrap(x[2] - m.x[2])) for m in ms]
+                return sum(wi * e @ np.linalg.solve(m.P, e) for wi, m, e in zip(w, ms, d))
+            r = np.random.default_rng(seed)
+            for x in [m.x for m in ms] + [b.x + 0.002 * r.normal(size=3) for _ in range(20)]:
+                self.assertLess(cost(b.x), cost(x) + 1e-9, seed)
+            self.assertGreaterEqual(np.linalg.eigvalsh(b.P)[0], min(np.linalg.eigvalsh(m.P)[0] for m in ms) - 1e-12, seed)
         self.assertEqual(b.status()["members"][0]["role"], "fused")
 
     def test_chain_hands_over_to_the_particle_filter_after_a_wrong_start(self):

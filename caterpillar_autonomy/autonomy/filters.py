@@ -342,7 +342,8 @@ class FilterBank:
         return self.members[self.head] if self.head in self.members else next(iter(self.members.values()))
 
     def _fuse(self):
-        """Covariance intersection with weights proportional to 1 / trace(P_pos): the fused P is never smaller than the best member's."""
+        """Covariance intersection with weights proportional to 1 / trace(P_pos): no direction gets more certain than the most
+        certain direction of any member. The place may lie a little outside the members' box (x and y are correlated)."""
         ms = [m for m in self.members.values() if m.initialised]
         if not ms:
             return None

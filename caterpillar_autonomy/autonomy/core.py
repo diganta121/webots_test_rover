@@ -72,7 +72,9 @@ def camera_stall_check(cs, T, min_expect_m=0.3, min_fraction=0.25):
     window end, so the whole-window travel would over-state what the range should have done). Whether the rover drove enough to
     judge (`min_expect_m`) still uses the whole-window travel. Returns the fault text, or None.
     EVERY tag that can be judged must stand still: a tag leaving the picture gave two last ranges 0.5 m too long and stopped a rover
-    whose other tag came closer all the time (tests/test_arena.py seed 1, 2026-12-23)."""
+    whose other tag came closer all the time (tests/test_arena.py seed 1, 2026-12-23).
+    The pictures BETWEEN the two groups must say the same: a tag that comes into the picture is measured 0.2 m wrong at its edge for two pictures, and
+    those two were the whole first group (6.29, then 6.50 -> 6.21 m: stopped while it drove, test_sim_missions seed 4, 2026-12-26)."""
     stuck = None
     cum = [0.0]                                      # commanded travel up to each sample
     for a, b in zip(cs, cs[1:]):
@@ -92,6 +94,11 @@ def camera_stall_check(cs, T, min_expect_m=0.3, min_fraction=0.25):
         if expect <= min_expect_m:
             continue
         if abs(rb - ra) >= min_fraction * span:
+            return None
+        seen = np.array([(cum[i], cs[i][2][tid][0]) for i in range(len(cs)) if tid in cs[i][2]])
+        a, b = np.triu_indices(len(seen), 1)
+        far = seen[b, 0] - seen[a, 0] > 0.3 * span                       # median slope over all pairs: half of the pictures must be wrong to fool it
+        if far.any() and abs(np.median((seen[b, 1] - seen[a, 1])[far] / (seen[b, 0] - seen[a, 0])[far])) >= min_fraction * cosb:
             return None
         if stuck is None:
             stuck = (f"not moving: driving {travel:.2f} m worth for {T:g} s but tag {tid} stays at {ra:.2f} -> {rb:.2f} m "
