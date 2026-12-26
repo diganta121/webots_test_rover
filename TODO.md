@@ -6,6 +6,15 @@
 - [ ] 🔴 **2. Position at the dig** (13 of 80 digs 0.51 - 0.88 m off, believed 0.17 - 0.29 m): correct it with a tag on the way out (at the dig the rear camera looks at the side wall: the rover stands along the strip), honest error estimate, scorer 0.5 m and 1.0 m with the arm's reach checked
 - [ ] 🔴 **3. Bad ground and getting stuck** (easy3, medium; up to 324 s at one spot): the 8 cm step seen and forgotten, 603 of 624 Nav2 aborts are "collision ahead" in mid-route, rough-ground speed limit costs up to 94 s (easy3), learn gyro drift while stuck
 
+## State 2026-12-26 10:40 (af6671f, 12 valid runs, details `docs/agents/GOAL_NEXT.md`)
+easy2 L2 3 of 3 PASS, easy L3 2 of 3, easy3 L1 0 of 3 (one with all 3 trips), medium L3 0 of 3. Nav2 controller killed 3 times in one run: PASS, own driver after 3 s, Nav2 back in mid-leg.
+- [ ] 🔴 RTAB-Map dies = the launch file ends the whole run (`explorer.launch.py`), on the rover too: restart it and drive on (`work/native`)
+- [ ] 🔴 Medium L3: one dig, then stuck on the way home at (5.6, 2.0): 3 - 9 times on lethal ground, 8 - 11 jams (`work/ground`)
+- [ ] 🔴 easy3 L1: 1 mm from a rock once; trip 2 takes 105 - 126 s instead of 60
+- [x] Last 0.5 m before each goal took 6.5 s (Nav2 slows from 1.0 m on): `explorer.pursuit_slow_m` 0.45 (`work/native`, Webots pending)
+- [ ] 🟡 "Rough ground" speed cap 0.18 m/s: 14 - 31 s of every way home on easy L3
+- [ ] 🟡 Position jumps while turning to the dig: 5 - 10 s each, 4 of 53 arrivals
+
 ## Two range sensors, test bot (owner 2026-12-26)
 - [ ] 🔴 [R] **LiDAR and RealSense must give the same distance for the same point.** Self-test at a flat wall, 1 / 2 / 3 m away, square to it, then turned about 30 deg: fit a line to
   the LiDAR points and to the depth points at the LiDAR's height, compare distance and angle. Difference that stays the same = place on the rover (`x_m`, `y_m`), one that grows with the
