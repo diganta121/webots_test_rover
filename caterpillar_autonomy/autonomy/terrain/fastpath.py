@@ -213,6 +213,10 @@ def slowness(cls, res, cfg, radius_m, blocked=None, mode="fastest", extra=None):
     risk = np.array([rk["unknown"], 0.0, rk["medium"], rk["hard"], 0.0, 0.0, 0.0], float)[cls]
     clr = float(rt["clearance_m"])
     near = np.clip(1.0 - (d - radius_m) / clr, 0.0, 1.0) if clr > 0 else 0.0
+    k = float(rt.get("steep_gain", 0.0))                   # the centre stays off steep ground, but a corner of the body would hang over it: dearer, never closed
+    if k > 0.0 and steep.any():
+        ds = cv2.distanceTransform((~steep).astype(np.uint8), cv2.DIST_L2, 5) * res
+        near = near + k * np.clip(1.0 - ds / (radius_m + float(rt.get("steep_margin_m", 0.1))), 0.0, 1.0)
     return time, time + (risk + float(rt["clearance_gain"]) * near) / v + more
 
 

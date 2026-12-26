@@ -360,6 +360,79 @@ class TestExplorerActions:
         h2.result_future.finish(types.SimpleNamespace(status=brain_node.GoalStatus.STATUS_ABORTED))    # the current one fails: counted once
         assert n.core.ext.fails == 1 and len(n.core.ext.results) == 1
 
+    def test_velocities_count_from_the_acceptance_on(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        n.core.ext.set_cmd(0.2, 0.0, 10.0)                                   # the smoother still runs out for the goal before
+        assert n.core.ext._cmd is None
+        n.nav_client.sent[0][1].finish(_Handle())
+        n.core.ext.set_cmd(0.2, 0.0, 10.0)
+        assert n.core.ext._cmd is not None
+
+    def test_a_goal_cancelled_before_it_was_accepted_never_opens_the_slot(self, stack):
+        n = explorer_stub(stack)
+        drive_goal(n, 10.0)
+        n._tick_explorer()
+        n.core.ext.idle(10.1)
+        n._tick_explorer()
+        h = _Handle()
+        n.nav_client.sent[0][1].finish(h)
+        n.core.ext.set_cmd(0.2, 0.0, 10.2)
+        assert h.cancelled and n.core.ext._cmd is None
+
+    def test_nav2_is_killed_in_mid_leg(self, stack):
+        """The manager and the servers fall silent, no result ever comes: our own driver has the leg after 2 s, the slot is free again, Nav2 is asked to come
+        back, and what it still sends is not heard."""
+        from autonomy.config import load_config
+        from autonomy.explorer import NavWatch
+        from autonomy.ladder import Env
+        from autonomy.mathutil import Pose2D
+        from autonomy.native import NativeDrive
+        n = explorer_stub(stack)
+        ex = n.cfg["explorer"]
+        ex.update(native_fallback=True, ladder=dict(enabled=True, blocked_s=0.8, silent_s=3.0))
+        n.core.ext = ext = type(n.core.ext)(dict(n.cfg, robot=dict(length_m=0.5, width_m=0.51)))
+        nat = NativeDrive(load_config(profile="webots"))
+        clock = [10.0]
+        n.now, n.navwatch, n._nav_answer = (lambda: clock[0]), NavWatch(n.cfg), None
+        alive, asked = [True], []
+
+        def answer(value):
+            return types.SimpleNamespace(add_done_callback=lambda f: f(types.SimpleNamespace(result=lambda: value)) if alive[0] else None)
+        n.cli_active = types.SimpleNamespace(service_is_ready=lambda: True, call_async=lambda r: answer(types.SimpleNamespace(success=True)))
+        n.cli_manage = types.SimpleNamespace(service_is_ready=lambda: True, call_async=lambda r: asked.append(r.command) or answer(None))
+        for name in ("_tick_navwatch", "_on_nav_active"):
+            setattr(n, name, getattr(brain_node.BrainNode, name).__get__(n))
+        n._tick_navwatch()                                                   # the first tick asks, the next one has the answer
+        handle, killed, native_at, out = _Handle(), None, None, None
+        for i in range(700):                                                 # 35 s
+            t = clock[0] = n.core.t_prev = 10.0 + 0.05 * i
+            if i % 20 == 0:
+                n._tick_navwatch()
+            pose = Pose2D(1.0, 2.0, 0.0)
+            if ext.goal is not None:
+                self.route(n, t)
+            nat.look(t, pose, n.core.route.result, (5.0, 2.0), (4.0, 0.0), None)
+            out, why = ext.drive(t, ("w:g", 1), (4.0, 0.0), None, pose, dt=0.05, env=Env(route=n.core.route.result), native=nat)
+            assert why is None
+            if i % 2 == 0:
+                n._tick_explorer()
+            sent = n.follow_client.sent + n.nav_client.sent
+            if sent and not n._handles and not ext.native and killed is None:
+                sent[-1][1].finish(handle)
+            if t < 14.0:
+                ext.set_cmd(0.2, 0.0, t)
+            else:
+                killed, alive[0] = killed or t, False
+            if ext.native and native_at is None:
+                native_at = t
+        assert killed is not None and 1.8 < native_at - killed < 2.4
+        assert out[0] > 0.1 and handle.cancelled
+        assert not ext.ready and asked[0] == brain_node.ManageLifecycleNodes.Request.RESET
+        ext.set_cmd(0.9, 0.0, clock[0])
+        assert ext._cmd is None
+
     def test_navigator_stop_cancels_and_forgets_the_goal(self, stack):
         n = explorer_stub(stack)
         drive_goal(n, 10.0)
@@ -599,3 +672,22 @@ class TestRobotModel:
         assert len(names) == 11
         for n in names:
             assert os.path.isfile(n.replace("package://caterpillar_description", src)), n
+
+
+def test_a_dead_nav2_node_is_started_again_and_does_not_take_the_stack_down(stack, monkeypatch):
+    """explorer.launch.py: every Nav2 node respawns; only RTAB-Map's exit ends the launch."""
+    import importlib.util
+    from launch import LaunchContext
+    from launch.actions import RegisterEventHandler
+    from launch_ros.actions import Node
+    f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch", "explorer.launch.py")
+    spec = importlib.util.spec_from_file_location("explorer_launch", f)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    c = LaunchContext()
+    c.launch_configurations.update(source="sim", stage="-1", use_sim_time="false")
+    acts = m.build(c)
+    nodes = [a for a in acts if isinstance(a, Node)]
+    kept = {n.node_executable for n in nodes if n._ExecuteLocal__respawn}
+    assert kept == set(m.NAV2_NODES) | {"lifecycle_manager"}
+    assert len(nodes) - len(kept) == sum(isinstance(a, RegisterEventHandler) for a in acts) <= 1

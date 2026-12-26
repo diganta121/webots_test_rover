@@ -283,7 +283,25 @@ class SeamTests(unittest.TestCase):
         for i in range(3):
             m.integrate(StandingStillTests.cloud(0.0, x0=0.5, x1=1.5, n=9000, seed=9 + i), (1.0, 0.0, 0.0), 0.0, 5.0 + 0.3 * i, z0=0.08)
         cls, C = self.classes(m)
-        self.assertFalse((cls == C.OBSTACLE).any())
+        self.assertFalse(np.isin(cls, C.IMPASSABLE).any())
+
+    def test_a_step_smeared_over_two_cells_keeps_the_route_off(self):
+        """Webots medium, 2026-12-26: 8 cm lay in the map as 4.6 + 3.2 cm (the edge falls inside a cell): medium ground, the route led over it."""
+        n = {}
+        for lim in (0.0, 0.055):
+            m = emap()
+            m.tc = {**m.tc, "classes": {**(m.tc.get("classes") or {}), "ledge_m": lim}}
+            m.seen[:], m.var[:] = True, 1e-4
+            k = m.nx // 2
+            m.h[:, k:], m.h[:, k] = 0.078, 0.046
+            m.edge_n[:, k - 1:k + 2] = 3                                         # single pictures have shown it
+            cls, C = self.classes(m)
+            n[lim] = int((cls[:, k - 1:k + 2] == C.STEEP).any(axis=1).sum())
+            self.assertFalse(np.isin(cls[:, :k - 2], C.IMPASSABLE).any())
+        self.assertEqual(n[0.0], 0)
+        self.assertGreater(n[0.055], 0.9 * m.ny)
+        m.edge_n[:] = 0                                                          # no picture has shown it: a seam
+        self.assertFalse((self.classes(m)[0] == C.STEEP).any())
 
     def test_a_step_seen_in_one_picture_is_a_wall(self):
         m = emap()

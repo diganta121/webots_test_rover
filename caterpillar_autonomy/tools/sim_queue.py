@@ -1,11 +1,12 @@
 """Run a list of zone_eval courses, 1 to N simulators at a time (owner 2026-12-25: up to 4 at once on the Ubuntu computer).
 
-    python tools/sim_queue.py --label night --cases "medium:9x5|1" "easy3:9x5:clutter12|2" [--max 4] [--slots 0 1 2 3] [--overrides @file]
+    python tools/sim_queue.py --label night --cases "medium:9x5|1" "easy3:9x5:clutter12|2" [--max 4] [--slots 1 2 3 4] [--overrides @file]
 
 Another simulator starts only when the computer has room for it: free memory above zone_eval.parallel_free_mb and the CPU below
 zone_eval.parallel_cpu_pct, checked `settle_s` after the last start. An overloaded laptop makes false failures (late sensor data holds the rover), so every
 result line says how many simulators ran beside it and how often the motor link was lost; a run with more than 10 losses is marked OVERLOADED,
 one slower than zone_eval.parallel_min_speed x the asked --speed-factor SLOW: repeat it, it says nothing about the code.
+DISTURBED = somebody else pressed Stop during the run: repeat it too.
 Results: logs/results_<label>.txt, one line per run; runs in logs/eval/<label>_<case>_<seed>/. A file logs/STOP_QUEUE ends the queue after the running ones."""
 import argparse
 import glob
@@ -79,6 +80,22 @@ def link_losses(out):
     return n
 
 
+def stopped_from_outside(out, tail_s=5.0):
+    """Mission time of a Stop that came while the run still went on (somebody else's command, not the end of the run), or None."""
+    for f in glob.glob(os.path.join(out, "zeval*", "logs", "*.jsonl")):
+        hit = end = None
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                m = re.search(r'"t": ([\d.]+)', ln)
+                if m:
+                    end = float(m.group(1))
+                    if hit is None and '"msg": "mission stop"' in ln:
+                        hit = end
+        if hit is not None and end - hit > tail_s:
+            return hit
+    return None
+
+
 def marks(line, lost, min_speed, factor=1.0):
     """What makes a result worthless, for its line: too many link losses, or simulated time ran clearly slower than in a run alone."""
     m = re.search(r" speed=([\d.]+)", line)
@@ -93,7 +110,8 @@ def main(argv=None):
     ap.add_argument("--label", required=True)
     ap.add_argument("--cases", nargs="+", required=True, help="case|seed, e.g. medium:9x5|1 or easy3:9x5:clutter12|2")
     ap.add_argument("--max", type=int, default=int(zc.get("parallel_max", 4)))
-    ap.add_argument("--slots", type=int, nargs="+", default=[0, 1, 2, 3])
+    ap.add_argument("--slots", type=int, nargs="+", default=[1, 2, 3, 4], help="slot 0 (ROS domain 42, the default ports) stays free: "
+                    "tests, terminals and hardware runs use it, and one of them stopped a scored run on 2026-12-26")
     ap.add_argument("--overrides", default="{}")
     ap.add_argument("--cycles", type=int, default=4)
     ap.add_argument("--sim-limit", type=int, default=1800)
@@ -116,8 +134,9 @@ def main(argv=None):
             del run[slot]
             with open(out + ".txt", encoding="utf-8", errors="replace") as fh:
                 line = next((ln for ln in reversed(fh.read().splitlines()) if ln.startswith(("PASS", "FAIL", "None", "refusing"))), "no result line")
-            lost = link_losses(out)
-            note(f"{name} slot {slot} beside {run_beside(beside)} link lost {lost}{marks(line, lost, min_speed, a.speed_factor)}: {line[:1200]}")
+            lost, hit = link_losses(out), stopped_from_outside(out)
+            other = "" if hit is None else f" DISTURBED (Stop from outside at {hit:.0f} s)"
+            note(f"{name} slot {slot} beside {run_beside(beside)} link lost {lost}{marks(line, lost, min_speed, a.speed_factor)}{other}: {line[:1200]}")
         if todo and not os.path.exists(stop):
             free = [s for s in a.slots if s not in run]
             ok, why = may_start(len(run), min(a.max, len(a.slots)), free_mb(), cpu_pct(), need, max_cpu, time.time() - last, settle)

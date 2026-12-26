@@ -191,18 +191,20 @@ class HeadingJumps(unittest.TestCase):
     """Readings that come late jump back in a turn and forth when they catch up. One half was left out for good: 22-31 deg wrong for 90-469 s (Webots 2026-12-25)."""
     DT = 0.064
 
-    def run_it(self, rate, late=lambda t: 0.0, knock=lambda t: 0.0, gyro=True, secs=8.0, noise=0.002, wheels=lambda t: 1.0):
-        """rate(t): true turn; late(t): age of the reading; knock(t): the board moved by this much; wheels(t): turn of the wheels / true turn (1.8 = slip). -> [(t, heading error in deg, held)], ImuHeading"""
+    def run_it(self, rate, late=lambda t: 0.0, knock=lambda t: 0.0, gyro=True, secs=8.0, noise=0.002, wheels=lambda t: 1.0, spin=lambda t: 0.0, late_fix=True):
+        """rate(t): true turn; late(t): age of the reading; knock(t): the board moved by this much; wheels(t): turn of the wheels / true turn (1.8 = slip); spin(t): turn rate of wheels that do not move the rover. -> [(t, heading error in deg, held)], ImuHeading"""
         n = int(secs / 0.004)
         ts, w = np.arange(n) * 0.004, np.array([rate(i * 0.004) for i in range(n)])
-        yaw, h, rng, out = np.cumsum(w) * 0.004, ImuHeading(load_config(profile="webots", stage=6)), np.random.default_rng(1), []
+        cfg = load_config(profile="webots", stage=6)
+        cfg["imu"]["late_fix"] = late_fix
+        yaw, h, rng, out = np.cumsum(w) * 0.004, ImuHeading(cfg), np.random.default_rng(1), []
         for i in range(int(secs / self.DT) - 1):
             t = i * self.DT
             at = max(t - late(t), 0.0)
             y = float(np.interp(at, ts, yaw)) + knock(t) + rng.normal(0, noise)
             g = (0.0, 0.0, float(np.interp(at, ts, w)) + rng.normal(0, 0.01)) if gyro else None
             h.update_frame(SensorFrame(t=t, imu=ImuSample(t=t, q=(math.cos(y / 2), 0.0, 0.0, math.sin(y / 2)), gyro=g)),
-                           None if wheels is None else float(np.interp(t, ts, yaw) - np.interp(max(t - self.DT, 0.0), ts, yaw)) * wheels(t))
+                           None if wheels is None else float(np.interp(t, ts, yaw) - np.interp(max(t - self.DT, 0.0), ts, yaw)) * wheels(t) + spin(t) * self.DT)
             out.append((t, math.degrees(math.remainder(h.raw - float(np.interp(t, ts, yaw)), 2 * math.pi)), h.held))
         return out, h
 
@@ -258,6 +260,58 @@ class HeadingJumps(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LateReadingsTest(HeadingJumps):
+    """Steps below 20 deg passed: 14-19 deg wrong for up to 3 s, the only reason why 5 of 15 easy runs failed (Webots 2026-12-26)."""
+
+    def above(self, late, **k):
+        """-> (longest time (s) and largest error (deg) above 10 deg) with the late readings of this case"""
+        out, _ = self.run_it(lambda t: -0.9 if 3.0 < t < 6.0 else 0.0, late, **k)
+        n = best = 0
+        for _, e, _ in out:
+            n = n + 1 if abs(e) > 10.0 else 0
+            best = max(best, n)
+        if k.get("late_fix", True):
+            self.assertLess(abs(out[-1][1]), 1.5)
+        return best * self.DT, max(abs(e) for _, e, _ in out)
+
+    def test_a_step_back_of_18_deg_in_a_turn(self):
+        def late(t): return 0.35 if 4.0 < t < 4.7 else 0.01
+        self.assertGreater(self.above(late, late_fix=False)[1], 15.0)
+        for slip in (1.0, 1.3, 1.6):
+            self.assertLess(self.above(late, wheels=lambda t: slip)[1], 10.0, slip)
+
+    def test_late_when_the_turn_ends(self):
+        def late(t): return 0.35 if 5.7 < t < 6.5 else 0.01
+        self.assertGreater(self.above(late, late_fix=False)[1], 15.0)
+        for slip in (1.0, 1.3, 1.6):
+            self.assertLess(self.above(late, wheels=lambda t: slip)[1], 10.0, slip)
+
+    def test_late_when_the_turn_starts(self):
+        """Nothing tells this from a jam at first: found after the wheels have turned on for some readings."""
+        def late(t): return 0.35 if 2.5 < t < 3.7 else 0.01
+        self.assertGreater(self.above(late, late_fix=False)[0], 0.3)
+        for slip in (1.0, 1.3, 1.6):
+            self.assertLess(self.above(late, wheels=lambda t: slip)[0], 0.2, slip)
+
+    def test_jammed_wheels_turn_the_heading_for_a_moment_at_most(self):
+        for spin in (0.5, 0.9, 1.5):
+            out, h = self.run_it(lambda t: 0.0, spin=lambda t: spin if 3.0 < t < 6.0 else 0.0)
+            wrong = [t for t, e, _ in out if abs(e) > 1.0]
+            self.assertLess(len(wrong) * self.DT, 0.33, spin)
+            self.assertEqual((h.lost, h.held), (0, 0.0))
+            self.assertLess(abs(out[-1][1]), 1.0)
+
+    def test_fresh_readings_pass_unchanged(self):
+        for slip in (1.0, 1.6):
+            a, _ = self.run_it(self.turn, wheels=lambda t: slip)
+            b, _ = self.run_it(self.turn, wheels=lambda t: slip, late_fix=False)
+            self.assertLess(max(abs(x[1] - y[1]) for x, y in zip(a, b)), 0.5)
+
+    def test_without_wheels_as_before(self):
+        def late(t): return 0.35 if 4.0 < t < 4.7 else 0.01
+        self.assertEqual(self.run_it(self.turn, late, wheels=None)[0], self.run_it(self.turn, late, wheels=None, late_fix=False)[0])
 
 
 class PivotDriftTests(unittest.TestCase):

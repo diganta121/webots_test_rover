@@ -7,7 +7,9 @@ and the Nav2 servers without a collision monitor (controller DWB or Regulated Pu
 manager). The Nav2 velocity goes cmd_vel_nav -> velocity_smoother -> /cmd_vel, which brain_node takes as the core's outside command.
 
 The parameter files are config/rtabmap_explorer.yaml and config/nav2_explorer.yaml, with their tokens filled from robot.yaml at launch
-time. Any exit of one of these nodes shuts the whole launch down (a planner or map that died must not leave the rover driving).
+time. A Nav2 node that exits is started again and the lifecycle manager brings Nav2 up; meanwhile our own driver has the legs (autonomy/native.py).
+That is safe: Nav2 only ever gives a velocity to brain_node, which drops it after explorer.cmd_ttl_s, and the SafetySupervisor is in brain_node.
+Any exit of RTAB-Map still shuts the whole launch down.
 """
 import os
 
@@ -44,22 +46,23 @@ def build(context):
                          ("depth/image", "/camera/depth/image_rect_raw"), ("depth/camera_info", "/camera/depth/camera_info"),
                          ("odom", "/odom")]),
     ]
-    nodes = rtabmap + [
-        Node(package="nav2_controller", executable="controller_server", name="controller_server", output="screen",
+    again = dict(output="screen", respawn=True, respawn_delay=2.0)
+    nodes = [
+        Node(package="nav2_controller", executable="controller_server", name="controller_server", **again,
              parameters=[nav2], remappings=[("cmd_vel", "cmd_vel_nav")]),
-        Node(package="nav2_planner", executable="planner_server", name="planner_server", output="screen", parameters=[nav2]),
-        Node(package="nav2_behaviors", executable="behavior_server", name="behavior_server", output="screen", parameters=[nav2]),
-        Node(package="nav2_bt_navigator", executable="bt_navigator", name="bt_navigator", output="screen", parameters=[nav2]),
+        Node(package="nav2_planner", executable="planner_server", name="planner_server", **again, parameters=[nav2]),
+        Node(package="nav2_behaviors", executable="behavior_server", name="behavior_server", **again, parameters=[nav2]),
+        Node(package="nav2_bt_navigator", executable="bt_navigator", name="bt_navigator", **again, parameters=[nav2]),
         # no collision monitor in this mode: the smoother's output is the drive command itself
-        Node(package="nav2_velocity_smoother", executable="velocity_smoother", name="velocity_smoother", output="screen",
+        Node(package="nav2_velocity_smoother", executable="velocity_smoother", name="velocity_smoother", **again,
              parameters=[nav2], remappings=[("cmd_vel", "cmd_vel_nav"), ("cmd_vel_smoothed", "/cmd_vel")]),
-        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_navigation", output="screen",
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_navigation", **again,
              parameters=[{"use_sim_time": use_sim, "autostart": True, "node_names": NAV2_NODES}]),
     ]
-    # Nothing in this chain may die and leave the rest driving: any exit takes the whole stack (and so the motors) down.
+    # The map must not die unnoticed: its exit takes the whole stack (and so the motors) down.
     watchers = [RegisterEventHandler(OnProcessExit(target_action=n, on_exit=[EmitEvent(event=Shutdown(reason="an explorer node exited"))]))
-                for n in nodes]
-    return watchers + nodes
+                for n in rtabmap]
+    return watchers + rtabmap + nodes
 
 
 def generate_launch_description():

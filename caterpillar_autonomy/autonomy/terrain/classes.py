@@ -26,7 +26,7 @@ NAMES = ("unknown", "easy", "medium", "hard", "obstacle", "crater", "too steep")
 IMPASSABLE = (OBSTACLE, CRATER, STEEP)
 COLORS = np.array([[92, 98, 106], [84, 160, 92], [236, 200, 64], [236, 124, 36], [200, 40, 52], [122, 74, 176], [200, 40, 52]], np.uint8)   # too steep: red like an obstacle
 DEFAULTS = {"rough_slope_deg": 8.0, "harsh_slope_deg": 14.0, "rough_rms_m": 0.012, "harsh_rms_m": 0.022, "harsh_height_m": 0.15, "footprint_m": 0.5,
-            "min_cells": 3, "edge_looks": 2, "crater_grow_m": 0.1, "edge_only_m": 0.075, "crater_depth_m": 0.065, "crater_reach_m": 0.6, "crater_edge_m": 0.03}
+            "min_cells": 3, "edge_looks": 2, "crater_grow_m": 0.1, "edge_only_m": 0.075, "ledge_m": 0.0, "crater_depth_m": 0.065, "crater_reach_m": 0.6, "crater_edge_m": 0.03}
 
 
 def params(cfg_terrain=None):
@@ -91,6 +91,23 @@ def _grow(core, allowed, steps):
     return out.astype(bool)
 
 
+def ledge(h, seen):
+    """Largest height difference over TWO cells (10 cm) that each cell lies in (m). A step seldom falls on the border of two cells: 7.8 cm were 5.1 + 3 cm in the
+    map, "medium" ground by the jump between neighbours alone, and the route led over it (Webots medium 2026-12-26)."""
+    H = np.where(np.asarray(seen, bool), np.asarray(h, np.float32), np.nan)
+    ny, nx = H.shape
+    out = np.zeros(H.shape, np.float32)
+    for dy, dx, n in ((0, 2, 2), (2, 0, 2), (1, 1, 1), (1, -1, 1)):            # a diagonal neighbour is 7 cm away
+        x0 = max(-dx, 0)
+        w = nx - abs(dx)
+        d = np.nan_to_num(np.abs(H[dy:, x0 + dx:x0 + dx + w] - H[:ny - dy, x0:x0 + w]))
+        for k in range(n + 1):                                                  # both ends and the cell between them
+            y, x = dy * k // n, x0 + dx * k // n
+            q = out[y:y + ny - dy, x:x + w]
+            np.maximum(q, d, out=q)
+    return out
+
+
 def _drop_specks(mask, n):
     """Remove blobs smaller than n cells (single noisy cells)."""
     if n <= 1 or not mask.any():
@@ -145,6 +162,9 @@ def classify(emap, trav, cfg_terrain=None):
     if k > 0 and crater.any():                              # the outer rim slopes too gently to count as hole, but a wheel on it slides in (medium 2026-12-25)
         crater = cv2.dilate(crater.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))).astype(bool) & (out != OBSTACLE)
     out[crater] = CRATER
+    if float(p["ledge_m"]) > 0.0 and seam is not None:
+        thing = cv2.dilate(np.isin(out, (OBSTACLE, CRATER)).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)      # its foot is no step of its own
+        out[_drop_specks(known & ~seam & ~thing & (ledge(emap.h, seen) > float(p["ledge_m"])), p["min_cells"])] = STEEP
     return out
 
 

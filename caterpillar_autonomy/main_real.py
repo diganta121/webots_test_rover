@@ -52,7 +52,7 @@ def startup_banner(cfg, args, mode_from_flag=False):
         dash_txt = "off (--no-dashboard)"
     st = int(cfg["stage"])
     lines = ["=" * 78,
-             f" CATERPILLAR ROVER  profile {cfg['profile']}",
+             f" CATERPILLAR ROVER  profile {cfg['profile']}" + (f"  BOT {cfg['bot']}" if cfg.get("bot") else ""),
              f"  mode      : {mode}  [{MODE_TEXT[mode]}]  ({'--mode' if mode_from_flag else 'config autonomy.mode'})",
              f"  stage     : {st}  ({STAGE_NAMES[st]})" + ("" if f.get("motion") else "   NOTHING MOVES"),
              f"  camera    : {cam_txt}",

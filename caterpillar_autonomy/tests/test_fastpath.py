@@ -235,6 +235,19 @@ class RouteTests(unittest.TestCase):
                 dy = np.maximum(np.maximum(1.0 - P[:, 1], P[:, 1] - 3.0), 0)
                 self.assertGreater(np.hypot(dx, dy).min(), 0.0 if kind == K.STEEP else 0.4 - 1.5 * RES)
 
+    def test_the_body_keeps_off_steep_ground_where_there_is_room(self):
+        """Webots medium, 2026-12-26: about half of the entries were one corner of the body over a bank the centre passed at 0.2 m."""
+        cls = ground()
+        cls[:int(1.95 / RES), int(2.0 / RES):int(4.0 / RES)] = K.STEEP
+        gap = {}
+        for gain in (0.0, 3.0):
+            r = F.plan(cls, RES, (0.0, 0.0), (0.5, 2.0), (5.5, 2.0), cfg(steep_gain=gain), 0.335, mode="optimal")
+            gap[gain] = min(y - 1.95 for x, y in r["path"] if 2.0 < x < 4.0) if len(r["path"]) > 2 else 2.0 - 1.95
+        self.assertLess(gap[0.0], 0.15)
+        self.assertGreater(gap[3.0], 0.25)
+        cls[int(2.25 / RES):, int(2.0 / RES):int(4.0 / RES)] = K.STEEP                  # 0.3 m between two banks, no other way: dearer, not closed
+        self.assertTrue(F.plan(cls, RES, (0.0, 0.0), (0.5, 2.0), (5.5, 2.0), cfg(steep_gain=3.0), 0.335, mode="optimal")["ok"])
+
     def test_a_closed_way_is_reported_and_a_start_beside_a_rock_still_works(self):
         cls = ground()
         cls[:, 60:62] = K.OBSTACLE
