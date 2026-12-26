@@ -366,6 +366,32 @@ class NavWatchTests(unittest.TestCase):
         self.assertIsNotNone(e.pending())
 
 
+class MapWatchTests(unittest.TestCase):
+    """RTAB-Map is killed or hangs while Nav2 plans in its frame: TF keeps the old map -> odom, and a restart begins at identity."""
+
+    def go(self, w, t0, secs, stamp=True, gap=0.0, yaw=0.0):
+        """Runs secs at 5 Hz; returns [(t, ok)]."""
+        out = []
+        for i in range(int(secs * 5)):
+            t = t0 + 0.2 * i
+            out.append((t, w.update(t, t if stamp else "old", (1.0 + gap, 2.0, yaw), (1.0, 2.0, 0.0))))
+        return out
+
+    def test_off_after_a_second_and_back_only_when_fresh_and_agreeing_for_three(self):
+        from autonomy.explorer import MapWatch
+        w = MapWatch({"explorer": {}})
+        self.assertTrue(w.update(0.0, None, None, None))                       # not up yet: nothing to judge
+        self.assertTrue(all(ok for _, ok in self.go(w, 1.0, 5.0, gap=2.0)))    # drift alone is no failure as long as it lives
+        dead = [t for t, ok in self.go(w, 6.0, 4.0, stamp=False) if not ok]
+        self.assertLess(dead[0] - 6.0, 1.7)
+        self.assertFalse(any(ok for _, ok in self.go(w, 10.0, 10.0, gap=0.5)))              # started again at identity, 0.5 m off
+        self.assertFalse(any(ok for _, ok in self.go(w, 20.0, 10.0, yaw=0.3)))
+        self.assertFalse(any(ok for _, ok in self.go(w, 30.0, 2.0)))
+        self.assertFalse(any(ok for _, ok in self.go(w, 32.0, 0.4, gap=0.5)))               # a break starts the time again
+        back = [t for t, ok in self.go(w, 33.0, 5.0) if ok]
+        self.assertAlmostEqual(back[0] - 33.0, 3.0, delta=0.3)
+
+
 class PathGapTests(unittest.TestCase):
     LINE = [(0.12 * i, 0.0) for i in range(51)]               # 6 m along x
 

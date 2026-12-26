@@ -827,6 +827,13 @@ explorer:
     memory_s: 90.0             # what was tried at a spot is remembered this long
   goal_hz: 10.0                # brain_node (ROS): how often the goal hand-over to Nav2 is checked
   align_log_hz: 1.0            # brain_node (ROS): rate of the "ALIGN" log line (RTAB-Map pose vs core pose vs simulator truth)
+  rtabmap_watch:               # RTAB-Map died or hangs: it is started again (explorer.launch.py). UNVERIFIED on the rover
+    silent_s: 20.0             # it has printed nothing for this long = it hangs: killed and started again (longest gap in 4 Webots runs: 4.7 s)
+                               # The next four only when Nav2 plans in RTAB-Map's frame (odom_source raw or no floor map in Nav2); with fused nothing drives on it
+    stale_s: 1.0               # map -> odom not renewed for this long = Nav2 off the wheel, our own driver has the legs
+    agree_m: 0.3               # used again when its position is this close to ours ...
+    agree_deg: 10.0            # ... and its heading ...
+    agree_s: 3.0               # ... for this long without a break
   rtabmap:                     # filled into ros2_ws/src/caterpillar_ros/config/rtabmap_explorer.yaml at launch
     cell_m: 0.05               # Grid/CellSize
     range_max_m: 4.0           # Grid/RangeMax: depth beyond this is not mapped (D435 noise grows with range squared)

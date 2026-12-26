@@ -267,13 +267,16 @@ class BrainNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.nav_client = ActionClient(self, NavigateToPose, NAV2_ACTION)
-        from autonomy.explorer import ActionChooser, ActionSlot, NavWatch
+        from autonomy.explorer import ActionChooser, ActionSlot, MapWatch, NavWatch
         self.navwatch = NavWatch(self.cfg)
         self.cli_active = self.create_client(Trigger, "/lifecycle_manager_navigation/is_active")
         self.cli_manage = self.create_client(ManageLifecycleNodes, "/lifecycle_manager_navigation/manage_nodes")
         self._nav_answer = None          # the last answer of is_active not used yet
         self.app.core.ext.ready = False
         self._timer(1.0, self._tick_navwatch)
+        self.mapwatch = MapWatch(self.cfg) if self.plan_frame == "map" else None      # else nothing drives on RTAB-Map: it may die, it is only started again
+        if self.mapwatch is not None:
+            self._timer(0.2, self._tick_mapwatch)
         self.follow_client = ActionClient(self, FollowPath, FOLLOW_ACTION)
         # Our route is in the arena frame = odom only with odom_source fused; otherwise NavigateToPose always (ActionChooser.use_route)
         self.chooser = ActionChooser(self.cfg, use_route=self.odom_fused)
@@ -480,7 +483,7 @@ class BrainNode(Node):
         was, act = self.navwatch.active, self.navwatch.update(self.now(), answer)
         with self.app.lock:
             if self.app.core.ext is not None:
-                self.app.core.ext.ready = self.navwatch.active
+                self.app.core.ext.ready = self._nav2_ok()
         if self.navwatch.active != was:
             self.get_logger().info("explorer: Nav2 is " + ("active" if self.navwatch.active else "NOT active: " + ("our own driver has the legs" if self.cfg["explorer"].get("native_fallback") else "the rover stands") + " until it is back"))
         if act == "restart" and self.cli_manage.service_is_ready():
@@ -489,6 +492,26 @@ class BrainNode(Node):
             fut.add_done_callback(lambda _f: self.cli_manage.call_async(ManageLifecycleNodes.Request(command=ManageLifecycleNodes.Request.STARTUP)))
         if self.cli_active.service_is_ready():
             self.cli_active.call_async(Trigger.Request()).add_done_callback(self._on_nav_active)
+
+    def _nav2_ok(self):
+        return self.navwatch.active and (self.mapwatch is None or self.mapwatch.ok)
+
+    def _tick_mapwatch(self):
+        """Nav2 plans in RTAB-Map's frame: take it off the wheel at once when map -> odom is not renewed (MapWatch). Our own driver uses our own pose."""
+        try:
+            st = self.tf_buffer.lookup_transform("map", "odom", Time(), timeout=Duration(seconds=0.0)).header.stamp
+            stamp = (st.sec, st.nanosec)
+        except TransformException:
+            stamp = None
+        was = self.mapwatch.ok
+        with self.app.lock:
+            core = self.app.core
+            own = [float(v) for v in core.ekf.x[:3]] if core.ekf.initialised else None
+            ok = self.mapwatch.update(self.now(), stamp, self._rtab_pose(), own)
+            if core.ext is not None:
+                core.ext.ready = self._nav2_ok()
+        if ok != was:
+            self.get_logger().warn("explorer: RTAB-Map " + ("is good again, Nav2 may drive" if ok else f"is not used ({self.mapwatch.why}): our own driver has the legs"))
 
     def _on_nav_active(self, fut):
         try:

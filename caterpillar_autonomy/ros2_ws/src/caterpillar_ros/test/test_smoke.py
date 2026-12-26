@@ -402,7 +402,8 @@ class TestExplorerActions:
             return types.SimpleNamespace(add_done_callback=lambda f: f(types.SimpleNamespace(result=lambda: value)) if alive[0] else None)
         n.cli_active = types.SimpleNamespace(service_is_ready=lambda: True, call_async=lambda r: answer(types.SimpleNamespace(success=True)))
         n.cli_manage = types.SimpleNamespace(service_is_ready=lambda: True, call_async=lambda r: asked.append(r.command) or answer(None))
-        for name in ("_tick_navwatch", "_on_nav_active"):
+        n.mapwatch = None                                                    # Nav2 plans in odom
+        for name in ("_tick_navwatch", "_on_nav_active", "_nav2_ok"):
             setattr(n, name, getattr(brain_node.BrainNode, name).__get__(n))
         n._tick_navwatch()                                                   # the first tick asks, the next one has the answer
         handle, killed, native_at, out = _Handle(), None, None, None
@@ -674,23 +675,85 @@ class TestRobotModel:
             assert os.path.isfile(n.replace("package://caterpillar_description", src)), n
 
 
-def test_a_dead_nav2_node_is_started_again_and_does_not_take_the_stack_down(stack, monkeypatch):
-    """explorer.launch.py: every Nav2 node respawns; only RTAB-Map's exit ends the launch."""
+def launch_module(name):
     import importlib.util
-    from launch import LaunchContext
-    from launch.actions import RegisterEventHandler
-    from launch_ros.actions import Node
-    f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch", "explorer.launch.py")
-    spec = importlib.util.spec_from_file_location("explorer_launch", f)
+    f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch", name)
+    spec = importlib.util.spec_from_file_location(name.replace(".", "_"), f)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
+    return m
+
+
+def nodes_of(m, **conf):
+    """{executable: (respawns, ends the run)} of a launch file's build()."""
+    from launch import LaunchContext
+    from launch_ros.actions import Node
     c = LaunchContext()
-    c.launch_configurations.update(source="sim", stage="-1", use_sim_time="false")
-    acts = m.build(c)
-    nodes = [a for a in acts if isinstance(a, Node)]
-    kept = {n.node_executable for n in nodes if n._ExecuteLocal__respawn}
-    assert kept == set(m.NAV2_NODES) | {"lifecycle_manager"}
-    assert len(nodes) - len(kept) == sum(isinstance(a, RegisterEventHandler) for a in acts) <= 1
+    c.launch_configurations.update(source="sim", stage="-1", use_sim_time="false", **conf)
+    return {n.node_executable: (bool(n._ExecuteLocal__respawn), bool(n._ExecuteLocal__on_exit)) for n in m.build(c) if isinstance(n, Node)}
+
+
+def test_a_dead_explorer_node_is_started_again_and_does_not_take_the_stack_down(stack):
+    m = launch_module("explorer.launch.py")
+    nodes = nodes_of(m)
+    assert set(nodes) == set(m.NAV2_NODES) | {"lifecycle_manager", "rtabmap"}
+    assert set(nodes.values()) == {(True, False)}
+    with open(m.__file__, encoding="utf-8") as f:
+        assert "Shutdown(" not in f.read()
+
+
+def test_only_the_brain_and_the_motors_end_an_explorer_run(stack):
+    m = launch_module("bringup.launch.py")
+    nodes = nodes_of(m, nav="explorer", rviz="false", gui="false", dashboard="false")
+    assert {k for k, (_, ends) in nodes.items() if ends} == {"base_node", "brain_node"}
+    assert not nodes["base_node"][0] and not nodes["brain_node"][0]
+    assert nodes["depth_cloud_node"] == (True, False)
+    assert nodes_of(m, nav="nav2", rviz="false", gui="false", dashboard="false")["depth_cloud_node"] == (False, True)      # there Nav2 alone sees obstacles
+
+
+@pytest.mark.parametrize("how", ["killed", "hangs"])
+def test_a_real_process_that_is_killed_or_hangs_comes_back(tmp_path, how):
+    """The launch code of RTAB-Map with a small real process in its place."""
+    import signal
+    from launch import LaunchDescription, LaunchService
+    from launch.actions import ExecuteProcess, TimerAction, EmitEvent, OpaqueFunction
+    from launch.events import Shutdown
+    m, log = launch_module("explorer.launch.py"), tmp_path / "pids"
+    code = f"import os, time, signal\nopen({str(log)!r}, 'a').write(str(os.getpid()) + chr(10))\nwhile True:\n    print('update', flush=True)\n    time.sleep(0.2)"
+    p = ExecuteProcess(cmd=["python3", "-c", code], respawn=True, respawn_delay=0.2)
+
+    def hurt(_c):
+        os.kill(int(log.read_text().split()[0]), signal.SIGKILL if how == "killed" else signal.SIGSTOP)
+    ls = LaunchService()
+    ls.include_launch_description(LaunchDescription(m.kill_when_silent(p, "it", 1.0, 0.3) + [
+        p, TimerAction(period=1.5, actions=[OpaqueFunction(function=hurt)]), TimerAction(period=5.0, actions=[EmitEvent(event=Shutdown(reason="test over"))])]))
+    ls.run()
+    assert len(log.read_text().split()) == 2                                 # started again once, and then left alone
+
+
+def test_a_dead_rtabmap_takes_nav2_off_the_wheel_only_where_it_plans_in_its_frame(stack):
+    from autonomy.explorer import MapWatch
+    from autonomy.config import load_config
+    n = explorer_stub(stack)
+    clock, st = [100.0], [types.SimpleNamespace(sec=1, nanosec=0)]
+    n.now, n.navwatch, n.mapwatch = (lambda: clock[0]), types.SimpleNamespace(active=True), MapWatch(n.cfg)
+    n.tf_buffer = types.SimpleNamespace(lookup_transform=lambda *a, **k: types.SimpleNamespace(header=types.SimpleNamespace(stamp=st[0])))
+    n._rtab_pose = lambda: (1.0, 2.0, 0.0)
+    for name in ("_tick_mapwatch", "_nav2_ok"):
+        setattr(n, name, getattr(brain_node.BrainNode, name).__get__(n))
+    n._tick_mapwatch()
+    assert n.core.ext.ready
+    clock[0] += 1.2                                                          # TF still answers with the old one
+    n._tick_mapwatch()
+    assert not n.core.ext.ready
+    n.mapwatch = None
+    assert n._nav2_ok()
+    fused = load_config(profile="webots", overrides=dict(depth=dict(enabled=True), terrain=dict(enabled=True, use=dict(planner=True)), explorer=dict(controller="pursuit", odom_source="fused")))
+    assert params.plan_frame(fused) == "odom"                                # the default of the runs: no frame `map` anywhere in Nav2
+    f = params.fill_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "nav2_explorer.yaml"), params.values(fused, False), blocks=params.explorer_blocks(fused))
+    with open(f, encoding="utf-8") as fh:
+        text = "\n".join(line.split("#")[0] for line in fh)
+    assert "global_frame: map" not in text and "map_topic: /map" not in text and "global_frame: odom" in text
 
 
 def test_nav2_does_not_creep_into_the_goal_and_brakes_no_harder_than_we_do(stack):
