@@ -146,3 +146,13 @@ mean limiting manual driving in the motor firmware: the owner's decision.
 | test_auth `test_wrong_token_is_closed_...` | time limit on a loaded machine | none | passes alone, 3 of 3 |
 
 `test_filters` `fuse_lies_between` passed here, but fails for 6 of 40 seeds (at most 0.64 mm): weighting with full matrices need not stay between the members on each axis. The claim needs other words, not a seed.
+
+## Group K what was left, checked on work/broken - 2026-12-26
+
+| Test | Root cause | Test or code | Result |
+|---|---|---|---|
+| test_sim_missions seed 4 | a tag that came into the picture had two ranges 0.2 m too short, and these two were the whole first group of the "not moving" check | CODE `core.camera_stall_check`: the pictures in between must agree | fixed, seeds 1 - 4 DONE |
+| test_filters `fuse_lies_between` | the claim was wrong for correlated x and y; so was "trace never below the best member's" | TEST: smallest weighted distance to all members, no direction more certain than any member's most certain one | fixed |
+| test_learned_map `..._with_slam_on_...` | passed on 983a025, 0.879 of 0.9 on a loaded machine: loop closure has a time budget | TEST: `runtime.deterministic`; limits unchanged, seeds 1 - 3 pass | fixed |
+| test_review_fixes yaw scale, test_telemetry stvl, test_auth | - | - | pass |
+| test_fuzz_stop_memory `test_case_30_...` | a person reverses into the rock by hand (Group H) | none | open, owner decides |

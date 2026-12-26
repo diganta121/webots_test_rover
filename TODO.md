@@ -39,7 +39,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [ ] 🟡 No-walls proof: passed on 91fbe1e, rover settings and `cac.json` settings, with a 60 s drive. Open: a log line of every source that may move the position or the map (the switches exist: `arena_edge.walls_allowed`)
 - [x] Map only from this run (7c37127): nothing saved is loaded in any profile, Start and Stop + Start begin empty; `tests/test_fresh_map.py` plants an old map and layout
 - [x] Whole test suite on one exact commit (91fbe1e): 175 of 177 files pass, no crash, both failures explained (`docs/KNOWN_TEST_FAILURES.md`, Group I)
-- [ ] 🟢 `test_telemetry` stvl: take a message after the map has filled again (stale since 7c37127)
+- [x] `test_telemetry` stvl: the test waits for a message with voxels, passes
 - [ ] 🟡 Rocks: found / missed / invented and place error, by size and distance, separately for depth obstacles, YOLO and the Nav2 costmap (`zone_eval.detection_report` reads the brain's `learned` list only)
 
 **Found by the runs of 2026-12-25 on 91fbe1e: state after the evening (frozen commit 983a025, proof = series in EXPLORER.md)**
@@ -60,7 +60,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 **P2, reliability**
 - [x] Every run says what it was (806a1db, `autonomy/runinfo.py`): commit, dirty or not, config hash, overrides, seed / layout, world. Not in it: Webots version, build time
 - [ ] 🟡 The rover start prints every setting that `user_overrides.yaml` changes (done, 806a1db); a warning when it is older than the defaults is open. Real case 2026-12-25: old camera values (0.583 m, 14 deg UP) won over 0.60 m / 20 deg down without a word
-- [ ] 🟡 Fault table again: `depth_dropout_90` with LiDAR waits without a reason, 10 % depth noise, depth scale 0.7, fuzz case 39
+- [x] Fault table again: done 2026-12-26, see "Fault tests" below
 - [ ] 🟡 Every recovery (back-off, look round, retry, skip, Nav2 restart): fault injected, share that worked, false alarms, longest time, no new contact
 - [ ] 🟡 Time and memory: worst control cycle, age of the sensor data, memory per node, route planner killed in mid-run; here and on the Jetson
 - [ ] 🟡 Route, safety and Nav2 agree about the same ground after a position correction: one test over all three maps
@@ -107,7 +107,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 - [x] With all measured rover errors on easy3: 3 trips in 547 s on the berm, but digs 0.75 m off and a rock missed by only 6 mm: not a pass
 - [x] 🔴 Medium with all errors: 0 trips. Drove onto a slope it could not see (30 deg), then a deadlock. Hidden ground is avoided now (c03de2c, d9dd988: offline 14.7 deg largest tilt instead of 22.9); Webots run queued -> **closed 2026-12-26:** double of "`medium` with all errors" (P1) and task 3 at the top
 - [ ] 🟡 A 4 cm dune crest can read 5.1 - 5.5 cm and count as an obstacle (limit 5 cm, `terrain/classes.py`): stops on easy ground, not changed
-- [ ] 🔴 Heading confirms itself: `core._tag_angle_misread` keeps the rover's own heading when a tag disagrees; without walls the error reached 0.6 - 1.1 m in the kinematic simulator (`docs/NO_WALLS.md`). Fix written (06a63a2, 3ae9a90): 1.3 -> 0.13 m in the replay of the fault, but in one full kinematic run the position was not better. ON in the simulators, OFF on the rover until Webots shows a gain
+- [x] Heading confirms itself: closed 2026-12-26. Zone missions with an IMU no longer use `core._tag_angle_misread` but `ekf.tag_heading` (on in the simulators and on the rover). 54 min of modelled shuttle drives per row, real tag code, 6 seeds, drift 2.27 deg/min: heading 95 % below 1.4 deg (old 4.1), position 0.20 m (old 0.33), and never worse than claimed (old 8 % of the time; with a start heading 8 deg off 24 - 35 %). Not better: with a wrong start heading and no tag yet both are up to 0.87 m off, the new code says so. The old way is still used without an IMU and outside zone missions
 - [ ] 🟡 Wheel slip fix (4a8ed47): the wheels counted 17 - 21 % too much, the depth camera is now followed when it measured clearly less. Offline: way error +13.5 -> +3.3 % (easy3, all errors). Slightly worse with exact wheels. First Webots run (one layout): the way of the position is right to +1.8 % (old code +5.9 %). The 19 % came from the metre counter `dist_total`, which added every small correction as way: fixed in ff5a4d4, to be confirmed in the next run
 - [ ] 🟢 Later: `odometry.fuse.late_imu` (off, not driven); distance scale learned too quickly from the first tag (`pose_error.py`)
 - [ ] 🟡 Cut the team appendix from `docs/NO_WALLS.md` before the judges get it (owner)
@@ -139,8 +139,8 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 ## Fault tests (2026-12-25, `caterpillar_autonomy/reports/FUZZ_RESULTS.md` sections 5, 6)
 - [x] A rock that leaves the picture under the camera is remembered (`stop_memory.py`): fuzz case 30 no longer touches it
 - [x] Depth camera blind for 20 s without a fresh LiDAR: the mission ends with a plain reason instead of waiting for ever
-- [ ] 🔴 Fuzz case 39 (camera only, no depth, no LiDAR) now touches a rock the camera never detected; clean before the change. Cause not proven (changed path or the change itself)
-- [ ] 🟡 `depth_dropout_90` WITH a LiDAR still waits without a reason; 10 % depth noise and depth scale 0.7 still lose the mission ("no path")
+- [ ] 🟡 Fuzz case 39 (camera only, no range sensor): no contact on this code (2026-12-26, one replay), but nothing was fixed for it: the path is another one. A rock the camera never detects can still be touched without depth and LiDAR. The rover has a depth camera
+- [ ] 🟢 `depth_dropout_90` WITH a LiDAR: the rover does not wait, it creeps (about 2 m/min) round the stop row of the blind camera and says why every 5 s. The table stops at 150 s; with more time seed 1 is DONE at 180 s, seed 3 at 473 s, no contact. Faster only with less stop, so left. 10 % noise and scale 0.7: fixed before by `sensor_guard.py`, 3 of 3 seeds DONE each
 
 ## Found in the real rover recordings (2026-12-25; `caterpillar_autonomy/docs/REAL_DATA_ODOMETRY.md`, `REAL_DATA_FLOOR_MAP.md`)
 - [ ] 🟡 (owner 2026-12-25: yes, all motors were rewired after that day; still do the check) **At the rover: turn direction.** 2026-12-16 it turned opposite to every command; check with raised wheels (FIELD_TEST.md, direction check) and ask who rewired the motors since
@@ -190,7 +190,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 
 ## Field-test readiness goal (2026-12-24; branch `nav/realsense-explorer`; Tracks A/B/C, see `caterpillar_autonomy/EXPLORER.md`)
 - [ ] 🟡 [R] Pattern tests (owner, 2026-12-24): one fault found and FIXED 2026-12-26 in the kinematic simulator: the IMU track ended the straight legs and it adds up the accelerometer (reads 16 % too much; a 0.8 m leg was 0.75 m although the wheels were right). Legs now end by the odometry the rover drives with (`pattern.py`, `test_a_leg_is_as_long_as_asked`). A straight leg is still too short when the wheels slip and no camera corrects them (0.67 of 0.8 m at 20 % slip). What failed on the rover was never written down: run it once there and keep `logs/pattern_*.json`
-- [ ] 🟡 Fix the self tuning (`autotune.py`, `AutoTuner` experiments): unit tests pass in the simulator; reproduce the failure on the rover / Webots, then fix. (owner, 2026-12-24)
+- [ ] 🟡 [R] Self tuning (owner, 2026-12-24): not reproduced 2026-12-26: turn_sweep, heading_pid, ramps, approach, cmd_model and latency all end "done" in the kinematic simulator with the 20 deg camera, without and with 15 % slip (gain found 0.847 for 0.85). `deadband` and `straight` exist only on the rover. What failed there was never written down: run each once and keep the log
 - [ ] 🟡 Self-tune the EKF and the UKF to compensate for drift: use the per-source drift measured between tag fixes (`pose_error`, `odomwatch.drift_rel`, `FilterCalibrator` NIS) to propose `ekf.q_ds_rel`, `ekf.q_th_rel`, `ekf.noise_scale.<ukf|ekf>` and `odometry.drift_rel.*`. PROPOSE only, never apply silently. (owner, 2026-12-24)
 - [x] ai_advisor_node finds Ollama (`autonomy/ai/discovery.py`); pupil vs ArUco compared (`docs/TAG_BACKEND_COMPARE.md`); sensor error models + fault table (`docs/SENSOR_FAULT_TABLE.md`); drift table (`docs/ODOMETRY_DRIFT.md`); `tests/test_pose_guard.py`
 - [ ] 🟡 Still open from the goal: RViz dropouts (static analysis + lighter `rover.rviz` done, `caterpillar_autonomy/reports/RVIZ_DROPOUTS.md`; needs a visible RViz run; open: brain_node stamps markers / map / plan with `get_clock().now()` while TF uses source time + `epoch_offset`, check on hardware), literals to config (audit), fuzz gen 3 case 1 (known wall livelock), Webots acceptance runs (easy, easy2, easy3, zone mission; need 4 GB free RAM and the owner's go), Jetson / Linux checks (UNVERIFIED)
