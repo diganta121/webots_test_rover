@@ -10,6 +10,9 @@
 easy2 L2 3 of 3 PASS, easy L3 2 of 3, easy3 L1 0 of 3 (one with all 3 trips), medium L3 0 of 3. Nav2 controller killed 3 times in one run: PASS, own driver after 3 s, Nav2 back in mid-leg.
 - [ ] 🔴 RTAB-Map dies = the launch file ends the whole run (`explorer.launch.py`), on the rover too: restart it and drive on (`work/native`)
 - [ ] 🔴 Medium L3: one dig, then stuck on the way home at (5.6, 2.0): 3 - 9 times on lethal ground, 8 - 11 jams (`work/ground`)
+- [ ] 🔴 Heading stays 7 - 10 deg wrong for minutes although tags are near (easy2 L3: digs 1.14 and 1.08 m off); the rover is too sure of its position (easy L2: 3 trips, failed only by that) (`work/heading`)
+- [ ] 🔴 [R] Owner: tape the RealSense sideways: `realsense_mount.y_m` is 0, CAD says 0.16 m left. An error goes straight into the rear camera values
+- [ ] 🟡 Without walls (`--no-walls`) the rover brushed a wall twice (easy3 L2 2 mm, medium L2 7 mm): compare with walls on (`tools/run_analysis/cac_walls.json`)
 - [ ] 🔴 easy3 L1: 1 mm from a rock once; trip 2 takes 105 - 126 s instead of 60
 - [x] Last 0.5 m before each goal took 6.5 s (Nav2 slows from 1.0 m on): `explorer.pursuit_slow_m` 0.45 (`work/native`, Webots pending)
 - [ ] 🟡 "Rough ground" speed cap 0.18 m/s: 14 - 31 s of every way home on easy L3
