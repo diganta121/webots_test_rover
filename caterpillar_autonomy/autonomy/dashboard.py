@@ -313,6 +313,9 @@ def api_get(app, path, query=""):
     if path == "/api/ports":
         io = app.io
         out = dict(serial=io.list_ports() if hasattr(io, "list_ports") else [], hardware=hasattr(io, "connect_motor"))
+        if getattr(app, "dashboard_refuses", None):               # real rover under ROS: the hardware host owns the ports
+            from .ros_profile import USE_MAIN_REAL
+            out["note"] = f"Ports, camera setup and calibration are {USE_MAIN_REAL}."
         if q.get("cams") and hasattr(io, "probe_cameras"):
             out["cameras"] = io.probe_cameras()
         return 200, out, "application/json"

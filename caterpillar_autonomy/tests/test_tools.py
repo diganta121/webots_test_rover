@@ -180,6 +180,25 @@ class AutoTuneTests(IsolatedTest):
             sa.stop()
 
 
+    def test_heading_pid_all_tries_failing_is_an_error(self):
+        """No gain settles -> the run is an error and nothing is proposed (it must never read as a pass)."""
+        sa = SimApp(stage=2, speed=40).start()
+        try:
+            t = sa.app.tuner
+            t.auto_answer = "Ready"
+            t.settings["heading_pid"].update(kp=[0.6], kd=[0.0], settle_deg=0.0001)
+            sa.wait_sim(0.5)
+            t.run(["heading_pid"])
+            sa.wait_thread(lambda: t.thread, 150)
+            r = t.results["heading_pid"]
+            self.assertEqual(r["status"], "error", r)
+            self.assertIn("FAILED", r["msg"])
+            self.assertEqual(r["proposal"], {})
+            self.assertFalse(any(k.startswith("approach.k_w") for k in t.pending))
+        finally:
+            sa.stop()
+
+
 class SelfTestCalibrationTests(IsolatedTest):
     def _run_step(self, sa, sid, answers=None):
         stt = sa.app.selftest

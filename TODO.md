@@ -1,6 +1,7 @@
 # TODO
 
 ## Now: next 3 tasks from the 36 baseline runs (983a025: 2 PASS; table and causes: last section of `caterpillar_autonomy/EXPLORER.md`; order: `docs/agents/GOAL_NEXT.md`)
+- [x] Auto-tuner (Tools tab) Turn PID said pass when every gain failed: now an error that proposes nothing if no gain settles; Ready dialog removed, Run starts at once and the dashboard shows what it is doing (uncommitted, `caterpillar_autonomy/autonomy/autotune.py`, `tests/test_tools.py`)
 - [x] Baseline complete: 36 valid runs, easy + easy2 three trips in 14 of 18, easy3 + medium 0 of 18
 - [ ] 🔴 **1. Heading steps in turns** (fail reason in 25 of 36 runs, the only one in 5): late IMU readings step it 8 - 19 deg and back within a second. `imu.py` guards only steps above 20 deg; catch smaller ones with the wheels
 - [ ] 🔴 **2. Position at the dig** (13 of 80 digs 0.51 - 0.88 m off, believed 0.17 - 0.29 m): correct it with a tag on the way out (at the dig the rear camera looks at the side wall: the rover stands along the strip), honest error estimate, scorer 0.5 m and 1.0 m with the arm's reach checked

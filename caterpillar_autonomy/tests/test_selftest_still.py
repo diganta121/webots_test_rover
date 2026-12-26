@@ -84,11 +84,12 @@ class StillTests(IsolatedTest):
         self.assertIn("drove instead of turning", s["filter_cal"]["msg"])
         self.assertLess(math.hypot(self.sa.sim.x - self.at[0], self.sa.sim.y - self.at[1]), 0.4)
 
-    def test_a_failed_step_blocks_the_one_that_needs_it(self):
+    def test_a_measuring_step_runs_although_the_one_before_it_failed(self):
         def broken(sa):
             sa.app.selftest.t_depth_floor = lambda s: (FAIL, "no floor")
         s = self.still(prepare=broken)
-        self.assertEqual(s["depth_tag"]["status"], BLOCKED)
+        self.assertNotIn(s["depth_tag"]["status"], (BLOCKED, SKIPPED))     # owner 2026-12-26: carry on with the rest
+        self.assertIsNotNone(s["depth_tag"]["ran_at"])
         self.assertNotEqual(s["filter_cal"]["status"], BLOCKED)
 
 

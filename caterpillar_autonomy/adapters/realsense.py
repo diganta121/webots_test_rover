@@ -423,6 +423,25 @@ def set_color_options(rs, device, c):
     return bad
 
 
+def absent(rs, serial=None, wait_s=2.0):
+    """Why there is no RealSense to start, or None. pipeline.start() waits 15 s for a missing camera, times up to 9 modes: for two minutes
+    main_real.py had no web page and the ROS brain no state (2026-12-26). A camera that is still enumerating gets wait_s."""
+    if not hasattr(rs, "context"):
+        return None
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            found = [str(d.get_info(rs.camera_info.serial_number)) for d in rs.context().query_devices()]
+        except Exception:                                          # noqa: BLE001  cannot tell: let pipeline.start() decide
+            return None
+        if (str(serial) in found) if serial else found:
+            return None
+        if time.monotonic() >= end:
+            return (f"RealSense {serial} is not connected (found: {', '.join(found)})" if found
+                    else "no RealSense is connected: check its USB cable, then Connect the camera again")
+        time.sleep(0.2)
+
+
 def usb_type(rs, device):
     """The USB connection the device reports ("3.2", "2.1", ...) or "" when it does not say."""
     try:
@@ -492,6 +511,9 @@ class RealSenseCamera:
             for depth, ir in ((True, want_ir), (True, False), (False, False)):
                 if (w, h, fps, depth, ir) not in tries:
                     tries.append((w, h, fps, depth, ir))
+        why = absent(rs, c.get("serial"))
+        if why:
+            raise RuntimeError(why)
         last = None
         for (w, h, fps, depth, ir) in tries:
             pipe = rs.pipeline()

@@ -18,7 +18,7 @@ python3 main_real.py --bot testbot --mode debug      # 2. one program, page http
 bash scripts/rover.sh up hw --bot testbot            # 3. the same with ROS 2 + Nav2
 bash scripts/rover.sh calibrate --bot testbot        # self-tests that move it
 ```
-`Start` drives 1 m ahead of where it stands and back (tour in `config/arena_testbot.yaml`). The page can also drive it by hand.
+`Start` runs the zone mission of the course below. The page can also drive it by hand.
 `Start` does nothing while the E-STOP is on: press Clear first.
 
 ## First time with the battery, in this order
@@ -33,3 +33,17 @@ bash scripts/rover.sh calibrate --bot testbot        # self-tests that move it
 - No encoders, no tags: the position comes from matching the LiDAR to the room. A large empty room or a long smooth corridor makes it guess.
 - Walls are used here (`competition.no_walls: false`), only for this bot. The rover keeps the rule.
 - Guessed: place and angles of LiDAR and camera, camera field of view, PWM values, speed.
+
+## Course in the room (scaled competition, `config/arena_testbot.yaml`)
+Measured from the start corner; x = towards excavation, y = towards dump. Free floor needed: about 3.5 x 2.5 m.
+
+| Thing | x, y (m) | Faces |
+|---|---|---|
+| Start zone 1 x 1 m, bot in its middle | 0.5, 0.5 | any |
+| Tag 0 | 0.05, 0.25 | excavation |
+| Tag 1 | 0.05, 0.75 | excavation |
+| Tag 2 | 0.60, 0.05 | dump |
+| Excavation point | 3.0, 0.5 | |
+| Dump point (2 m in front of tag 2) | 0.6, 2.05 | |
+
+Tags: tag36h11, black square 18 cm (else edit `size_m` and `vision.tag_size_m`), centre 12 cm above the floor, upright.

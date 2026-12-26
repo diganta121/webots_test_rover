@@ -2132,7 +2132,18 @@ bots:
     world: {arena_file: config/arena_testbot.yaml, kind: learned, learned: {box: [-2.0, -2.0, 12.0, 10.0]}}    # an unknown room, no tags needed
     competition: {no_walls: false}      # an ordinary room: no encoders and no tags, so matching the LiDAR to the room is its only position
     memory: {dir: data_testbot}
-    mission: {mode: tour, zones: {enabled: false}}
+    mission:                   # scaled competition course of config/arena_testbot.yaml. No mechanism: it stands 3 s where it would dig / dump
+      mode: auto
+      cycles_total: 2
+      zones:
+        enabled: true
+        dig_point: {x_m: 3.0, y_m: 0.5}                    # from the start corner: 3 m towards excavation
+        excavation: {tol_m: 0.3}
+        dump: {x_m: 0.1, y_m: -1.55, tol_m: 0.25}          # from the start pose, y up: 2 m straight in front of tag 2
+        dig: {scoops: 1, random_m: 0.0, move_m: 0.3}
+        dig_arrive_m: 0.15
+        dump_arrive_m: 0.12
+        limits: {run_s: 600.0}
 
 # ---------------------------------------------------------------- profiles
 profiles:

@@ -1,7 +1,7 @@
 /*
   ESP32-WROOM-32 motor controller for Caterpillar autonomy.
-  Pins retained from the supplied sketch:
-  FL PWM5 DIR17, FR PWM16 DIR4, RL PWM18 DIR12, RR PWM21 DIR22.
+  DRV8871 inputs: M1 (left) IN1=TX2/GPIO17, IN2=D5/GPIO5;
+    M2 (right) IN1=D4/GPIO4, IN2=RX2/GPIO16.
   iBUS RX GPIO13, CH1 steering, CH2 throttle, CH5 manual override.
   Protocol: HELLO,1 / DRIVE,seq,left,right / STOP,seq / PING,seq
   Telemetry: HELLO_ACK,1,ESP32_ROVER,1 / RC,ch5,left,right
@@ -13,10 +13,9 @@
 #if __has_include(<esp_arduino_version.h>)
 #include <esp_arduino_version.h>
 #endif
-// DRV8871: left = IN1 GPIO5 / IN2 GPIO17, right = IN1 GPIO4 / IN2 GPIO16
 static const int RX_IBUS = 13;
-static const int IN1_PIN[2] = { 5, 4 };    // [0] = left, [1] = right
-static const int IN2_PIN[2] = { 17, 16 };
+static const int IN1_PIN[2] = { 17, 4 };    // [0] = M1/left, [1] = M2/right
+static const int IN2_PIN[2] = { 5, 16 };
 // Encoder hardware is not installed yet. Keep false until encoder wiring/CPR are defined.
 static const bool USE_ENCODERS = false;
 // Physical drive geometry is also mirrored in config/robot.yaml.

@@ -121,12 +121,13 @@ class AutoTuner:
         self.last_prompt = None
         self.budget = None               # the running experiment's motion budget (see motion_budget)
         self.auto_answer = None          # tests: answer every prompt automatically
+        self.announce = None             # what the running experiment is about to do (shown on the dashboard, no button to press)
 
     # ------------------------------------------------------------------ API
     def snapshot(self):
         hw = self.hardware()
         return dict(experiments=[dict(id=i, title=t, desc=d, motion=motion_budget(i, self.settings, hw), **self.results[i]) for i, t, d in EXPERIMENTS], settings=self.settings,
-                    prompt=self.prompt, busy=bool(self.thread and self.thread.is_alive()), current=self.current, pending=self.pending)
+                    prompt=self.prompt, announce=self.announce, busy=bool(self.thread and self.thread.is_alive()), current=self.current, pending=self.pending)
 
     def set_setting(self, exp, key, value):
         if exp in self.settings and key in self.settings[exp]:
@@ -140,6 +141,7 @@ class AutoTuner:
             return False
         self._cancel = False
         self.app.core.stop()
+        self.announce = None
         self.thread = threading.Thread(target=self._run, args=(list(ids),), daemon=True, name="autotune")
         self.thread.start()
         return True
@@ -241,7 +243,9 @@ class AutoTuner:
                 raise Cancelled()
             time.sleep(0.005)
 
-    def ask(self, text, options=("Ready",), timeout=600):
+    def ask(self, text, options=("Ready",), timeout=600, wait=False):
+        """Announce an experiment's next motion. Runs at once (the Run click is the go): the text goes to the dashboard and the log.
+        wait=True only where a person must physically move the rover; then it blocks until a button is pressed."""
         b = self.budget
         if b is not None and b["text"] and "Next:" not in text:
             text = text + " Next: it " + b["text"] + "."
@@ -249,6 +253,11 @@ class AutoTuner:
         if self.auto_answer is not None:
             self.rebase_budget()
             return self.auto_answer
+        if not wait:
+            self.announce = text
+            self.log(f"auto-tune announces: {text}")
+            self.rebase_budget()
+            return "Ready"
         self._answer = None
         self._ev.clear()
         self.prompt = dict(text=text, options=list(options))
@@ -326,6 +335,7 @@ class AutoTuner:
                     self.core.override = None
                     self.app.raw_pwm = None
                     self.budget = None
+                    self.announce = None
                 self.log(f"auto-tune '{i}': {r['status']} {r['msg']}", "INFO" if r["status"] == "done" else "WARN", proposal=r["proposal"])
         finally:
             self.current = None
@@ -339,7 +349,7 @@ class AutoTuner:
             return
         hw = self.hardware()
         mk = int(s["marker"])
-        self.ask(f"Place the rover 1.5-3 m in front of marker {mk}, facing it squarely, with room to turn. Press Ready.")
+        self.ask(f"Place the rover 1.5-3 m in front of marker {mk}, facing it squarely, with room to turn.")
         cand = s["pwms"] if hw else s["rates"]
         min_frames = int(self.core.cfg["search"]["min_frames_in_view"])
         arc = float(s.get("arc_deg", 45.0))
@@ -394,7 +404,7 @@ class AutoTuner:
         if not self.core.motion.valid:
             r.update(status="error", msg="needs IMU acceleration data (19-field IMU line)")
             return
-        self.ask("Rover on the FLOOR with 1 m clear ahead. Press Ready.")
+        self.ask("Rover on the FLOOR with 1 m clear ahead.")
         found = None
         for pwm in range(int(s["start"]), int(s["stop"]) + 1, int(s["step"])):
             l, rr = io.pwm_to_slots(pwm, pwm)
@@ -429,11 +439,11 @@ class AutoTuner:
         if self.yaw() is None:
             r.update(status="error", msg="needs the IMU (stage >= 2 with IMU data)")
             return
-        self.ask(f"Rover on the floor with room to turn on the spot. It will turn back and forth by {s['step_deg']:.0f} degrees. Press Ready.")
+        self.ask(f"Rover on the floor with room to turn on the spot. It will turn back and forth by {s['step_deg']:.0f} degrees.")
         best = None
         for kp in s["kp"]:
             for kd in s["kd"]:
-                costs = []
+                costs, flags = [], []
                 for sign in (+1, -1):
                     self.reset_yaw()
                     y0 = self.yaw()
@@ -467,12 +477,19 @@ class AutoTuner:
                     self.halt(0.4)
                     T = settled_t if settled_t is not None else 7.0
                     costs.append(T + 0.3 * max(math.degrees(over), 0) + (3.0 if settled_t is None else 0.0))
+                    flags.append(settled_t is not None)
                 cost = float(np.mean(costs))
-                row = dict(kp=kp, kd=kd, cost=round(cost, 2), settled=all(c < 7 for c in costs))
+                row = dict(kp=kp, kd=kd, cost=round(cost, 2), settled=all(flags))
                 r["table"].append(row)
-                self.log(f"heading_pid: kp {kp} kd {kd}: cost {cost:.2f}")
-                if best is None or cost < best["cost"]:
-                    best = row
+                self.log(f"heading_pid: kp {kp} kd {kd}: cost {cost:.2f}, settled {row['settled']}")
+        good = [x for x in r["table"] if x["settled"]]
+        if not good:
+            r.update(status="error", best=None, proposal={},
+                     msg=f"FAILED: no gain settled on both turns in any of the {len(r['table'])} tries (no turn ended within {s['settle_deg']:.0f} deg "
+                         f"of the target in 7 s); nothing proposed")
+            self.log("heading_pid: no gain settled in any try: nothing proposed", "ERROR")
+            return
+        best = min(good, key=lambda x: x["cost"])
         r["best"] = best
         r["proposal"] = {"approach.k_w": float(best["kp"]), "approach.kd_w": float(best["kd"])}
         r["msg"] = f"best kp {best['kp']}, kd {best['kd']} (cost {best['cost']})"
@@ -484,7 +501,7 @@ class AutoTuner:
         if not self.core.motion.valid:
             r.update(status="error", msg="needs IMU acceleration data")
             return
-        self.ask("Rover with at least 1.5 m clear ahead. Press Ready.")
+        self.ask("Rover with at least 1.5 m clear ahead.")
         sc = self.core.cfg["safety"]
         old = sc["accel_mps2"]
         best = None
@@ -534,7 +551,7 @@ class AutoTuner:
             r.update(status="error", msg=f"marker {mk} is not in the map")
             return
         self.ask(f"Place the rover in the open where marker {mk} is visible from 2.5 m or more. It drives to the marker's standoff point "
-                 "for every setting; between trials it returns to this start by itself (stage >= 4), otherwise you are asked to move it. Press Ready.")
+                 "for every setting; between trials it returns to this start by itself (stage >= 4), otherwise you are asked to move it.")
         a = core.cfg["approach"]
         mc = core.cfg["mission"]
         old = (a["v_max_mps"], a["k_w"], list(mc["tour"]), mc["mode"])
@@ -553,7 +570,7 @@ class AutoTuner:
                     if core.cfg["features"]["ekf"] and start_pose is not None:
                         self._goto_point(start_pose)
                     else:
-                        self.ask("Move the rover back to the start position and press Ready.")
+                        self.ask("Move the rover back to the start position, then press Ready.", wait=True)
         finally:
             a["v_max_mps"], a["k_w"] = old[0], old[1]
             mc["tour"], mc["mode"] = old[2], old[3]
@@ -609,7 +626,7 @@ class AutoTuner:
         core = self.core
         mk = int(s["marker"])
         cm = core.cfg["cmd_model"]
-        self.ask(f"Place the rover 2.5-3.5 m straight in front of tag {mk}, facing it, with free floor between. Press Ready.")
+        self.ask(f"Place the rover 2.5-3.5 m straight in front of tag {mk}, facing it, with free floor between.")
         if self._tag(mk) is None:
             r.update(status="error", msg=f"tag {mk} is not visible")
             return
@@ -694,7 +711,7 @@ class AutoTuner:
             return
         h = core.cfg["hardware"]
         T = core.cfg["robot"]["track_width_m"]
-        self.ask(f"Rover on the floor with {s['speed'] * s['drive_s'] + 0.5:.1f} m clear ahead. Press Ready.")
+        self.ask(f"Rover on the floor with {s['speed'] * s['drive_s'] + 0.5:.1f} m clear ahead.")
         trim = float(h.get("trim_right", 1.0))
         for k in range(int(s["rounds"])):
             for direction in (+1, -1):
@@ -738,7 +755,7 @@ class AutoTuner:
         if not has_imu:
             r["table"].append(dict(test="camera / motor latency", result="needs the IMU"))
         else:
-            self.ask(f"Rover 1.5-3 m in front of tag {mk}, facing it, room to turn. Press Ready.")
+            self.ask(f"Rover 1.5-3 m in front of tag {mk}, facing it, room to turn.")
             # ---- camera latency: world bearing of the tag = heading + camera bearing must stay constant while turning
             core.obs_log.clear()
             core.yaw_log.clear()

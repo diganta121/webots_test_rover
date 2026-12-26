@@ -1474,5 +1474,9 @@ class App:
 
     def snapshot(self):
         st = dict(self.core.status)
+        if "features" not in st:      # no tick yet (under ROS: until the hardware host sends the first state): the page needs these to draw
+            st = dict(dict(stage=self.cfg["stage"], features=dict(self.core.f), mission_mode=self.core.mission.mode, step=0,
+                           steps=len(self.core.mission.plan), waiting=True, narrative="Waiting for the first data from the rover",
+                           narrative_key="link:wait"), **st)
         st.update(self.app_snapshot())
         return self.calib_narrative(st)

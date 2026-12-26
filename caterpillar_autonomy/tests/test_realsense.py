@@ -327,6 +327,24 @@ class RealSenseTests(_RS):
         self.assertGreater(f.image_t, f.t - 1.0)
 
 
+class AbsentTests(unittest.TestCase):
+    """pipeline.start() waits 15 s for a missing camera, times 9 modes: the web page of main_real.py stayed away for two minutes."""
+
+    def rs(self, *serials):
+        rs = types.ModuleType("pyrealsense2")
+        rs.camera_info = types.SimpleNamespace(serial_number="serial_number")
+        devs = [types.SimpleNamespace(get_info=lambda k, s=s: s) for s in serials]
+        rs.context = lambda: types.SimpleNamespace(query_devices=lambda: devs)
+        return rs
+
+    def test_a_missing_camera_is_reported_before_any_pipeline_starts(self):
+        from adapters.realsense import absent
+        self.assertIn("no RealSense", absent(self.rs(), wait_s=0.0))
+        self.assertIn("not connected", absent(self.rs("111"), "222", wait_s=0.0))
+        self.assertIsNone(absent(self.rs("111"), wait_s=0.0))
+        self.assertIsNone(absent(self.rs("111", "222"), "222", wait_s=0.0))
+
+
 class NativeDepthTests(_RS):
     """Depth for mapping = the native depth stream through the filter chain, with ITS OWN intrinsics (not the colour ones)."""
 

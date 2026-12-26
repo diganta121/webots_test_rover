@@ -422,9 +422,13 @@ class SelfTest:
         return dict(ok=True, applied=applied, skipped=skipped, rebuilt=rebuild, msg=msg)
 
     # ------------------------------------------------------------------ helpers for steps
+    def _failed_deps(self, s):
+        return [d for d in s["deps"] if self.step(d)["status"] == FAIL]
+
     def _blocked_by(self, s):
-        bad = [d for d in s["deps"] if self.step(d)["status"] == FAIL]
-        return bad
+        """Only a step that moves the rover waits for its dependencies: every measuring step runs anyway and says what failed before it
+        (one missing sensor used to take the whole chain behind it out of the run)."""
+        return self._failed_deps(s) if s["mode"] == "move" else []
 
     def _exec(self, s, batch=False):
         """One step, in the calling thread (a worker thread for passive batches)."""
@@ -465,6 +469,9 @@ class SelfTest:
             if drift:
                 s["msg"] += " | would change: " + "; ".join(f"{c['path']} {c['before']} -> {c['after']}" for c in drift)
         if s["status"] in (WARN, FAIL):
+            bad = self._failed_deps(s)
+            if bad:
+                s["msg"] += " | first check: " + ", ".join(self.step(b)["title"] for b in bad) + " (failed)"
             s["todo"] = META.get(s["id"], {}).get("todo", "")
 
     def _differs(self, a, b):
@@ -546,7 +553,12 @@ class SelfTest:
         t0 = self.now()
         if want:
             live[0]["status"], live[0]["msg"] = RUNNING, "looking for a tag"
-            tag, how = self._look_for_tag() if self.may_turn else (self._see_tag(2.0), "it was told not to turn")
+            try:
+                tag, how = self._look_for_tag() if self.may_turn else (self._see_tag(2.0), "it was told not to turn")
+            except Cancelled:
+                raise
+            except Exception as e:                                # noqa: BLE001  the other measurements still run
+                tag, how = None, f"the search failed: {e!r}"
             self.app.core.override = None
             if tag is None:
                 for x in want:                                    # WARN, not skipped: a later guided run tries it again

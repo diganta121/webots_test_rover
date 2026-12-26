@@ -160,6 +160,19 @@ class LiveTests(IsolatedTest):
         finally:
             sa.stop()
 
+    def test_snapshot_before_the_first_tick_has_what_the_page_draws(self):
+        """Under ROS the page is up before the first state: without `features` app.js threw and the page said "dashboard offline"."""
+        sa = SimApp(stage=4)
+        try:
+            sa.core.status = {}
+            st = sa.app.snapshot()
+            self.assertTrue(st["waiting"])
+            self.assertIn("camera", st["features"])
+            self.assertEqual(st["stage"], 4)
+            self.assertEqual(st["steps"], len(sa.core.mission.plan))
+        finally:
+            sa.stop()
+
     def test_http_endpoints(self):
         with socket.socket() as so:
             so.bind(("127.0.0.1", 0))

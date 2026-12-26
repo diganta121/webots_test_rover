@@ -258,7 +258,7 @@ function render(s) {
   chip($('cMission'), 'Mission: ' + m + (s.target != null ? '  ' + (typeof s.target == 'string' ? s.target : 'tag ' + s.target) : ''), m === 'FAULT' ? 'bad' : m === 'GOTO' ? 'acc' : m === 'DONE' ? 'ok' : '');
   chip($('cNav'), 'Nav: ' + (s.nav || '-'));
   if (window.recChip) recChip(s);
-  chip($('cLink'), s.link ? 'motor link ok' : 'motor link DOWN', s.link ? 'ok' : 'bad');
+  chip($('cLink'), s.waiting ? 'waiting for rover data' : s.link ? 'motor link ok' : 'motor link DOWN', s.waiting ? 'warn' : s.link ? 'ok' : 'bad');
   $('cMan').style.display = s.manual ? '' : 'none';
   if (document.activeElement !== $('stage')) $('stage').value = s.stage;
   const bn = $('banner');
@@ -442,7 +442,8 @@ function renderTools(s) {
     $('patTable').innerHTML += sg.length ? '<div class="small" style="margin-top:6px">Segments (requested vs measured by ' + (sg[0].source || '?') + '; held ' + (r.held_s || 0) + ' s)' + (r.failures && r.failures.length ? ' <b style="color:#ef5350">FAILED: ' + r.failures.map(f => 'segment ' + (f.index + 1) + ': ' + f.reason).join('; ') + '</b>' : '') + '</div><table class="t"><tr><th>#</th><th>kind</th><th>requested</th><th>measured</th><th>held s</th><th>result</th></tr>' + sg.map(x => `<tr><td>${x.index + 1}</td><td>${x.kind}</td><td>${x.requested} ${x.unit}</td><td>${x.measured} ${x.unit}</td><td>${x.held_s}</td><td>${x.ok ? 'ok' : x.reason}</td></tr>`).join('') + '</table>' : '';
     drawPat(r); $('patLegend').innerHTML = Object.keys(src).map(k => `<span><i style="background:${SRC_COL[k]}"></i>${k}</span>`).join(''); }
   const t = s.tuner;
-  $('tunePrompt').innerHTML = t.prompt ? `<div class="prompt"><div style="margin-bottom:8px">${t.prompt.text}</div>${t.prompt.options.map(o => `<button class="acc" onclick="post('/api/tune',{action:'answer',value:'${o}'})">${o}</button>`).join(' ')}</div>` : '';
+  $('tunePrompt').innerHTML = t.prompt ? `<div class="prompt"><div style="margin-bottom:8px">${t.prompt.text}</div>${t.prompt.options.map(o => `<button class="acc" onclick="post('/api/tune',{action:'answer',value:'${o}'})">${o}</button>`).join(' ')}</div>`
+    : (t.busy && t.announce ? `<div class="prompt"><div class="small">Now: ${esc(t.announce)}</div></div>` : '');
   const a = document.activeElement;
   if (!(a && a.dataset && a.dataset.exp))
     $('tuneList').innerHTML = t.experiments.map(e => { const st = t.settings[e.id] || {};
@@ -469,7 +470,7 @@ function drawPat(r) {
 
 // ================================================================ CONNECTIONS
 async function loadPorts() {
-  try { const r = await getj('/api/ports'); $('connNote').style.display = r.hardware ? 'none' : ''; $('connNote').textContent = r.hardware ? '' : 'This is the simulator / Webots: there are no serial devices to connect. These controls work when you run main_real.py.';
+  try { const r = await getj('/api/ports'); $('connNote').style.display = r.hardware ? 'none' : ''; $('connNote').textContent = r.hardware ? '' : r.note || 'This is the simulator / Webots: there are no serial devices to connect. These controls work when you run main_real.py.';
     const opts = '<option value="auto">auto</option>' + r.serial.map(p => `<option>${p}</option>`).join('');
     ['motorPort', 'sensorPort', 'mechPort'].forEach(id => { $(id).innerHTML = opts; });
     $('portList').textContent = 'serial ports: ' + (r.serial.join(', ') || 'none found (is pyserial installed? is the board plugged in?)');
@@ -692,7 +693,13 @@ async function stReport() {
 }
 function answer(i) { const n = $('pnum'); const o = window._opts[i]; const value = (o === 'Submit' && n && n.value) ? n.value : o; stPost('answer', null, value); }
 
-async function tick() { try { const r = await fetch('/api/state'); S = await r.json(); render(S); } catch (e) { chip($('cLink'), 'dashboard offline', 'bad'); } setTimeout(tick, 300); }
+// "offline" only when the server does not answer; an error while drawing says so (it used to read "dashboard offline" too, 2026-12-26)
+async function tick() {
+  let ok = false;
+  try { const r = await fetch('/api/state'); S = await r.json(); ok = true; } catch (e) { chip($('cLink'), 'dashboard offline', 'bad'); }
+  if (ok) try { render(S); } catch (e) { console.error(e); chip($('cLink'), 'page error: ' + e.message, 'bad'); }
+  setTimeout(tick, 300);
+}
 // Push updates (Server-Sent Events) when the server has /api/stream (the ground station); otherwise (and whenever the stream breaks) the 300 ms polling above.
 function startStream() {
   if (!window.EventSource) { tick(); return; }

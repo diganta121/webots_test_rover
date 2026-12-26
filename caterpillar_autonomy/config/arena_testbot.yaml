@@ -1,17 +1,19 @@
-# Room for the small test bot (robot.yaml bots.testbot, docs/TESTBOT.md). No tags, no walls known: the LiDAR maps the room.
-# LAYOUT FRAME: x right, y DOWN, metres, heading 0 = along x. The room size only limits the picture; the bot starts in the middle.
-arena: {width: 8.0, height: 6.0}
+# Scaled-down competition course in a room, for the small test bot (robot.yaml bots.testbot, docs/TESTBOT.md).
+# LAYOUT FRAME: origin = the start corner, x to the right (towards excavation), y DOWN (towards dump), metres; heading 0 = +x, 90 = down.
+# Tags only in the start zone; no rock list; the walls are not assumed (world.kind learned), so the room may be bigger than `arena`.
+arena: {width: 4.0, height: 3.0}          # smallest floor the course needs; only the picture and the simulator use it
 zones:
-  room: {x: 0.0, y: 0.0, w: 8.0, h: 6.0, color: "#757575", label: "Room"}
-berm: {x: 0.5, y: 5.0, w: 0.5, h: 0.5}
+  start: {x: 0.0, y: 0.0, w: 1.0, h: 1.0, color: "#2e7d32", label: "Starting zone"}
+  excavation: {x: 2.7, y: 0.2, w: 0.6, h: 0.6, color: "#8d6e63", label: "Excavation"}
+  dump: {x: 0.3, y: 1.8, w: 0.6, h: 0.5, color: "#546e7a", label: "Dump"}
+berm: {x: 0.3, y: 1.8, w: 0.6, h: 0.5}    # picture only
 origin_marker: {x: 0.0, y: 0.0}
-start_pose: {x: 4.0, y: 3.0, heading_deg: 0.0, sigma_m: 0.05, sigma_deg: 3.0}
-markers: {}
+start_pose: {x: 0.5, y: 0.5, heading_deg: 0.0, sigma_m: 0.15, sigma_deg: 10.0}
+# EDIT to your tape: centre of each tag (x, y), the way it FACES, height of its centre. size_m = outer black square.
+markers:
+  0: {x: 0.05, y: 0.25, facing_deg: 0.0,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
+  1: {x: 0.05, y: 0.75, facing_deg: 0.0,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
+  2: {x: 0.60, y: 0.05, facing_deg: 90.0, center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces dump
 boxes: []
 obstacles: []
-tasks:
-  ahead: {x: 5.0, y: 3.0, heading_deg: 0.0}       # 1 m ahead of where it stands at Start
-  home:  {x: 4.0, y: 3.0, heading_deg: 0.0}
-mission:
-  mode: tour
-  tour: ["p:ahead", "p:home"]
+tasks: {}
