@@ -381,7 +381,7 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="row"><h2 style="margin:0;flex:1;font-size:18px">Self-test and calibration <span class="small" id="stSum"></span></h2>
     <button class="go" onclick="stPost('run','all')" title="Guided order: passive measurements share one capture window, a failed step blocks the ones that depend on it">Run all (guided)</button>
     <button onclick="post('/api/selftest',{action:'still',turn:$('stTurn').checked}).then(r=>stShowRefusal(r,'still'))" title="Starts at once, asks nothing, about 25 s: IMU drift, tag scatter, depth and the other standing-still measurements at the same time">Standing-still test (all at once)</button>
-    <label class="small" title="No tag in view: the rover turns slowly on the spot, one lap at most, 3 s after saying so"><input type="checkbox" id="stTurn" checked> may turn to find a tag</label>
+    <label class="small" title="No tag in view: the rover turns slowly on the spot, one lap at most, 3 s after saying so. The step Rear camera needs it too: one lap at each distance"><input type="checkbox" id="stTurn" checked> may turn by itself (find a tag, rear camera)</label>
     <button onclick="stPost('quick')" title="Under 2 minutes, asks nothing, moves nothing, changes nothing: re-checks that the calibration still holds">Quick check</button>
     <button onclick="stReport()">Report</button><button onclick="stPost('cancel')">Cancel</button><button onclick="closeST()">Close</button></div>
   <div class="small" id="stHelp" style="margin:6px 0">Steps are listed in the order to do them. A step proposes settings: they apply live, you see before and after, <b>Discard</b> takes one back, <b>Save fixes</b> keeps them.</div>

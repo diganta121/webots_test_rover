@@ -182,6 +182,15 @@ INFO = {
         needs="Wheels raised or clear floor: the test commands a short drive and then stops sending. Operator presses Ready first.",
         measures="Time from the last command the host sent to the moment the wheels stop (measured by the host).",
         proposes="Nothing. The firmware adds its own 300 ms timeout; a failure means check the ESP32 watchdog."),
+    "rear_cal": dict(
+        does="Measures the small camera that looks backwards against the front camera. It finds a tag (turns on the spot if none is in view), then turns one slow lap with stops: the front camera "
+             "measures the tag, half a lap later the rear camera, then the front camera again. After asking once it drives nearer and repeats the lap at one or two more distances. "
+             "The turns come from the gyro and the wheels; no wall is used.",
+        needs="Wheels on the FLOOR, rover 2.5-4 m in front of an upright tag, free floor to the tag and 1 m all round, E-stop in the hand. It TURNS by itself 3 s after it says so (Cancel stops it). "
+              "vision.tag_size_m = the printed tag, and the front camera's position and tilt already measured. camera_rear.enabled: true, verified: false.",
+        measures="Forward, sideways and height of the rear lens, its tilt, direction, field of view and distance scale, each with its uncertainty (95 %). At one height of tag the lens height can look like "
+                 "tilt, and forward like scale: when the pictures cannot separate them it asks for the tape value instead of guessing.",
+        proposes="camera_rear.x_m, y_m, z_m, pitch_deg, yaw_deg, hfov_rad and verified: true, all together or none. Shown first, kept only with Save fixes; used after the rover programs were restarted."),
     "mechanism": dict(
         does="Handshake with the mechanism ESP32 (arm and dump), stage 6 only.",
         needs="Mechanism board connected. Nothing moves.",
@@ -199,6 +208,9 @@ _LIMITS = {
     "imu": lambda c: [f"warn when the yaw wanders more than {c.get('imu_noise_warn_deg', 1.0):g} deg while still"],
     "imu_drift": lambda c: [f"warn above {c.get('drift_warn_deg_min', 3.0):g} deg/min, fail above {c.get('drift_fail_deg_min', 10.0):g} deg/min",
                             f"warn when the two 10 s halves differ by more than {c.get('drift_halves_ratio', 0.5):g} of the larger"],
+    "rear_cal": lambda c: [f"nearest distance {(c.get('rear') or {}).get('near_m', 1.2):g} m, distances at least {c.get('focal_min_spread_m', 0.5):g} m apart",
+                           f"warn, and nothing proposed, when front and rear still differ by more than {(c.get('rear') or {}).get('agree_deg', 2.0):g} deg or "
+                           f"{100 * (c.get('rear') or {}).get('agree_range', 0.06):g} % of the distance"],
     "depth_floor": lambda c: [f"warn above {c.get('floor_rms_warn_m', 0.015) * 1000:.0f} mm flatness (RMS), fail above "
                               f"{c.get('floor_rms_fail_m', 0.03) * 1000:.0f} mm",
                               f"warn when the height scatters more than {c.get('floor_z_spread_m', 0.02) * 1000:.0f} mm between fits",

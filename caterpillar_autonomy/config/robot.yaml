@@ -171,7 +171,7 @@ camera:
 # verified: false its sightings count only after they have agreed with the front camera's position for a while (rear_camera.py).
 camera_rear:
   enabled: false
-  verified: false              # true = position, tilt and hfov_rad below are measured
+  verified: false              # true = position, tilt and hfov_rad below are measured. Self-test 'Rear camera' measures them and sets this (needs enabled: true, then a restart)
   device: auto                 # auto = the first camera that is not the RealSense | a number | a path (/dev/v4l/by-id/...)
   width: 1280
   height: 720
@@ -1856,6 +1856,8 @@ sim:
   turn_sign: 1                 # -1 = the simulated rover turns the OPPOSITE way to the command (swapped sides): tests the turn guards
   camera_true: {}              # the camera the simulator RENDERS when it differs from the config: {hfov_rad, z_m, pitch_deg, x_m, y_m, yaw_deg, tag_size_m, cx_shift_px, cy_shift_px} (tests the calibrations)
   depth_true: {}               # the depth camera mount the simulator RENDERS when it differs from depth.*: {z_m, pitch_deg, x_m, y_m} (tools/calib_sweep.py)
+  rear_camera: false           # the kinematic simulator draws the rear camera's picture too (5 per second; costs time): tests of the self-test 'Rear camera'
+  camera_rear_true: {}         # the rear camera as it REALLY is when it differs from camera_rear: {x_m, y_m, z_m, pitch_deg, yaw_deg, hfov_rad}
   camera_delay_s: 0.0          # frames reach the core this much late (stamped with their ARRIVAL time): tests the 'latency' tuner
   gyro_units: rad              # 'deg' = the simulated firmware sends the gyro in deg/s (tests imu.gyro_scale)
   imu_yaw_scale: 1.0           # simulated IMU heading / gyro that reads this much of the real rotation (0.5 = half): tests the turn check
@@ -1932,6 +1934,13 @@ calibration:
   mask_max_deg: 90             # self-detection mask: more than this many degrees of LiDAR (or depth fraction below) is the world, not the rover
   mask_max_depth_frac: 0.3
   mask_near_warn: 5            # unmasked returns closer than selfmask.lidar_max_m (per scan) that make the check warn
+  rear:                        # self-test 'Rear camera' (autonomy/rear_cal.py). First guesses, UNVERIFIED on the rover
+    near_m: 1.2                # nearest distance to the tag it drives to
+    step_m: 0.9                # longest drive between two distances
+    tape_sigma_m: 0.01         # how exactly a typed tape value is taken
+    agree_deg: 2.0             # front and rear camera must put the tag into the same direction / distance (share) within this, else a warning and nothing is proposed
+    agree_range: 0.06
+    max_misfit: 2.0            # error of the fit in units of the usual errors; above it the pictures contradict each other and nothing is proposed
 
 # ---------------------------------------------------------------- v8 CAL: depth-based marker / field-of-view check (autonomy/tagdepth.py)
 # The depth camera measures the distance to the tag board directly; the tag's PnP range depends on vision.tag_size_m and the focal length.

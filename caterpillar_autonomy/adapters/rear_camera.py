@@ -12,6 +12,8 @@ import os
 import threading
 import time
 
+from autonomy.rear_tags import mount_of
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VO_FIELDS = ("ok", "dx", "dy", "dth", "inliers", "ratio", "speed", "t", "t_prev", "cx", "cy", "reason")
 FIELDS = ("id", "p_robot", "normal_heading", "range_m", "bearing", "quality", "err", "view_angle", "size_px")
@@ -71,7 +73,8 @@ class RearTags:
         try:
             from autonomy.vision import to_gray
             v = self.vo.update(to_gray(self._upright(img)), float(t))
-            return {k: (bool(v[k]) if k == "ok" else v[k] if k == "reason" or v[k] is None else int(v[k]) if k == "inliers" else float(v[k])) for k in VO_FIELDS}
+            return dict({k: (bool(v[k]) if k == "ok" else v[k] if k == "reason" or v[k] is None else int(v[k]) if k == "inliers" else float(v[k])) for k in VO_FIELDS},
+                        mount=mount_of(self.cfg["camera"]))
         except Exception as e:                                          # noqa: BLE001  a second opinion only
             return dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, ratio=0.0, speed=0.0, t=float(t), t_prev=None, cx=None, cy=None, reason=repr(e))
 
@@ -82,8 +85,10 @@ class RearTags:
         from autonomy.vision import to_gray
         img = self._upright(img)
         obs = self.det.observe(to_gray(img), t)
-        return dict(t=float(t), obs=[{k: ([float(v) for v in getattr(o, k)] if k == "p_robot" else int(o.id) if k == "id" else float(getattr(o, k))) for k in FIELDS}
-                                     for o in obs])
+        # corners and picture size: for the self-test 'Rear camera'. mount: what p_robot was computed with (the core compares it with its own settings)
+        return dict(t=float(t), size=[int(img.shape[1]), int(img.shape[0])], mount=mount_of(self.cfg["camera"]), obs=[
+            dict({k: ([float(v) for v in getattr(o, k)] if k == "p_robot" else int(o.id) if k == "id" else float(getattr(o, k))) for k in FIELDS},
+                 corners=[[round(float(v), 3) for v in p] for p in o.corners_px]) for o in obs])
 
 
 class RearCamera:

@@ -57,7 +57,7 @@ from .vo import GroundVO, VisualGyro
 from .stop_memory import BlindWatch, YoloMemory
 from .yolo import ObstacleMap, YoloManager
 from .sensor_guard import SensorGuard
-from .rear_tags import RearTrust, to_obs
+from .rear_tags import RearTrust, same_mount, to_obs
 from .start_fix import StartFix
 from .zones import PoseCheck, ZoneMap
 
@@ -1268,7 +1268,7 @@ class AutonomyCore:
             if vo is not None and vo.get("t") is not None:
                 meas.append(("front", vo_measurement(vo, c, *self._tilt_of(vo.get("t_prev") or vo["t"], vo["t"]))))
             rv = frame.aux.get("rear_vo")
-            if rv and float(rv.get("t") or 0.0) > fz.src["rear"].t:
+            if rv and float(rv.get("t") or 0.0) > fz.src["rear"].t and self._rear_current(rv):
                 a_ = self._tilt_of(rv.get("t_prev") or rv["t"], rv["t"])
                 if rv.get("ok") and (a_[0] > float(c["level_deg"]) or a_[1] > float(c["level_change_deg"]) or not self._ground_level(-1.4)):
                     rv = dict(rv, ok=False, reason="resting: the ground is not level (this camera has no depth)")
@@ -1575,10 +1575,17 @@ class AutonomyCore:
             sp, sy = self.ekf.tag_sigmas(o.range_m)
             self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
 
+    def _rear_current(self, d):
+        """False: the rear camera's program still computes with an older mount than the settings (just calibrated, not restarted): its numbers do not count."""
+        if same_mount(d, self.cfg["camera_rear"]):
+            return True
+        self._event_once("rearmount", "rear camera: its position or field of view was changed; it is NOT used until the rover programs are restarted", "WARN", "vision", 60.0)
+        return False
+
     def _rear(self, frame):
         """Tag sightings of the camera that looks backwards (adapters/rear_camera.py)."""
         d = frame.aux.get("rear_tags")
-        if not d or self.rear_trust is None or d["t"] <= self._rear_t:
+        if not d or self.rear_trust is None or d["t"] <= self._rear_t or not self._rear_current(d):
             return
         t = self._rear_t = float(d["t"])
         far = self.tagh.c["max_range_m"] if self.start_fix is None and self.ekf.initialised and self._joint(t) else self.cfg["ekf"]["tag_max_range_m"]      # as in _use_tags
@@ -1590,10 +1597,10 @@ class AutonomyCore:
         delta = self.hist.delta(t)
         obs = [self._obs_now(o, delta) for o in raw]
         self.rear_obs = obs
-        if not self.rear_trust.verified and self.ekf.initialised and self.start_fix is None:
+        if self.ekf.initialised and self.start_fix is None:
             for o in obs:
                 if self.rear_trust.check(o, self.cfg["markers"][o.id], [float(v) for v in self.ekf.x[:3]], self.pose_found and self.ekf.pos_std < 0.15):
-                    self._event(self.rear_trust.text, "INFO" if self.rear_trust.ok else "WARN", "vision")
+                    self._event(self.rear_trust.text or "rear and front camera agree again", "INFO" if self.rear_trust.ok and not (self.rear_trust.verified and self.rear_trust.text) else "WARN", "vision")
         if self.rear_trust.ok:
             self._event_once("rearuse", "rear camera: its tag sightings are used for the position", "INFO", "vision", 60.0)
             self._use_tags(raw, obs, delta, t)

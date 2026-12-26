@@ -20,6 +20,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 **P0, before the rover drives by itself**
 - [ ] 🔴 [R] Direction check, each encoder alone, 2 m tape drive in both directions and under load (`counts_per_rev` 4096, speed was 2.3 x the command)
 - [ ] 🔴 [R] Camera bracket stiff, then height, pitch, roll, x, y by tape; put it back once and measure again; tags readable from the start zone and from 4 - 8 m
+- [ ] 🔴 [R] Rear camera: run the self-test 'Rear camera' (USAGE.md 6.1; first measure the front camera), check forward / sideways / height by tape, save, restart, then it is on (`camera_rear.verified`)
 - [ ] 🔴 [R] IMU: units of the accelerometer, six resting positions, a known tilt, age of the samples at picture time
 - [ ] 🔴 [R] E-STOP, CH5, power cut-off, USB pulled out, board reset, each tried once with raised wheels
 - [ ] 🔴 [R] Stop test at a real hole and a low rock, with `--floor-map record` until it is passed
