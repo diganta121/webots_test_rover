@@ -1826,8 +1826,8 @@ arm:
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
 # ---------------------------------------------------------------- competition rules (docs/NO_WALLS.md; tools/no_wall_proof.py shows what is off)
 competition:
-  no_walls: false              # true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
-                               # in front of the safety check. The rules forbid it. true in profiles.hardware; false in the simulators for now.
+  no_walls: false              # (--no-walls or env CATERPILLAR_NO_WALLS=1 sets true, whatever a file says.) true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
+                               # in front of the safety check. The rules forbid using them. false everywhere since 2026-12-26 (owner).
                                # A wall the depth camera really sees still stops the rover, like any rock.
   keep_in_box: false           # the route planner prefers to stay inside the drawn arena size, judged only by the rover's own position. No sensing, no stop.
                                # OFF until the judges have said that this is allowed
@@ -2075,6 +2075,37 @@ platforms:
     camera: {backend: v4l2}
   windows: {}
 
+# ---------------------------------------------------------------- other robots on the hardware profile
+# `bash scripts/rover.sh up hw --bot testbot` or `python main_real.py --bot testbot`. On top of profiles.hardware, so all safety rules stay.
+# What the dashboard saves goes into the block `testbot:` of user_overrides.yaml, never into the rover's `hardware:`. docs/TESTBOT.md
+bots:
+  testbot:                     # small temporary bot (owner 2026-12-26): Delta2C LiDAR on the sensor ESP32 + FPV camera on a USB receiver, 2 motor channels (motor_esp32_test)
+    stage: 5
+    features: {imu: true, encoders: false, mechanism: false, lidar: true}       # imu: the BNO055 on the sensor board (found 2026-12-26)
+    robot:
+      wheel_radius_m: 0.025    # owner: 5 cm wheels
+      track_width_m: 0.10      # owner, wheel to wheel. CALIBRATE: skid steering turns as if it were wider (self-test 'Turn direction and size')
+      length_m: 0.30           # owner: 30 x 15 x 10 cm
+      width_m: 0.15
+      v_max_mps: 0.12
+      w_max_rad_s: 0.8
+    hardware: {motor_port: auto, lidar_port: auto, lidar_baud: 921600, camera_name: "USB Video", pwm_min: 70, full_pwm_speed_mps: 0.30}   # CALIBRATE the last two
+    lidar: {kind: delta2c, x_m: 0.0, y_m: 0.0, yaw_deg: 0.0, mirror: false, min_range_m: 0.15, max_range_m: 4.0, footprint_mode: real}     # CALIBRATE place, yaw_deg, mirror
+    camera: {source: webcam, width: 640, height: 480, fps: 30, hfov_rad: 1.60, x_m: 0.12, y_m: 0.0, z_m: 0.10, pitch_deg: 0.0}  # GUESSED. CALIBRATE all (tools/calibrate_camera.py)
+    camera_rear: {enabled: false}
+    depth: {enabled: false}
+    terrain: {enabled: false, use: {planner: false, safety: false, speed: false}, route: {enabled: false}}     # all of this needs a depth camera
+    map3d: {enabled: false}
+    stvl: {enabled: false}
+    vo: {enabled: false, use_for_odometry: false}
+    yolo: {enabled: false}
+    odometry: {fuse: {steer: false}}
+    imu: {source: bno055, gyro_scale: 0.017453}      # this board sends deg/s (steps of 1/16, measured 2026-12-26)
+    world: {arena_file: config/arena_testbot.yaml, kind: learned, learned: {box: [-2.0, -2.0, 12.0, 10.0]}}    # an unknown room, no tags needed
+    competition: {no_walls: false}      # an ordinary room: no encoders and no tags, so matching the LiDAR to the room is its only position
+    memory: {dir: data_testbot}
+    mission: {mode: tour, zones: {enabled: false}}
+
 # ---------------------------------------------------------------- profiles
 profiles:
   webots:
@@ -2099,7 +2130,7 @@ profiles:
       speed_factor: 1.0        # simulated / real seconds of the ROS runs (tools/zone_eval.py --speed-factor); 1.0 = real time. Never read on the rover (autonomy/simspeed.py)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
-    competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)
+    competition: {no_walls: false}      # owner 2026-12-26: "use walls". NOT ALLOWED in a CAC 2027 run (autonomy rules 3 and 4): start those with --no-walls
     # Owner 2026-12-25: what the good Webots runs needed is ON here too: terrain.use + route, ekf.tag_heading, odometry.fuse.steer, explorer.ladder.stand,
     # safety.sweep, the time bank. All UNVERIFIED on the real rover. Switch one off: same key under `hardware:` in config/user_overrides.yaml.
     # Still OFF: rockmap and jam (bad results in Webots), rear camera (not measured), the mechanism (features.mechanism).
@@ -2180,6 +2211,7 @@ profiles:
       imu_baud: 115200
       mechanism_baud: 115200
       camera_index: 0
+      camera_name: ""          # Linux: take the webcam whose name contains this (v4l2-ctl --list-devices) instead of camera_index. "" = by index
     slam: {max_match_range_m: 3.8}
     # IMU: fused = the D435i IMU and the BNO055 both drive the yaw rate (IMU_FUSION.md). Each one alone is the fallback when the other is silent.
     # No magnetometer anywhere (rulebook). Set source: bno055 to go back to the sensor board alone.

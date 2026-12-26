@@ -9,6 +9,7 @@ Nothing moves until the brain commands it (GUI Start). Ctrl+C stops the motors a
 controller runs the same IoServer (environment CATERPILLAR_IO_SERVER=1).
 """
 import argparse
+import json
 import os
 import signal
 import sys
@@ -17,7 +18,7 @@ import time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from autonomy.config import load_config                    # noqa: E402
+from autonomy.config import deep_merge, load_config                    # noqa: E402
 from autonomy.ioserver import IoServer                     # noqa: E402
 from autonomy.ros_profile import ros_overrides             # noqa: E402
 from autonomy.runinfo import start_lines                   # noqa: E402
@@ -34,7 +35,8 @@ def build(args, log=print):
         return cfg, SimIO(cfg, seed=args.seed), "webots", stage, "source"
     from adapters.hardware import HardwareIO
     ov = ros_overrides("hw")
-    ov["hardware"] = {}
+    ov = deep_merge(ov, json.loads(os.environ.get("CATERPILLAR_OVERRIDES") or "{}"))       # the same as the ROS nodes read (caterpillar_ros/common.py), e.g. the ports
+    ov.setdefault("hardware", {})
     for flag, key in ((args.motor_port, "motor_port"), (args.lidar, "lidar_port"), (args.imu_port, "imu_port"), (args.mech_port, "mechanism_port")):
         if flag:
             ov["hardware"][key] = flag

@@ -1,6 +1,8 @@
 """tools/sim_queue.py: 1 to 4 simulators at a time, more than one only when the computer has room."""
 import os
 import sys
+import json
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,6 +37,16 @@ class MayStartTests(unittest.TestCase):
         self.assertIn("SLOW", Q.marks("FAIL easy3:9x5 ... speed=0.58 berm=[]", 0, 0.9))
         self.assertIn("OVERLOADED", Q.marks("FAIL ... speed=0.95", 11, 0.9))
         self.assertEqual(Q.marks("no result line", 0, 0.9), "")                      # a run that broke off has no speed
+
+    def test_a_stop_from_outside_is_marked_and_the_stop_at_the_end_is_not(self):
+        for stop_t, want in ((39.3, 39.3), (598.0, None), (None, None)):
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "zeval_x", "logs"))
+                rows = [(1.0, "mission start"), (600.0, "end")] + ([] if stop_t is None else [(stop_t, "mission stop")])
+                with open(os.path.join(d, "zeval_x", "logs", "a.jsonl"), "w") as fh:
+                    for t, msg in sorted(rows):
+                        fh.write(json.dumps(dict(id=1, t=t, wall="04:55:24", msg=msg)) + "\n")
+                self.assertEqual(Q.stopped_from_outside(d), want)
 
     def test_the_probes_answer(self):
         self.assertGreater(Q.free_mb(), 10.0)
