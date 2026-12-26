@@ -2,6 +2,10 @@
 
 Format: date - question - votes (seat: option, confidence) - result - undo - look again. How: `docs/agents/COUNCIL.md`.
 
+## 2026-12-26 Walls (owner)
+Owner: "use walls". Rover, simulators and test bot use them by default. The rulebook forbids it for mapping, navigation and collision avoidance (autonomy rules 3 and 4;
+the owner was told). `--no-walls` (or `CATERPILLAR_NO_WALLS=1`) = a run by the rules, nothing can switch the walls on again; `tools/no_wall_proof.py` proves that mode.
+
 ## 2026-12-25 - open, for the owner
 - **Walls.** The rules forbid using them; `ekf.wall_fix` and `arena_edge.virtual_walls` do. Every Webots pass up to today had wall fixes available. No vote taken:
   a competition rule is not up for a vote. Next step: runs with clear walls and both switches off.

@@ -563,6 +563,7 @@ cmd_up() {
       --floor-map) floor_map="${2:-}"; shift 2 ;;     # record | steer, one run only (needs --nav explorer)
       --stage) stage="${2:-}"; shift 2 ;;
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
+      --no-walls) export CATERPILLAR_NO_WALLS=1; shift ;;    # competition run: the arena walls are used for nothing
       --bot) export CATERPILLAR_BOT="${2:-}"; shift 2 ;;     # hw: another robot of robot.yaml bots:, e.g. testbot
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
       *) die "unknown option: $1" ;;

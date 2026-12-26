@@ -1802,8 +1802,8 @@ arm:
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
 # ---------------------------------------------------------------- competition rules (docs/NO_WALLS.md; tools/no_wall_proof.py shows what is off)
 competition:
-  no_walls: false              # true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
-                               # in front of the safety check. The rules forbid it. true in profiles.hardware; false in the simulators for now.
+  no_walls: false              # (--no-walls or env CATERPILLAR_NO_WALLS=1 sets true, whatever a file says.) true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
+                               # in front of the safety check. The rules forbid using them. false everywhere since 2026-12-26 (owner).
                                # A wall the depth camera really sees still stops the rover, like any rock.
   keep_in_box: false           # the route planner prefers to stay inside the drawn arena size, judged only by the rover's own position. No sensing, no stop.
                                # OFF until the judges have said that this is allowed
@@ -2078,8 +2078,7 @@ bots:
     odometry: {fuse: {steer: false}}
     imu: {source: bno055, gyro_scale: 0.017453}      # this board sends deg/s (steps of 1/16, measured 2026-12-26)
     world: {arena_file: config/arena_testbot.yaml, kind: learned, learned: {box: [-2.0, -2.0, 12.0, 10.0]}}    # an unknown room, no tags needed
-    competition: {no_walls: false}      # ONLY this bot, in an ordinary room: no encoders and no tags, so matching the LiDAR to the room is its only position.
-                               # The rover keeps no_walls: true (profiles.hardware); tests/test_testbot.py fails if this ever reaches it
+    competition: {no_walls: false}      # an ordinary room: no encoders and no tags, so matching the LiDAR to the room is its only position
     memory: {dir: data_testbot}
     mission: {mode: tour, zones: {enabled: false}}
 
@@ -2106,7 +2105,7 @@ profiles:
       control_period_ms: 64    # vision + control step (multiple of basicTimeStep)
       imu_yaw_offset_deg: 37.0 # emulate a real IMU whose zero is arbitrary at power-up
   hardware:
-    competition: {no_walls: true}       # the rule: walls may not be used, and we must prove it (tools/no_wall_proof.py)
+    competition: {no_walls: false}      # owner 2026-12-26: "use walls". NOT ALLOWED in a CAC 2027 run (autonomy rules 3 and 4): start those with --no-walls
     # Owner 2026-12-25: what the good Webots runs needed is ON here too: terrain.use + route, ekf.tag_heading, odometry.fuse.steer, explorer.ladder.stand,
     # safety.sweep, the time bank. All UNVERIFIED on the real rover. Switch one off: same key under `hardware:` in config/user_overrides.yaml.
     # Still OFF: rockmap and jam (bad results in Webots), rear camera (not measured), the mechanism (features.mechanism).

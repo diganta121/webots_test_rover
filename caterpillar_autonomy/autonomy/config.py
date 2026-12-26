@@ -231,6 +231,8 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
     from .world import inject_world
     changed["code"] = changes(raw, overrides)
     raw["_changes"] = changed
+    if os.environ.get("CATERPILLAR_NO_WALLS") == "1":    # --no-walls: a run by the competition rules, nothing may switch the walls on again
+        overrides = deep_merge(overrides or {}, {"competition": {"no_walls": True}})
     raw = deep_merge(raw, overrides or {})        # first: so world.flip_* and memory.* overrides reach the world builder
     _arena_memory_dir(raw, overrides)
     inject_world(raw)

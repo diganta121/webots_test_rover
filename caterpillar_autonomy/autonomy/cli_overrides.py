@@ -23,6 +23,7 @@ def add_config_args(ap):
     ap.add_argument("--yolo", action="store_true", help="enable YOLO rock / crater detection")
     ap.add_argument("--vo", action="store_true", help="enable visual odometry (measured; see vo.use_for_odometry)")
     ap.add_argument("--host", default=None, help="dashboard bind address, e.g. 0.0.0.0 for phone access")
+    ap.add_argument("--no-walls", action="store_true", help="competition run: the arena walls are used for nothing (CAC 2027 autonomy rules 3 and 4)")
     ap.add_argument("--port", type=int, default=None, help="dashboard port (default 8765; another one when a simulator run uses it)")
     ap.add_argument("--telemetry", action="store_true", help="stream the data to ground stations (telemetry.* in robot.yaml, TELEMETRY.md)")
     ap.add_argument("--telemetry-host", default=None, help="telemetry bind address (default 127.0.0.1; 0.0.0.0 = the LAN, trusted network only)")
@@ -35,6 +36,8 @@ def overrides_from_args(a):
     """Parsed flags -> the `overrides` dict of autonomy.config.load_config."""
     if getattr(a, "bot", None):
         os.environ["CATERPILLAR_BOT"] = a.bot                # read by load_config, also in every later reload and child process
+    if getattr(a, "no_walls", False):
+        os.environ["CATERPILLAR_NO_WALLS"] = "1"
     ov = {"hardware": {}, "dashboard": {}}
     if a.motor_port:
         ov["hardware"]["motor_port"] = a.motor_port

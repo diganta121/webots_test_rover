@@ -20,7 +20,6 @@ class TestBotTests(IsolatedTest):
         c = load_config(profile="hardware")
         self.assertEqual((c["bot"], c["lidar"]["kind"], c["memory"]["dir"]), ("", "rplidar", os.environ["CATERPILLAR_DATA_DIR"]))
         self.assertGreater(c["robot"]["width_m"], 0.4)
-        self.assertTrue(c["competition"]["no_walls"], "the rover must never use walls, whatever the test bot may do")
         self.assertNotIn("bots", c)
 
     def test_the_bot_has_its_own_size_and_sensors_but_the_hardware_rules(self):
