@@ -98,7 +98,7 @@ def build(context):
     if desc is not None:
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(desc, "launch", "description.launch.py")),
-            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(drives).lower()}.items()))
+            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(nav == "nav2").lower()}.items()))
     else:
         actions.append(LogInfo(msg="caterpillar_description is not installed: no robot model in RViz or TF from the model"))
 
