@@ -57,6 +57,7 @@ META = {
     "motors": dict(deps=["links", "rc"], mode="move", quick=False, passive=False, est_s=20, todo="Wheels lifted, power cut-off in reach: a swapped or reversed side is fixed in hardware.swap_sides / invert_*."),
     "turn_check": dict(deps=["motors", "imu_axes"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor 1 m around the rover; a wrong direction / size is fixed by invert_turn / yaw_scale."),
     "turn_cal": dict(deps=["turn_check"], mode="move", quick=False, passive=False, est_s=40, todo="Open floor, rover on its normal surface."),
+    "rear_cal": dict(deps=["camera", "imu", "turn_check"], mode="move", quick=False, passive=False, est_s=170, todo="Rover 2.5-4 m in front of an upright tag of the size in vision.tag_size_m, free floor to the tag and 1 m all round. The front camera must be measured first ('Depth camera floor calibration')."),
     "watchdog": dict(deps=["motors"], mode="move", quick=False, passive=False, est_s=5, todo="The motor firmware must stop within its timeout when commands stop: check the ESP32 watchdog."),
     "mechanism": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=3, todo="Connect the mechanism ESP32 (stage 6) and set its servo limits."),
     # the two steps below had no META entry (default mode / no 'what to do' text): added with the detail panel (v10 GUI)
@@ -68,6 +69,10 @@ META = {
 
 class Cancelled(Exception):
     pass
+
+
+class NotMeasured(Exception):
+    """A step ends without a result; the text says why, in plain words."""
 
 
 # Full self-test without hands (v10 GUI): a step is UNATTENDED when it can run with nobody at the rover: no placing of objects or tags, no
@@ -149,6 +154,8 @@ class SelfTest:
          "Fixes encoders.invert; optionally measures encoders.counts_per_rev from a hand-turned wheel. (motor_esp32_v2 ENC lines)", "encoders"),
         ("turn_check", "Turn direction and size", "Turns LEFT 90 deg, then RIGHT 90 deg, slowly, and measures it with the IMU, the gyro and a tag: wrong direction (invert_turn / yaw_sign), wrong size (yaw_scale / gyro_scale), stop lag.", None),
         ("turn_cal", "Search-turn PWM calibration", "Ramps the pivot PWM until the rover turns. Sets search.turn_pwm and the turn rate.", None),
+        ("rear_cal", "Rear camera (position, tilt, field of view)", "Turns slowly on the spot, one lap at each of 2-3 distances: the front camera measures a tag, the rear camera the same tag after half a lap. "
+         "Sets camera_rear.x_m, y_m, z_m, pitch_deg, yaw_deg, hfov_rad and verified. Starts by itself 3 s after saying so; asks before it drives nearer.", "camera"),
         ("watchdog", "Command watchdog", "Motors must stop when commands stop arriving.", None),
         ("mechanism", "Mechanism board", "Handshake with the arm/dump ESP32 (stage 6).", "mechanism"),
         ("auto_check", "Automatic check (motors, encoders, IMU, cameras)", "Small moves by itself (about 20 s): finds mixed-up or reversed motors, dead or wrong encoders, a silent or "
@@ -180,6 +187,7 @@ class SelfTest:
         self.mode = None                 # "all" | "quick" | "step" while running
         self.auto_answer = None          # tests: callable(text, options) -> answer, answers every prompt automatically
         self.on_tick = None              # called in every control tick while the automatic check runs (autocheck_run.py: its motion guard)
+        self._spot_deg = self._looked_deg = 0.0      # degrees turned at this spot / while looking for a tag (rear camera step)
         self.may_turn = True             # standing-still stop: may the rover turn on the spot to find a tag
         self.allow_small = False         # full self-test: may the unattended steps pivot the rover by 20-35 degrees (see MOTION_ANSWERS)
         self.last_refusal = ""           # why the last run / full request was not started ("" = it was)
@@ -237,13 +245,14 @@ class SelfTest:
     def step(self, sid):
         return next(s for s in self.steps if s["id"] == sid)
 
-    def run(self, sid="all", quick=False, resume=False):
+    def run(self, sid="all", quick=False, resume=False, turn=True):
         """resume=True (guided run of everything): steps that already PASSED in this session are not repeated (saves the time of a
-        re-run after a skip, a failed step or a cancel); a failed / skipped / pending step runs again."""
+        re-run after a skip, a failed step or a cancel); a failed / skipped / pending step runs again. turn=False: no step turns the rover without asking."""
         if self.worker and self.worker.is_alive():
             self.last_refusal = "a self-test is already running: cancel it first"
             return False
         self.last_refusal = ""
+        self.may_turn = bool(turn)
         self._cancel = False
         self.mode = "quick" if quick else (sid if sid in ("all", "still") else "step")
         self.app.core.stop()
@@ -265,6 +274,7 @@ class SelfTest:
         self._cancel = False
         self.mode = "full"
         self.allow_small = bool(allow_small)
+        self.may_turn = True
         self.full_result = None
         self.app.core.stop()                             # as run(): no mission drives the rover while the self-test runs
         self.worker = threading.Thread(target=self._run_full, daemon=True, name="selftest")
@@ -273,9 +283,7 @@ class SelfTest:
 
     def run_still(self, turn=True):
         """All standing-still measurements at once, in front of a tag the rover looks for itself (STILL). Starts at once, asks nothing. turn=False: it never turns."""
-        if not (self.worker and self.worker.is_alive()):
-            self.may_turn = bool(turn)
-        return self.run("still")
+        return self.run("still", turn=turn)
 
     def _run_full(self):
         try:
@@ -519,6 +527,7 @@ class SelfTest:
             if self._cancel:
                 raise Cancelled()
             turned += abs(math.degrees(tr["turned"]))
+            self._looked_deg = turned
             tag = self._see_tag(0.6)
             if best is None or tag is not None and abs(tag[0] - 2.0) < abs(best[0] - 2.0):
                 best = tag or best
@@ -527,7 +536,7 @@ class SelfTest:
         if not good(tag):
             return None, f"no tag between 0.7 and {far:g} m in one turn" + (f" (tag {best[2]} is {best[0]:.1f} m away)" if best else "")
         if abs(tag[1]) > math.radians(12.0):
-            self._pivot(math.degrees(tag[1]), rate=0.3, settle_s=0.6)
+            self._looked_deg = turned + abs(math.degrees(self._pivot(math.degrees(tag[1]), rate=0.3, settle_s=0.6)["turned"]))
             tag = self._see_tag(1.5)
         return tag, f"found after turning {turned:.0f} deg" if tag else "lost again while turning towards it"
 
@@ -588,8 +597,6 @@ class SelfTest:
                 if s["needs_you"]:
                     s["status"], s["msg"], s["data"], s["changes"], s["todo"] = SKIPPED, "skipped: needs you. " + META[s["id"]]["todo"], {}, [], ""
                     s["ran_at"] = None
-            if sid != "still":
-                self.may_turn = True
             if sid == "still":
                 live = [s for s in self.steps if s["id"] in STILL and s["status"] != DISABLED]
                 if live:
@@ -2124,6 +2131,302 @@ class SelfTest:
         self.fix("camera.yaw_deg", new)
         return PASS, (f"tag bearing was {b:+.2f} deg: camera.yaw_deg {old} -> {new} (live now; run again to check). "
                       f"Tag normal is {nrm:+.0f} deg off square"), info
+
+    # ------------------------------------------------------------------ rear camera: mount and field of view from a tag the front camera sees first
+    def _front_known(self):
+        """Why the front camera cannot serve as the measure for the rear one; "" = it can. Its mount must have been measured on this rover."""
+        if not (self.is_hw or hasattr(self.app.io, "health_links")) or self.is_webots:
+            return ""                                                   # a simulator draws the front picture with the mount in the settings
+        from . import calreport
+        led, cfg = calreport.load_ledger(self.app.cfg), self.app.cfg
+        ok = any(k in led for k in ("camera.pitch_deg", "depth.pitch_deg")) or any(self.step(i)["status"] == PASS for i in ("depth_floor", "cam_mount"))
+        if not ok:
+            return ("the front camera's tilt and height were never measured on this rover, and the rear camera is measured against it. Run "
+                    "'Depth camera floor calibration' first and press Save fixes")
+        if self._one_device() and not (cfg.get("realsense_mount") or {}).get("x_verified"):
+            return ("the front camera's place on the rover is not measured, and the rear camera is measured against it. Measure with a tape how far its lens is ahead of the "
+                    "middle of the wheelbase and how far left of the centre line, set realsense_mount.x_m, y_m and x_verified: true, and start the rover programs again")
+        return ""
+
+    @staticmethod
+    def _whole(corners, w, h):
+        """The tag AND a bit of the white around it are in the picture: cut off there, the detector puts the corners several pixels off."""
+        c = np.asarray(corners, float).reshape(4, 2)
+        side = float(np.mean(np.hypot(*(c - np.roll(c, 1, axis=0)).T)))
+        across, up = min(c[:, 0].min(), (w - c[:, 0]).min()), min(c[:, 1].min(), (h - c[:, 1]).min())
+        return across >= max(0.12 * side, 0.0125 * w) and up >= max(0.05 * side, 0.0125 * w)        # across: the white is 1/8 of the side wide
+
+    def _nearest_whole(self, v, rng, near):
+        """Smallest distance (not under `near`) at which the front camera still shows the whole tag of the view v, taken at `rng`: up and down, rover level."""
+        cam, cc, size = self.app.core.cam, self.app.cfg["camera"], float(self.app.cfg["vision"]["tag_size_m"])
+        x, pitch = float(cc["x_m"]), math.radians(float(cc.get("pitch_deg") or 0.0))
+        ups = [(rng - x) * math.tan(-math.atan(float(b)) - pitch) for b in (v["uv"][:2, 1].min(), v["uv"][2:, 1].max())]       # upper, lower edge above the lens (m)
+        while near < rng:
+            top, low = (cam.cy - cam.fy * math.tan(math.atan2(u, near - x) + pitch) for u in ups)
+            if min(top, cam.height - low) >= max(0.07 * cam.fx * size / (near - x), 0.015 * cam.width):
+                break
+            near += 0.05
+        return near
+
+    def _rear_views(self, cam, tid, n=8, timeout=5.0):
+        """The four corners of tag `tid` on the picture plane (median of n NEW pictures of the standing rover), or None: dict(uv, f, n)."""
+        from .rear_cal import upright
+        from .vision import CameraModel
+        core, rows, last, model = self.app.core, [], None, None
+        self.sleep(0.4)                                                 # a picture on its way was taken while it still turned
+        t0 = self.now()
+        while len(rows) < n and self.now() - t0 < timeout:
+            self.sleep(0.03)
+            if cam == "front":
+                obs = core.obs_all
+                if obs is last:
+                    continue
+                last, model = obs, core.cam
+                c = next((o.corners_px for o in obs or () if o.id == tid and o.t >= t0 and len(o.corners_px) == 4), None)
+            else:
+                d = (getattr(self.app.last_frame, "aux", None) or {}).get("rear_tags")
+                if not d or d["t"] == last or d["t"] < t0:
+                    continue
+                last = d["t"]
+                if model is None:
+                    from adapters.rear_camera import ROOT, rear_cfg
+                    model = CameraModel.from_config(rear_cfg(self.app.cfg), ROOT)
+                    if d.get("size") and tuple(d["size"]) != (model.width, model.height):
+                        model.resize_to(*d["size"])
+                c = next((o.get("corners") for o in d["obs"] if o["id"] == tid and len(o.get("corners") or ()) == 4), None)
+            if c is not None and self._whole(c, model.width, model.height):
+                rows.append(upright(c))
+        if len(rows) < max(3, n // 2):
+            return None
+        px = np.median(np.array(rows), axis=0)
+        if model.distorted and not self.app.cfg["vision"].get("undistort", True):
+            uv = np.array([model.normalize(u, v)[:2] for u, v in px], float).reshape(4, 2)
+        else:                                                           # corners come from the straightened picture
+            uv = (px - [model.cx, model.cy]) / [model.fx, model.fy]
+        return dict(uv=uv, f=float(model.fx), n=len(rows), half=math.atan2(model.width / 2.0, model.fx))
+
+    def _guarded_pivot(self, deg):
+        """_pivot inside the turning allowed at one spot; raises NotMeasured when the rover does not do it. Returns the measured degrees."""
+        c, cap = self.app.core, float(self.app.cfg["search"].get("spin_cap_deg", 720.0))
+        if self._spot_deg + abs(deg) > min(cap, 720.0):
+            raise NotMeasured(f"the {min(cap, 720.0):.0f} deg of turning allowed at one spot are used up (it searched for the tag first). Start it with a tag straight ahead")
+        why, get, t0, d0 = {}, self._yaw_unwrapped(), self.now(), c.dist_total
+        get()
+
+        def stop():
+            if c.dist_total - d0 > 0.25:
+                why["w"] = "it drove instead of turning: run 'Motor mapping' first"
+            elif self.now() - t0 > 3.0 and abs(get() or 0.0) < math.radians(min(4.0, abs(deg) / 2.0)):
+                why["w"] = "it did not turn (blocked, stuck, E-STOP or manual mode?)"
+            return self._cancel or bool(why)
+        tr = self._pivot(deg, stop=stop)
+        if self._cancel:
+            raise Cancelled()
+        self._spot_deg += abs(math.degrees(tr["turned"]))
+        if why or tr["status"] != "ok":
+            raise NotMeasured("the turn was not finished: " + (why.get("w") or f"{tr['status']}. Something may be in the way; else run 'Turn direction and size'"))
+        return math.degrees(tr["turned"])
+
+    def _rear_lap(self, s, k, tid, rng, views):
+        """One lap on the spot in front of the tag: front views, rear views at half the lap, front views again."""
+        core, size = self.app.core, float(self.app.cfg["vision"]["tag_size_m"])
+        cc, r = self.app.cfg["camera"], self.app.cfg["camera_rear"]
+        def turn(c, off, th):
+            """Degrees to turn left until the tag is `off` degrees left of this camera's axis (a lens beside the centre line sees it elsewhere)."""
+            for _ in range(6):
+                a = math.radians(th)
+                b = math.degrees(math.atan2(-rng * math.sin(a) - float(c["y_m"]), rng * math.cos(a) - float(c["x_m"]))) - float(c.get("yaw_deg") or 0.0)
+                th += wrap180(b - off)
+            return th
+        half = math.degrees(math.atan2(size / 2.0, max(rng - float(cc["x_m"]), 0.3)))
+        front = max(5.0, min(20.0, math.degrees(math.atan2(core.cam.width / 2.0, core.cam.fx)) - half - 9.0))
+        rear = max(5.0, min(18.0, math.degrees(float(r["hfov_rad"])) / 2.0 - half - 6.0))                 # 6: its direction is not known yet
+        plan = [("front", 0.0), ("front", turn(cc, -front, 10.0))] + [("rear", turn(r, off, 180.0)) for off in (rear, 0.0, -rear)]
+        plan += [("front", 360.0 + turn(cc, front, -10.0)), ("front", 360.0)]
+        at, got = 0.0, dict(front=0, rear=0)
+        for i, (cam, goal) in enumerate(plan):
+            if goal - at > 4.0:                                         # less is within the tolerance of a turn
+                at += self._guarded_pivot(goal - at)
+            v = self._rear_views(cam, tid)
+            while v is None and i in (2, 5) and at + 14.0 < plan[i + 1][1]:      # the tag should be at the left edge now and is still outside: a little further brings it in
+                at += self._guarded_pivot(7.0)
+                v = self._rear_views(cam, tid)
+            s["msg"] = f"distance {k + 1}: {at:.0f} of 360 deg, tag {tid} " + ("not seen" if v is None else "measured") + f" by the {cam} camera"
+            if v is None and cam == "front" and goal == 0.0:
+                raise NotMeasured(f"the front camera lost tag {tid} at {rng:.1f} m")
+            if v is not None:
+                got[cam] += 1
+                views.append(dict(v, station=k, cam=cam, pose=tuple(float(a) for a in core.hist.pose_at(math.inf)), turned=math.radians(at)))
+        if got["rear"] < 2:
+            raise NotMeasured(f"the rear camera saw tag {tid} in {got['rear']} of 3 directions at {rng:.1f} m. Look at its picture (Sensors tab): dark, blurred, upside down "
+                              "(camera_rear.rotate_180), covered, or tilted so far that the tag is outside?")
+        if got["front"] < 2:
+            raise NotMeasured(f"the front camera saw tag {tid} in only {got['front']} of 4 directions at {rng:.1f} m")
+
+    def _drive_nearer(self, tid, rng, goal):
+        """Straight towards the tag until it is `goal` away, through the core's safety stop. Returns why it ended early, "" = arrived."""
+        core, d0, seen, last, why = self.app.core, self.app.core.dist_total, self.now(), None, ""
+        end = self.now() + (rng - goal) / 0.12 * 1.6 + 4.0
+        core.override = (0.12, 0.0, 1e18)
+        try:
+            while True:
+                self.sleep(0.05)
+                obs = core.obs_all
+                if obs is not last:
+                    last = obs
+                    o = next((o for o in obs or () if o.id == tid), None)
+                    if o is not None:
+                        seen = self.now()
+                        if o.range_m <= goal:
+                            break
+                if core.dist_total - d0 > rng - goal + 0.25:
+                    why = "it drove further than planned"
+                elif self.now() - seen > 1.5:
+                    why = "the tag went out of view"
+                elif self.now() > end:
+                    why = "it did not get there" + (f": the safety stop held it ({core.safety.info.get('limit')})" if core.safety.info.get("blocked") or core.safety.info.get("held") else
+                                                    " (blocked, stuck, E-STOP or manual mode?)")
+                if why:
+                    break
+        finally:
+            core.override = (0.0, 0.0, 1e18)
+            if not self._cancel:
+                self.sleep(0.8)
+            core.override = None
+        if core.dist_total - d0 > 0.1:
+            self._spot_deg = 0.0                                        # another spot
+        return why
+
+    def t_rear_cal(self, s):
+        """Mount, lens and distance scale of the rear camera: autonomy/rear_cal.py solves, this turns the rover and collects. Applies nothing before the end."""
+        from . import rear_cal
+        core, cfg = self.app.core, self.app.cfg
+        rc, cal = cfg.get("camera_rear") or {}, (cfg.get("calibration") or {}).get("rear") or {}
+        if not core.f["camera"]:
+            return SKIPPED, "camera feature off"
+        if not rc.get("enabled"):
+            return SKIPPED, ("the rear camera is off. To measure it: put camera_rear: {enabled: true} into config/user_overrides.yaml, leave verified: false, start the rover programs "
+                             "again and run this step")
+        why = self._front_known()
+        if why:
+            return FAIL, "not started: " + why
+        d = (getattr(self.app.last_frame, "aux", None) or {}).get("rear_tags")
+        if d is None and hasattr(self.app.io, "sim"):
+            return SKIPPED, "this simulator draws no rear picture (sim.rear_camera)"
+        if d is None or self.now() - d["t"] > 3.0:
+            return FAIL, "not started: no pictures from the rear camera. Check its cable and the problems list"
+        if not self.may_turn:
+            return SKIPPED, "it was told not to turn (tick 'may turn'): this step turns the rover on the spot"
+        if not core.f["motion"] or self._yaw_unwrapped()() is None:
+            return FAIL, "not started: it cannot turn by itself (motion off, or no IMU heading)"
+        near, spread = float(cal.get("near_m", 1.2)), float(cfg["calibration"].get("focal_min_spread_m", 0.5))
+        views, dist, short = [], [], ""
+        s["msg"] = "looking for a tag"
+        try:
+            self._spot_deg = self._looked_deg = 0.0
+            tag, how = self._look_for_tag()
+            self._spot_deg = self._looked_deg
+            if tag is None:
+                raise NotMeasured(f"no tag in view: {how}")
+            tid, rng = tag[2], tag[0]
+            v = self._rear_views("front", tid)
+            if v is None:
+                raise NotMeasured(f"the front camera does not see tag {tid} whole and steadily at {rng:.1f} m")
+            near = self._nearest_whole(v, rng, near)
+            if rng - near < spread:
+                raise NotMeasured(f"tag {tid} is {rng:.1f} m away, the nearest distance at which the front camera shows it whole is {near:.1f} m, and one distance is not enough. Put the rover 2.5 - 4 m in front of a tag, with free floor between")
+            self.say(f"self-test: tag {tid} at {rng:.1f} m. The rover TURNS one full lap on the spot in 3 s, slowly, with stops. Cancel stops it")
+            s["msg"] = f"tag {tid} at {rng:.1f} m. TURNING one lap on the spot in 3 s (Cancel stops it)"
+            self.sleep(3.0)
+            step = (rng - near) / 2.0 if rng - near >= 0.9 else rng - near
+            step = min(step, float(cal.get("step_m", 0.9)))
+            for k in range(3):
+                self._rear_lap(s, k, tid, rng, views)
+                dist.append(rng)
+                if k == 2 or rng - step < near - 0.05:
+                    break
+                if k == 0:
+                    total = min(2, int((rng - near + 0.05) / step)) * step
+                    a = self.ask(f"First distance measured ({rng:.1f} m). Next the rover drives slowly TOWARDS the tag, {total:.1f} m in all, and turns another lap at each stop. "
+                                 "Is the floor to the tag free, and 1 m all round?", ("Drive", "Stop here"))
+                    if a != "Drive":
+                        short = "you stopped it"
+                        break
+                s["msg"] = f"driving {step:.1f} m towards the tag"
+                b = self._see_tag(1.5)
+                if b is not None and b[2] == tid and abs(b[1]) > math.radians(3.0):
+                    self._guarded_pivot(math.degrees(b[1]))
+                short = self._drive_nearer(tid, rng, rng - step)
+                m = self._collect_tag(tid, n=6, timeout=4.0)
+                if m is None or rng - m["range"] < 0.25:
+                    short = short or "it hardly moved"
+                    break
+                if abs(m["bearing"]) > math.radians(3.0):
+                    self._guarded_pivot(math.degrees(m["bearing"]))
+                rng, short = m["range"], ""
+        except NotMeasured as e:
+            short = str(e)
+        finally:
+            core.override = None
+        full = {k for k in range(len(dist))}                            # a distance that broke off in the middle does not count
+        views, info = [v for v in views if v["station"] in full], dict(distances_m=[round(a, 2) for a in dist], views=len(views))
+        if len(dist) < 2 or max(dist) - min(dist) < spread:
+            what = "nothing was measured" if not dist else f"measured at {len(dist)} distance(s) only ({', '.join(f'{a:.1f} m' for a in dist)}), at least two that are {spread:g} m apart are needed"
+            return FAIL, f"{short or 'the distances are too close together'}. {what[0].upper() + what[1:]}. Nothing changed, nothing to save", info
+        cc, size, hfov = cfg["camera"], float(cfg["vision"]["tag_size_m"]), float(rc["hfov_rad"])
+        front = {k: float(cc.get(k) or 0.0) for k in rear_cal.LENGTHS + ("pitch_deg", "yaw_deg")}
+        old = {k: float(rc.get(k) or 0.0) for k in rear_cal.KEYS}
+        fit_fov = not rc.get("calibration_file")
+        say = dict(x_m="how far the rear lens is AHEAD of the middle of the wheelbase (behind it = minus)", y_m="how far the rear lens is LEFT of the rover's centre line (right = minus)",
+                   z_m="the height of the rear lens above the floor")
+
+        def tape(key):
+            v = self._number(f"The pictures cannot tell the {rear_cal.NAMES[key]} of the rear camera from its other values. Measure with a tape {say[key]}, in metres, "
+                             f"and type it (Skip = not known; the setting {old[key]:g} may be a guess).", None)
+            return None if v is None or abs(v) > 3.0 else (v, float(cal.get("tape_sigma_m", 0.01)))
+        s["msg"] = "computing"
+        res = rear_cal.solve(views, front, old, size, hfov, tape, fit_fov)
+        val, unc = res["value"], res["unc"]
+        ways = rear_cal.disagreement(views, front, old, size, hfov, hfov, res["centre"])
+        now = rear_cal.disagreement(views, front, val, size, hfov, val["hfov_rad"], res["centre"])
+
+        def show(key):
+            v, u = val[key], unc[key]
+            if key == "hfov_rad":
+                v, u = math.degrees(v), math.degrees(u)
+            t = f"{v:.3f} +-{u:.3f} m" if key in rear_cal.LENGTHS else f"{v:.1f} +-{u:.1f} deg"
+            return f"{rear_cal.NAMES[key]} {t}" + (" (tape)" if key in res["taped"] else "")
+        keys = [k for k in rear_cal.KEYS if fit_fov or k != "hfov_rad"]
+        scale = math.tan(hfov / 2.0) / math.tan(val["hfov_rad"] / 2.0)
+        info.update({k: round(val[k], 4) for k in keys}, **{k + "_pm": round(unc[k], 4) for k in keys}, distance_scale=round(scale, 4), rms_px=round(res["rms_px"], 2),
+                    roll_deg=round(res["roll_deg"], 1), taped=res["taped"], mixed=res["mixed"], direction_off_before_deg=round(ways[0], 2), distance_off_before_pct=round(100 * ways[1], 1),
+                    direction_off_deg=round(now[0], 2), distance_off_pct=round(100 * now[1], 1))
+        mixed = "; ".join(f"the {rear_cal.NAMES[a]} cannot be told from the {rear_cal.NAMES[b]}" for a, b in res["mixed"].items())
+        txt = ", ".join(show(k) for k in keys if k not in res["open"]) + f". From {len(dist)} distances ({', '.join(f'{a:.1f}' for a in dist)} m)" + (f", no further one: {short}" if short else "") + (
+            f"; a distance read with the old settings is to be multiplied by {scale:.3f} for the lens" if fit_fov and abs(scale - 1.0) > 0.01 else "")
+        if res["chi"] > float(cal.get("max_misfit", 2.0)):
+            return FAIL, (f"the pictures do not fit together (error {res['chi']:.1f} times the usual one, {res['rms_px']:.1f} px): the tag moved, the rover slid while turning, or the ground is "
+                          "uneven. Nothing changed, nothing to save"), info
+        if res["open"]:
+            return FAIL, (f"not good enough: {', '.join(show(k) for k in res['open'])}. {mixed}. Repeat with the tape values, or start further from the tag (3 - 4 m). " + (f"It ended early: {short}. " if short else "") +
+                          "Nothing changed, nothing to save"), info
+        lim_d, lim_r = float(cal.get("agree_deg", 2.0)), float(cal.get("agree_range", 0.06))
+        bad = abs(now[0]) > lim_d or abs(now[1]) > lim_r
+        both = f"Rear against front camera: before {ways[0]:+.1f} deg, {100 * ways[1]:+.0f} %; with these values {now[0]:+.1f} deg, {100 * now[1]:+.0f} %"
+        if bad:
+            return WARN, (f"{txt}. WARNING, front and rear camera still do NOT agree. {both}. Not proposed: check the front camera's mount and the tag size first. "
+                          "Nothing changed, nothing to save"), info
+        moved = rc.get("verified") and (abs(ways[0]) > lim_d or abs(ways[1]) > lim_r)
+        for k in keys:
+            self.fix("camera_rear." + k, round(val[k], 4 if k == "hfov_rad" else 3 if k in rear_cal.LENGTHS else 2))
+        self.fix("camera_rear.verified", True)
+        if mixed:
+            txt += f". {mixed[0].upper() + mixed[1:]}: the tape value was taken"
+        if abs(res["roll_deg"]) > 3.0:
+            txt += f". The camera leans {abs(res['roll_deg']):.0f} deg to one side: level it, the software does not correct that"
+        return (WARN if moved or abs(res["roll_deg"]) > 3.0 else PASS), (
+            f"{txt}. {both}." + (" It was marked as measured and did not agree any more: was the camera moved?" if moved else "")
+            + " NOT saved yet: look at the values, press Save fixes, then start the rover programs again (the camera reads its position only then)"), info
 
     def t_motors(self, s):
         io = self.app.io

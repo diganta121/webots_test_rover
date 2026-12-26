@@ -7,7 +7,7 @@ const cmd = (name, arg) => post('/api/cmd', {name, arg});
 const world = a => post('/api/cmd', {name: 'world', arg: a});
 const conn = (kind, spec) => post('/api/cmd', {name: 'connect', arg: {kind, spec}});
 // a refused / failed request is shown (it used to be silent: "the auto self test does nothing")
-const stPost = (action, step, value) => post('/api/selftest', {action, step, value}).then(r => { stShowRefusal(r, action); return r; });
+const stPost = (action, step, value) => post('/api/selftest', {action, step, value, turn: !$('stTurn') || $('stTurn').checked}).then(r => { stShowRefusal(r, action); return r; });
 function stShowRefusal(r, action) {
   if (!r || !Object.keys(r).length) alert('Self-test: the server did not answer (' + action + ').');
   else if (r.ok === false && r.msg) alert('Self-test ' + action + ' not started: ' + r.msg);

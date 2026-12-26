@@ -243,9 +243,28 @@ See section 20.7 and `CALIBRATION.md` (v8 part). Open the page directly with `ht
 | Visual odometry vs tag range (v5) | it drives 1.5 m toward a tag | names the suspect (height / pitch / tag size), `camera.z_m` or `vo.scale` |
 | Turn direction and size (v5) | it turns LEFT 90 deg, then RIGHT 90 deg, slowly | `hardware.invert_turn`, `imu.yaw_sign`, `imu.yaw_scale`, `imu.gyro_scale`, `search.turn_stop_lag_s`, `cmd_model.w_gain` |
 | Motor mapping | tell it which wheels moved | `hardware.swap_sides`, `invert_left`, `invert_right` |
+| Rear camera (2026-12-26) | it turns laps in front of a tag and drives nearer, see 6.1 | `camera_rear.x_m`, `y_m`, `z_m`, `pitch_deg`, `yaw_deg`, `hfov_rad`, `verified` |
 | Search-turn PWM | nothing (floor) | `search.turn_pwm`, turn rate; fixes swapped steering |
 | Command watchdog | nothing | motors stop when commands stop |
 | Mechanism board | nothing | handshake |
+
+### 6.1 Rear camera (`rear_cal`)
+
+Measures the small camera that looks backwards against the front camera. **Tried in the kinematic simulator only, UNVERIFIED on the rover.**
+
+1. Before: front camera measured (`Depth camera floor calibration`, saved; `realsense_mount.x_m` and `y_m` by tape and `x_verified: true`; the CAD model says 0.16 m left, the setting says 0, and that error would go into the rear camera's values), otherwise the step refuses. `Turn direction and size` passed.
+2. In `config/user_overrides.yaml`: `camera_rear: {enabled: true}`, leave `verified: false`, start the rover programs again. An unmeasured rear camera is used only while it agrees with the front one.
+3. Rover 2.5-4 m in front of an upright tag of the size in `vision.tag_size_m`, floor free to the tag and 1 m all round, E-stop in the hand. Tick `may turn by itself`.
+4. Run **Rear camera**. There is no Ready button: it looks for a tag, says that it will turn, waits 3 s and turns one slow lap with stops. It asks once before it drives nearer, and repeats the lap at
+   up to two more distances (about 2.5 minutes in all). Cancel and E-STOP end it at any time; it never turns more than `search.spin_cap_deg` at one spot.
+5. Read the result: every value with its uncertainty (95 %), and how far front and rear camera disagreed before and disagree now. **Save fixes** keeps it. Then start the rover programs again: the
+   camera reads its position only at the start, and until then its sightings are not used.
+
+* **What cannot be told apart:** at one distance, lens height and tilt look the same, and so do forward offset and field of view (distance scale). That is why it needs 2-3 distances. What stays unclear is asked
+  from you as a tape value; without one it says so and proposes nothing. Forward and sideways offset are the weakest values (about 4-6 cm) because the rover does not turn exactly about its own centre: a tape is better there.
+* **Nothing is changed or saved** when there is no tag, only one distance, a blocked turn, pictures that contradict each other, or when front and rear still differ by more than `calibration.rear.agree_deg` / `agree_range`.
+* **Afterwards:** the rover goes on comparing the two cameras while it drives and warns in the event log and beside the rear picture when they do not agree any more (4 deg or 10 %).
+* It does not see a wrong tag size (both cameras look at the same tag); the front camera's own errors go into the rear one's values and are part of the stated uncertainty as far as they are normal (1 cm, 0.4 deg).
 
 ## 7. Pattern test and auto-tuner
 

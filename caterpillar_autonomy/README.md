@@ -14,7 +14,7 @@ Current code: `main` (since 2026-12-25 the same as the work branch `nav/realsens
 * **On the real rover:** START_HERE.md (quick test), FIELD_TEST.md (one hour, one page), OPEN_ITEMS.md (what is open).
 * **Size** (CAD model): 0.51 m wide over the wheels, 0.47 m long (the real-rover setting keeps 0.50), wheel radius 0.0845 m. Webots drives the same rover (`tools/cad_rover.py`); results older than
   2026-12-23 were made with a small stock robot (0.24 x 0.20 m, wheel radius 0.043 m).
-* **Rear webcam** (`camera_rear`): sees the tags while the rover drives away from them. On in Webots, off on the real rover until its position is measured.
+* **Rear webcam** (`camera_rear`): sees the tags while the rover drives away from them. On in Webots, off on the real rover until its position is measured (self-test 'Rear camera', USAGE.md 6.1).
 * **Automatic check** (Self-test): finds wrong motor directions, encoders, IMU, camera angle and tag positions, and asks before it changes anything. Tested only in the simulator.
 * **4-DOF arm:** off. What the laptop protects and what it cannot: ARM_FIRMWARE_NOTES.md. Tested only with a simulated board.
 

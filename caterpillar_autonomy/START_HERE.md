@@ -13,7 +13,7 @@ Not yet driven on the real rover in this version. One person keeps a hand on the
 
 All `rover.sh` commands with examples: **ROVER_SH.md**. The full order for one hour: **FIELD_TEST.md** (one page). What to do when it stops: **FIELD_TEST_DETAILS.md**.
 
-**Rear webcam:** off by default. To try it: measure its position and set `camera_rear: {enabled: true, x_m, y_m, z_m, pitch_deg, hfov_rad}` in `config/user_overrides.yaml`.
+**Rear webcam:** off by default. To try it: set `camera_rear: {enabled: true}` in `config/user_overrides.yaml`, restart, and run the self-test `Rear camera` (USAGE.md 6.1): it measures position, tilt and field of view.
 It is only believed after it agreed with the front camera.
 **Measure the front camera too:** the CAD model has the camera post 0.16 m LEFT of the middle, the setting `camera.y_m` says 0. If it stands there, set `camera.y_m` and `depth.y_m` to 0.16.
 

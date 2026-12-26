@@ -466,7 +466,7 @@ def api_post(app, path, body):
     if path == "/api/selftest":
         st, a = app.selftest, body.get("action")
         if a == "run":
-            r = st.run(body.get("step", "all"), resume=bool(body.get("resume", False)))
+            r = st.run(body.get("step", "all"), resume=bool(body.get("resume", False)), turn=bool(body.get("turn", True)))
         elif a == "skip":
             r = st.skip(body["step"]) or True
         elif a == "disable":

@@ -215,10 +215,16 @@ class KinSim:
             self._tags[tag_id] = render_tag_image(tag_id, 160)
         return self._tags[tag_id]
 
-    def render_camera(self):
-        cam, cc = self.cam, self.cam_cfg
+    def render_rear(self):
+        """The picture of the camera that looks backwards (sim.rear_camera), with the mount and lens it REALLY has: camera_rear, changed by sim.camera_rear_true."""
+        cc = {**self.cfg["camera_rear"], **(self.cfg["sim"].get("camera_rear_true") or {})}
+        return self.render_camera(CameraModel.from_fov(int(cc["width"]), int(cc["height"]), float(cc["hfov_rad"])), cc)
+
+    def render_camera(self, cam=None, cc=None):
+        rear = cam is not None
+        cam, cc = (cam, cc) if rear else (self.cam, self.cam_cfg)
         img = np.full((cam.height, cam.width), 150, np.uint8)
-        if self.cfg["sim"].get("floor_texture"):
+        if self.cfg["sim"].get("floor_texture") and not rear:
             img = self.floor_texture(img) if self.terrain is None else _terrain_floor(self, img)
         psi, th = self.yaw, math.radians(cc["pitch_deg"])
         C = np.array([self.x + math.cos(psi) * cc["x_m"] - math.sin(psi) * cc["y_m"],
@@ -260,7 +266,7 @@ class KinSim:
             mask = cv2.warpPerspective(np.full_like(bmp, 255), H, (cam.width, cam.height), flags=cv2.INTER_NEAREST)
             img = np.where(mask > 0, warped, img)
         img = cv2.GaussianBlur(img, (0, 0), 0.8)
-        noise = self.rng.normal(0, self.noise("camera_px_sigma"), img.shape)
+        noise = (self.nrng if rear else self.rng).normal(0, self.noise("camera_px_sigma"), img.shape)
         return np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8)
 
     # ------------------------------------------------------------ lidar
@@ -371,7 +377,8 @@ class SimIO:
         self.mech = SimMechanism(cfg) if mechanism else None
         self.dumps = DumpWatch(cfg)                                        # sim.pile: the sand every dump leaves behind (needs sim.terrain)
         s = cfg["sim"]
-        self._next_cam = 0.0
+        self._next_cam = self._next_rear = 0.0
+        self._rear_tags = self._rear_last = None                           # sim.rear_camera
         self._next_lidar = 0.0
         self._next_depth = 0.0
         self.cam_dt, self.lidar_dt = 1.0 / s["camera_hz"], 1.0 / s["lidar_hz"]
@@ -441,6 +448,14 @@ class SimIO:
             _, img = self._cam_q.pop(0)
             f.image, f.image_new = img, True
             f.image_t = sm.t - float(cfg["camera"].get("latency_s", 0.0))
+        if cfg["sim"].get("rear_camera") and (cfg.get("camera_rear") or {}).get("enabled"):
+            if sm.t >= self._next_rear:
+                self._next_rear = sm.t + 0.2
+                if self._rear_tags is None:
+                    from adapters.rear_camera import RearTags
+                    self._rear_tags = RearTags(cfg)
+                self._rear_last = self._rear_tags.find(sm.render_rear(), sm.t)
+            f.aux["rear_tags"] = self._rear_last
         if sm.t >= self._next_lidar:
             self._next_lidar = sm.t + self.lidar_dt
             f.lidar, f.lidar_new = sm.lidar_scan(), True
@@ -499,6 +514,7 @@ def _rebind(self, cfg):
     self.cfg = cfg
     self.sim.cfg = cfg
     self.sim.cam = KinSim._true_cam(cfg)
+    self._rear_tags = None
     self.sim.sync_world(cfg)
     if self.mech:
         self.mech.cfg = cfg
