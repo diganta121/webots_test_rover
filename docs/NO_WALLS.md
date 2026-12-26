@@ -3,6 +3,8 @@
 DRAFT for the judges. Checked in software and in a simulator. **UNVERIFIED on the real rover.**
 
 The rule: the walls may not be used for mapping, navigation or collision avoidance, and the team must prove it.
+
+**Since 2026-12-26 (owner) the walls are used by default. A run by the rules starts with `--no-walls`; everything below is about that mode.**
 Our rover has one setting for this, `competition.no_walls`. It is on by default on the real rover.
 
 ## How the rover knows where it is

@@ -15,6 +15,13 @@ A command: `python tools/sim_queue.py --label NAME --cycles 3 --sim-limit 600 --
 `:real` = all measured rover errors, `:real-v0.3` = 0.3 m/s, `:pile` = sand after each dump). Results: `logs/results_NAME.txt`. A run takes about 8 - 12 min and needs 2.5 - 3 GB of free memory.
 Analysis scripts: `caterpillar_autonomy/tools/run_analysis/README.md`.
 
+## Work in progress, night of 2026-12-26 (local branches, nothing pushed since 501c5b5)
+Plan: `docs/agents/GOAL_NEXT.md`, `PLAN_NEXT.md`. Branches, worktrees `/home/dig/.claude/jobs/ca0c7f94/tmp/wt-<name>`:
+- `work/integ` = speed option (`--speed-factor`, only 1x checked, 2 runs) + dig scorer 1.0 m with arm check + dim tags. Webots runs `dig1..3` (easy 3, easy2 2) going from 02:17: `wt-integ/caterpillar_autonomy/logs/results_dig*.txt`. Do not change that worktree before they end.
+- `work/heading` ac112e1: late IMU readings (`autonomy/imu_late.py`), unit-tested, NOT reviewed, NOT in Webots. Next: review, merge into `work/integ`, easy + easy2 x 3. Weak spots: 2 s jam, loose board 13 of 150 against 9 before.
+- `work/ground`: 60 s memory of steps, gyro drift while wedged, slope cost: not reviewed. `work/native`: our driver takes over from Nav2 (plan reviewed, S1-S4). `work/rearcal`: rear camera calibration.
+- Not started: LiDAR, Gazebo (Godot later), RL yardstick, 2x trial, freeze and 36 runs. Open: one dig 1.24 m off (run `sp1x` easy 1), cause not looked at.
+
 ## Newest: frozen commit 983a025, 36 runs (2026-12-26) = the baseline
 **2 of 36 valid Webots runs PASS.** Easy + easy2: three trips in 14 of 18; easy3 + medium: 0 of 18. Causes: (1) late IMU readings step the heading in turns, (2) digs 0.51 - 0.88 m off while the rover
 believes about 0.2 m, (3) bad ground and getting stuck, up to 324 s at one spot. Table: last section of `EXPLORER.md`; next tasks: top of `TODO.md`; goal and plan: `docs/agents/GOAL_NEXT.md`.

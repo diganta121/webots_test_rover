@@ -18,7 +18,8 @@ and reserve. Never risk cycle 2 for cycle 3.
 Order of work: reliable 2 cycles in 10 min > the third cycle > sand that really arrives > speed > anything else.
 
 ## What loses (never build on these)
-- **Arena walls must not be used** for mapping, navigation or collision avoidance, and we must PROVE it. Conflicts today: `ekf.wall_fix`,
+- **Walls: owner decision 2026-12-26 "use walls": the rover uses them by default.** The rulebook forbids it (`docs/CAC 2027 PS Updated.pdf`, autonomy
+  rules 3 and 4: not for mapping, navigation or collision avoidance, and we must PROVE it), so a competition run starts with `--no-walls`, and that mode must keep working. Uses today: `ekf.wall_fix`,
   `arena_edge.virtual_walls`, walls in the maps. Test with `:acrylic`. Ramming a wall: -50, -50, then the run is cancelled.
 - Touching a rock or crossing a crater in the obstacle zone: -30 each (cap -90). **Never load obstacle or crater positions into the rover.**
 - Tags only in the start zone, at most 25 x 25 cm, below 60 cm. No GPS, no compass (IMU magnetometer OFF), no ultrasonic or touch sensors.

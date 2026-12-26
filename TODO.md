@@ -6,6 +6,14 @@
 - [ ] 🔴 **2. Position at the dig** (13 of 80 digs 0.51 - 0.88 m off, believed 0.17 - 0.29 m): correct it with a tag on the way out (at the dig the rear camera looks at the side wall: the rover stands along the strip), honest error estimate, scorer 0.5 m and 1.0 m with the arm's reach checked
 - [ ] 🔴 **3. Bad ground and getting stuck** (easy3, medium; up to 324 s at one spot): the 8 cm step seen and forgotten, 603 of 624 Nav2 aborts are "collision ahead" in mid-route, rough-ground speed limit costs up to 94 s (easy3), learn gyro drift while stuck
 
+## Two range sensors, test bot (owner 2026-12-26)
+- [ ] 🔴 [R] **LiDAR and RealSense must give the same distance for the same point.** Self-test at a flat wall, 1 / 2 / 3 m away, square to it, then turned about 30 deg: fit a line to
+  the LiDAR points and to the depth points at the LiDAR's height, compare distance and angle. Difference that stays the same = place on the rover (`x_m`, `y_m`), one that grows with the
+  distance = depth scale, angle = `lidar.yaw_deg`. One tape measurement decides which of the two is right. Target: 2 cm and 1 deg. Warn while driving when they disagree
+- [ ] 🔴 Reliable with EITHER sensor alone: depth dies -> goes on with the LiDAR at 0.15 m/s (is so); LiDAR dies -> the rover stands for ever although the RealSense works (`lidar.required`). Being fixed (`work/onesensor`)
+- [x] Both sensors are in one map: LiDAR hits are added to the depth floor map, for our route (`core._route_update`) and for Nav2 (`/terrain/costs`). Real LiDAR map checked on the test bot (LiDAR only)
+- [ ] 🟡 Test bot (`caterpillar_autonomy/docs/TESTBOT.md`): boards, map, Nav2 start and drive commands tested without motor battery. Open: FPV camera, directions with wheels in the air, LiDAR mirror / yaw, PWM, speed
+
 ## Later (owner, 2026-12-25: noted, do not start yet)
 - [x] (started on the owner's word 2026-12-25, see "Lanes" below) **Proven lanes:** a better travel path from the ways already driven: mark ground the rover crossed without trouble as safe, put waypoints along it and drive it
   faster on the next trips. Start points: `terrain/route.py own_track`, `terrain/safe_memory.py` (proven ground), speed table `terrain.speed_factor`. Keep: a

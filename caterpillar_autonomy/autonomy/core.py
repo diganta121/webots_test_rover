@@ -121,6 +121,7 @@ class AutonomyCore:
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = make_pose_filter(cfg, self._event)
         self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id): tag noise self-test
+        self._still_by = ""                                       # who says that the rover stands: "command" | "camera" (_heading_still)
         self.tagh = TagHeading(cfg, self._event)      # position and heading together from the tags; gyro drift learned while standing (tag_heading.py)
         self.pose_error = PoseError()      # systematic part of the pose error + distance scale learned from tags (pose_error.py)
         self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
@@ -218,6 +219,8 @@ class AutonomyCore:
         self.edge_stats = dict(lidar_out=0, yolo_out=0, fence=0)
         if not walls_allowed(cfg):
             self._event("arena walls are not used (competition.no_walls): no position fix, map, route or stop comes from them", "INFO", "core")
+        elif cfg["profile"] == "hardware":
+            self._event("arena walls ARE used (position, map, stops): not allowed in a CAC 2027 run, start that with --no-walls", "WARN", "core")
         self.zonemap, self.pcheck = ZoneMap(cfg), PoseCheck(cfg)    # where we are in the arena + is the pose believable (dashboard, narrative)
         try:
             self.role_warnings = role_problems(cfg)        # mission roles in the wrong zone (2026 rules): health panel + run log
@@ -464,20 +467,16 @@ class AutonomyCore:
             if self.route is None:
                 from .terrain.route import Route
                 self.route = Route(self.cfg, inline=self.deterministic, log=self._event)
-            from .terrain.route import sample_mask
             live = pose is not None and self.nav.goal_w is not None and t - self.nav.goal_t < 1.0 and self.mission.running
             emap = self.grid if flat else tr.emap
             if not live:
                 return self.route.update(t, emap, None, None, None, None, None, 0.0)
             occ = None
             if t - self.route._last[0] >= float(rc["period_s"]) or self.route.result is None:
-                g = self.grid                            # everything but the terrain layer: the classes say that better (steep is not a solid)
-                occ = sample_mask((g.L > g.thresh) | g.blind | g.stvl | g.marks, g, emap)
-                if not flat and not self.f["lidar"]:                  # the older layers come from the same depth pictures, one at a time, and take hills for walls:
-                    known = tr.drivable_cells()          # where the floor map has measured the ground from near, it decides (medium, 2026-12-25: a way of
-                    if known is not None:                # 6 m home existed, the old grid had closed it). A LiDAR hit is other evidence and stays.
-                        occ &= ~known
-                occ |= sample_mask(g.prior, g, emap)  # the arena walls always (none in it with competition.no_walls)
+                occ = self._route_occ(emap, flat)
+            if self.ext is not None:                                    # explorer mode: Nav2 and our own driver get the same route
+                self.route.yaw = float(self.ekf.x[2]) if self.ekf.initialised else None
+                self.route.marks = self.ext.marks(t)                    # places where the rover was stopped cost more (ladder.py), fading
             ladder = self.route.marks
             self.route.marks = list(ladder) + ([] if self.learned else box_marks(self.cfg))       # competition.keep_in_box: dearer near the edge of the box
             try:
@@ -492,6 +491,35 @@ class AutonomyCore:
         except Exception as e:                                              # noqa: BLE001
             self._event_once("route", f"route over the floor map failed, driving without it: {e!r}", "ERROR", "nav", 30.0)
             return None
+
+    def _route_occ(self, emap, flat):
+        """What the route planner takes for occupied besides the ground classes (bool, floor map cells)."""
+        from .terrain.route import sample_mask
+        g = self.grid                                    # everything but the terrain layer: the classes say that better (steep is not a solid)
+        occ = sample_mask((g.L > g.thresh) | g.blind | g.stvl | g.marks, g, emap)
+        if not flat and not self.f["lidar"]:             # the older layers come from the same depth pictures, one at a time, and take hills for walls:
+            known = self.terrain.drivable_cells()        # where the floor map has measured the ground from near, it decides (medium, 2026-12-25: a way of
+            if known is not None:                        # 6 m home existed, the old grid had closed it). A LiDAR hit is other evidence and stays.
+                occ &= ~known
+        return occ | sample_mask(g.prior, g, emap)       # the arena walls always (none in it with competition.no_walls)
+
+    def _floor_now(self):
+        """native.Floor by the route planner's rules, but from the maps of this moment, or None (no floor map)."""
+        tr, g = self.terrain, self.grid
+        from .native import Floor
+        if g is not None and tr is None and self.f["lidar"]:                 # LiDAR only: what the grid holds
+            return Floor(self._route_occ(g, True), None, g.res, (g.ox, g.oy))
+        if g is None or tr is None or getattr(tr, "classes", None) is None or tr.seen_now is None:
+            return None
+        from .terrain import classes as K
+        from .terrain.route import own_track
+        e = tr.emap
+        solid = (np.isin(tr.classes, (K.OBSTACLE, K.CRATER)) & tr.seen_now) | self._route_occ(e, False)
+        steep = (tr.classes == K.STEEP) & tr.seen_now
+        if self.route is not None and self.route.trail:                      # the rover stood there itself (route.solve opens rock, hole and steep in the same way)
+            free = ~own_track(self.route.trail, solid.shape, e.res, (e.ox, e.oy), float(self.cfg["terrain"]["route"].get("trail_m", 0.18)))
+            solid, steep = solid & free, steep & free
+        return Floor(solid, steep, e.res, (e.ox, e.oy))
 
     def _steer_trav(self):
         """Traversability for the navigator's route planner (v11 phase 4, terrain.steer), or None = plain A* on the grid."""
@@ -1454,7 +1482,16 @@ class AutonomyCore:
         """The rover stands: what the IMU heading does now is its drift. Learned at every stop, taken out from then on."""
         if not self.tagh.c["enabled"] or self.imu.raw is None:
             return
-        if self.tagh.drift.step(t, wrap(self.imu.raw + self.imu.trim), still):
+        yaw, by = self.imu.raw + self.imu.trim, ""
+        q = self.vo.last.get("still") if self.vo is not None and self.tagh.c["still_by_camera"] and 0.0 <= t - float(self.vo.prev_t or -1e9) < 0.5 else None
+        if still and not (q and self._still_by == "camera"):
+            by = "command"
+        elif q:                                                   # wedged: the wheels turn, the whole picture stands; what the view did turn is no drift
+            yaw, still, by = yaw - q["turn"], True, "camera"
+        if by != self._still_by:                                  # the two count from different zeros: one series each
+            self.tagh.drift.step(t, wrap(yaw), False)
+            self._still_by = by
+        if self.tagh.drift.step(t, wrap(yaw), still):
             r = math.degrees(self.tagh.drift.rate) * 60.0
             if abs(self.tagh.drift.rate - self.imu.drift_rate) > math.radians(0.3) / 60.0:
                 self._event_once("imudrift", f"IMU: the heading drifts {r:+.1f} deg per minute while standing: taken out", "INFO", "imu", 30.0)
@@ -2764,7 +2801,8 @@ class AutonomyCore:
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
                         ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"), stop_source=self.safety.info.get("source", ""),
-                        trav=self._steer_trav(), route=self._route_update(t, pose_trusted))
+                        trav=self._steer_trav(), route=self._route_update(t, pose_trusted),
+                        floor=self._floor_now if self.ext is not None else None)
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")

@@ -31,6 +31,7 @@ class GroundVO:
         self.prev_d = self.prev_att = None        # depth frame and attitude (roll, pitch) of the previous picture
         self.last = dict(ok=False, dx=0.0, dy=0.0, dth=0.0, inliers=0, n=0, ratio=0.0, speed=0.0, reason="no frame yet")
         self.anchor = None               # (time, picture, features, their distance): the picture the standstill check compares with
+        self._turned = 0.0               # rad (+ = left): how far the view has turned from the start of this standstill to the anchor picture
         self.pose = np.zeros(3)          # integrated VO pose (pattern test / graphs)
         self.total = 0.0
         self.fail = 0
@@ -244,7 +245,7 @@ class GroundVO:
 
     def _new_anchor(self, g, t):
         """Strong corners only (sensor noise on a dark or plain picture has none), each with its distance; unknown distance counts as still_far_m."""
-        c, self.anchor = self.c, None
+        c, self.anchor, self._turned = self.c, None, 0.0
         e = cv2.cornerMinEigenVal(cv2.GaussianBlur(g, (0, 0), 1.0), 5)
         p = cv2.goodFeaturesToTrack(g, 120, 0.01, 12, mask=(e > float(c["still_corner"])).astype(np.uint8) * 255)
         if p is None or len(p) < int(c["still_min"]):
@@ -261,8 +262,8 @@ class GroundVO:
 
     def _standing(self, g, t):
         """Has the rover moved since the anchor picture? Needs no depth: a rover wedged in a crater sees too little of it for an answer in metres, and the wheels counted 11 m of driving
-        on the spot (Webots medium, realistic, 2026-12-25). None = cannot say or it moves; else dict(t0, t, need_m): nothing in the picture has moved, and driving need_m would have
-        shown. The shift all features share (the body rocks) is taken out; driving spreads them. An unchanged picture is a frozen camera, not a standing rover."""
+        on the spot (Webots medium, realistic, 2026-12-25). None = cannot say or it moves; else dict(t0, t, need_m, turn): nothing in the picture has moved, and driving need_m would have
+        shown; turn = how far the view has turned since the standstill began (rad, + = left). The shift all features share (the body rocks) is taken out; driving spreads them. An unchanged picture is a frozen camera, not a standing rover."""
         c, a = self.c, self.anchor
         if a is None or a[1].shape != g.shape or not 0.0 < t - a[0] <= float(c["still_max_s"]) + 1.0:
             self._new_anchor(g, t)
@@ -282,13 +283,15 @@ class GroundVO:
         w = (u[k] - (self.cam.cx, self.cam.cy)) / a[3][k, None]                 # pixels each feature would move per metre driven forward
         need = np.sort(3.0 * float(c["still_px"]) / np.maximum(np.hypot(*(w - np.median(w, axis=0)).T), 1e-6)[quiet])
         cells = len(np.unique((u[k][quiet][:, 0] * 8 / g.shape[1]).astype(int) * 10 + (u[k][quiet][:, 1] * 6 / g.shape[0]).astype(int)))
+        turn = self._turned + math.atan(float(m[0]) / (self.cam.fx * math.cos(math.radians(self._mount()[1]))))
         if t - a[0] > float(c["still_max_s"]):                  # the light changes slowly: compare with a new picture from here on
             self._new_anchor(g, t)
+            self._turned = turn
         v = u[k][quiet]
         quarters = len(np.unique((v[:, 0] > 0.5 * g.shape[1]) * 2 + (v[:, 1] > 0.5 * g.shape[0])))
         if len(need) < int(c["still_min"]) or cells < int(c["still_cells"]) or quarters < 3:         # an arm along one side fills two quarters of the picture
             return None
-        return dict(t0=float(a[0]), t=float(t), need_m=float(need[len(need) // 2]))
+        return dict(t0=float(a[0]), t=float(t), need_m=float(need[len(need) // 2]), turn=turn)
 
     def _finish(self, g, t, out):
         try:

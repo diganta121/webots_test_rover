@@ -178,6 +178,52 @@ class CraterMemoryTests(IsolatedTest):
             self.assertEqual(len(self.ahead(self.judge(rt, t))) > 5, there, t)
 
 
+    # ---- a step at the wheels (Webots medium 2026-12-26, series2 layout 1, 81 s: 82 stop points became 5 while the rover turned at an 8 cm step; it drove over it)
+    def step_ahead(self, rt, looks):
+        """An 8 cm ledge across the way, 0.6 m ahead, shown by `looks` pictures."""
+        m, x, _ = self.measured(rt)
+        m.h[:], m.looks[:] = np.where(x > 0.6, 0.08, 0.0), looks
+
+    def test_a_step_is_remembered_longer_than_plain_ground(self):
+        cfg, rt = self.runtime(enabled=True)
+        self.step_ahead(rt, 4)
+        self.assertGreater(len(self.ahead(self.judge(rt, 10.0))), 5)
+        for t, there in ((25.0, True), (60.0, True), (75.0, False)):
+            rt.local.expire(t)
+            self.assertEqual(len(self.ahead(self.judge(rt, t))) > 5, there, t)
+
+    def test_a_thing_few_pictures_have_shown_is_not_kept(self):
+        """Somebody walked past: `terrain.blind` forgets that, and so must this."""
+        cfg, rt = self.runtime(enabled=True)
+        self.step_ahead(rt, 3)
+        self.assertGreater(len(self.ahead(self.judge(rt, 10.0))), 5)
+        rt.local.expire(25.0)
+        self.assertEqual(len(self.ahead(self.judge(rt, 25.0))), 0)
+
+    def test_somebody_walking_past_leaves_no_mark_on_the_floor_beside_him(self):
+        """The floor beside a thing is an obstacle cell too, and 12 pictures have shown it: 16 stop points came back for 60 s (review 2026-12-26)."""
+        for shown, there in ((2, False), (3, False), (4, True)):
+            cfg, rt = self.runtime(enabled=True)
+            m, x, y = self.measured(rt)
+            thing = (np.abs(x - 0.6) < 0.1) & (np.abs(y) < 0.1)
+            m.h[:], m.looks[:] = np.where(thing, 0.3, 0.0), np.where(thing, shown, 12)
+            self.assertGreater(len(self.ahead(self.judge(rt, 10.0))), 5)                    # it stops while it is there
+            b = cfg["terrain"]["blind"]
+            n = m.forget_unconfirmed((0.0, 0.0, 0.0), 1.0, b["looks"], b["after_s"], b["min_h_m"], 13.5)
+            self.assertEqual(n == 0, there)
+            for t in (13.5, 25.0, 60.0):
+                rt.local.expire(t)
+                self.assertEqual(len(self.ahead(self.judge(rt, t))) > 5, there, (shown, t))
+
+    def test_new_pictures_of_plain_ground_take_a_remembered_step_away(self):
+        cfg, rt = self.runtime(enabled=True)
+        self.step_ahead(rt, 4)
+        self.judge(rt, 10.0)
+        rt.local.expire(25.0)
+        m = rt.local.map
+        m.seen[:], m.h[:], m.last_t[:], m.hid[:] = True, 0.0, 25.0, 0        # what integrate() does to the cells of a picture
+        self.assertEqual(len(self.ahead(self.judge(rt, 25.0))), 0)
+
 class BigCorrectionTests(IsolatedTest):
     """Webots medium 2026-12-25, 268 s: a tag moved the position 1.18 m, 6131 cells were dropped and a crater with them; 25 s later the route led into it."""
     PRE, POST = (2.0, 0.0, 0.0), (2.6, 1.0, math.radians(20.0))          # what the filter said, what the tag said: 1.17 m apart
