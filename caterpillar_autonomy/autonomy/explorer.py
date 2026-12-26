@@ -512,6 +512,35 @@ class NavWatch:
         return None
 
 
+class MapWatch:
+    """May Nav2 plan in RTAB-Map's frame `map`? Only asked when it does (caterpillar_ros/params.py plan_frame; with our floor map in Nav2 it plans in odom). TF keeps
+    the last map -> odom for ever, and after a restart RTAB-Map begins again at identity: both look valid. So: not renewed for stale_s =
+    bad (that is also what a restart looks like); good again only after it has been fresh AND has agreed with our own pose for agree_s without a break. Pure logic."""
+
+    def __init__(self, cfg):
+        c = {**dict(stale_s=1.0, agree_m=0.3, agree_deg=10.0, agree_s=3.0), **((cfg["explorer"].get("rtabmap_watch")) or {})}
+        self.stale_s, self.agree_m, self.agree_rad, self.agree_s = float(c["stale_s"]), float(c["agree_m"]), math.radians(float(c["agree_deg"])), float(c["agree_s"])
+        self.ok, self.why = True, ""       # before the first map -> odom: as ever, the goal waits for it
+        self.stamp = self.heard = self.since = None
+
+    def update(self, now, stamp, map_pose, own_pose):
+        """stamp: of the newest map -> odom (any comparable value) or None; map_pose: the rover in `map`, own_pose: the core's, both (x, y, yaw) or None."""
+        if stamp is not None and stamp != self.stamp:
+            self.stamp, self.heard = stamp, now
+        if self.heard is None:
+            return self.ok
+        if now - self.heard > self.stale_s:
+            self.ok, self.since, self.why = False, None, f"no map -> odom for {now - self.heard:.1f} s"
+        elif not self.ok:
+            near = (map_pose is not None and own_pose is not None and math.hypot(map_pose[0] - own_pose[0], map_pose[1] - own_pose[1]) <= self.agree_m
+                    and abs(wrap(map_pose[2] - own_pose[2])) <= self.agree_rad)
+            self.since = (now if self.since is None else self.since) if near else None
+            self.why = "map -> odom is back, watched" if near else "RTAB-Map's position does not agree with ours"
+            if near and now - self.since >= self.agree_s:
+                self.ok, self.why = True, ""
+        return self.ok
+
+
 class ActionChooser:
     """Which Nav2 action drives the current goal, and when to send again. One goal at a time; pure Python.
 

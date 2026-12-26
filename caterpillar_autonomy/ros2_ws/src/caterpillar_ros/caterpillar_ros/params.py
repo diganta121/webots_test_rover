@@ -215,6 +215,14 @@ def rtab_database_path(environ=None):
     return given if given else os.path.expanduser(RTAB_DB_DEFAULT)
 
 
+def pursuit_slow_m(cfg):
+    """Metres before the goal where Regulated Pure Pursuit starts to slow down: explorer.pursuit_slow_m, but never so short that it would have to brake
+    harder than approach.decel_mps2. Its law is v = v_max * d / slow_m, so the hardest braking is v_max^2 / slow_m, at the start."""
+    v, want = float(cfg["robot"]["v_max_mps"]), float((cfg.get("explorer") or {}).get("pursuit_slow_m", 1.0))
+    decel = float((cfg.get("approach") or {}).get("decel_mps2", 0.25))
+    return max(want, v * v / decel)
+
+
 def values(cfg, use_sim_time):
     """Token -> replacement text for every template in config/."""
     hl, hw = half_sizes(cfg)
@@ -243,6 +251,7 @@ def values(cfg, use_sim_time):
         "__INFLATION__": f"{explorer_inflation_m(cfg):.2f}",
         # nav2_explorer.yaml: dwb keeps that radius, pursuit uses explorer.pursuit_inflation_m (the trial's 0.55)
         "__EXPLORER_INFLATION__": explorer_inflation_text(cfg),
+        "__SLOW_M__": f"{pursuit_slow_m(cfg):.3f}",
         "__PLAN_FRAME__": plan_frame(cfg) if "controller" in (cfg.get("explorer") or {}) else "map",
         "__BT_XML__": bt_xml_path(),
         "__STOP_POINTS__": json.dumps(stop, separators=(",", ":")),

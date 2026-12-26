@@ -87,7 +87,9 @@ def build(context):
     # explorer: RTAB-Map needs a colour-like image registered to the depth (/camera/registered/*), published only in that mode
     actions.append(device_node("camera_node", "camera_node", [dict(common, registered_gray=(nav == "explorer"))]))
     drives = nav in DRIVEN_NAVS                   # nav2 and explorer: a planner drives the rover, the depth cloud is its obstacle input
-    actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=drives))   # Nav2 sees through it
+    # Nav2 sees through it. nav2: its loss ends the run. explorer: only Nav2's obstacle layer uses it; brain_node reads the depth pictures itself (floor map, safety),
+    # so it is started again and the rover drives on. A dead camera is another matter: then the core holds the rover (core._depth_stale).
+    actions.append(device_node("depth_cloud_node", "depth_cloud_node", [common], shutdown_on_exit=nav == "nav2", respawn=nav == "explorer"))
     web = LaunchConfiguration("dashboard").perform(context) == "true"
     actions.append(device_node("brain_node", "brain_node", [dict(common, nav=nav, dashboard=web)], shutdown_on_exit=True,
                                additional_env=brain_yolo_env(stack)))
@@ -96,7 +98,7 @@ def build(context):
     if desc is not None:
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(desc, "launch", "description.launch.py")),
-            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(drives).lower()}.items()))
+            launch_arguments={"source": source, "use_sim_time": str(use_sim).lower(), "critical": str(nav == "nav2").lower()}.items()))
     else:
         actions.append(LogInfo(msg="caterpillar_description is not installed: no robot model in RViz or TF from the model"))
 

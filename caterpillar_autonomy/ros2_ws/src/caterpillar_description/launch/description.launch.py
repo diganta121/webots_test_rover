@@ -69,8 +69,8 @@ def launch_setup(context, *args, **kwargs):
         output="screen",
         parameters=[{"robot_description": description, "use_sim_time": use_sim_time}],
         # nav2 mode: the costmaps place the sensors with these transforms, so the stack goes down with this node
-        on_exit=EmitEvent(event=Shutdown(reason="robot_state_publisher exited"))
-        if LaunchConfiguration("critical").perform(context) == "true" else None,
+        **(dict(on_exit=EmitEvent(event=Shutdown(reason="robot_state_publisher exited"))) if LaunchConfiguration("critical").perform(context) == "true"
+           else dict(respawn=True, respawn_delay=1.0)),            # it only repeats fixed mounts, TF keeps the last ones: started again, the rover drives on
     )
     return [rsp]
 
