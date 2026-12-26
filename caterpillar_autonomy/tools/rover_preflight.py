@@ -142,12 +142,12 @@ def flatten(d, prefix=""):
 def read_user_overrides(profile):
     """The profile's block of user_overrides.yaml (what the dashboard saved), or {} if there is none."""
     import yaml
-    from autonomy.config import user_config_dir
+    from autonomy.config import bot_name, user_config_dir
     path = os.path.join(user_config_dir(), "user_overrides.yaml")
     if not os.path.exists(path):
         return {}
     with open(path, "r", encoding="utf-8") as f:
-        return (yaml.safe_load(f) or {}).get(profile, {}) or {}
+        return (yaml.safe_load(f) or {}).get(bot_name(profile) or profile, {}) or {}
 
 
 def calibrate_paths(text, marker, profile):

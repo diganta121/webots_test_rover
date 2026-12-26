@@ -13,7 +13,7 @@ ORDER
 3. THIRD TRIP + FALLBACK. Fix "Nav2 aborted" at the dig. Nav2 fails: our planner takes over at once on the same floor map; healthy again: back to Nav2, also in mid-leg, no flipping. Same for RTAB-Map. Prove by killing each during a run. Fallback on in the scorer too.
 4. BAD GROUND. The 8 cm step seen and forgotten (medium); stay off slopes and rocks; no better way: cross at an angle, tilt shared by both axes; back out at 22-23 deg on the own track, choose another way. Learn gyro drift while stuck.
 5. LIDAR at camera height: extra stops only, "sees nothing" is never free ground, arm masked in every position = not seen, not used for position.
-5b. GODOT simulator as one more adapter: raw wheel ticks, IMU, pictures, depth, LiDAR only. Truth goes to the scorer only; a test proves it.
+5b. GAZEBO simulator (Godot later) as one more adapter: raw wheel ticks, IMU, pictures, depth, LiDAR only. Truth goes to the scorer only; a test proves it.
 5c. RL driver as a yardstick in simulation only, never on the rover. Stop if a short training run is not near ours.
 6. FREEZE: whole test suite, no-wall proof (rover and cac.json settings), 36 runs, table against the baseline.
 

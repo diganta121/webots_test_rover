@@ -1,6 +1,7 @@
 """Real-rover adapter: motor ESP32 (your motor_esp32.ino protocol), Delta2C LiDAR ESP32 (serial or TCP),
 optional IMU lines, optional mechanism ESP32, and a USB webcam."""
 import collections
+import glob
 import math
 import socket
 import sys
@@ -163,9 +164,26 @@ def open_link(spec, baud):
 def list_serial_ports():
     try:
         from serial.tools import list_ports
-        return [p.device for p in list_ports.comports()]
+        # Linux lists 32 /dev/ttyS* that do not exist (no hardware id). Trying each took 91 s before the USB port (2026-12-26). By name in the settings they still work.
+        return [p.device for p in list_ports.comports() if not (p.device.startswith("/dev/ttyS") and p.hwid in (None, "", "n/a"))]
     except Exception:
         return []
+
+
+def find_camera(name, sys_dir="/sys/class/video4linux"):
+    """/dev/videoN whose name contains `name` (hardware.camera_name) -> (index or None, [names of all cameras]). Linux only: elsewhere (None, [])."""
+    seen, hit = [], None
+    for d in sorted(glob.glob(os.path.join(sys_dir, "video*")), key=lambda p: int("".join(filter(str.isdigit, os.path.basename(p))) or 0)):
+        try:
+            with open(os.path.join(d, "name"), encoding="utf-8") as a, open(os.path.join(d, "index"), encoding="utf-8") as b:
+                label, first = a.read().strip(), b.read().strip() == "0"          # index 1, 2 ... = metadata nodes of the same camera
+        except OSError:
+            continue
+        if first:
+            seen.append(label)
+            if hit is None and name.lower() in label.lower():
+                hit = int(os.path.basename(d)[5:])
+    return hit, seen
 
 
 def make_lidar_stream(cfg):
@@ -1031,6 +1049,13 @@ class HardwareIO:
                 from .realsense import RealSenseCamera
                 self.cam = RealSenseCamera(cfg)
             else:
+                name = str(cfg["hardware"].get("camera_name") or "")
+                if name and sys.platform.startswith("linux"):
+                    dev, seen = find_camera(name)
+                    if dev is None:                             # never another camera instead: the laptop's own one would look like a working rover camera
+                        self._problem(f"camera '{name}' is not plugged in (hardware.camera_name). Cameras here: {', '.join(seen) or 'none'}", "camera")
+                        return False
+                    cfg["hardware"]["camera_index"] = dev
                 self.cam = Webcam(cfg)
                 self.cam.index = cfg["hardware"]["camera_index"]
                 if not self.cam.cap.isOpened():

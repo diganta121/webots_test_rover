@@ -1,0 +1,17 @@
+# Room for the small test bot (robot.yaml bots.testbot, docs/TESTBOT.md). No tags, no walls known: the LiDAR maps the room.
+# LAYOUT FRAME: x right, y DOWN, metres, heading 0 = along x. The room size only limits the picture; the bot starts in the middle.
+arena: {width: 8.0, height: 6.0}
+zones:
+  room: {x: 0.0, y: 0.0, w: 8.0, h: 6.0, color: "#757575", label: "Room"}
+berm: {x: 0.5, y: 5.0, w: 0.5, h: 0.5}
+origin_marker: {x: 0.0, y: 0.0}
+start_pose: {x: 4.0, y: 3.0, heading_deg: 0.0, sigma_m: 0.05, sigma_deg: 3.0}
+markers: {}
+boxes: []
+obstacles: []
+tasks:
+  ahead: {x: 5.0, y: 3.0, heading_deg: 0.0}       # 1 m ahead of where it stands at Start
+  home:  {x: 4.0, y: 3.0, heading_deg: 0.0}
+mission:
+  mode: tour
+  tour: ["p:ahead", "p:home"]

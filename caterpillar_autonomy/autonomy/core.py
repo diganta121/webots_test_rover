@@ -211,6 +211,8 @@ class AutonomyCore:
         self.edge_stats = dict(lidar_out=0, yolo_out=0, fence=0)
         if not walls_allowed(cfg):
             self._event("arena walls are not used (competition.no_walls): no position fix, map, route or stop comes from them", "INFO", "core")
+        elif cfg["profile"] == "hardware":
+            self._event("arena walls ARE used (position, map, stops): not allowed in a CAC 2027 run, start that with --no-walls", "WARN", "core")
         self.zonemap, self.pcheck = ZoneMap(cfg), PoseCheck(cfg)    # where we are in the arena + is the pose believable (dashboard, narrative)
         try:
             self.role_warnings = role_problems(cfg)        # mission roles in the wrong zone (2026 rules): health panel + run log
