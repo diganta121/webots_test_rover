@@ -154,6 +154,10 @@ class PatternRunner:
             return "enc"
         return "cmd"
 
+    def _pose(self, src):
+        """Where `src` says the rover is; "odo" = the odometry the core drives with (wheels, corrected by the cameras): it never jumps at a tag."""
+        return self.app.core.hist.pose_at(math.inf) if src == "odo" else self.app.core.tracks[src]
+
     def _held(self):
         """'' when the motors follow the request, else why they do not (safety output differs from the request)."""
         core, fr = self.app.core, self.app.last_frame
@@ -181,14 +185,14 @@ class PatternRunner:
         sgn = math.copysign(1.0, w) if kind == "turn" else 1.0
         nominal = abs(target)
         target = max(0.0, nominal + sgn * carry.get(kind, 0.0))         # shortfall / coast of the earlier legs of this kind is made up here
-        src = self._loop_source()
+        src = self._loop_source() if kind == "turn" else "odo"           # the IMU turns right but adds up its accelerometer to a distance: 16 % too long, legs too short
         pivot = abs(v) < 1e-6 and abs(w) > 1e-6
         pwm = self._pwm() if pivot else None
         early = math.radians(float(pc["early_deg"])) if kind == "turn" else 0.0
         limit_s = float(pc["timeout_factor"]) * sec
         rec = dict(index=idx, kind=kind, v=v, w=w, requested=round(math.degrees(nominal) if kind == "turn" else nominal, 3),
                    unit="deg" if kind == "turn" else "m", source=src, ok=False, reason="", measured=0.0, held_s=0.0, seconds=0.0)
-        p0 = core.tracks[src].copy()
+        p0 = tuple(self._pose(src))
         last_yaw, yaw_acc, clock, held_run, held_tot = float(p0[2]), 0.0, 0.0, 0.0, 0.0
         t_last = last_sample = core.t_prev or 0.0
         core.override = (v, w, 1e18) + ((pwm,) if pwm else ())
@@ -203,7 +207,7 @@ class PatternRunner:
             if dt <= 0.0:
                 continue
             t_last = t
-            p = core.tracks[src]
+            p = self._pose(src)
             yaw_acc += wrap(float(p[2]) - last_yaw)
             last_yaw = float(p[2])
             dist = float(math.hypot(p[0] - p0[0], p[1] - p0[1]))
