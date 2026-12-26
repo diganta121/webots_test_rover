@@ -158,6 +158,19 @@ class NativeLegTests(unittest.TestCase):
         gap = min(math.hypot(x - 2.0, y - 2.566) for x, y in r.track)
         self.assertGreater(gap, 0.15 + 0.255)
 
+    def test_the_last_bit_is_not_crept(self):
+        """Webots kill1: Nav2 stopped 0.14 m before our point and our own driver crept on at 0.05 m/s."""
+        r = self.native(route=lambda t: answer(t, LINE))
+        r.nav.begin("w:g", {"distance_m": 1.0}, point=(*GOAL, None), point_tol=0.12)          # as the dig and the dump
+        r.nav._native_leg = r.nav.leg
+        r.p = Pose2D(GOAL[0] - 0.6, GOAL[1], 0.0)
+        r.run(10.0)
+        self.assertEqual(r.nav.mode, nv.ARRIVED, r.log)
+        inside = [v for (v, _), (x, _) in zip(r.cmds, r.track) if 0.13 < GOAL[0] - x < 0.5 and v > 0.0]
+        self.assertGreater(min(inside), 0.1)
+        self.assertLess(len(inside) * DT, 2.0)
+        self.assertLess(abs(r.p.x - GOAL[0]), 0.12)                       # stopped inside, not run through
+
     def test_no_floor_map_to_check_on_is_a_hit(self):
         r = self.native()
         r.floor = None

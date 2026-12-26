@@ -774,6 +774,8 @@ explorer:
                                # dwb = NavFn + rotation shim + DWB (the setup before 2026-12-24). pursuit = Smac 2D + Regulated Pure Pursuit (allow_reversing false); the numbers
                                # come from github.com/sharon169961/autonomous-docking-and-self-docking, used with the author's permission
   pursuit_inflation_m: 0.55    # pursuit only: Nav2 inflation radius (local + global costmap), the trial's value. dwb keeps the radius computed from inflation_margin_m
+  pursuit_slow_m: 0.45         # pursuit only: Nav2 slows down over the last ... m before its goal (v = v_max x distance / this). It was 1.0: 6.5 s for the last 0.4 m in 48 Webots
+                               # arrivals. Never shorter than v_max^2 / approach.decel_mps2 (0.36 m), so it brakes no harder than our own approach. UNVERIFIED on the rover
   route_resend_m: 0.10         # our route (terrain.route) goes to Nav2 as a FollowPath path; a new one is sent only when it differs from the last by more than this (largest
                                # distance between the paths over the part ahead of the rover) or the goal changed. Needs odom_source fused (the path is in the arena frame = odom)
   route_goal_tol_m: 0.15       # our route counts as "for this goal" when its goal is this close to the goal handed to Nav2 (the same 0.15 m terrain/route.py uses)

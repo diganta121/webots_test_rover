@@ -691,3 +691,21 @@ def test_a_dead_nav2_node_is_started_again_and_does_not_take_the_stack_down(stac
     kept = {n.node_executable for n in nodes if n._ExecuteLocal__respawn}
     assert kept == set(m.NAV2_NODES) | {"lifecycle_manager"}
     assert len(nodes) - len(kept) == sum(isinstance(a, RegisterEventHandler) for a in acts) <= 1
+
+
+def test_nav2_does_not_creep_into_the_goal_and_brakes_no_harder_than_we_do(stack):
+    from autonomy.config import load_config
+    for profile in ("webots", "hardware"):
+        cfg = load_config(profile=profile, overrides=dict(depth=dict(enabled=True)))
+        v, slow = float(cfg["robot"]["v_max_mps"]), params.pursuit_slow_m(cfg)
+        assert v * v / slow <= float(cfg["approach"]["decel_mps2"]) + 1e-9
+        share = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "nav2_explorer.yaml")
+        f = yaml.safe_load(open(params.fill_file(share, params.values(cfg, False), blocks=params.explorer_blocks(cfg)), encoding="utf-8"))
+        p = f["controller_server"]["ros__parameters"]["FollowPath"]
+        assert p["approach_velocity_scaling_dist"] == pytest.approx(slow, abs=1e-3)
+        d, t = 0.5, 0.0                                                      # the last 0.5 m down to our arrival tolerance
+        while d > 0.12:
+            d, t = d - 0.01 * max(p["min_approach_linear_velocity"], min(v, v * d / p["approach_velocity_scaling_dist"])), t + 0.01
+        assert t < 0.38 / v + 2.2
+    cfg["robot"]["v_max_mps"] = 0.6                                          # a faster rover needs a longer way, whatever the file says
+    assert params.pursuit_slow_m(cfg) == pytest.approx(0.36 / float(cfg["approach"]["decel_mps2"]))

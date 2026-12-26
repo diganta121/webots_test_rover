@@ -138,6 +138,7 @@ class NativeDrive:
             self.follower.set_path(list(self.rest))
         d = math.hypot(*self.S)
         v, w, done = self.follower.step(self.pose, a["v_max_mps"])
+        brake = max(a["v_min_mps"], math.sqrt(2.0 * a["decel_mps2"] * max(d - 0.05, 0.0)))          # as Navigator._approach brakes into a stand-off
         if done and self.partial:
             self.at_end = True
             return 0.0, 0.0
@@ -146,10 +147,10 @@ class NativeDrive:
         self.err = wrap(math.atan2(ty - self.pose.y, tx - self.pose.x) - self.pose.yaw)
         if done:                                        # the path is finished, the arrival tolerance is not reached yet: the last centimetres straight at the goal
             self.err = math.atan2(self.S[1], self.S[0])
-            v = 0.0 if abs(self.err) > math.radians(a["turn_only_deg"]) else a["v_min_mps"]
+            v = 0.0 if abs(self.err) > math.radians(a["turn_only_deg"]) else min(brake, a["v_max_mps"])
             w = clamp(a["k_w"] * self.err, -a["w_turn_max_rad_s"], a["w_turn_max_rad_s"])
         elif v > 0.0 and not self.partial:
-            v = clamp(math.sqrt(2.0 * a["decel_mps2"] * max(d - 0.05, 0.0)), a["v_min_mps"], v) if v > a["v_min_mps"] else v
+            v = min(v, brake)
         if v == 0.0 and abs(w) < a["w_min_rad_s"]:
             w = math.copysign(a["w_min_rad_s"], self.err)
         return float(v), float(w)
