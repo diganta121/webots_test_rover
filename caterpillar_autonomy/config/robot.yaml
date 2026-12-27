@@ -53,6 +53,9 @@ mission:
     dig_shift_max_m: 0.15
     dig_arrive_m: 0.20         # stop driving this close to the dig point (tol_m is what the rules accept; the rest is room for pose error)
     dump_arrive_m: 0.12
+    # dump_point: {x_m, y_m} from the start corner, like dig_point; wins over the `dump` offset from the start pose. Set only for bots.testbot
+    start_fix: {min_tags: 1, min_base_m: 0.6, max_misfit_m: 0.35, max_pair_err_m: 0.0, max_yaw_deg: 35.0}   # what a start position must pass
+    #  (start_fix.py). min_tags 2 = also look again at every Start and at Retry after a fault. max_pair_err_m 0 = the pair distances are not checked
     need_heading: true         # real rover: Start is refused while the IMU gives no data (no tags at the far side to correct the heading)
     lanes:                     # S2 (docs/PLAN_STRATEGY.md): a blocked way far from the target gives up the LANE, never the target
       enabled: false           # OFF: time bank + lanes was measured worse (2026-12-24). false = a blocked leg is driven again the direct way (bank alone: UNVERIFIED)
@@ -1063,6 +1066,7 @@ lidar:
   max_scan_age_s: 0.5
   rear_coverage: true          # false if the sensor cannot see behind the rover
   self_mask_m: 0.0             # ignore returns closer than this to the robot origin box (see robot.length/width)
+  self_sectors: []               # parts of the rover outside the body box that the LiDAR sees: [{bearing_deg, half_deg, max_m}], robot frame from the LiDAR
   grid_res_m: 0.05
   grid_origin: [-0.5, -0.5]
   grid_size_m: [10.0, 6.0]
@@ -1844,6 +1848,9 @@ arm:
 
 # ---------------------------------------------------------------- kinematic simulator (tests / main_sim.py only)
 # ---------------------------------------------------------------- competition rules (docs/NO_WALLS.md; tools/no_wall_proof.py shows what is off)
+# ---------------------------------------------------------------- 'Calibrate tags' on the dashboard (autonomy/tagcal.py); on only for bots.testbot
+tag_calibration: {enabled: false, reference: 0, min_frames: 30, max_range_m: 3.0, max_view_angle_deg: 60.0}
+
 competition:
   no_walls: false              # (--no-walls or env CATERPILLAR_NO_WALLS=1 sets true, whatever a file says.) true = the rover uses the arena walls for NOTHING: no position from them, not in the map, not in the route, no virtual wall
                                # in front of the safety check. The rules forbid using them. false everywhere since 2026-12-26 (owner).
@@ -1851,6 +1858,7 @@ competition:
   keep_in_box: false           # the route planner prefers to stay inside the drawn arena size, judged only by the rover's own position. No sensing, no stop.
                                # OFF until the judges have said that this is allowed
   box_margin_m: 0.4            # how near to the edge of that box driving gets dearer (none from 1.5 x this)
+  keep_in: {enabled: false, slack_m: 0.3}     # hard fence round the course (autonomy/keepin.py); on only for bots.testbot
 
 # ---------------------------------------------------------------- arena edge (autonomy/arena_edge.py)
 # Competition 2026: clear ACRYLIC walls on a RAISED platform, spectators outside. A LiDAR mostly sees THROUGH clear acrylic (and sees
@@ -2118,7 +2126,10 @@ bots:
       v_max_mps: 0.12
       w_max_rad_s: 0.8
     hardware: {motor_port: auto, lidar_port: auto, lidar_baud: 921600, camera_name: "USB Video", pwm_min: 70, full_pwm_speed_mps: 0.30}   # CALIBRATE the last two
-    lidar: {kind: delta2c, x_m: 0.0, y_m: 0.0, yaw_deg: 0.0, mirror: false, min_range_m: 0.15, max_range_m: 4.0, footprint_mode: real}     # CALIBRATE place, yaw_deg, mirror
+    lidar: {kind: delta2c, x_m: 0.0, y_m: 0.0, yaw_deg: 0.0, mirror: false, min_range_m: 0.15, max_range_m: 4.0, footprint_mode: real,
+            self_sectors: [{bearing_deg: -8.0, half_deg: 4.0, max_m: 0.25}]}     # CALIBRATE place, yaw_deg, mirror. self_sectors: a part of the bot (probably
+            # the camera pole) seen at -8 deg, 0.21 m in 89-100 % of the scans of 2026-12-27, on the edge of the pivot circle (0.208 m): 'pivot blocked'.
+            # A real thing there nearer than max_m is NOT seen. Remove it if the part is gone
     camera: {source: webcam, width: 640, height: 480, fps: 30, hfov_rad: 1.60, x_m: 0.12, y_m: 0.0, z_m: 0.10, pitch_deg: 0.0}  # GUESSED. CALIBRATE all (tools/calibrate_camera.py)
     camera_rear: {enabled: false}
     depth: {enabled: false}
@@ -2130,13 +2141,20 @@ bots:
     odometry: {fuse: {steer: false}}
     imu: {source: bno055, gyro_scale: 0.017453}      # this board sends deg/s (steps of 1/16, measured 2026-12-26)
     world: {arena_file: config/arena_testbot.yaml, kind: learned, learned: {box: [-2.0, -2.0, 12.0, 10.0]}}    # an unknown room, no tags needed
-    competition: {no_walls: false}      # an ordinary room: no encoders and no tags, so matching the LiDAR to the room is its only position
+    # keep_in: the course plus slack_m is a hard fence (planners, safety, mission: autonomy/keepin.py). 2026-12-27 it drove out of the course
+    competition: {no_walls: false, keep_in: {enabled: true, slack_m: 0.3}}      # no_walls false: an ordinary room, no encoders, matching the LiDAR to the room
+    tag_calibration: {enabled: true}      # dashboard 'Calibrate tags': tag 0 taped, the others measured from it (autonomy/tagcal.py)
     memory: {dir: data_testbot}
     mission:                   # scaled competition course of config/arena_testbot.yaml. No mechanism: it stands 3 s where it would dig / dump
       mode: auto
       cycles_total: 2
       zones:
         enabled: true
+        # where the dump is, from the start corner like dig_point, so it follows the layout flips (the offset below does not: with flip_v it
+        # lay 1 m outside the course, 2026-12-27)
+        dump_point: {x_m: 0.6, y_m: 2.05}
+        # no driving before two tags agree (owner 2026-12-27): each pair's distance within max_pair_err_m of the arena file, position and facing within max_yaw_deg
+        start_fix: {min_tags: 2, min_base_m: 0.45, max_misfit_m: 0.05, max_pair_err_m: 0.05, max_yaw_deg: 10.0}
         dig_point: {x_m: 3.0, y_m: 0.5}                    # from the start corner: 3 m towards excavation
         excavation: {tol_m: 0.3}
         dump: {x_m: 0.1, y_m: -1.55, tol_m: 0.25}          # from the start pose, y up: 2 m straight in front of tag 2

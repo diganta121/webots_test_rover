@@ -14,9 +14,17 @@ MIN_BASE_M = 0.6           # two tags closer together than this give no usable h
 MAX_MISFIT_M = 0.35        # tags farther than this from their places in the arena file: no position (a tag board badly measured misses by 0.2 m; a wrong tag size by 1 m)
 
 
+STRICT = dict(min_tags=1, min_base_m=MIN_BASE_M, max_misfit_m=MAX_MISFIT_M, max_pair_err_m=0.0, max_yaw_deg=35.0)   # mission.zones.start_fix (robot.yaml)
+
+
+def start_fix_cfg(cfg):
+    return {**STRICT, **(((cfg.get("mission") or {}).get("zones") or {}).get("start_fix") or {})}
+
+
 class StartFix:
-    def __init__(self, markers):
+    def __init__(self, markers, cfg=None):
         self.markers = markers
+        self.c = start_fix_cfg(cfg) if cfg is not None else dict(STRICT)
         self.seen = {}             # id -> [(x, y, facing, range)] in the odometry frame
 
     def add(self, tid, p_robot, normal_heading, rng, odo):
@@ -35,13 +43,21 @@ class StartFix:
         return max((math.hypot(a["x"] - b["x"], a["y"] - b["y"]) for a in g for b in g), default=0.0)
 
     def ready(self):
-        return self.base() >= MIN_BASE_M
+        return len(self.good()) >= self.c["min_tags"] and self.base() >= self.c["min_base_m"]
 
-    def solve(self, odo):
+    def _pairs(self, g, A):
+        """[(a, b, measured m, arena file m)] of the tags g at the places A (odometry frame)."""
+        return [(a, b, float(math.hypot(*(A[i] - A[j]))), math.hypot(self.markers[a]["x"] - self.markers[b]["x"], self.markers[a]["y"] - self.markers[b]["y"]))
+                for i, a in enumerate(g) for j, b in enumerate(g) if i < j]
+
+    def solve(self, odo, strict=True):
         """dict(x, y, yaw, sigma_m, sigma_yaw, tags, misfit) of the rover now (odometry pose odo), or None: nothing usable seen."""
-        g = self.good()
+        g = sorted(self.good())
         if not g:
             return None
+        need = self.c["min_tags"] if strict else 1
+        if len(g) < need:
+            return dict(bad=f"only tag {', '.join(map(str, g))} seen: {need} tags that agree are needed before driving")
         A = np.array([np.median(np.array(self.seen[k])[:, :2], axis=0) for k in g])               # odometry frame
         B = np.array([(self.markers[k]["x"], self.markers[k]["y"]) for k in g], float)             # arena
         r = np.array([np.median([v[3] for v in self.seen[k]]) for k in g])
@@ -52,20 +68,27 @@ class StartFix:
         a0, b0 = (w[:, None] * A).sum(0) / w.sum(), (w[:, None] * B).sum(0) / w.sum()
         P, Q = A - a0, B - b0
         base, note = self.base(), ""
-        if base >= MIN_BASE_M:
+        measured = "; ".join(f"tags {a}-{b} measured {d:.2f} m, arena file {f:.2f} m" for a, b, d, f in self._pairs(g, A))
+        tol = self.c["max_pair_err_m"] if strict else 0.0
+        if tol > 0 and any(abs(d - f) > tol for _, _, d, f in self._pairs(g, A)):
+            return dict(bad=f"the tags do not stand as the arena file says: {measured} (allowed difference {100 * tol:.0f} cm): run 'Calibrate tags' "
+                            "or measure the tags")
+        if need >= 2 and base < self.c["min_base_m"]:
+            return dict(bad=f"the tags {g} stand too close together for a heading ({measured})")
+        if base >= self.c["min_base_m"]:
             th = math.atan2(float((w * (P[:, 0] * Q[:, 1] - P[:, 1] * Q[:, 0])).sum()), float((w * (P * Q).sum(1)).sum()))
             sy = max(0.02, 0.05 / base)
-            if abs(wrap(th - rough)) > math.radians(35):
+            if abs(wrap(th - rough)) > math.radians(self.c["max_yaw_deg"] if strict else 35.0):
                 return dict(bad=f"the tags {sorted(g)} do not stand as the arena file says (heading from their positions and from their faces differ by "
-                                f"{abs(math.degrees(wrap(th - rough))):.0f} deg)")
+                                f"{abs(math.degrees(wrap(th - rough))):.0f} deg; {measured})")
         else:
             th, sy, note = rough, 0.09, "one tag only"
         c, s = math.cos(th), math.sin(th)
         R = np.array([[c, -s], [s, c]])
         misfit = float(np.max(np.hypot(*(P @ R.T - Q).T))) if len(g) > 1 else 0.0
-        if misfit > MAX_MISFIT_M:
+        if misfit > (self.c["max_misfit_m"] if strict else MAX_MISFIT_M):
             return dict(bad=f"the tags {sorted(g)} do not stand as the arena file says (they miss their places by {100 * misfit:.0f} cm): measure the tags, "
-                            "and check the tag size (vision.tag_size_m)")
+                            f"and check the tag size (vision.tag_size_m). {measured}")
         p = R @ (np.array(odo[:2]) - a0) + b0
         sm = 0.04 + 0.02 * float(r.min()) + 0.5 * misfit + (sy * float(np.hypot(*(p - b0))) if len(g) == 1 else 0.0)
         return dict(x=float(p[0]), y=float(p[1]), yaw=wrap(odo[2] + th), sigma_m=sm, sigma_yaw=sy, tags=sorted(g), misfit=round(misfit, 3), note=note, bad="")

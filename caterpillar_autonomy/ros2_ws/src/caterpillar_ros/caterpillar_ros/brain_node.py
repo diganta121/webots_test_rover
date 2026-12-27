@@ -108,7 +108,7 @@ def crater_disc(x, y, r, spacing=0.1):
 
 def grid_data(grid):
     """OccupancyGrid cells from the core's grid: 100 occupied (evidence, prior, blind or terrain), 0 free, -1 unknown."""
-    occ = (grid.L > grid.thresh) | grid.prior | grid.blind | grid.terrain
+    occ = (grid.L > grid.thresh) | grid.prior | grid.blind | grid.terrain | grid.fence
     return np.where(occ, 100, np.where(grid.L < 0, 0, -1)).astype(np.int8).ravel()
 
 

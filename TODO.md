@@ -1,5 +1,13 @@
 # TODO
 
+## PRIORITY: test bot field test 2026-12-27 (main_real and ROS both failed; logs `caterpillar_autonomy/logs/20261227_05*`, `logs/ros_run/ros.log`)
+Changes of 2026-12-27 are on only for `--bot testbot`, tested in the kinematic simulator (`tests/test_testbot_course.py`), **UNVERIFIED on the bot**, not tried in Nav2.
+- [ ] 🔴 [R] **1. Drives out of the course**: fence 0.3 m round the course (planners, safety, stop + re-find tags, drive back; `keepin.py`); dump goal was 1 m outside the course with the flip (`dump_point`). Why it looked like "left" is not proven. Open: floor test, main and ROS
+- [ ] 🔴 [R] **2. Sets off without a trustworthy position**: two tags within 5 cm / 10 deg or it stands and names measured vs file; Start and Retry look again. Open: floor test
+- [ ] 🔴 [R] **3. False "obstacle too close" / "pivot blocked"**: a return fixed to the bot at -8 deg, 0.21 m (recording; not in the standing scan of the evening) is masked (`lidar.self_sectors`). Open: is it the camera pole (turn the bot), remove the mask if the part is gone
+- [ ] 🔴 [R] Arena file does not match the room (0-1 about 0.64 m, file 0.50; 1-2 0.60, file 0.89; recording: tags 0 and 1 not parallel): run **Calibrate tags** (dashboard), tape one distance, Save. It also sets the flip
+- [ ] 🟡 `data_testbot/self_mask.npz` masks 3 bins out to 1.2 m at sensor angles -176, -132, -130 deg: probably room objects, not the bot. Delete it or run the self-mask test in open space
+
 ## Now: next 3 tasks from the 36 baseline runs (983a025: 2 PASS; table and causes: last section of `caterpillar_autonomy/EXPLORER.md`; order: `docs/agents/GOAL_NEXT.md`)
 - [x] Auto-tuner (Tools tab) Turn PID said pass when every gain failed: now an error that proposes nothing if no gain settles; Ready dialog removed, Run starts at once and the dashboard shows what it is doing (uncommitted, `caterpillar_autonomy/autonomy/autotune.py`, `tests/test_tools.py`)
 - [x] Baseline complete: 36 valid runs, easy + easy2 three trips in 14 of 18, easy3 + medium 0 of 18

@@ -28,6 +28,9 @@ def filter_scan(scan, cfg, mask=None):
     keep = (r >= lc["min_range_m"]) & (r <= lc["max_range_m"])
     hl, hw = rb["length_m"] / 2.0, rb["width_m"] / 2.0
     keep &= ~((np.abs(pts[:, 0]) < hl) & (np.abs(pts[:, 1]) < hw))      # inside our own footprint
+    for sec in lc.get("self_sectors") or []:                             # a part of the rover that sticks out of the body box (robot frame, from the LiDAR)
+        b = np.arctan2(pts[:, 1] - lc["y_m"], pts[:, 0] - lc["x_m"]) - math.radians(float(sec["bearing_deg"]))
+        keep &= ~((np.abs(np.arctan2(np.sin(b), np.cos(b))) <= math.radians(float(sec["half_deg"]))) & (r <= float(sec["max_m"])))
     if mask is not None:
         keep &= mask.lidar_keep(pts, lc)
     return LidarScan(scan.t, pts[keep], scan.n_raw, frac[keep] if frac is not None else None, t0)
@@ -126,6 +129,7 @@ class OccupancyGrid:
         self.blind = np.zeros((self.ny, self.nx), bool)          # craters & other things the 2D LiDAR cannot see
         self.terrain = np.zeros((self.ny, self.nx), bool)        # V7: lethal terrain from the depth elevation map (steps, drops, steep slopes)
         self.stvl = np.zeros((self.ny, self.nx), bool)           # v8: height-band cells of the spatio-temporal voxel layer (autonomy/stvl.py)
+        self.fence = np.zeros((self.ny, self.nx), bool)          # outside the course (keepin.py, competition.keep_in)
         self.marks = np.zeros((self.ny, self.nx), bool)          # v11 phase 3: spots where the safety corridor stopped the rover (navigator ESCAPE), kept for a cooldown
         self._marks_key = ()
         self.prior_version = 0
@@ -370,6 +374,12 @@ class OccupancyGrid:
             self.stvl = new
             self._dirty()
 
+    def set_fence(self, mask):
+        """Cells outside the course (keepin.py): a hard edge for every planner on this grid and on the published map."""
+        if mask.shape == self.fence.shape and not np.array_equal(mask, self.fence):
+            self.fence = mask
+            self._dirty()
+
     def set_marks(self, discs):
         """discs = [(x, y, r)] of temporary block marks (navigator ESCAPE cooldown). Replaces the layer; bumps rev only when it changed."""
         key = tuple((round(float(x), 3), round(float(y), 3), round(float(r), 3)) for x, y, r in discs)
@@ -382,7 +392,7 @@ class OccupancyGrid:
         self._dirty()
 
     def occupied(self):
-        return (self.L > self.thresh) | self.prior | self.blind | self.terrain | self.stvl | self.marks
+        return (self.L > self.thresh) | self.prior | self.blind | self.terrain | self.stvl | self.marks | self.fence
 
     def body_radius_m(self):
         """The radius obstacles are inflated by (metres, before whole-cell rounding): footprint radius + safety margin + the avoidance extra.

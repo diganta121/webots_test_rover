@@ -122,6 +122,7 @@ class SafetySupervisor:
             return f"only {clear:.2f} m is free ahead; the test needs {need_front_m:.2f} m"
         return ""
 
+    keep_out = None            # core, competition.keep_in: (x, y) robot frame, the way out of the course while the rover is believed beyond it
     in_fence = False           # core: arena_edge.inside
 
     def set_extra(self, name, t, pts):
@@ -352,6 +353,8 @@ class SafetySupervisor:
             v = math.copysign(gcap, v)
             if not info["limit"]:
                 info["limit"], info["source"] = "slow: rough ground", "terrain"
+        if self.keep_out is not None and v * self.keep_out[0] > 0.1 * abs(v):      # only ever stops: no translation that leads farther out
+            v, info["limit"], info["blocked"] = 0.0, "outside the course", True
         v = self._limit_reverse(v, cmd.reverse_long)
         info["pre_v"], info["pre_w"] = v, w                           # after the limits, before the ramps (command chain on the dashboard)
         # slew limits (a stop request from the planner is also honoured promptly)

@@ -58,7 +58,9 @@ from .stop_memory import BlindWatch, YoloMemory
 from .yolo import ObstacleMap, YoloManager
 from .sensor_guard import SensorGuard
 from .rear_tags import RearTrust, same_mount, to_obs
-from .start_fix import StartFix
+from .start_fix import StartFix, start_fix_cfg
+from . import keepin
+from .tagcal import TagCalibration
 from .zones import PoseCheck, ZoneMap
 
 TRACKS = ["cmd", "enc", "imu", "vo", "vio", "ekf", "slam", "truth"]
@@ -341,6 +343,8 @@ class AutonomyCore:
         self.rear_trust = RearTrust(rc.get("verified", False)) if rc.get("enabled") else None
         self._rear_t, self.rear_obs = -math.inf, []
         self._fix_idle = False        # the search was stopped before it found the position: start_fix goes on collecting without a mission
+        self.keep_in = keepin.KeepIn(cfg)
+        self.tagcal = TagCalibration(cfg)
         self.start_fix = None         # StartFix while the rover looks for its start position (zone mission); no tag goes into the filter meanwhile
         self.pose_found = False       # the position was measured from the tags (not the configured start pose) and the rover was not carried since
         sp = cfg["start_pose"]
@@ -561,20 +565,20 @@ class AutonomyCore:
                 self._map3d_fail("restart", e)
         if self.terrain is not None:                                       # the same for the floor map: the cells since the last fix are in an unknown place
             self.terrain.restart()
-        self._fix_idle, self.start_fix = False, StartFix(self.cfg["markers"])
+        self._fix_idle, self.start_fix = False, StartFix(self.cfg["markers"], self.cfg)
 
     def _idle_start_fix(self, t):
         """No mission runs and the position is unknown: take it from the tags in view as soon as they give one (recording of 2026-12-22: 330 good sightings of
         two tags refused one by one)."""
         n = max((len(v) for v in self.start_fix.seen.values()), default=0)
-        if not self.start_fix.ready() and n < 25:                      # two tags, or one seen for about a second
+        if not self.start_fix.ready() and (n < 25 or self.start_fix.c["min_tags"] > 1):                      # two tags, or one seen for about a second
             return
         ok, msg = self.take_start_fix(t)
         if ok:
             self._event(msg, "INFO", "ekf")
         else:
             self._event_once("idlefix", msg, "WARN", "ekf", 10.0)
-            self.start_fix = StartFix(self.cfg["markers"])
+            self.start_fix = StartFix(self.cfg["markers"], self.cfg)
 
     def take_start_fix(self, t):
         """The collected sightings -> the pose. (True, text) or (False, why not)."""
@@ -862,15 +866,20 @@ class AutonomyCore:
                 "(FIELD_TEST.md) or connect the BNO055. To drive without it: mission.zones.need_heading: false")
 
     def start(self, t=None):
+        self.tagcal.stop()                   # while it measures, no tag reaches the pose
         self.estop = False
         why = self.no_heading() if not self.mission.running else ""
         self.start_refused = bool(why)
+        if not why and not self.mission.running:
+            why = self._start_refusal()
+            self.start_refused = bool(why)
         if why:
             self.mission.fault(why, self.t_prev)
             self._event("mission start refused: " + why, "ERROR", "mission")
             return
         if not self.mission.running:
             self._new_map()
+            self._distrust_position()
         self.mission.start(self.t_prev or 0.0 if t is None else t)
         self._event("mission start", "INFO", "mission")
 
@@ -895,8 +904,45 @@ class AutonomyCore:
     def retry(self):
         if self.start_refused:
             return self.start()
+        if self.mission.state == "FAULT":
+            self._distrust_position()
         self.mission.retry(self.t_prev or 0.0)
         self._event("retry", "INFO", "mission")
+
+    def _keep_in(self, t):
+        """competition.keep_in, every tick before the mission: the course fence in the grid, and what to do when the pose is beyond it."""
+        k = self.keep_in
+        if k.box is None:
+            return
+        pose = None
+        if self.ekf.initialised and self.pose_found and self.start_fix is None:
+            pose = tuple(float(v) for v in self.ekf.x[:3])
+        act = k.update(pose, self.mission.running)
+        if self.grid is not None:
+            self.grid.set_fence(k.mask(self.grid, pose))
+        self.safety.keep_out = k.way_out(pose)
+        ms = self.mission
+        if act == "refind" and ms.state == ms.GOTO:
+            self._event(f"believed outside the course at ({pose[0]:.2f}, {pose[1]:.2f}): stopping, looking for the tags again", "WARN", "mission")
+            ms.recovery.find_start(t)
+        elif act == "return":
+            self._event(f"the tags confirm it: outside the course at ({pose[0]:.2f}, {pose[1]:.2f}): driving back in", "WARN", "mission")
+
+    def _distrust_position(self):
+        """mission.zones.start_fix.min_tags >= 2: every Start and every Retry after a fault looks for the tags again. The rover may have been carried."""
+        self.keep_in.reset()
+        if start_fix_cfg(self.cfg)["min_tags"] > 1:
+            self.pose_found = False
+
+    def _start_refusal(self):
+        """Why a zone mission must not start: two tags are required and cannot be read, or a goal lies outside the course. '' = may start."""
+        if not (self.cfg["mission"].get("zones") or {}).get("enabled", False):
+            return ""
+        if start_fix_cfg(self.cfg)["min_tags"] > 1:
+            L = self.mission.zone.c
+            if not (self.f["camera"] and self.f["ekf"] and self.cfg.get("markers") and L["find_start"] and self.mission.recovery.enabled):
+                return "the position cannot be read from two tags here (camera, pose filter, find_start and competition mode must be on)"
+        return keepin.goal_problem(self.cfg)
 
     def emergency(self, on=True):
         self.estop = on
@@ -1522,6 +1568,8 @@ class AutonomyCore:
 
     def _use_tags(self, raw, obs, delta, t):
         """Tag sightings of one picture (front or rear camera) -> start search / pose filter. raw: robot frame at capture time t; obs: robot frame of now."""
+        if self.tagcal.active:
+            self.tagcal.add(raw, abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not self.mission.running)
         ec = self.cfg["ekf"]
         # two (or more) map tags in this frame: the heading from the pair (positions only) replaces each tag's own orientation estimate
         pr = None
@@ -1547,6 +1595,8 @@ class AutonomyCore:
                 self._event_once(f"unk{o.id}", f"tag {o.id} is not in the map (add it in the Setup tab)", "WARN", "vision", 30.0)
                 continue
             if o.range_m > (self.tagh.c["max_range_m"] if joint else ec["tag_max_range_m"]) or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
+                continue
+            if self.tagcal.active:                                  # 'Calibrate tags': measure only, the pose is not touched
                 continue
             if self.start_fix is not None:                          # looking for the start position: collect, believe nothing yet
                 self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t))
@@ -2661,7 +2711,7 @@ class AutonomyCore:
         self._tic()
         self._ai_t = t
         if self.start_fix is not None and not self.mission.running and not self._fix_idle:
-            self._fix_idle, self.start_fix = True, StartFix(self.cfg["markers"])      # stopped while looking for the start: go on collecting (from here:
+            self._fix_idle, self.start_fix = True, StartFix(self.cfg["markers"], self.cfg)      # stopped while looking for the start: go on collecting (from here:
         if self._fix_idle and self.start_fix is not None:                             # the rover may be carried now). The filter cannot take the first tag
             self._idle_start_fix(t)                                                   # itself: it caps the heading error at 36 deg and refuses a rover facing back
         self._watch(frame, t)
@@ -2810,6 +2860,7 @@ class AutonomyCore:
                         ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"), stop_source=self.safety.info.get("source", ""),
                         trav=self._steer_trav(), route=self._route_update(t, pose_trusted),
                         floor=self._floor_now if self.ext is not None else None)
+        self._keep_in(t)
         # ---- mission
         if self.estop:
             raw = DriveCommand(reason="estop")
@@ -3043,7 +3094,7 @@ class AutonomyCore:
                        map=(self.grid.field().summary() if (self.grid is not None and self.grid.map_mode == "potential") else dict(mode="binary"))),
             slam=sl,
             depth=self.depth_stats if self.depth else None,
-            calcheck=dict(selfmask=self.selfmask.status() if self.selfmask is not None else None,
+            tagcal=self.tagcal.status(), calcheck=dict(selfmask=self.selfmask.status() if self.selfmask is not None else None,
                           tagdepth=self.tagdepth.stats() if self.tagdepth is not None else None),
             yolo=(dict(backend=self.yolo.kind, fps=round(self.yolo.fps, 1), n=sum(len(r["disc"]) for r in list(self.yolo.last_by.values())),
                        ms=round(max([r["ms"] for r in list(self.yolo.last_by.values())] or [0.0]), 0),

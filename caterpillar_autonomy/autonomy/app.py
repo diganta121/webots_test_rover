@@ -13,6 +13,8 @@ import yaml
 
 from .config import ROOT, deep_merge, load_config, user_config_dir
 from .core import AutonomyCore
+from .tagcal import tagcal_cfg, write_arena
+from .world import WorldMap
 from .ai import control as aictl
 from .linetap import LineTap
 from .logger import RunLogger, SeriesBuffer
@@ -657,6 +659,8 @@ class App:
                 c.emergency(False)
             elif name == "retry":
                 c.retry()
+            elif name == "tagcal":
+                return self.tag_calibration(str(arg))
             elif name == "drive" and c.estop:
                 c._event("drive command ignored: E-stop is on", "WARN", "safety")
             elif name == "drive":
@@ -845,6 +849,40 @@ class App:
                 self.core.mission.arm_out = old_core.mission.arm_out
             self.core.narr_hist.extend(old_core.narr_hist)
             self.core.control_hz = self.control_hz
+
+    # ------------------------------------------------------------------ 'Calibrate tags' (autonomy/tagcal.py)
+    def tag_calibration(self, op):
+        """start | cancel | save. Nothing is written before save, and save only with a finished measurement. Never moves the rover."""
+        c = self.core
+        if not tagcal_cfg(self.cfg)["enabled"]:
+            c._event("tag calibration is not enabled for this robot (tag_calibration.enabled)", "WARN", "config")
+        elif op == "start" and c.mission.running:
+            c._event("tag calibration refused: stop the mission first", "WARN", "config")
+        elif op == "start":
+            c.override = None
+            c.tagcal.start()
+            c._event("tag calibration: measuring. Keep the rover still where it sees the reference tag and another one", "INFO", "config")
+            return True
+        elif op == "cancel":
+            c.tagcal.stop()
+            c.tagcal.seen = {}
+            return True
+        elif op == "save":
+            r = c.tagcal.result()
+            if not (c.tagcal.active and r["ok"]):
+                c._event("tag calibration: nothing to save: " + (r["why"] or "press Calibrate tags first"), "WARN", "config")
+                return False
+            path = write_arena(self.cfg, r["tags"])
+            c.tagcal.stop()
+            c.tagcal.seen = {}
+            if r["flip_v"] != bool(self.cfg["world"]["flip_v"]):
+                self.set_param("world.flip_v", r["flip_v"])
+            self.cfg["_world"] = WorldMap.load(self.cfg)
+            self.refresh_world()
+            c.pose_found = False                        # the old fix was made with the old places
+            c._event(f"tag calibration saved to {path}: tags {', '.join(str(t['id']) for t in r['tags'])}, flip_v {r['flip_v']}", "INFO", "config")
+            return True
+        return False
 
     # ------------------------------------------------------------------ world editing (Setup tab)
     def refresh_world(self):

@@ -527,7 +527,7 @@ class Recovery:
         """+1 left / -1 right: the side with the smaller turn to a second start tag, judged from the one measured so far (position and heading to about
         0.2 m / 10 deg: good enough to choose a side, never to drive). None: no tag yet, or it does not say."""
         sf = self.core.start_fix
-        p = sf.solve(self.core.hist.pose_at(self.t)) if len(sf.good()) == 1 else None
+        p = sf.solve(self.core.hist.pose_at(self.t), strict=False) if len(sf.good()) == 1 else None
         if p is None or p["bad"]:
             return None
         a = sf.markers[p["tags"][0]]

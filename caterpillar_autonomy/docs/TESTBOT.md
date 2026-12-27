@@ -28,6 +28,14 @@ bash scripts/rover.sh calibrate --bot testbot        # self-tests that move it
 3. Floor, 1 m free all round. Smallest PWM that moves it -> `hardware.pwm_min`. Drive 1 m by tape -> `full_pwm_speed_mps`. Turn 360 deg -> track width.
 4. Only then `Start`.
 
+## Course rules in the program (2026-12-27, UNVERIFIED on the bot)
+- It stands until two tags agree with `config/arena_testbot.yaml` (5 cm, 10 deg). The message names measured and file distances.
+- The course plus 0.3 m is a fence. Believed outside: stop, look for the tags, drive back.
+- **Calibrate tags** (dashboard, mission stopped): tape tag 0 (x, y, facing) into the arena file. Press it, then hold the bot still where it sees tag 0
+  with tag 1, then where it sees tag 0 with tag 2 (30 frames each; carry it between the spots). Tape one distance, then **Save**: it writes the arena
+  file and sets "Flip vertical".
+- First moves: `python3 tools/testbot_move.py --raised`, then `--floor`.
+
 ## What it cannot do
 - The LiDAR sees one flat slice. Anything lower, holes and steps are invisible to it: flat floor only, someone beside it.
 - No encoders, no tags: the position comes from matching the LiDAR to the room. A large empty room or a long smooth corridor makes it guess.

@@ -252,7 +252,20 @@ async function worldLoop() {
 worldLoop();
 
 // ================================================================ STATUS / DASHBOARD
+function renderTagcal(t) {
+  $('tagcalCard').style.display = t ? '' : 'none';
+  if (!t) return;
+  $('tagcalSave').disabled = !(t.active && t.ok);
+  const at = p => `(${fmt(p.x)}, ${fmt(p.y)}) facing ${fmt(p.facing_deg, 0)}`;
+  const seen = Object.entries(t.seen || {}).map(([k, n]) => `tag ${k}: ${n}`).join(', ');
+  $('tagcalRes').innerHTML = (t.active ? `Measuring: ${t.frames || 0} frames with tag ${t.reference == null ? 0 : t.reference}. ${seen}<br>` : '') + (t.why || '') +
+    (t.tags.length ? '<table class="tbl"><tr><th>tag</th><th>arena file</th><th>measured</th><th>moved m</th><th>spread m / deg</th><th>frames</th></tr>' +
+      t.tags.map(r => `<tr><td>${r.id}</td><td>${at(r.old)}</td><td>${at(r.new)}</td><td>${fmt(r.moved_m)}</td><td>${r.spread_m.join(' / ')} / ${r.spread_deg}</td><td>${r.n}</td></tr>`).join('') + '</table>' +
+      t.distances.map(d => `tags ${d.a}-${d.b}: measured ${fmt(d.measured_m)} m, file ${fmt(d.file_m)} m`).join('<br>') +
+      `<br>Flip vertical after saving: ${t.flip_v ? 'on (dump on the left)' : 'off (dump on the right)'}. Check one distance by tape before you save.` : '');
+}
 function render(s) {
+  renderTagcal(s.tagcal);
   buildOnce(s);
   const m = s.mission || '-';
   chip($('cMission'), 'Mission: ' + m + (s.target != null ? '  ' + (typeof s.target == 'string' ? s.target : 'tag ' + s.target) : ''), m === 'FAULT' ? 'bad' : m === 'GOTO' ? 'acc' : m === 'DONE' ? 'ok' : '');

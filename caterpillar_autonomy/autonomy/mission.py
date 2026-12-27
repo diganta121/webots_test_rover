@@ -11,7 +11,7 @@ import math
 from . import navigator as nv
 from .recovery import Recovery
 from .types import DriveCommand
-from .zone_run import ZoneRun, berm_sides, dig_xy, home_xy, side_waypoints
+from .zone_run import ZoneRun, berm_sides, corner_xy, dig_xy, home_xy, side_waypoints
 
 STEP_KINDS = ("goto", "excavate", "dump", "pause", "goto_waypoint", "follow_route")
 STEP_FIELDS = {          # kind -> (field, type, lo, hi): the editable fields of a plan step (dashboard Behaviour tab)
@@ -94,7 +94,9 @@ def zone_waypoints(cfg, cycles):
         # tol_m is what the rules accept; arrive_m is where the rover stops driving, so the pose error still fits inside tol_m
         wps[f"z_dig_{n}"].update(cx=ex, cy=ey)            # the given point: ZoneRun places the random dig spots around it
         wps[f"z_dig_{n}"]["arrive_m"] = min(wps[f"z_dig_{n}"]["tol_m"], float(zc.get("dig_arrive_m", 0.20)))
-    wps["z_dump"] = dict(x=sx + float(zc["dump"]["x_m"]), y=sy + float(zc["dump"]["y_m"]), yaw=None,
+    # dump_point (from the start corner, like dig_point: it follows the layout flips) wins over the offset from the start pose, which does not
+    dx, dy = corner_xy(cfg, zc["dump_point"]["x_m"], zc["dump_point"]["y_m"]) if zc.get("dump_point") else (sx + float(zc["dump"]["x_m"]), sy + float(zc["dump"]["y_m"]))
+    wps["z_dump"] = dict(x=dx, y=dy, yaw=None,
                          tol_m=max(0.05, float(zc["dump"]["tol_m"])), pass_through=False)
     wps["z_dump"]["arrive_m"] = min(wps["z_dump"]["tol_m"], float(zc.get("dump_arrive_m", 0.15)))
     if (zc.get("berm") or {}).get("enabled"):
