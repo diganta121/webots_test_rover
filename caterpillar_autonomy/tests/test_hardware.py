@@ -68,6 +68,25 @@ class MixerTests(unittest.TestCase):
         self.assertEqual((l, r), (0, 0))
 
 
+class PulseTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.link, self.m, self.io = make()
+        self.m._run = False
+
+    def tearDown(self):
+        self.link.close()
+
+    def test_on_then_off_and_every_motion_starts_on(self):
+        self.cfg["hardware"].update(pulse_on_s=0.08, pulse_off_s=0.12)
+        off = [self.m._pulse_off(10.0 + 0.02 * i, True) for i in range(20)]
+        self.assertEqual(off, ([False] * 4 + [True] * 6) * 2)
+        self.assertFalse(self.m._pulse_off(11.0, False))
+        self.assertFalse(self.m._pulse_off(11.15, True))
+
+    def test_off_by_default(self):
+        self.assertFalse(any(self.m._pulse_off(10.0 + 0.02 * i, True) for i in range(20)))
+
+
 class MotorProtocolTests(unittest.TestCase):
     def setUp(self):
         self.cfg, self.link, self.m, self.io = make()
@@ -141,6 +160,37 @@ class MotorProtocolTests(unittest.TestCase):
         self.link._stop = True
         time.sleep(0.8)
         self.assertFalse(self.m.link_ok)
+
+
+class CameraRecoveryTests(unittest.TestCase):
+    def test_a_stalled_webcam_is_reopened_until_it_delivers(self):
+        from unittest import mock
+        from adapters import hardware as hw
+
+        class Cam(hw.Webcam):
+            def __init__(self, stale):
+                self.stale, self.closed, self.index = stale, False, 2
+
+            def stalled(self, after_s, now=None):
+                return self.stale
+
+            def close(self):
+                self.closed = True
+
+        io = hw.HardwareIO.__new__(hw.HardwareIO)
+        io.cfg, io.log, io.problems = {"camera": {"stall_reopen_s": 3.0}}, lambda *a: None, []
+        io._problem, io._clear = lambda *a: None, lambda *a: None
+        dead, good = Cam(True), Cam(False)
+        io.cam, io._cam_wanted, io._cam_thread, io._cam_next = dead, True, None, 0.0
+        with mock.patch.object(io, "_open_camera", side_effect=[None, good], create=True):
+            io.supervise_camera()
+            io._cam_thread.join(2.0)
+            self.assertTrue(dead.closed)
+            self.assertIs(io.cam, dead)                     # not back yet: try again later
+            io._cam_next = 0.0
+            io.supervise_camera()
+            io._cam_thread.join(2.0)
+        self.assertIs(io.cam, good)
 
 
 if __name__ == "__main__":

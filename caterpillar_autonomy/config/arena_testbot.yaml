@@ -12,8 +12,8 @@ start_pose: {x: 0.5, y: 0.5, heading_deg: 0.0, sigma_m: 0.15, sigma_deg: 10.0}
 # EDIT to your tape: centre of each tag (x, y), the way it FACES, height of its centre. size_m = outer black square.
 markers:
   0: {x: 0.05, y: 0.25, facing_deg: 0.0,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
-  1: {x: 0.05, y: 0.75, facing_deg: 0.0,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
-  2: {x: 0.60, y: 0.05, facing_deg: 90.0, center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces dump
+  1: {x: 0.047, y: 0.946, facing_deg: 0.7,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
+  2: {x: 0.591, y: -0.094, facing_deg: 90.7, center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces dump
 boxes: []
 obstacles: []
 tasks: {}

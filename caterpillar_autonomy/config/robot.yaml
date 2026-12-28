@@ -152,6 +152,7 @@ camera:
   height: 480
   hfov_rad: 1.04               # used when no calibration file is present (Webots camera rgb)
   calibration_file: null       # e.g. config/camera_calibration.yaml from tools/calibrate_camera.py
+  stall_reopen_s: 3.0          # USB webcam: no picture this long -> closed and opened again, until it delivers. 0 = never
   x_m: 0.0                     # camera position in the robot frame (forward)
   y_m: 0.011                   # left
   z_m: 0.199                   # height above ground
@@ -274,6 +275,7 @@ search:
   hint_max_age_s: 600.0        # a remembered tag sighting is used as a search hint while it is newer than this ...
   hint_max_std_m: 1.5          # ... and the dead-reckoned position uncertainty is below this
   hint_leg_m: 2.0              # with a hint: drive up to this far toward the expected standoff before looking again
+  turn_stall_timeout_s: 0.0    # > 0: a recovery turn times out on no rotation for this long instead of the clock
   turn_timeout_factor: 2.5
   retrace: true                # when the tag is lost, first drive back along our own path to where it was last seen
   # --- sand-safe search: never more than spin_cap_deg of turning on one spot (pivots dig skid-steer tracks in) ---
@@ -2123,14 +2125,22 @@ bots:
       track_width_m: 0.10      # owner, wheel to wheel. CALIBRATE: skid steering turns as if it were wider (self-test 'Turn direction and size')
       length_m: 0.30           # owner: 30 x 15 x 10 cm
       width_m: 0.15
-      v_max_mps: 0.12
+      v_max_mps: 0.08
       w_max_rad_s: 0.8
-    hardware: {motor_port: auto, lidar_port: auto, lidar_baud: 921600, camera_name: "USB Video", pwm_min: 70, full_pwm_speed_mps: 0.30}   # CALIBRATE the last two
+    hardware: {motor_port: auto, lidar_port: auto, lidar_baud: 921600, camera_name: "USB Video", pwm_min: 70, full_pwm_speed_mps: 0.30,   # CALIBRATE these two
+               cmd_hz: 50, pulse_on_s: 0.08, pulse_off_s: 0.12,   # pulsed (owner 2026-12-28: turns only at high PWM, too fast when continuous). UNVERIFIED
+               # pivots: pulse length, then PWM, follow the turn rate the IMU measures (autonomy/turntune.py; owner 2026-12-28). UNVERIFIED
+               turn_tune: {enabled: true, target_rad_s: 0.35, window_s: 1.0, duty_min: 0.25, duty_max: 1.0, duty_step: 0.1, pwm_step: 10, min_w: 0.3}}
+    search: {turn_stall_timeout_s: 5.0}    # a recovery turn ends when the IMU shows no rotation this long, not when a slow turn takes long
     lidar: {kind: delta2c, x_m: 0.0, y_m: 0.0, yaw_deg: 0.0, mirror: false, min_range_m: 0.15, max_range_m: 4.0, footprint_mode: real,
-            self_sectors: [{bearing_deg: -8.0, half_deg: 4.0, max_m: 0.25}]}     # CALIBRATE place, yaw_deg, mirror. self_sectors: a part of the bot (probably
+            self_sectors: [{bearing_deg: -8.0, half_deg: 4.0, max_m: 0.25},
+                           {bearing_deg: 173.0, half_deg: 4.0, max_m: 0.20}]}     # CALIBRATE place, yaw_deg, mirror. self_sectors: a part of the bot (probably
             # the camera pole) seen at -8 deg, 0.21 m in 89-100 % of the scans of 2026-12-27, on the edge of the pivot circle (0.208 m): 'pivot blocked'.
-            # A real thing there nearer than max_m is NOT seen. Remove it if the part is gone
-    camera: {source: webcam, width: 640, height: 480, fps: 30, hfov_rad: 1.60, x_m: 0.12, y_m: 0.0, z_m: 0.10, pitch_deg: 0.0}  # GUESSED. CALIBRATE all (tools/calibrate_camera.py)
+            # A real thing there nearer than max_m is NOT seen. Remove it if the part is gone.
+            # 173 deg: a cable behind (owner 2026-12-28), 0.15-0.19 m, 2 cm off the tail: every reverse was refused 'obstacle behind'
+    # stop farther from things (2026-12-28: told 0.06 m/s it moved ~0.4 and ended 1 cm off a tag, unable to turn). Same value at every speed. UNVERIFIED
+    safety: {stop_distance_table: {0.0: 0.12, 0.4: 0.12}}
+    camera: {source: webcam, width: 640, height: 480, fps: 30, hfov_rad: 1.60, x_m: 0.12, y_m: 0.0, z_m: 0.10, pitch_deg: 0.0, calibration_file: config/camera_calibration_testbot.yaml}  # GUESSED. CALIBRATE all (tools/calibrate_camera.py)
     camera_rear: {enabled: false}
     depth: {enabled: false}
     terrain: {enabled: false, use: {planner: false, safety: false, speed: false}, route: {enabled: false}}     # all of this needs a depth camera
@@ -2154,14 +2164,15 @@ bots:
         # lay 1 m outside the course, 2026-12-27)
         dump_point: {x_m: 0.6, y_m: 2.05}
         # no driving before two tags agree (owner 2026-12-27): each pair's distance within max_pair_err_m of the arena file, position and facing within max_yaw_deg
-        start_fix: {min_tags: 2, min_base_m: 0.45, max_misfit_m: 0.05, max_pair_err_m: 0.05, max_yaw_deg: 10.0}
+        start_fix: {min_tags: 2, min_base_m: 0.45, max_misfit_m: 0.05, max_pair_err_m: 0.05, max_yaw_deg: 25.0}   # 10 -> 25 (owner 2026-12-28: tag faces too noisy)
         dig_point: {x_m: 3.0, y_m: 0.5}                    # from the start corner: 3 m towards excavation
         excavation: {tol_m: 0.3}
         dump: {x_m: 0.1, y_m: -1.55, tol_m: 0.25}          # from the start pose, y up: 2 m straight in front of tag 2
         dig: {scoops: 1, random_m: 0.0, move_m: 0.3}
         dig_arrive_m: 0.15
         dump_arrive_m: 0.12
-        limits: {run_s: 600.0}
+        # owner 2026-12-28: off the wall, look round 380 deg, map the start, back off towards a target behind; no position = another spot. UNVERIFIED
+        limits: {run_s: 600.0, start_survey: {turn_deg: 380.0, room_m: 0.35, spots: 3, move_m: 0.6, reverse_start_m: 0.45}}
 
 # ---------------------------------------------------------------- profiles
 profiles:
@@ -2242,6 +2253,9 @@ profiles:
       pwm_min: 70              # CALIBRATE: smallest PWM that moves the rover on this floor
       pwm_max: 255
       cmd_hz: 20               # firmware stops after 300 ms without DRIVE
+      wifi_cmd_hz: 10          # motor_port tcp://<address>:8888 (motor_esp32_test over Wi-Fi): at most this many lines per second
+      pulse_on_s: 0.0          # > 0 with pulse_off_s: the motors are pulsed (on / off) at the PWM below, for motors that move only at a high PWM. 0 = continuous
+      pulse_off_s: 0.0         # pause between two pulses; both are rounded to the cmd_hz step
       trim_right: 1.0          # right-side PWM multiplier so 'straight' is straight (auto-tuner 'straight'); left is the reference
       deadman_s: 0.25
       # --- left/right fixes without touching firmware (all live-switchable in the dashboard) ---

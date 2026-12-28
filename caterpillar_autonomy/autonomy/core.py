@@ -48,6 +48,7 @@ from .narrate import narrate, narrate_context
 from .safety import SOURCES, SafetySupervisor
 from .timeline import Timeline
 from .timing import Timing
+from .turntune import TurnTune
 from .watchdog import Watchdog
 from .simspeed import speed_factor
 from .slam import Slam, detect_circles
@@ -319,6 +320,7 @@ class AutonomyCore:
         self.vparts = {}                      # EMA ms of the parts of one vision job (orient, tags, vo, gyro)
         self.narrative, self.narrative_key = "", ""
         self.override = None          # dashboard / tuner drive: (v, w, expires_t[, pwm_override])
+        self.turn_tune = TurnTune(cfg)
         self.ext = ExternalDrive(cfg) if (cfg.get("explorer") or {}).get("enabled") else None     # nav:=explorer (explorer.py)
         self.sensors = SensorWatch(cfg, self.f["depth"], self.f["lidar"]) if self.ext is not None else None      # which range sensors work now
         self._sensors_told = False
@@ -566,6 +568,19 @@ class AutonomyCore:
         if self.terrain is not None:                                       # the same for the floor map: the cells since the last fix are in an unknown place
             self.terrain.restart()
         self._fix_idle, self.start_fix = False, StartFix(self.cfg["markers"], self.cfg)
+
+    def replay_scans(self, scans, odo):
+        """The start survey: LiDAR scans [(odometry pose, points)] of before the position fix, drawn into the map at their places. odo: odometry pose now,
+        where the filter's pose holds. Not under competition.no_walls (the scans are mostly walls)."""
+        if self.grid is None or not self.ekf.initialised or not walls_allowed(self.cfg):
+            return 0
+        x, y, yaw = (float(v) for v in self.ekf.x[:3])
+        a = wrap(yaw - odo[2])
+        c, s = math.cos(a), math.sin(a)
+        for p, xy in scans:
+            dx, dy = p[0] - odo[0], p[1] - odo[1]
+            self.grid.integrate(Pose2D(x + c * dx - s * dy, y + s * dx + c * dy, wrap(p[2] + a)), xy)
+        return len(scans)
 
     def _idle_start_fix(self, t):
         """No mission runs and the position is unknown: take it from the tags in view as soon as they give one (recording of 2026-12-22: 330 good sightings of
@@ -1599,7 +1614,7 @@ class AutonomyCore:
             if self.tagcal.active:                                  # 'Calibrate tags': measure only, the pose is not touched
                 continue
             if self.start_fix is not None:                          # looking for the start position: collect, believe nothing yet
-                self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t))
+                self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t), t)
                 continue
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
@@ -2923,6 +2938,11 @@ class AutonomyCore:
         self.safety.in_fence = bool(len(fence)) and getattr(self.edge, "inside", False)
         self.safety.set_extra("fence", t, fence)               # virtual layout walls (acrylic walls: the LiDAR may not see them)
         out = self.safety.filter(t, dt, raw, frame)
+        pivot = out.w if abs(out.v) < 1e-3 else 0.0
+        tuned = self.turn_tune.update(dt, pivot, self.imu.delta if f["imu"] and self.imu.fresh(t) else None, out.pwm_override, self.cfg.get("hardware") or {})
+        if tuned is not None:
+            out = dataclasses.replace(out, pwm_override=tuned[0], pulse_duty=tuned[1])
+            self._event_once("turntune", f"turn drive adjusted to the measured rate: {self.turn_tune.status()}", "INFO", "safety", 5.0)
         lim = self.safety.info.get("limit", "")
         if lim and lim not in ("estop",):
             src = SOURCES.get(self.safety.info.get("source"), self.safety.info.get("source") or "")

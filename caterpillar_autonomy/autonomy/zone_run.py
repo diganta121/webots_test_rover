@@ -29,7 +29,7 @@ from .mathutil import wrap
 DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, cycle_route_m=16.0, cycle_max_s=900.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, blocked_accept_s=2.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
                 max_std_m=2.5, tag_view_m=4.0, advance_blocked_s=1.5, look_first=True, find_start=True, search_drive=False,
-                run_s=1800.0, bank=True, leg_reserve_s=90.0, dump_reserve_s=15.0)
+                run_s=1800.0, start_survey=None, bank=True, leg_reserve_s=90.0, dump_reserve_s=15.0)
 
 
 LANES = dict(enabled=True, offsets_m=[0.0, -1.2, 1.2], wall_m=0.8, tol_m=0.5, far_m=2.0)

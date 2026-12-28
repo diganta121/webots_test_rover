@@ -141,7 +141,7 @@ def unpack_depth(h, payload):
 
 
 # ---------------------------------------------------------------- drive command
-DRIVE_FIELDS = ("v", "w", "mech_action", "mech_seq", "arm_servo", "arm_speed_dps", "reason", "pwm_override", "retrace", "pivot_clear")
+DRIVE_FIELDS = ("v", "w", "mech_action", "mech_seq", "arm_servo", "arm_speed_dps", "reason", "pwm_override", "retrace", "pivot_clear", "pulse_duty")
 
 
 def drive_to_dict(cmd, estop=False, t=0.0):
@@ -161,7 +161,8 @@ def dict_to_drive(d):
     pwm = d.get("pwm_override")
     return DriveCommand(v=num(d.get("v")), w=num(d.get("w")), mech_action=d.get("mech_action") or None, mech_seq=int(num(d.get("mech_seq"))),
                         arm_servo=d.get("arm_servo") or None, arm_speed_dps=num(d.get("arm_speed_dps")), reason=str(d.get("reason") or ""),
-                        pwm_override=None if not pwm else int(num(pwm)), retrace=bool(d.get("retrace")), pivot_clear=bool(d.get("pivot_clear")))
+                        pwm_override=None if not pwm else int(num(pwm)), retrace=bool(d.get("retrace")), pivot_clear=bool(d.get("pivot_clear")),
+                        pulse_duty=min(max(num(d.get("pulse_duty")), 0.0), 1.0))
 
 
 # ---------------------------------------------------------------- 2D transforms (TF map -> odom)

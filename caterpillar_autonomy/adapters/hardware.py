@@ -209,6 +209,8 @@ class MotorEsp32:
         self.cur = [0.0, 0.0]
         self.sent = (0, 0)
         self.stop_flag = False
+        self._pulse_t0 = None               # hardware.pulse_on_s: when the motion now driven began
+        self.duty = 0.0                     # DriveCommand.pulse_duty: on-share of the pulse period for this command (0 = as configured)
         self._run = True
         self.sender_t = time.monotonic()          # heartbeat of the sender thread (watchdog)
         # ---- wheel encoders (motor_esp32_v2: ENC,ts_ms,fl,fr,rl,rr = cumulative signed x4 counts since the board booted)
@@ -345,17 +347,36 @@ class MotorEsp32:
         self.cur[i] = cur
         return int(round(cur))
 
+    def _pulse_off(self, now, moving):
+        """hardware.pulse_on_s / pulse_off_s: motors that only move at a high PWM are switched on and off. True = the off part now.
+        Each motion starts with an on part; no ramp through the pause (every pulse starts at pwm_min). pulse_on_s 0 = continuous."""
+        on, off = float(self.h.get("pulse_on_s") or 0.0), float(self.h.get("pulse_off_s") or 0.0)
+        if self.duty > 0.0 and on > 0.0 and off > 0.0:        # same period, the on part set by the turn tuner
+            on, off = (on + off) * self.duty, (on + off) * (1.0 - self.duty)
+        if not moving or on <= 0.0 or off <= 0.0:
+            self._pulse_t0 = None
+            return False
+        if self._pulse_t0 is None:
+            self._pulse_t0 = now
+        return (now - self._pulse_t0 + 1e-6) % (on + off) >= on      # the 1e-6: a tick that lands on a period edge starts the new period
+
     def _sender(self):
         last = time.time()
         while self._run:
             self.sender_t = time.monotonic()
-            time.sleep(1.0 / max(float(self.h["cmd_hz"]), 1.0))        # read every cycle: hardware.cmd_hz (20 / 50) can change live
+            hz = float(self.h["cmd_hz"])                                  # read every cycle: hardware.cmd_hz (20 / 50) can change live
+            if isinstance(self.link, TcpLink):
+                hz = min(hz, float(self.h.get("wifi_cmd_hz") or 10.0))     # Wi-Fi: fewer lines
+            time.sleep(1.0 / max(hz, 1.0))
             now = time.time()
             dt, last = now - last, now
             if not self.link.alive:
                 continue
             tl, tr, ts = self.target
             if now - ts > self.h["deadman_s"]:                 # host deadman: nobody is commanding
+                tl = tr = 0
+            if self._pulse_off(now, bool(tl or tr)):
+                self.cur = [0.0, 0.0]
                 tl = tr = 0
             l, r = self._ramp(0, tl, dt), self._ramp(1, tr, dt)
             self.seq += 1
@@ -596,7 +617,9 @@ class Webcam:
         self.fps = 0.0
         self.decode_ms = 0.0
         self._run = True
-        threading.Thread(target=self._loop, daemon=True, name="camera").start()
+        self.opened_t = time.monotonic()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="camera")
+        self._thread.start()
 
     def set_exposure(self, exposure):
         """None = automatic exposure, else a manual value (DirectShow: log2 seconds, -4 = 62 ms ... -8 = 4 ms). Safe to call live."""
@@ -636,10 +659,17 @@ class Webcam:
             else:
                 self.ok = False
                 time.sleep(0.05)
+        self.cap.release()                                  # here: releasing while another thread is inside grab() can crash
+
+    def stalled(self, after_s, now=None):
+        """No picture for after_s (twice that before the first one: a camera needs time to start). grab() can block, so `ok` alone does not say."""
+        now = time.monotonic() if now is None else now
+        return now - self.last_t > after_s if self.last_t is not None else now - self.opened_t > 2.0 * after_s
 
     def close(self):
         self._run = False
-        self.cap.release()
+        self.ok = False
+        self._thread.join(timeout=12.0)                     # V4L2 gives up a dead device after 10 s
 
 
 # ----------------------------------------------------------------------------- the adapter
@@ -675,8 +705,9 @@ class HardwareIO:
         self._imu_last = None
         self._imu_src = None                # source of _imu_last: "realsense" | "bno055"
         # motor link supervision (supervise_motor): the port is remembered so a lost link is reopened, never re-scanned
-        self.motor_link_factory = lambda port, baud: SerialLink(port, baud).start()     # a seam: tests open fake firmware here
+        self.motor_link_factory = lambda port, baud: (open_link(port, baud) if str(port).startswith("tcp://") else SerialLink(port, baud).start())     # a seam: tests open fake firmware here
         self._motor_port = None             # set by connect_motor, cleared by a deliberate disconnect("motor")
+        self._cam_wanted, self._cam_thread, self._cam_next = False, None, 0.0      # supervise_camera
         self._rc_thread = None
         self._rc_next = 0.0                 # monotonic time of the next reconnect try
         self._rc_fails = 0
@@ -931,6 +962,9 @@ class HardwareIO:
         link = self.sensor_link
         if spec is None:
             return
+        out = getattr(self.stream, "outages", None)
+        while out:
+            self.log(out.pop(0))
         now = time.monotonic()
         reason = ""
         if link is None or not getattr(link, "alive", False):
@@ -1041,25 +1075,64 @@ class HardwareIO:
         self._problem("mechanism ESP32 not found: mechanism actions will be NACKed", "mechanism")
         return False
 
+    def supervise_camera(self):
+        """Call every control cycle; never blocks. A USB webcam that drops off comes back as a new device, the open handle stays dead: close it and
+        open the camera again (by hardware.camera_name, else the same index) until it delivers. Not after a deliberate disconnect."""
+        cam = self.cam
+        if not self._cam_wanted or (cam is not None and not isinstance(cam, Webcam)):
+            return
+        after = float(self.cfg["camera"].get("stall_reopen_s", 3.0))
+        now = time.monotonic()
+        if after <= 0 or (cam is not None and not cam.stalled(after, now)):
+            return
+        if (self._cam_thread is not None and self._cam_thread.is_alive()) or now < self._cam_next:
+            return
+        self._cam_thread = threading.Thread(target=self._reopen_camera, args=(cam,), daemon=True, name="camera-reopen")
+        self._cam_thread.start()
+
+    def _reopen_camera(self, old):
+        self._problem("camera stopped delivering pictures: reopening it", "camera")
+        if old is not None:
+            old.close()                                     # the dead handle keeps the old /dev/video number taken
+        if self._cam_wanted and self.cam is old:
+            new = self._open_camera()
+            if new is not None and (not self._cam_wanted or self.cam is not old):     # disconnected meanwhile
+                new.close()
+            elif new is not None:
+                self.cam = new
+                self.log(f"camera reopened (index {new.index})")
+                self._clear("camera")
+        self._cam_next = time.monotonic() + 2.0
+
+    def _open_camera(self):
+        """A new Webcam, or None (not plugged in / does not open)."""
+        cfg = self.cfg
+        name = str(cfg["hardware"].get("camera_name") or "")
+        if name and sys.platform.startswith("linux"):
+            dev, seen = find_camera(name)
+            if dev is None:                             # never another camera instead: the laptop's own one would look like a working rover camera
+                self._problem(f"camera '{name}' is not plugged in (hardware.camera_name). Cameras here: {', '.join(seen) or 'none'}", "camera")
+                return None
+            cfg["hardware"]["camera_index"] = dev
+        cam = Webcam(cfg)
+        cam.index = cfg["hardware"]["camera_index"]
+        if not cam.cap.isOpened():
+            cam.close()
+            self._problem(f"camera index {cfg['hardware']['camera_index']} did not open (pick another in Connections)", "camera")
+            return None
+        return cam
+
     def connect_camera(self):
         self.disconnect("camera")
         cfg = self.cfg
+        self._cam_wanted = cfg["camera"].get("source") != "realsense"
         try:
             if cfg["camera"].get("source") == "realsense":
                 from .realsense import RealSenseCamera
                 self.cam = RealSenseCamera(cfg)
             else:
-                name = str(cfg["hardware"].get("camera_name") or "")
-                if name and sys.platform.startswith("linux"):
-                    dev, seen = find_camera(name)
-                    if dev is None:                             # never another camera instead: the laptop's own one would look like a working rover camera
-                        self._problem(f"camera '{name}' is not plugged in (hardware.camera_name). Cameras here: {', '.join(seen) or 'none'}", "camera")
-                        return False
-                    cfg["hardware"]["camera_index"] = dev
-                self.cam = Webcam(cfg)
-                self.cam.index = cfg["hardware"]["camera_index"]
-                if not self.cam.cap.isOpened():
-                    self._problem(f"camera index {cfg['hardware']['camera_index']} did not open (pick another in Connections)", "camera")
+                self.cam = self._open_camera()
+                if self.cam is None:
                     return False
             self._clear("camera")
             return True
@@ -1068,6 +1141,8 @@ class HardwareIO:
             return False
 
     def disconnect(self, kind):
+        if kind == "camera":
+            self._cam_wanted = False
         attr = {"motor": "motor", "mechanism": "mech", "camera": "cam", "sensor": "sensor_link", "imu": "imu_link"}.get(kind)
         o = getattr(self, attr, None) if attr else None
         if o is not None:
@@ -1118,6 +1193,7 @@ class HardwareIO:
     def read_frame(self):
         cfg = self.cfg
         self.supervise_motor()                  # reopen a dead motor link (non-blocking); every front end (main_real, ROS host) reads frames
+        self.supervise_camera()                 # reopen a webcam that dropped off the USB
         self.supervise_sensor()                 # recover a silent sensor/IMU ESP32 stream without blocking this frame
         f = SensorFrame(t=time.monotonic())
         cam = self.cam
@@ -1312,6 +1388,7 @@ class HardwareIO:
             self._fz.note_command(time.monotonic(), abs(cmd.v) > 1e-6 or abs(cmd.w) > 1e-6 or bool(getattr(self.motor, "manual", False)))
         if self.motor is not None:
             l, r = self.mix(cmd)
+            self.motor.duty = cmd.pulse_duty
             self.motor.set_pwm(l, r)
         if cmd.arm_servo is not None and self.mech is not None:
             self.mech.send_joints(cmd.arm_servo, cmd.arm_speed_dps)

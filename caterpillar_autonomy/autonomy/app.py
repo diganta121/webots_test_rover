@@ -67,8 +67,23 @@ class RateBoost:
 
 # Live sliders: (path, label, group, min, max, step, hint, profiles)
 PARAMS = [
+    ("robot.v_max_mps", "Speed limit (m/s)", "Driving", 0.02, 0.3, 0.01, "Top speed the safety layer lets through. Below the motors' smallest PWM, use the pulse pause to go slower.", "hardware"),
     ("search.turn_pwm", "Search turn PWM (0 = auto)", "Turning", 0, 255, 5, "Raw PWM for pivot turns while searching. Raise until the rover reliably turns. The auto-tuner can find it.", "hardware"),
     ("hardware.pwm_min", "Minimum PWM that moves the rover", "Turning", 0, 200, 5, "Any non-zero command is lifted to at least this.", "hardware"),
+    ("hardware.pulse_on_s", "Motor pulse on time (s)", "Turning", 0.0, 0.5, 0.02, "Motors on this long, then off. 0 = continuous.", "hardware"),
+    ("hardware.pulse_off_s", "Motor pulse pause (s)", "Turning", 0.0, 0.5, 0.02, "Pause between two pulses. Longer = slower.", "hardware"),
+    ("hardware.turn_tune.target_rad_s", "Turn rate to hold (rad/s)", "Turning", 0.1, 0.8, 0.05, "Pulse length, then PWM, are adjusted until the IMU measures this.", "hardware"),
+    ("hardware.turn_tune.duty_min", "Shortest pulse share", "Turning", 0.1, 1.0, 0.05, "On time / period when turning too fast.", "hardware"),
+    ("hardware.turn_tune.duty_max", "Longest pulse share (1 = continuous)", "Turning", 0.2, 1.0, 0.05, "On time / period when turning too slowly.", "hardware"),
+    ("hardware.turn_tune.duty_step", "Pulse share step", "Turning", 0.02, 0.3, 0.02, "Change per adjustment.", "hardware"),
+    ("hardware.turn_tune.pwm_step", "PWM step", "Turning", 2, 30, 1, "Used once the pulse share is at its limit.", "hardware"),
+    ("hardware.turn_tune.window_s", "Turn rate measured over (s)", "Turning", 0.4, 3.0, 0.1, "One adjustment per window.", "hardware"),
+    ("search.turn_stall_timeout_s", "Turn given up after no rotation for (s)", "Turning", 0.0, 15.0, 0.5, "0 = give up on the clock.", "both"),
+    ("mission.zones.limits.start_survey.turn_deg", "Survey turn at the start (deg)", "Start", 180, 540, 10, "Tags and scans are collected over this turn.", "both"),
+    ("mission.zones.limits.start_survey.room_m", "Room needed to turn (m)", "Start", 0.2, 0.8, 0.05, "Nearer than this: move straight forward or back first.", "both"),
+    ("mission.zones.limits.start_survey.spots", "Spots to try for a position", "Start", 1, 5, 1, "", "both"),
+    ("mission.zones.limits.start_survey.move_m", "Move to the next spot (m)", "Start", 0.2, 1.5, 0.1, "", "both"),
+    ("mission.zones.limits.start_survey.reverse_start_m", "Reverse towards a target behind (m)", "Start", 0.0, 0.5, 0.05, "The safety reverse limit still applies.", "both"),
     ("approach.w_min_rad_s", "Smallest steering rate (rad/s)", "Turning", 0.05, 0.6, 0.01, "Floor for steering while approaching.", "both"),
     ("search.sweep_rate_rad_s", "Search sweep speed (rad/s)", "Search", 0.1, 1.5, 0.05, "Continuous one-direction sweep. Also capped by the camera frame rate.", "both"),
     ("search.aim_rate_rad_s", "Turn-to-hint speed (rad/s)", "Search", 0.1, 1.5, 0.05, "Turn toward where the map says the tag is.", "both"),
@@ -137,6 +152,7 @@ TOGGLES = [
     ("hardware.invert_right", "Invert right side", "hardware"),
     ("hardware.invert_turn", "Invert steering only", "hardware"),
     ("hardware.invert_forward", "Invert forward/backward only", "hardware"),
+    ("hardware.turn_tune.enabled", "Adjust motor pulses and PWM to the measured turn rate", "hardware"),
     ("camera.rotate_180", "Camera upside down (rotate 180)", "both"),
     ("camera.flip_h", "Camera mirror left/right", "both"),
     ("camera.flip_v", "Camera flip top/bottom", "both"),
@@ -157,6 +173,8 @@ TOGGLES = [
     ("lidar.map_mode", "Map for planning: POTENTIAL FIELD (off = the old binary inflated map)", "both"),
     ("plausibility.lidar_walls", "Pose check: compare LiDAR with the arena walls", "both"),
 ]
+# settings of a block only some bots have: no slider where the block is absent (moving one would half switch the thing on)
+ONLY_WHERE_SET = ("hardware.turn_tune.", "mission.zones.limits.start_survey.")
 FEATURES = ["camera", "imu", "encoders", "ekf", "lidar", "mechanism", "slam", "depth", "yolo", "vo", "stvl"]
 FEATURE_PATH = {"slam": "slam.enabled", "depth": "depth.enabled", "yolo": "yolo.enabled", "vo": "vo.enabled", "stvl": "stvl.enabled"}
 STAGE_NAMES = ["0 bench only (no motion)", "1 camera", "2 + IMU", "3 + encoders", "4 + pose filter", "5 + LiDAR + SLAM", "6 + mechanism & cycles"]
@@ -1468,10 +1486,13 @@ class App:
             if prof != "both" and prof != self.profile:
                 continue
             v = get_path(self.cfg, path)
+            if v is None and path.startswith(ONLY_WHERE_SET):
+                continue
             out.append(dict(path=path, label=label, group=group, min=lo, max=hi, step=step, hint=hint, value=0 if v is None else v))
         tg = [dict(path=p, label=lab, value=(get_path(self.cfg, p) == "all") if p == "vision.pass_mode" else (get_path(self.cfg, p) == "potential") if p == "lidar.map_mode" else (get_path(self.cfg, p) == "competition") if p == "autonomy.mode"
                    else bool(get_path(self.cfg, p)))
-              for p, lab, prof in TOGGLES if prof in ("both", self.profile)]
+              for p, lab, prof in TOGGLES if prof in ("both", self.profile)
+              and not (p.startswith(ONLY_WHERE_SET) and get_path(self.cfg, p) is None)]
         return out, tg
 
     def app_snapshot(self):

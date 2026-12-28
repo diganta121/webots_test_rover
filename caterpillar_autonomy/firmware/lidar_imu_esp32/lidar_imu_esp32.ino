@@ -29,11 +29,14 @@
     IMU_SAVE     store the current BNO055 calibration offsets in flash (restored at every boot)
     IMU_CLEAR    forget the stored offsets
     IMU_REINIT   try to (re)start the BNO055
+    NET?         -> NET,STA,<ip> | NET,AP,<ip> | NET,DOWN
+    WIFI,<ssid>,<password>   (USB only) store the network in flash and restart. tools/esp_wifi.py
 */
 #include <Arduino.h>
 #include <WiFi.h>
 #include <Wire.h>
 #include <Preferences.h>
+#include <lwip/sockets.h>
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BNO055.h>
 #include <utility/imumaths.h>
@@ -77,9 +80,26 @@ uint32_t scanId = 0, lastStatsMs = 0, lastMeasurementMs = 0;
 float measuredSpeedHz = 0.0f, previousStartAngle = -1.0f;
 bool havePreviousStartAngle = false;
 
+// Wi-Fi: lines are collected and sent in batches without blocking. One blocking packet per point gave ~1 kB/s and stalled the LiDAR UART.
+static char tcpBuf[16384];
+static size_t tcpLen = 0;
+static uint32_t tcpSentMs = 0;
+
+void flushTcp() {
+  if (!tcpClient || tcpClient.fd() < 0) { tcpLen = 0; return; }
+  if (!tcpLen || (tcpLen < 1400 && millis() - tcpSentMs < 30)) return;
+  const int n = send(tcpClient.fd(), tcpBuf, tcpLen, MSG_DONTWAIT);
+  if (n > 0) { tcpLen -= n; memmove(tcpBuf, tcpBuf + n, tcpLen); tcpSentMs = millis(); }
+}
+
 void sendLine(const char* line) {
   Serial.println(line);
-  if (tcpClient && tcpClient.connected()) tcpClient.println(line);
+  if (!tcpClient) return;
+  const size_t n = strlen(line);
+  if (tcpLen + n + 1 > sizeof(tcpBuf)) return;               // link too slow: drop whole lines, never half ones
+  memcpy(tcpBuf + tcpLen, line, n);
+  tcpLen += n;
+  tcpBuf[tcpLen++] = '\n';
 }
 
 void sendStats() {
@@ -190,7 +210,7 @@ void writeOffsets(const uint8_t* buf) {
 
 bool startImu() {
   if (!bno.begin(OPERATION_MODE_CONFIG)) { imuPresent = false; return false; }
-  bno.setExtCrystalUse(true);
+  // no setExtCrystalUse(true): on a board without the 32 kHz crystal the chip then outputs only zeros
   prefs.begin("bno", true);
   uint8_t buf[22];
   if (prefs.getBytes("off", buf, 22) == 22) writeOffsets(buf);       // restore the saved calibration
@@ -221,7 +241,13 @@ void sendImu() {
   uint8_t s = 0, g = 0, a = 0, m = 0;
   bno.getCalibration(&s, &g, &a, &m);
   // a reading of all zeros means the sensor dropped off the bus
-  if (q.w() == 0 && q.x() == 0 && q.y() == 0 && q.z() == 0) { imuPresent = false; sendLine("STATUS,BNO055_LOST"); return; }
+  // ... but the first fusion samples after a start are zero too: only 0.5 s of nothing but zeros counts as lost. Zeros are never sent.
+  static uint8_t zeros = 0;
+  if (q.w() == 0 && q.x() == 0 && q.y() == 0 && q.z() == 0) {
+    if (++zeros >= 50) { zeros = 0; imuPresent = false; sendLine("STATUS,BNO055_LOST"); }
+    return;
+  }
+  zeros = 0;
   char line[260];
   snprintf(line, sizeof(line), "IMU,%lu,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u",
            (unsigned long)micros(), q.w(), q.x(), q.y(), q.z(), gy.x(), gy.y(), gy.z(), li.x(), li.y(), li.z(), ac.x(), ac.y(), ac.z(), s, g, a, m);
@@ -229,8 +255,25 @@ void sendImu() {
 }
 
 // -------------------- COMMANDS --------------------
-void handleCommand(String c) {
+void printNet() {
+  if (WiFi.status() == WL_CONNECTED) sendLine((String("NET,STA,") + WiFi.localIP().toString()).c_str());
+  else if (WiFi.getMode() == WIFI_AP) sendLine((String("NET,AP,") + WiFi.softAPIP().toString()).c_str());
+  else sendLine("NET,DOWN");
+}
+
+void saveWifi(const String& c) {
+  const int k = c.indexOf(',', 5);
+  if (k < 0) { sendLine("NACK,WIFI,FORMAT"); return; }
+  prefs.begin("net", false); prefs.putString("ssid", c.substring(5, k)); prefs.putString("pass", c.substring(k + 1)); prefs.end();
+  sendLine("ACK,WIFI,restarting");
+  delay(200);
+  ESP.restart();
+}
+
+void handleCommand(String c, bool fromUsb) {
   c.trim();
+  if (c == "NET?") { printNet(); return; }
+  if (fromUsb && c.startsWith("WIFI,")) { saveWifi(c); return; }
   if (c == "HELLO,1") {
     sendLine("HELLO_ACK,1,ESP32_SENSOR,1");
     char l[100]; snprintf(l, sizeof(l), "CAPS,lidar=1,imu=%d,imu_mode=IMUPLUS,fw=1", imuPresent ? 1 : 0); sendLine(l);
@@ -255,22 +298,26 @@ void handleCommand(String c) {
 void readCommands() {
   while (Serial.available()) {
     char ch = Serial.read();
-    if (ch == '\n') { handleCommand(usbCmd); usbCmd = ""; } else if (ch != '\r' && usbCmd.length() < 60) usbCmd += ch;
+    if (ch == '\n') { handleCommand(usbCmd, true); usbCmd = ""; } else if (ch != '\r' && usbCmd.length() < 120) usbCmd += ch;
   }
   if (tcpClient && tcpClient.connected()) {
     while (tcpClient.available()) {
       char ch = tcpClient.read();
-      if (ch == '\n') { handleCommand(tcpCmd); tcpCmd = ""; } else if (ch != '\r' && tcpCmd.length() < 60) tcpCmd += ch;
+      if (ch == '\n') { handleCommand(tcpCmd, false); tcpCmd = ""; } else if (ch != '\r' && tcpCmd.length() < 60) tcpCmd += ch;
     }
   }
 }
 
 // -------------------- WIFI (as in your sketch) --------------------
 void startNetwork() {
-  const bool credentialsConfigured = (strcmp(WIFI_SSID, "YOUR_WIFI_NAME") != 0) && (strlen(WIFI_SSID) > 0);
+  prefs.begin("net", false);                                    // stored by the WIFI command, else the defaults above
+  const String ssid = prefs.getString("ssid", WIFI_SSID), pass = prefs.getString("pass", WIFI_PASSWORD);
+  prefs.end();
+  const bool credentialsConfigured = ssid != "YOUR_WIFI_NAME" && ssid.length() > 0;
   if (credentialsConfigured) {
     WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    WiFi.setSleep(false);                                      // modem sleep stalls the stream for seconds
+    WiFi.begin(ssid.c_str(), pass.c_str());
     Serial.print("STATUS,WIFI_CONNECTING");
     const uint32_t started = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - started < 12000) { delay(250); Serial.print("."); }
@@ -298,7 +345,8 @@ void serviceTcpClient() {
     if (tcpClient && tcpClient.connected()) tcpClient.stop();
     tcpClient = incoming;
     tcpClient.setNoDelay(true);
-    tcpClient.println("STATUS,CONNECTED_SENSOR_BOARD");
+    tcpLen = 0;
+    sendLine("STATUS,CONNECTED_SENSOR_BOARD");
   }
   if (tcpClient && !tcpClient.connected()) tcpClient.stop();
 }
@@ -307,13 +355,16 @@ void serviceTcpClient() {
 void setup() {
   Serial.begin(USB_BAUD);
   delay(300);
+  LidarSerial.setRxBufferSize(4096);                 // I2C reads and Wi-Fi never cost LiDAR bytes
   LidarSerial.begin(LIDAR_BAUD, SERIAL_8N1, LIDAR_RX_PIN, LIDAR_TX_PIN);
   Wire.begin(IMU_SDA, IMU_SCL);
-  Wire.setClock(400000);
+  Wire.setClock(100000);       // BNO055 stretches the clock: at 400 kHz the ESP32 reads zeros (as in the -nowifi sketch)
+  Wire.setTimeOut(50);
   Serial.println();
   Serial.println("STATUS,SENSOR_BOARD_BOOT");
   Serial.println("STATUS,LIDAR_UART2_115200");
   startNetwork();
+  delay(700);                                        // BNO055 needs ~650 ms after power-up before it answers
   if (!startImu()) Serial.println("STATUS,BNO055_ABSENT_LIDAR_ONLY");
   lastImuTryMs = millis();
 }
@@ -321,6 +372,7 @@ void setup() {
 void loop() {
   while (LidarSerial.available() > 0) feedLidarByte((uint8_t)LidarSerial.read());     // keep the LiDAR UART drained first
   serviceTcpClient();
+  flushTcp();
   readCommands();
   const uint32_t now = millis();
   if (imuPresent) {

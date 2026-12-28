@@ -406,6 +406,8 @@ class Recovery:
         limit = abs(goal) / max(rate, 0.05) * float(s["turn_timeout_factor"]) + 2.0
         t0, blocked = self.t, 0.0
         pwm = self.nav._turn_pwm()
+        stall = float(s.get("turn_stall_timeout_s", 0.0) or 0.0)      # > 0: a slow turn is no failure, only one that stopped rotating
+        mark, t_mark = 0.0, t0
         while True:
             c = self.c
             use_arc = arcs or self.nav.guard.exceeded
@@ -423,7 +425,9 @@ class Recovery:
                 return "blocked"
             if guard.stopped:
                 return "ok" if guard.state == "done" else guard.state
-            if self.t - t0 > limit:
+            if abs(guard.turned - mark) >= math.radians(3.0):
+                mark, t_mark = guard.turned, self.t
+            if (self.t - t_mark > stall or self.t - t0 > 8.0 * limit) if stall > 0.0 else self.t - t0 > limit:
                 return "timeout"
 
     def _stop_source(self):
@@ -535,7 +539,171 @@ class Recovery:
              if k not in p["tags"] and math.hypot(m["x"] - a["x"], m["y"] - a["y"]) >= 0.6 and math.hypot(m["x"] - p["x"], m["y"] - p["y"]) > 0.7]
         return math.copysign(1.0, min(b, key=abs)) if b else None
 
+    # ------------------------------------------------------------------ start survey (mission.zones.limits.start_survey; owner 2026-12-28, test bot)
+    def _scan_xy(self):
+        """Points of the newest LiDAR scan (robot frame), or None."""
+        sc = getattr(self.core, "last_scan", None)
+        return sc.xy if sc is not None and len(sc.xy) and self.t - sc.t < 1.0 else None
+
+    def _run_for(self, xy, d):
+        """Free way of a straight move of d m (negative = back): distance to the first point in the body's corridor, from the leading edge."""
+        rb, hw = self.cfg["robot"], self.cfg["robot"]["width_m"] / 2.0 + self.cfg["safety"]["margin_m"] / 2.0
+        x = xy[:, 0] if d > 0 else -xy[:, 0]
+        ahead = [float(v) for v, y in zip(x, xy[:, 1]) if v > 0.0 and abs(y) < hw]
+        return min(ahead, default=4.0) - rb["length_m"] / 2.0
+
+    def _straight(self, d, label):
+        """Drive d m (negative = back). The safety supervisor decides as always; backwards only with a LiDAR that sees behind."""
+        if d > 0:
+            yield from self._drive_forward(d, label)
+            return
+        if not self.cfg["lidar"].get("rear_coverage", False):
+            return
+        v, done, t0 = float(self._a("reverse_speed_mps")), 0.0, self.t
+        while done < -d and self.t - t0 < -d / v * 3.0 + 2.0 and not self._rear_blocked() and not self._reverse_capped():
+            yield (-v, 0.0, None, False, f"recovery: {label}")
+            done += -self.c.ds
+
+    def _make_room(self, S):
+        """Too close to something to turn: straight forward or back, by the LiDAR alone, until there is room_m around the middle of the rover."""
+        room, gap = float(S.get("room_m", 0.35)), 0.12
+        for _ in range(3):
+            xy = self._scan_xy()
+            if xy is None:
+                return
+            near = min(math.hypot(x, y) for x, y in xy)
+            if near >= room:
+                return
+            moves = []
+            for k in range(1, 10):
+                for d in (0.05 * k, -0.05 * k):
+                    if self._run_for(xy, d) >= abs(d) + gap:
+                        moves.append((min(math.hypot(x - d, y) for x, y in xy), d))
+            enough = [m for m in moves if m[0] >= room]
+            best = min(enough, key=lambda m: abs(m[1])) if enough else max(moves, default=None)
+            if best is None or best[0] < near + 0.03:
+                self._note(f"start: {near:.2f} m from something and no straight move helps: turning from here")
+                return
+            self._note(f"start: {near:.2f} m from something: moving {best[1]:+.2f} m first", "INFO")
+            yield from self._straight(best[1], "off the wall")
+            yield from self._hold(0.5)
+
+    def _move_to_open(self, S):
+        """No position from here (too close to a tag, or too few in sight): turn to the longest free way and drive some of it."""
+        xy = self._scan_xy()
+        if xy is None:
+            return
+
+        def run(b):
+            c, s = math.cos(b), math.sin(b)
+            return min(4.0, self._run_for(xy @ [[c, -s], [s, c]], 1.0))      # points turned by -b: the corridor towards bearing b
+
+        best = max((math.radians(a) for a in range(-180, 180, 15)), key=lambda b: (run(b), -abs(b)))
+        d = min(float(S.get("move_m", 0.6)), run(best) - 0.2)
+        if d < 0.1:
+            self._note("start: no open way to another spot")
+            return
+        self._note(f"start: going {d:.1f} m into the open to look again", "INFO")
+        if (yield from self._turn_chunks(best)) is not True:
+            return
+        yield from self._hold(0.3)
+        xy = self._scan_xy()
+        d = min(d, self._run_for(xy, 1.0) - 0.15) if xy is not None else 0.0
+        if d >= 0.1:
+            yield from self._drive_forward(d, "to another spot")
+
+    def _leave_start(self, S):
+        """The first target lies behind: back towards it a little first (still within the supervisor's reverse limit), then the navigator turns."""
+        name = str(getattr(self.nav, "target", "") or "")
+        w = (self.cfg.get("waypoints") or {}).get(name[2:]) if name.startswith("w:") else None
+        xy = self._scan_xy()
+        if w is None or xy is None or not self.core.ekf.initialised:
+            return
+        x, y, yaw = (float(v) for v in self.core.ekf.x[:3])
+        b = wrap(math.atan2(w["y"] - y, w["x"] - x) - yaw)
+        d = min(float(S.get("reverse_start_m", 0.45)), self._run_for(xy, -1.0) - 0.15, math.hypot(w["x"] - x, w["y"] - y) * -math.cos(b))
+        if abs(b) < math.radians(120.0) or d < 0.15:
+            return
+        self._note(f"start: the target is behind ({math.degrees(b):.0f} deg): reversing {d:.2f} m towards it first", "INFO")
+        yield from self._straight(-d, "leave the start")
+
+    def _turn_until_pair(self, goal, stop_for_pair):
+        """_turn_or_other_way, broken off as soon as one picture shows enough tags for a position. (verdict, direction, broken off)."""
+        turn, sent = self._turn_or_other_way(goal), None
+        while True:
+            try:
+                cmd = turn.send(sent)
+            except StopIteration as e:
+                return e.value[0], e.value[1], False
+            sf = self.core.start_fix
+            if stop_for_pair and sf.pair_in_view(self.t):
+                turn.close()
+                return "ok", goal, True
+            sent = yield cmd
+
+    def _m_survey_start(self, S):
+        """Off the wall, a full survey turn (tags and scans), the position, the start map. No position: another spot, up to `spots`."""
+        core, chunk = self.core, math.radians(float(self._a("turn_chunk_deg")))
+        goal, spots = math.radians(float(S.get("turn_deg", 380.0))), max(1, int(S.get("spots", 3)))
+        why = "no start tag seen"
+        yield from self._hold(0.8)
+        for spot in range(spots):
+            t0 = self.t
+            while core.safety.hold and self.t - t0 < 30.0:
+                yield STOP
+            if core.safety.hold:
+                return "fault:start position not found, the rover is held: " + str(core.safety.hold)
+            yield from self._make_room(S)
+            core.start_fix = type(core.start_fix)(self.cfg["markers"], self.cfg)     # a move in between is not measured well enough to keep sightings
+            yield from self._measure_tags({})
+            scans, sign = [], self._shorter_side() or 1.0
+            last = core.hist.pose_at(self.t)[2]
+            head = lo = hi = total = 0.0
+            locked, tried = False, False          # locked: two tags measured standing still; tried: this view was stopped for already
+            while not locked and hi - lo < goal - math.radians(3.0) and total < 2.0 * goal:     # total: not to and fro for ever between two blocked sides
+                res, went, seen2 = yield from self._turn_until_pair(sign * chunk, not tried)
+                sign = math.copysign(1.0, went)
+                yield from self._hold(0.4)
+                if seen2:                          # two tags in one picture: stand still and take the position from here (no sliding in it)
+                    tried = True
+                    core.start_fix.frames.clear()
+                    t1 = self.t
+                    while core.start_fix.together() is None and self.t - t1 < 2.0:
+                        yield STOP
+                    locked = core.start_fix.together() is not None
+                elif not core.start_fix.pair_in_view(self.t):
+                    tried = False
+                now = core.hist.pose_at(self.t)[2]
+                total += abs(wrap(now - last))
+                head, last = head + wrap(now - last), now
+                lo, hi = min(lo, head), max(hi, head)
+                sc = getattr(core, "last_scan", None)
+                if sc is not None and len(sc.xy):
+                    scans.append((core.hist.pose_at(sc.t), sc.xy.copy()))
+                n0 = {k: len(v) for k, v in core.start_fix.seen.items()}
+                yield from self._measure_tags(n0)
+                if res != "ok":
+                    self._note(f"finding the start: turn stopped ({res}) after {math.degrees(hi - lo):.0f} of {math.degrees(goal):.0f} deg")
+                    break
+            odo = core.hist.pose_at(self.t)
+            ok, why = core.take_start_fix(self.t)
+            self._note(why, "INFO" if ok else "WARN")
+            if ok:
+                self._note(f"start area mapped from {core.replay_scans(scans, odo)} scans", "INFO")
+                yield from self._hold(0.3)
+                yield from self._leave_start(S)
+                return "resume"
+            if len(core.start_fix.good()) >= max(2, core.start_fix.c["min_tags"]):     # enough tags, and they contradict the arena file: no other spot
+                return "fault:start position not found: " + why                        # helps, and driving on would be a guess
+            if spot + 1 < spots:
+                yield from self._move_to_open(S)
+                yield from self._hold(0.5)
+        return "fault:start position not found after " + f"{spots} spots: {why}"
+
     def _m_find_start(self):
+        S = self.mission.zone.c.get("start_survey") if getattr(self.mission, "zone", None) is not None else None
+        if S:
+            return (yield from self._m_survey_start(S))
         core, chunk = self.core, math.radians(float(self._a("turn_chunk_deg")))
         yield from self._hold(0.8)
         yield from self._measure_tags({})

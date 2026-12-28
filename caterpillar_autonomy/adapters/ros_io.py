@@ -5,6 +5,7 @@ A frame is the newest of everything: the base node's state is the clock; images,
 frame are attached once. When the state stops coming, link_ok goes False: the core's supervisor then outputs zero. The same when a
 sensor stream that was alive goes silent (its ROS node died): the hardware host's own heartbeats cannot see that.
 """
+import dataclasses
 import math
 import threading
 import time
@@ -53,6 +54,29 @@ class RosIO:
         self._health = dict(problems=["waiting for the base node"])
         self._t_out = -math.inf
         self.problems = []
+        # The host (io_server) turns sensor angles into robot points with the LiDAR mount it loaded at ITS start. This is that mount:
+        # a mount changed here later (self-test 'LiDAR axes', dashboard) is applied to the scans in this process (_remount).
+        self._mount0 = self._mount()
+        self._raw_scan = None              # (angles_deg, dist_mm) in the sensor's own frame, for the self-test
+
+    def _mount(self):
+        lc = self.cfg.get("lidar") or {}
+        return bool(lc.get("mirror", False)), float(lc.get("yaw_deg", 0.0)), float(lc.get("x_m", 0.0)), float(lc.get("y_m", 0.0))
+
+    def _remount(self, scan):
+        """Recovers the sensor's polar data from the host's points and, if the mount changed since the start, places them anew."""
+        mirror, yaw, x, y = self._mount0
+        xy = np.asarray(scan.xy, float).reshape(-1, 2) - (x, y)
+        a = np.arctan2(xy[:, 1], xy[:, 0]) - math.radians(yaw)
+        a = -a if mirror else a
+        r = np.hypot(xy[:, 0], xy[:, 1])
+        self._raw_scan = (np.degrees(a) % 360.0, r * 1000.0)
+        now = self._mount()
+        if now == self._mount0:
+            return scan
+        mirror, yaw, x, y = now
+        a = (-a if mirror else a) + math.radians(yaw)
+        return dataclasses.replace(scan, xy=np.stack([r * np.cos(a) + x, r * np.sin(a) + y], axis=1))
 
     # ------------------------------------------------------------------ fed by the node
     @property
@@ -91,6 +115,7 @@ class RosIO:
             self._imu_last = (sample, self.wall())
 
     def on_scan(self, scan):
+        scan = self._remount(scan)
         with self.cond:
             self._seen["lidar"] = scan.t
             self._scan = scan
@@ -201,7 +226,7 @@ class RosIO:
         self.cfg = cfg
 
     def raw_scan(self):
-        return None
+        return self._raw_scan if getattr(self, "health_links", False) else None       # real rover only; simulators have no sensor frame
 
     def raw_imu(self):
         return None

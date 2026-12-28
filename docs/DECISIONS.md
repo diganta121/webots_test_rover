@@ -40,3 +40,11 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 - 2026-12-25: the target is **3 full cycles in 10 minutes** (replaces 4 cycles in 1800 s); keep tuning until it works. Runs over 600 s are failures.
 - 2026-12-25: Nav2 (Smac 2D + Regulated Pure Pursuit) on the 3D floor map is the default; 1-3 simulators at a time instead of one.
 - 2026-12-14: no LiDAR in the explorer setup; lost = spin and look for a marker; failed targets are queued again, never given up; no blind reverse.
+- 2026-12-28 (owner), testbot only: the cable behind is ignored by the LiDAR (173 deg +-4, to 0.2 m; real things in that wedge are not seen) and it stops farther from things (`stop_distance_table` 0.12 m at any speed). UNVERIFIED on the bot.
+- 2026-12-28 (owner), testbot only: it turns only at high PWM, so the motors are pulsed (0.08 s on, 0.12 s off, `hardware.pulse_on_s` / `pulse_off_s`) instead of lowering pwm_min. UNVERIFIED on the bot.
+- 2026-12-28 (owner), testbot only: at the start it moves off a wall (LiDAR, straight, supervisor unchanged), turns 380 deg whatever it has seen, maps the start, reverses up to 0.45 m towards a target behind, and goes to another spot (at most 3) instead of faulting on too few tags. This lets it drive before the position is known (LiDAR only; not for tags that contradict the file). Pulse length, then PWM, follow the turn rate the IMU measures. UNVERIFIED on the bot; wall clearance by LiDAR is not for a `--no-walls` run.
+- 2026-12-28 (owner), testbot only: `start_fix.max_yaw_deg` 10 -> 25 (tag facing angles too noisy); distance limits stay 5 cm.
+- 2026-12-28 (owner), testbot only: motors over Wi-Fi (TCP 8888, 10 lines/s), sensor board back on USB; speed cap 0.12 -> 0.08 m/s with a dashboard slider, pulse pause 0.3 s.
+- 2026-12-28 (owner asked for Wi-Fi): `motor_esp32_test` now applies the 300 ms host timeout it declared and never used (motors kept the last command). Command lines unchanged; `WIFI,` / `NET?` added.
+- 2026-12-28 (owner approved plan): the start position comes from tags in the same picture, and the start survey stops turning once two are in view (the start map then covers less).
+- 2026-12-28 (owner): on hardware nothing is simulated in place of a broken device.

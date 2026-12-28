@@ -6,10 +6,16 @@
   Protocol: HELLO,1 / DRIVE,seq,left,right / STOP,seq / PING,seq
   Telemetry: HELLO_ACK,1,ESP32_ROVER,1 / RC,ch5,left,right
 
+  Wi-Fi (2026-12-28): the same lines on TCP port 8888, telemetry at 10 Hz there. USB keeps working.
+  Network: "WIFI,ssid,password" (USB only, stored on the board). "NET?" prints the address.
+
   Safety policy: valid CH5 > 1500 = manual; valid receiver at/below threshold = host autonomy;
   no valid receiver = host autonomy (not a receiver failsafe stop). Host command timeout always stops.
 */
 #include <Arduino.h>
+#include <WiFi.h>
+#include <Preferences.h>
+#include <lwip/sockets.h>
 #if __has_include(<esp_arduino_version.h>)
 #include <esp_arduino_version.h>
 #endif
@@ -34,7 +40,29 @@ bool rcValid = false;
 uint32_t lastRC = 0, lastHost = 0, lastTelem = 0;
 int hostL = 0, hostR = 0, rcL = 0, rcR = 0, rc5 = 0;
 bool hostSeen = false;
-String input;
+String input, tcpInput;
+static const uint16_t TCP_PORT = 8888;
+static const uint32_t TCP_TELEM_MS = 100;
+WiFiServer tcpServer(TCP_PORT);
+WiFiClient tcpClient;
+Preferences prefs;
+bool netUp = false;
+uint32_t lastTcpTelem = 0;
+
+// Never blocks: a line that does not fit in the socket buffer is dropped. A blocking write to a lost peer would stall loop() and the timeout below.
+void tcpLine(const String &line) {
+  if (!tcpClient || tcpClient.fd() < 0) return;
+  String out = line + "\n";
+  send(tcpClient.fd(), out.c_str(), out.length(), MSG_DONTWAIT);
+}
+void reply(const String &line) {
+  Serial.println(line);
+  tcpLine(line);
+}
+void hostStop() {
+  hostL = 0;
+  hostR = 0;
+}
 static const bool BRAKE_ON_ZERO = false;   // true = brake when command is 0, false = coast
 static const bool SLOW_DECAY = false;      // true = slow-decay PWM (try if low PWM won't move it)
 
@@ -142,16 +170,40 @@ void readIBUS() {
     rcL = rcR = 0;
   }
 }
-void parseLine(String s) {
+void printNet() {
+  if (WiFi.status() == WL_CONNECTED) reply("NET,STA," + WiFi.localIP().toString());
+  else reply("NET,DOWN");
+}
+void parseLine(String s, bool fromUsb) {
   s.trim();
 
+  if (s == "NET?") {
+    printNet();
+    return;
+  }
+
+  if (fromUsb && s.startsWith("WIFI,")) {
+    int k = s.indexOf(',', 5);
+    if (k < 0) {
+      reply("ERR,WIFI_FORMAT");
+      return;
+    }
+    prefs.putString("ssid", s.substring(5, k));
+    prefs.putString("pass", s.substring(k + 1));
+    WiFi.disconnect();
+    WiFi.begin(s.substring(5, k).c_str(), s.substring(k + 1).c_str());
+    netUp = false;
+    reply("ACK,WIFI");
+    return;
+  }
+
   if (s == "HELLO,1") {
-    Serial.println("HELLO_ACK,1,ESP32_ROVER,1");
+    reply("HELLO_ACK,1,ESP32_ROVER,1");
     return;
   }
 
   if (s.startsWith("PING,")) {
-    Serial.println("PONG," + s.substring(5));
+    reply("PONG," + s.substring(5));
     return;
   }
 
@@ -163,7 +215,7 @@ void parseLine(String s) {
     int c = s.indexOf(',', b + 1);
 
     if (a < 0 || b < 0 || c < 0) {
-      Serial.println("ERR,DRIVE_FORMAT");
+      reply("ERR,DRIVE_FORMAT");
       return;
     }
 
@@ -171,7 +223,7 @@ void parseLine(String s) {
                &q, &l, &r) == 3) {
 
       if (l < -255 || l > 255 || r < -255 || r > 255) {
-        Serial.println("ERR,DRIVE_RANGE");
+        reply("ERR,DRIVE_RANGE");
         return;
       }
 
@@ -180,9 +232,9 @@ void parseLine(String s) {
       hostSeen = true;
       lastHost = millis();
 
-      Serial.printf("ACK,DRIVE,%ld,%ld,%ld\n", q, l, r);
+      reply("ACK,DRIVE," + String(q) + "," + String(l) + "," + String(r));
     } else {
-      Serial.println("ERR,DRIVE_PARSE");
+      reply("ERR,DRIVE_PARSE");
     }
 
     return;
@@ -198,20 +250,51 @@ void parseLine(String s) {
 
     stopAll();
 
-    Serial.println("ACK,STOP," + seq);
+    reply("ACK,STOP," + seq);
     return;
   }
 
-  Serial.println("ERR,UNKNOWN_COMMAND");
+  reply("ERR,UNKNOWN_COMMAND");
 }
 void readUSB() {
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\n') {
-      parseLine(input);
+      parseLine(input, true);
       input = "";
     } else if (c != '\r' && input.length() < 120) input += c;
     else if (input.length() >= 120) input = "";
+  }
+}
+void readNet() {
+  bool up = WiFi.status() == WL_CONNECTED;
+  if (up != netUp) {
+    netUp = up;
+    if (up) {
+      tcpServer.begin();
+      tcpServer.setNoDelay(true);
+    } else {
+      tcpClient.stop();
+      hostStop();
+    }
+    printNet();
+  }
+  if (!up) return;
+  WiFiClient incoming = tcpServer.available();
+  if (incoming) {                      // the newest client wins (a dead old one must not lock the board)
+    tcpClient.stop();
+    hostStop();
+    tcpClient = incoming;
+    tcpClient.setNoDelay(true);
+    tcpInput = "";
+  }
+  for (int n = 0; n < 256 && tcpClient.available(); n++) {
+    char c = tcpClient.read();
+    if (c == '\n') {
+      parseLine(tcpInput, false);
+      tcpInput = "";
+    } else if (c != '\r' && tcpInput.length() < 120) tcpInput += c;
+    else if (tcpInput.length() >= 120) tcpInput = "";
   }
 }
 void setup() {
@@ -229,15 +312,27 @@ void setup() {
   Serial.begin(BAUD);
   Serial2.begin(BAUD, SERIAL_8N1, RX_IBUS, -1);
   input.reserve(128);
+  tcpInput.reserve(128);
+  prefs.begin("net", false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(prefs.getString("ssid", "12345678").c_str(), prefs.getString("pass", "12345678").c_str());
 }
 void loop() {
   readIBUS();
   readUSB();
+  readNet();
+  if (millis() - lastHost > HOST_TIMEOUT) hostStop();
   bool manual = rcValid && rc5 > OVERRIDE;
   if (manual) drive(rcL, rcR);
   else drive(hostL, hostR);
   if (millis() - lastTelem >= 50) {
     lastTelem = millis();
     Serial.printf("RC,%d,%d,%d\n", rcValid ? rc5 : 0, rcValid ? rcL : 0, rcValid ? rcR : 0);
+  }
+  if (millis() - lastTcpTelem >= TCP_TELEM_MS) {
+    lastTcpTelem = millis();
+    tcpLine("RC," + String(rcValid ? rc5 : 0) + "," + String(rcValid ? rcL : 0) + "," + String(rcValid ? rcR : 0));
   }
 }

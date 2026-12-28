@@ -59,6 +59,8 @@ class Delta2CStream:
         self.replies = []               # ACK / NACK / PONG lines for commands we sent
         self.enc_ticks = None
         self.stat = {}
+        self.outages = []               # why the LiDAR gave no measurements, in words (the adapter logs and empties it)
+        self._outage = None             # STAT counters when the running outage began
         self.status = []
         self.net = []
         self.bytes = 0
@@ -137,8 +139,9 @@ class Delta2CStream:
                 self.speed_hz = float(p[2])
             elif line.startswith("STAT,"):
                 p = line.split(",")
-                self.stat = dict(good=int(p[1]), speed=int(p[2]), checksum_err=int(p[3]), malformed=int(p[4]),
-                                 speed_hz=float(p[5]), age_ms=int(p[6]))
+                before, self.stat = self.stat, dict(good=int(p[1]), speed=int(p[2]), checksum_err=int(p[3]), malformed=int(p[4]),
+                                                    speed_hz=float(p[5]), age_ms=int(p[6]))
+                self._judge(before)
             elif line.startswith("STATUS,"):
                 self.status = (self.status + [line[7:]])[-10:]
             elif line.startswith("NET,"):
@@ -169,6 +172,25 @@ class Delta2CStream:
                 self.bad += 1
         except (ValueError, IndexError):
             self.bad += 1
+
+    def _judge(self, before):
+        """The board's counters (every 2 s): no measurement frame for over a second = an outage; what the counters did says whose fault."""
+        s = self.stat
+        if s["age_ms"] > 1000:
+            if self._outage is None:
+                self._outage = before or s
+                d = {k: s[k] - self._outage.get(k, s[k]) for k in ("speed", "checksum_err", "malformed")}
+                if d["speed"] > 0:
+                    why = (f"the LiDAR itself reports a fault ({d['speed']} health frames, sent when its motor is not at speed): check the motor's 5 V "
+                           "supply, the connector, and that nothing touches the spinning head")
+                elif d["checksum_err"] > 0 or d["malformed"] > 0:
+                    why = f"garbled data from the LiDAR ({d['checksum_err']} checksum errors, {d['malformed']} bad frames): loose TX or ground wire, or noise"
+                else:
+                    why = "nothing at all from the LiDAR (the sensor board itself answers): its power, ground or TX wire to GPIO16"
+                self.outages.append("LiDAR stopped measuring: " + why)
+                del self.outages[:-10]
+        else:
+            self._outage = None
 
     # ------------------------------------------------------------ outputs
     def take_scan(self):

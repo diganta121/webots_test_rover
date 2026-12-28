@@ -33,7 +33,7 @@ META = {
     "rc": dict(deps=["links"], mode="check", quick=False, passive=False, est_s=20, todo="Check the iBUS cable to the motor ESP32 and the CH5 switch assignment on the transmitter (high = manual)."),
     "bandwidth": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=3, todo="Use the TCP LiDAR link (lidar_port tcp://192.168.4.1:8888) or reduce the scan output; a full serial link drops IMU lines."),
     "lidar_rate": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Check the LiDAR motor supply and the baud rate / link; fewer than the minimum scans per second makes SLAM and the safety corridor unreliable."),
-    "lidar_axes": dict(deps=["lidar_rate"], mode="adjust", quick=False, passive=False, est_s=40, todo="Put ONE clear object in front, then to the left, at 0.5-1.5 m, nothing else near the rover, and repeat."),
+    "lidar_axes": dict(deps=["lidar_rate"], mode="adjust", quick=False, passive=False, est_s=40, todo="Scan with no object, then put ONE clear object 0.5 m in front, then to the left; do not move the rover."),
     "selfmask": dict(deps=["lidar_rate"], mode="adjust", quick=True, passive=True, est_s=6, todo="Clear everything but the rover from the 1.2 m around the LiDAR (people, boxes, walls) and repeat; with 'pivot' the step also proves that the masked returns move with the rover."),
     "imu": dict(deps=["links"], mode="check", quick=True, passive=True, est_s=4, todo="Let the rover sit still while it measures. The active BNO055 or RealSense IMU is checked; use the drift step for a stillness measurement."),
     "imu_board": dict(deps=["imu"], mode="check", quick=False, passive=False, est_s=3, todo="BNO055 only: connect the sensor board and check its IMUPLUS mode and wiring. This step is skipped for a RealSense-only setup."),
@@ -95,17 +95,36 @@ def wrap180(d):
     return (d + 180.0) % 360.0 - 180.0
 
 
-def nearest_object_deg(angles, dist_mm, lo=150.0, hi=1800.0):
-    """Angle (deg, sensor frame) and range of the closest object between lo and hi mm."""
-    m = (dist_mm > lo) & (dist_mm < hi)
-    if m.sum() < 3:
+def scan_profile(scans, bin_deg=2.0):
+    """Range (mm) per sensor-angle bin, median over several scans of the nearest return in the bin; inf = nothing there."""
+    n = int(round(360.0 / bin_deg))
+    P = np.full((len(scans), n), np.inf)
+    for row, (angles, dist_mm) in zip(P, scans):
+        d = np.asarray(dist_mm, float)
+        ok = d > 0
+        np.minimum.at(row, (np.floor(np.asarray(angles, float)[ok] / bin_deg).astype(int)) % n, d[ok])
+    return np.median(P, axis=0)
+
+
+def new_object_deg(background, now, bin_deg=2.0, lo=150.0, hi=1800.0, closer_mm=150.0, min_bins=2):
+    """Angle (deg, sensor frame) and range (mm) of the nearest thing that is in `now` and was not in `background` (scan_profile), or None.
+    The room, the rover's own parts and cables are in both, so only the object put down counts, however small its share of the scan."""
+    idx = np.flatnonzero((now > lo) & (now < hi) & (now < background - closer_mm))
+    if not len(idx):
         return None
-    a, d = np.asarray(angles)[m], np.asarray(dist_mm)[m]
-    dmin = np.percentile(d, 10)
-    sel = d < dmin * 1.15 + 30
-    if sel.sum() < 2:
+    groups = [[int(idx[0])]]
+    for i in idx[1:]:
+        if i - groups[-1][-1] <= 2:
+            groups[-1].append(int(i))
+        else:
+            groups.append([int(i)])
+    if len(groups) > 1 and groups[0][0] + len(now) - groups[-1][-1] <= 2:     # one object across 0 deg
+        groups[0] = groups.pop() + groups[0]
+    groups = [g for g in groups if len(g) >= min_bins]
+    if not groups:
         return None
-    return circ_mean_deg(a[sel]), float(np.median(d[sel]))
+    g = min(groups, key=lambda g: float(np.median(now[g])))
+    return circ_mean_deg((np.asarray(g) + 0.5) * bin_deg), float(np.median(now[g]))
 
 
 NO_BNO_TEXT = "No BNO055 board is connected; the BNO055 board and calibration checks do not apply. The selected IMU stream is checked separately."
@@ -126,7 +145,7 @@ class SelfTest:
         ("rc", "Receiver / CH5", "Reads iBUS CH5. Flip the switch to manual and back.", None),
         ("bandwidth", "LiDAR link bandwidth", "Measured bytes/s against the serial link capacity.", "lidar"),
         ("lidar_rate", "LiDAR rate and coverage", "Scans per second, points per scan, angular coverage.", "lidar"),
-        ("lidar_axes", "LiDAR axes (front / left, mirror)", "Place an object in front, then to the left. Fixes lidar.yaw_deg and lidar.mirror.", "lidar"),
+        ("lidar_axes", "LiDAR axes (front / left, mirror)", "Scan without, then with an object in front, then to the left. Fixes lidar.yaw_deg and lidar.mirror.", "lidar"),
         ("selfmask", "Self-detection mask (LiDAR + depth)", "Rover standing still, nothing else within 1.2 m: returns of the rover's own arm / mast / cables are stored as a mask and never become obstacles. Optional pivot proves it.", "lidar"),
         ("imu", "IMU stream", "Rate, active source, calibration flags and stillness noise for the selected IMU.", "imu"),
         ("imu_board", "BNO055 board (if connected)", "Is the BNO055 present, in IMUPLUS mode (magnetometer OFF), with a stored calibration?", "imu"),
@@ -311,6 +330,9 @@ class SelfTest:
         s["status"], s["msg"] = DISABLED, f"{s['feature'] or 'step'} disabled for this run"
 
     def answer(self, value):
+        p = self.prompt
+        if not p or (not p["number"] and value not in p["options"]):     # a second click on the button of the previous question answers nothing
+            return
         self._answer = value
         self._ev.set()
 
@@ -886,39 +908,56 @@ class SelfTest:
             return WARN, f"only {int(cover * 100)}% of the 10-degree sectors have returns: the LiDAR is partly blocked (cable, mast) - the 'Self-detection mask' step shows what", info
         return PASS, f"{l['scan_hz']} scans/s, {len(sc.xy)} points, {int(cover * 100)}% of 10-degree sectors have returns", info
 
-    def _raw_object(self, tries=6):
-        got = []
-        for _ in range(tries):
-            self.wait_frames()
+    def _raw_profile(self, n=6, timeout=8.0):
+        """scan_profile of n NEW LiDAR scans, or None when the stream does not deliver them (the last scan stays readable for ever)."""
+        got, last, t0 = [], self.app.io.raw_scan(), self.now()
+        while len(got) < n and self.now() - t0 < timeout:
             raw = self.app.io.raw_scan()
-            if raw is None:
-                return None
-            r = nearest_object_deg(raw[0], raw[1])
-            if r:
-                got.append(r)
-            self.sleep(0.25)
-        if len(got) < 3:
-            return False
-        return circ_mean_deg([g[0] for g in got]), float(np.median([g[1] for g in got]))
+            if raw is not None and raw is not last:
+                last = raw
+                got.append((raw[0], raw[1]))
+            self.sleep(0.05)
+        return scan_profile(got) if len(got) == n else None
 
     def t_lidar_axes(self, s):
         if self.app.io.raw_scan() is None and self.app.cfg["profile"] != "hardware":
             return SKIPPED, "simulation: LiDAR frame is defined by the world file"
-        self.ask("Place a box or your leg about 0.5 m directly IN FRONT of the rover (the direction it drives forward), keep everything else clear. Press Ready.", ("Ready",))
-        f = self._raw_object()
-        if not f:
-            return FAIL, "no clear object seen in front (0.15-1.8 m). Remove clutter and retry.", {}
-        self.ask("Now move the object about 0.5 m to the rover's LEFT side (left when looking forward). Press Ready.", ("Ready",))
-        l = self._raw_object()
-        if not l:
-            return FAIL, "no clear object seen on the left", {}
-        d = wrap180(l[0] - f[0])
-        if abs(d - 90) < 30:
-            mirror = False
-        elif abs(d + 90) < 30:
-            mirror = True
-        else:
-            return FAIL, f"object moved {d:.0f} deg in sensor angle, expected about +-90. Was it moved a quarter turn?", dict(front=f, left=l)
+        silent = "the LiDAR sends no new scans (check its USB cable and motor power), then run this step again"
+        def shot(text, button):
+            """Waits for the button that names THIS scan, then scans."""
+            self.ask(text, (button,))
+            got = self._raw_profile()
+            self.say(f"LiDAR axes: {'scan taken' if got is not None else 'no new scans'} ({button})")
+            return got
+
+        bg = shot("Scan 1 of 3, WITHOUT the object: take the box away and stand at least 1 m from the rover. Do not move the rover from now on. "
+                  "Nothing is scanned until you press the button.", "No object: scan now")
+        if bg is None:
+            return FAIL, silent, {}
+        found = []
+        for where, text, button in (
+                ("in front", "Scan 2 of 3: put the box about 0.5 m directly IN FRONT of the rover (the direction it drives forward).", "Box is in front: scan now"),
+                ("on the left", "Scan 3 of 3: MOVE the box about 0.5 m to the rover's LEFT side (left when looking forward).", "Box is on the left: scan now")):
+            note = f"Front seen at {found[0][1] / 1000:.2f} m. " if found else "Empty scan taken. "
+            for attempt in range(3):                        # a box not there yet is asked for again, the earlier scans are kept
+                now = shot(note + text + " Press the button when it is there.", button)
+                if now is None:
+                    return FAIL, silent, {}
+                o = new_object_deg(bg, now)
+                if o is None:
+                    why = (f"nothing new seen {where} (0.15-1.8 m). The object must reach the LiDAR's height, stand nearer than what is behind it, "
+                           "and was not there for the first scan")
+                elif found and abs(abs(wrap180(o[0] - found[0][0])) - 90) >= 30:
+                    moved = wrap180(o[0] - found[0][0])
+                    why = f"object moved {moved:.0f} deg in sensor angle, expected about +-90. Was it moved a quarter turn?"
+                else:
+                    break
+                note = f"NOT ACCEPTED: {why}. "
+            else:
+                return FAIL, why, {}
+            found.append(o)
+        f, l = found
+        mirror = wrap180(l[0] - f[0]) < 0                  # about +90 or -90, checked above
         yaw = wrap180(-f[0] if not mirror else f[0])
         yaw = round(yaw, 1)
         self.fix("lidar.mirror", mirror)

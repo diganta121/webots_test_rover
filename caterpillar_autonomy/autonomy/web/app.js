@@ -594,7 +594,7 @@ function renderFull(t) {
 }
 // ================================================================ SELF TEST
 // All the logic (status, order, dependencies, blocking, proposals, "what to do" text, report) is computed in autonomy/selftest.py; this only draws it.
-let stSel = undefined, stCur = null, stLastPrompt = '', stNeedScroll = false, stPromptValue = '';   // stSel: the step whose panel is open under its row (null = none, undefined = not chosen yet)
+let stSel = undefined, stCur = null, stLastPrompt = '', stNeedScroll = false, stPromptValue = '', stRenderKey = null;   // stSel: the step whose panel is open under its row (null = none, undefined = not chosen yet)
 const ST_MODE = {check: ['reads only', ''], adjust: ['proposes settings', 'acc'], move: ['moves the rover', 'warn']};
 const fmtv = v => v == null ? '-' : (typeof v === 'number' ? +v.toFixed(4) : (typeof v === 'object' ? JSON.stringify(v) : String(v)));
 function stDeps(x, byId) {
@@ -666,33 +666,39 @@ function stClick(id) {
 function renderST(t) {
   if (!t) return;
   const byId = {}; t.steps.forEach(x => byId[x.id] = x);
-  const cnt = k => t.steps.filter(x => x.status === k).length;
-  $('stSum').textContent = `${cnt('pass')} pass, ${cnt('warn')} warn, ${cnt('fail')} fail, ${cnt('blocked')} blocked, ${cnt('pending')} to do` + (t.busy ? (t.mode === 'quick' ? ' - quick check running' : ' - running') : '');
   if (t.current && t.current !== stCur) { stCur = t.current; stSel = t.current; stNeedScroll = true; }          // a step started: its panel opens
   if (t.prompt && t.prompt.step && stSel !== t.prompt.step) { stSel = t.prompt.step; stNeedScroll = true; }
   if (stSel && !byId[stSel]) stSel = null;
-  $('steps').innerHTML = t.steps.map(x => {
-    const mode = ST_MODE[x.mode] || ST_MODE.check;
-    const open = x.id === stSel;
-    const row = `<div class="strow ${open ? 'sel' : ''} ${x.status}" onclick="stClick('${x.id}')"><span class="badge ${x.status}">${x.status}</span>
-      <div><div class="t">${esc(x.title)}</div><div class="m">${esc((x.msg || x.desc).slice(0, 150))}</div>
-      <div class="chips"><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini">quick</span>' : ''}${stDeps(x, byId)}${x.changes.some(c => c.state === 'applied') ? '<span class="chip mini warn">unsaved change</span>' : ''}</div></div></div>`;
-    return row + (open ? `<div class="stdetail stinline" id="stInline">${stDetail(t, x, byId)}</div>` : '');
-  }).join('');
+  // Live samples redraw the plot, but must not replace the step controls on every poll.
+  const {series, ...view} = t;
+  const renderKey = JSON.stringify([stSel, view]);
+  if (renderKey !== stRenderKey) {
+    const cnt = k => t.steps.filter(x => x.status === k).length;
+    $('stSum').textContent = `${cnt('pass')} pass, ${cnt('warn')} warn, ${cnt('fail')} fail, ${cnt('blocked')} blocked, ${cnt('pending')} to do` + (t.busy ? (t.mode === 'quick' ? ' - quick check running' : ' - running') : '');
+    $('steps').innerHTML = t.steps.map(x => {
+      const mode = ST_MODE[x.mode] || ST_MODE.check;
+      const open = x.id === stSel;
+      const row = `<div class="strow ${open ? 'sel' : ''} ${x.status}" onclick="stClick('${x.id}')"><span class="badge ${x.status}">${x.status}</span>
+        <div><div class="t">${esc(x.title)}</div><div class="m">${esc((x.msg || x.desc).slice(0, 150))}</div>
+        <div class="chips"><span class="chip mini ${mode[1]}">${mode[0]}</span>${x.quick ? '<span class="chip mini">quick</span>' : ''}${stDeps(x, byId)}${x.changes.some(c => c.state === 'applied') ? '<span class="chip mini warn">unsaved change</span>' : ''}</div></div></div>`;
+      return row + (open ? `<div class="stdetail stinline" id="stInline">${stDetail(t, x, byId)}</div>` : '');
+    }).join('');
+    renderFull(t);
+    const q = t.quick_result;
+    $('stQuick').innerHTML = q ? `<div class="${q.status === 'pass' ? 'ok2' : 'todo'}" style="padding:8px;border-radius:8px;margin:6px 0;background:${q.status === 'pass' ? '#12372a' : '#3d3010'}"><b>Quick check ${q.when}: ${q.status.toUpperCase()}</b> - ${esc(q.msg)}. ${q.steps.filter(s => s.status !== 'pass').map(s => `<br>${esc(s.id)}: ${esc(s.msg)}`).join('')}</div>` : '';
+    if (t.busy) $('stHelp').innerHTML = `Running. About ${Math.round(t.est_total_s)} s of rover time left for the steps still to do. <div class="stbar"><i style="width:${Math.round(100 * (1 - t.est_total_s / Math.max(1, t.steps.reduce((a, x) => a + x.est_s, 0))))}%></i></div>`;
+    const pr = t.prompt;
+    if (pr) { const key = `${pr.step || ''}:${pr.text}`; if (stLastPrompt !== key) { stLastPrompt = key; stPromptValue = ''; openST(); }
+      window._opts = pr.options; }
+    else { stLastPrompt = ''; stPromptValue = ''; }
+    const fx = Object.entries(t.fixes || {}); $('fixes').textContent = fx.length ? 'Pending (applied live, not saved): ' + fx.map(([k, v]) => k + ' = ' + fmtv(v)).join(',  ') : 'No pending fixes'; $('saveBtn').disabled = !fx.length;
+    stRenderKey = renderKey;
+  }
   const cv = $('stCv'); if (cv && stSel) stPlot(cv, (t.series || {})[stSel]);
-  renderFull(t);
-  const q = t.quick_result;
-  $('stQuick').innerHTML = q ? `<div class="${q.status === 'pass' ? 'ok2' : 'todo'}" style="padding:8px;border-radius:8px;margin:6px 0;background:${q.status === 'pass' ? '#12372a' : '#3d3010'}"><b>Quick check ${q.when}: ${q.status.toUpperCase()}</b> - ${esc(q.msg)}. ${q.steps.filter(s => s.status !== 'pass').map(s => `<br>${esc(s.id)}: ${esc(s.msg)}`).join('')}</div>` : '';
-  if (t.busy) $('stHelp').innerHTML = `Running. About ${Math.round(t.est_total_s)} s of rover time left for the steps still to do. <div class="stbar"><i style="width:${Math.round(100 * (1 - t.est_total_s / Math.max(1, t.steps.reduce((a, x) => a + x.est_s, 0))))}%"></i></div>`;
-  const pr = t.prompt;
-  if (pr) { const key = `${pr.step || ''}:${pr.text}`; if (stLastPrompt !== key) { stLastPrompt = key; stPromptValue = ''; openST(); }
-    window._opts = pr.options; }
-  else { stLastPrompt = ''; stPromptValue = ''; }
   if (stNeedScroll && stSel) {
     stNeedScroll = false;
     requestAnimationFrame(() => { const el = $('stInline'); if (el) el.scrollIntoView({block: 'nearest', behavior: 'smooth'}); });
   }
-  const fx = Object.entries(t.fixes || {}); $('fixes').textContent = fx.length ? 'Pending (applied live, not saved): ' + fx.map(([k, v]) => k + ' = ' + fmtv(v)).join(',  ') : 'No pending fixes'; $('saveBtn').disabled = !fx.length;
 }
 async function stReport() {
   const el = $('stReport'); if (el.style.display === 'block') { el.style.display = 'none'; $('steps').parentElement.style.display = ''; return; }

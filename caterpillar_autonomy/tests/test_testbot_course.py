@@ -144,6 +144,22 @@ class TwoTagTests(IsolatedTest):
         self.assertIn("measured", bad)
         self.assertIn("arena file 0.89 m", bad)
 
+    def test_sliding_while_turning_does_not_move_the_tags(self):
+        """The rover slides 0.4 m that the odometry never learns of (no encoders): first one tag alone, then the other, then both in one picture."""
+        c = config()
+        sf = StartFix(c["markers"], c)
+        odo = (1.0, 0.5, math.pi)
+        for n in range(90):
+            x = 1.0 if n < 40 else 1.4
+            for tid in (1,) if n < 40 else (2,) if n < 80 else (1, 2):
+                m = c["markers"][tid]
+                dx, dy = m["x"] - x, m["y"] - 0.5
+                sf.add(tid, (-dx, -dy), m["normal_yaw"] - math.pi, math.hypot(dx, dy), odo, 0.05 * n)
+        p = sf.solve(odo)
+        self.assertEqual(p["bad"], "")
+        self.assertAlmostEqual(p["x"], 1.4, delta=0.02)
+        self.assertAlmostEqual(p["y"], 0.5, delta=0.02)
+
     def test_no_driving_with_mismatched_tags(self):
         c = config()
         io = SimIO(c, start=dict(x=0.7, y=0.55, yaw=0.0))
@@ -190,6 +206,18 @@ class SelfReturnTests(IsolatedTest):
         self.assertEqual(self.judge(bare, self.scan(bare), 0.0, 0.5), "pivot blocked")
         self.assertEqual(self.judge(c, self.scan(c), 0.1, 0.0), "")
         self.assertEqual(self.judge(c, self.scan(c), 0.0, 0.5), "")
+
+    def test_the_cable_behind_does_not_stop_a_reverse(self):
+        c = config()
+        bare = config()
+        bare["lidar"]["self_sectors"] = []
+        self.assertEqual(self.judge(bare, self.scan(bare, r=0.175, bearing=173.0), -0.1, 0.0), "obstacle behind")
+        self.assertEqual(self.judge(c, self.scan(c, r=0.175, bearing=173.0), -0.1, 0.0), "")
+
+    def test_it_stops_well_short_of_what_is_ahead(self):
+        c = config()                                         # nose at 0.15 m: 0.18 m of free way is refused, 0.35 m is not
+        self.assertEqual(self.judge(c, self.scan(c, r=0.33, bearing=0.0), 0.06, 0.0), "obstacle ahead")
+        self.assertEqual(self.judge(c, self.scan(c, r=0.50, bearing=0.0), 0.06, 0.0), "")
 
     def test_things_beside_the_sector_or_behind_it_stay(self):
         c = config()

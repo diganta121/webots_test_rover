@@ -379,3 +379,29 @@
 - `caterpillar_autonomy/ROVER_SH.md`: examples for every command and option of `rover.sh`; all 69 `up` examples accepted by the script (nothing started).
 - Tests: 40 of 171 files done at the push, all pass (`test_auth` on the second try); the rest was still running. Pushed to `main` on the owner's word.
 - No motor command, no Webots run, nothing tried on the rover or on a native Ubuntu machine.
+
+## 2026-12-28 testbot stuck at a tag
+- Overshoot into a tag, then pivot blocked, and reverse refused by a cable 2 cm off the tail (8 s passive LiDAR read, no motor commands).
+- Self sector + stop distance in `bots.testbot`; `test_testbot_course` 17 of 18, the failure is from the uncommitted `arena_testbot.yaml` tag positions. UNVERIFIED on the bot.
+- Motor pulsing added for the testbot (owner: turns only at high PWM). test_hardware passes; not tried on the motors.
+
+## 2026-12-28 testbot start search
+- Logs 010035 / 014424: turns refused near a wall and by the 3D map (switched on by saved testbot settings, now removed); 45 deg steps timed out at ~3 deg/s.
+- Added start survey, turn tuner (`turntune.py`), no-rotation turn timeout, dashboard sliders. Simulator only, UNVERIFIED on the bot.
+- Open: map after a manual move; walls weighted by position uncertainty (TODO.md).
+- LiDAR axes self-test failed in a room: "nearest object" ignored anything under ~10 % of returns. Now compares with a no-object scan and says so when the stream is silent. `test_lidar_axes`, `test_selftest_full` pass; not run on the bot.
+- LiDAR dropouts: USB unplug 02:29:42-02:38:52; short ones are the LiDAR not measuring while the board and IMU carry on, motors off. 7248 health frames counted (motor speed). Outages now logged with a cause (`delta2c.py`); hardware not fixed.
+- 2026-12-28 LiDAR axes step: each scan has its own button, a box not moved is asked for again (3x) instead of failing, late clicks of an old button are ignored, 1 m instead of 2 m. Tests only; UNVERIFIED on the rover.
+- 2026-12-28 LiDAR axes under ROS never worked: RosIO.raw_scan() was None and a new mirror/yaw did not reach the scans (io_server keeps its start-up mount). adapters/ros_io.py now gives raw angles and re-places the scans. Nav2's /scan follows only after Save + restart. UNVERIFIED on the rover.
+- 2026-12-28: test-bot camera calibrated (45 views, board bent ~5 mm -> calibrateCameraRO, k3 fixed, rms 0.74 px); bots.testbot.camera.calibration_file set; calibrate_camera.py opens V4L2 and keeps views. Tag calibration to be redone; UNVERIFIED on the bot.
+- 2026-12-28: testbot start_fix.max_yaw_deg 10 -> 25 (owner; tag facing angles too noisy). UNVERIFIED.
+- 2026-12-28: motor_esp32_test: Wi-Fi TCP 8888 + the 300 ms host timeout it declared but never applied (motors kept the last command); flashed. wifi_cmd_hz 10; testbot speed cap 0.08 m/s + dashboard slider, pulse_off 0.3. Motor board on Wi-Fi 192.168.1.28 (PING ok); lidar_imu_esp32 got the same WIFI command (tools/esp_wifi.py); UNVERIFIED with wheels. test_testbot_course 1 FAIL since Calibrate tags rewrote arena_testbot.yaml.
+- 2026-12-28: lidar_imu_esp32 flashed: WIFI/NET? commands, batched non-blocking TCP (1.4 -> ~30 kB/s), IMU loss needs 50 zero reads. BNO055 still returns zeros after flashing (needs power cycle / wiring check). lidar_port tcp://192.168.1.39:8888. UNVERIFIED in a run.
+- 2026-12-28: IMU fixed on lidar_imu_esp32 (I2C 100 kHz, no ext crystal), flashed. Sensor board Wi-Fi unstable (ping to 258 ms, pauses to 10 s; motor board ~11 ms): not fit to drive over.
+- 2026-12-28: testbot sensor board back on USB (lidar_port auto); motors stay on Wi-Fi.
+- 2026-12-28: start position now from tags seen in the same picture (start_fix.together) and the start survey stops and holds when two are in view: without encoders sightings across a turn were laid apart (1.17 m read as 0.88 m). Unit + sim tests; UNVERIFIED on the bot.
+- 2026-12-28: hardware.py supervise_camera: a USB webcam silent for camera.stall_reopen_s is closed and reopened (it never was before). Unit test; live unplug test open.
+
+## 2026-12-28 testbot bring-up (summary of the lines above; nothing committed)
+- Done: lens calibration, motor Wi-Fi + timeout fix, sensor firmware (Wi-Fi upload, batched TCP, IMU zeros), start position from one picture, webcam reopen. Boards flashed.
+- Owner reports it moves. Open items: TODO.md "Test bot, 2026-12-28 session". How to: caterpillar_autonomy/docs/TESTBOT.md.

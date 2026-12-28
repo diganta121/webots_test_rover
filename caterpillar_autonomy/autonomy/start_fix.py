@@ -2,7 +2,10 @@
 
 While the rover turns on the spot every tag sighting is put into the odometry frame (wheels + IMU, exact over one turn). The tags' measured positions are then
 laid over their positions in the arena file. Two tags at least min_base_m apart give position AND heading from positions alone; a tag's own apparent
-angle (2-6 deg off) is only used when a full lap shows one tag, and as a check against mixed-up tags. Pure Python: tested without a rover."""
+angle (2-6 deg off) is only used when a full lap shows one tag, and as a check against mixed-up tags. Pure Python: tested without a rover.
+
+Tags seen in the SAME picture come first: their places relative to each other need no odometry. Without encoders a pulsed skid-steer pivot slides the
+rover unnoticed, and sightings from different moments then lay tags that stand 1.17 m apart 0.88 m apart (test bot, 2026-12-28)."""
 import math
 
 import numpy as np
@@ -10,6 +13,7 @@ import numpy as np
 from .mathutil import wrap
 
 MIN_N = 8                  # sightings of one tag before it counts
+TOGETHER_S = 1.5           # sightings in one picture count together over this long
 MIN_BASE_M = 0.6           # two tags closer together than this give no usable heading
 MAX_MISFIT_M = 0.35        # tags farther than this from their places in the arena file: no position (a tag board badly measured misses by 0.2 m; a wrong tag size by 1 m)
 
@@ -26,13 +30,48 @@ class StartFix:
         self.markers = markers
         self.c = start_fix_cfg(cfg) if cfg is not None else dict(STRICT)
         self.seen = {}             # id -> [(x, y, facing, range)] in the odometry frame
+        self.frames = {}           # picture time -> {id: the same sighting}
 
-    def add(self, tid, p_robot, normal_heading, rng, odo):
+    def add(self, tid, p_robot, normal_heading, rng, odo, t=None):
         """One sighting; odo: odometry pose (x, y, yaw) when the image was taken."""
         if tid not in self.markers or not all(math.isfinite(v) for v in (*p_robot, normal_heading, rng, *odo)):
             return
         c, s = math.cos(odo[2]), math.sin(odo[2])
-        self.seen.setdefault(tid, []).append((odo[0] + c * p_robot[0] - s * p_robot[1], odo[1] + s * p_robot[0] + c * p_robot[1], wrap(odo[2] + normal_heading), rng))
+        v = (odo[0] + c * p_robot[0] - s * p_robot[1], odo[1] + s * p_robot[0] + c * p_robot[1], wrap(odo[2] + normal_heading), rng)
+        self.seen.setdefault(tid, []).append(v)
+        if t is not None:
+            self.frames.setdefault(t, {})[tid] = v
+
+    def _base(self, ids):
+        g = [self.markers[k] for k in ids]
+        return max((math.hypot(a["x"] - b["x"], a["y"] - b["y"]) for a in g for b in g), default=0.0)
+
+    def _pair(self, ids):
+        return len(ids) >= max(2, self.c["min_tags"]) and self._base(ids) >= self.c["min_base_m"]
+
+    def together(self):
+        """{id: sightings} of the newest set of tags seen in the same pictures MIN_N times within TOGETHER_S, or None."""
+        ts = sorted(self.frames, reverse=True)
+        for i, t0 in enumerate(ts):
+            ids = set(self.frames[t0])
+            if not self._pair(ids):
+                continue
+            hit = []
+            for t in ts[i:]:
+                if t0 - t > TOGETHER_S:
+                    break
+                if ids <= set(self.frames[t]):
+                    hit.append(self.frames[t])
+            if len(hit) >= MIN_N:
+                return {k: [f[k] for f in hit] for k in ids}
+        return None
+
+    def pair_in_view(self, t, max_age_s=0.5):
+        """The newest picture, not older than max_age_s, shows enough tags for a position."""
+        if not self.frames:
+            return False
+        t0 = max(self.frames)
+        return t - t0 <= max_age_s and self._pair(set(self.frames[t0]))
 
     def good(self):
         return [k for k, v in self.seen.items() if len(v) >= MIN_N]
@@ -43,7 +82,7 @@ class StartFix:
         return max((math.hypot(a["x"] - b["x"], a["y"] - b["y"]) for a in g for b in g), default=0.0)
 
     def ready(self):
-        return len(self.good()) >= self.c["min_tags"] and self.base() >= self.c["min_base_m"]
+        return self.together() is not None or (len(self.good()) >= self.c["min_tags"] and self.base() >= self.c["min_base_m"])
 
     def _pairs(self, g, A):
         """[(a, b, measured m, arena file m)] of the tags g at the places A (odometry frame)."""
@@ -52,22 +91,24 @@ class StartFix:
 
     def solve(self, odo, strict=True):
         """dict(x, y, yaw, sigma_m, sigma_yaw, tags, misfit) of the rover now (odometry pose odo), or None: nothing usable seen."""
-        g = sorted(self.good())
+        now_seen = self.together()
+        seen = now_seen or self.seen                     # from the same pictures when there are any, else over the whole turn (odometry)
+        g = sorted(now_seen or self.good())
         if not g:
             return None
         need = self.c["min_tags"] if strict else 1
         if len(g) < need:
             return dict(bad=f"only tag {', '.join(map(str, g))} seen: {need} tags that agree are needed before driving")
-        A = np.array([np.median(np.array(self.seen[k])[:, :2], axis=0) for k in g])               # odometry frame
+        A = np.array([np.median(np.array(seen[k])[:, :2], axis=0) for k in g])               # odometry frame
         B = np.array([(self.markers[k]["x"], self.markers[k]["y"]) for k in g], float)             # arena
-        r = np.array([np.median([v[3] for v in self.seen[k]]) for k in g])
+        r = np.array([np.median([v[3] for v in seen[k]]) for k in g])
         # heading from the tags' own angles: rough
-        d = np.concatenate([np.array([self.markers[k]["normal_yaw"] - v[2] for v in self.seen[k]]) for k in g])
+        d = np.concatenate([np.array([self.markers[k]["normal_yaw"] - v[2] for v in seen[k]]) for k in g])
         rough = math.atan2(float(np.median(np.sin(d))), float(np.median(np.cos(d))))
         w = 1.0 / (0.03 + 0.02 * r) ** 2
         a0, b0 = (w[:, None] * A).sum(0) / w.sum(), (w[:, None] * B).sum(0) / w.sum()
         P, Q = A - a0, B - b0
-        base, note = self.base(), ""
+        base, note = self._base(g), ""
         measured = "; ".join(f"tags {a}-{b} measured {d:.2f} m, arena file {f:.2f} m" for a, b, d, f in self._pairs(g, A))
         tol = self.c["max_pair_err_m"] if strict else 0.0
         if tol > 0 and any(abs(d - f) > tol for _, _, d, f in self._pairs(g, A)):

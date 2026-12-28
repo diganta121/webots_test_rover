@@ -1,6 +1,18 @@
 # TODO
 
+## Test bot, 2026-12-28 session (all UNVERIFIED on the bot unless said; `caterpillar_autonomy/docs/TESTBOT.md`)
+- [ ] 🔴 [R] Start position from one picture with two tags (`start_fix.together`, survey stops): run it on the floor, compare with a tape
+- [ ] 🔴 [R] Motor Wi-Fi: wheels raised, cut the Wi-Fi while turning, the wheels must stop. Test E-STOP and CH5 over it
+- [ ] 🔴 [R] No encoders: position drifts when no tag is seen. Run one cycle, tape the dig and dump stops, then decide (re-check tags / encoders / visual odometry)
+- [ ] 🟡 [R] Camera grabber drops off the USB (05:57 - 06:00): cable, port, power. Restart the app, unplug and replug it: the picture must come back
+- [ ] 🟡 [R] Sensor board Wi-Fi unsteady (stays on USB); 14 - 18 deg "tilt" at 05:44: check how the board is mounted
+- [ ] 🟡 `test_testbot_course`: 1 FAIL, it expects the old tag places (0.89 m) that Calibrate tags replaced in `arena_testbot.yaml`
+
 ## PRIORITY: test bot field test 2026-12-27 (main_real and ROS both failed; logs `caterpillar_autonomy/logs/20261227_05*`, `logs/ros_run/ros.log`)
+- [ ] 🔴 [R] **2026-12-28: stuck 1 cm off a tag** (log `20261228_010035`): cable behind now ignored (173 deg) and stop distance 0.2 m for the testbot. UNVERIFIED.
+  Still open: told 0.06 m/s it moved ~0.4; motors pulsed 0.08 / 0.12 s at `pwm_min: 175` now, check on the bot
+- [ ] 🔴 [R] **2026-12-28 (owner): bot moved by hand = map fills with smear.** The position on the map does not follow a manual move, so new scans are drawn at the old place. Open: detect the move (IMU, scan no longer fits) or a button; then stop mapping and find the position again
+  Also (owner): place the walls by how sure the position is (weaker or not at all when unsure), or they spread out. Today it is only a cut-off (`lidar.map_max_std_m`); not weighted. The start survey's replayed scans are drawn at full weight
 Changes of 2026-12-27 are on only for `--bot testbot`, tested in the kinematic simulator (`tests/test_testbot_course.py`), **UNVERIFIED on the bot**, not tried in Nav2.
 - [ ] 🔴 [R] **1. Drives out of the course**: fence 0.3 m round the course (planners, safety, stop + re-find tags, drive back; `keepin.py`); dump goal was 1 m outside the course with the flip (`dump_point`). Why it looked like "left" is not proven. Open: floor test, main and ROS
 - [ ] 🔴 [R] **2. Sets off without a trustworthy position**: two tags within 5 cm / 10 deg or it stands and names measured vs file; Start and Retry look again. Open: floor test

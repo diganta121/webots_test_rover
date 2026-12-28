@@ -42,13 +42,15 @@ def main():
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "camera_calibration.yaml"))
     ap.add_argument("--width", type=int, default=640), ap.add_argument("--height", type=int, default=480)
     a = ap.parse_args()
-    cap = cv2.VideoCapture(a.camera)
+    # V4L2 + MJPG on Linux: OpenCV's default GStreamer backend failed to start on the USB video grabber
+    cap = cv2.VideoCapture(a.camera, cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, a.width), cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
     shots = []
     while True:
         ok, f = cap.read()
         if not ok:
-            break
+            sys.exit(f"no picture from camera {a.camera} ({len(shots)} views captured): wrong --camera number, or another program holds it")
         g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
         found, c = cv2.findChessboardCorners(g, (a.cols, a.rows), None)
         vis = f.copy()
@@ -63,6 +65,12 @@ def main():
             shots.append(g)
         if k == 13 and len(shots) >= 12:
             break
+    # keep the views: a high rms can then be examined (blurred views, lens model) without capturing again
+    views = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "recordings", os.path.splitext(os.path.basename(a.out))[0])
+    os.makedirs(views, exist_ok=True)
+    for i, g in enumerate(shots):
+        cv2.imwrite(os.path.join(views, f"{i:03d}.png"), g)
+    print(f"views saved in {views}")
     res = calibrate(shots, a.cols, a.rows, a.square_m)
     with open(a.out, "w") as fh:
         yaml.safe_dump(res, fh)

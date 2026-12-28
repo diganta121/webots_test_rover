@@ -39,8 +39,8 @@ INFO = {
         measures="Scans per second, points per scan, share of sectors with returns.",
         proposes="Nothing. A low rate is a power or link fault; SLAM and the safety corridor depend on it."),
     "lidar_axes": dict(
-        does="Finds the LiDAR's front and its direction of rotation by putting one object in front of the rover, then one to its left.",
-        needs="ONE clear object (a box, your leg) 0.5 m directly in front, then 0.5 m to the LEFT, nothing else near the rover. Operator moves it when asked.",
+        does="Finds the LiDAR's front and its direction of rotation by scanning the room, then one object in front of the rover, then to its left. Only what is new counts.",
+        needs="Rover not moved during the step. First no object (stand at least 1 m away), then ONE clear object (a box, your leg) 0.5 m directly in front, then 0.5 m to the LEFT. Each of the three scans waits for its own button.",
         measures="Sensor angle of each object (must be about 0 for front and about +90 for left, or the mirror image).",
         proposes="lidar.yaw_deg (zero offset) and lidar.mirror (rotation direction). Applied live; saved only with Save fixes."),
     "selfmask": dict(
