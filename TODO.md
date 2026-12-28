@@ -1,5 +1,71 @@
 # TODO
 
+## Plan of 2026-12-28 (owner approved): pose runaway, map, tags, setup modes, picture references (all UNVERIFIED until tried on a bot)
+Why: hardware logs `20261228_060320`, `20261228_061219`. Motors stopped moving the bot, commands went on, and the position ran from (2.2, -0.5) to (7.7, -14.8):
+distance came from the integrated accelerometer (no encoders), the drift hid the stall detector, LiDAR odometry said "standing" but was not allowed to steer,
+and every tag correction wiped the map and SLAM. Dead battery fits the logs but is not proven (no voltage is measured).
+
+**State 2026-12-29** (committed on `nav/realsense-explorer`; run once on the test bot, below; 4 tests red): runaway fix, tag pairs, map keeping, moved by hand, tag checkpoints and the fixes from
+an independent review are written. Kinematic simulator, test bot course: position error mean 0.02 m, max 0.07 (no walls 0.09 / 0.30). The drift cause was
+`slam.landmarks` (wall beside a tag post taken for the tag), now off for the test bot.
+
+**Test bot run 2026-12-29** (`caterpillar_autonomy/logs/20261229_015145_stage5_hardware.jsonl`, walls on, no arm): two runs of 2 cycles, 3:50 and 3:45.
+Dump 4 ended 0.49 m short (two tags, standing still). Found in it:
+- [ ] `imu.yaw_scale: 0.8096` in `user_overrides.yaml` makes the heading read 19 % short: tag-measured turns fit the IMU x 1.23 (= 1/0.81, median
+      0.8 deg over 96 points). Set 1.0 for the test bot (owner's file). Likely behind the wrong one-tag jumps and "lost" events (not proven).
+- [ ] map search accepted a place outside the arena (02:01:29, (3.10, -0.18), tags 1.3 m away): reject outside the arena; ask for a clearer peak.
+- [ ] a single near tag moved the position 0.6 m the wrong way while turning (02:02:42): no large one-tag correction while turning.
+- [ ] 0.5 - 0.7 m disagreement with two tags stood for 30 s (02:03:19 - 02:03:47) without being corrected.
+- [ ] LiDAR silent 1 - 3 s twice in run 1 and > 110 s after run 2; `hardware.full_pwm_speed_mps` 0.30 reads as about 0.46 (measure by tape).
+
+**Open after 2026-12-28**
+- [ ] 🔴 Wrongly sure and more than 0.5 m off: one far tag still does not put it right (`test_search` wrong_start_pose, `test_sim_missions` does_not_give_up are red for this). Accepting it from several viewpoints was tried and removed
+- [ ] 🔴 `test_learned_map` 2 garage tests red (0.813 < 0.9, 0.793 < 0.85); they pass on the old code
+- [ ] 🔴 Webots `easy3:9x5|1` FAIL (arm would touch a wall at dig 7): run the old code on the same course to see if it is ours; rerun with the review fixes
+- [ ] 🟡 With `user_overrides.yaml` loaded the simulated test bot faults at the start ("tags do not stand as the arena file says"), also before the review fixes. Cause not found
+- [ ] 🟡 New heading rule (a repeated tag pair overrides our heading) needs a review
+- [ ] 🟡 Dashboard drive buttons do nothing while the bot is held (lost, motors not moving); only Stop / Start or CH5 manual
+- [ ] 🟡 Replay `recordings/20261228_022300_hardware_stage5` against the new code (plan step 7)
+- [ ] 🟡 With the rover settings the "3 tags before the dump" stop never happened in the one simulated run (no spot showing 2 tags): needs tag 3 mounted, other places or a wider view
+
+**Found watching the demo (owner 2026-12-28)**
+- [x] 🔴 Drifts and draws wrong walls as the mission goes on (fixed in the kinematic simulator only; the one-far-tag case is open above)
+- [x] 🔴 Claimed uncertainty far too small (±1.4 cm while 18 cm off): fixed in the simulator; the guard refusing far single-tag fixes is open above
+- [x] 🔴 Tag checkpoint before every dump and a tag look every few metres or 3 turns (simulator only; prefers 3 tags, accepts 2)
+- [x] 🟡 Turn `ekf.tag_guard` on in the `webots` profile too (it is off there) (done 2026-12-28: on)
+- [x] `test_learned_map` smearing case (precision 0.896, limit 0.9): caused by the new no-encoder speed bound on the first tick, not by the map work; fixed, limit unchanged. Its margin is only 0.006
+- [x] 🟡 `map_keep` is off outside the `hardware` profile: turn it on in `webots` too (done 2026-12-28: on)
+- [ ] 🟡 [R] Standing still on the floor: if the IMU reads above `imu.vib_moving` the bot will say it was carried, and stop. Check first
+- [ ] 🟡 [R] Whole-map search time (80 - 190 ms on the laptop) not measured on the Jetson; the depth-only rover has no map search (tags, IMU and the button only)
+- [ ] 🟡 [R] Rover vibration while driving is not measured: below 0.12 with no camera / LiDAR motion it would be stopped as "motors not moving" (`imu.quiet_still_s: 0` switches that off)
+
+**Phase 1: odometry and SLAM (now)**
+- [ ] 🔴 Failing test first: `tests/test_drift_faults.py` (accelerometer bias + dead motors, moved by hand, noisy far tag, pairs a few cm off)
+- [ ] 🔴 IMU speed bounded by the command without encoders; no vibration = standing; bias learned then; stall not judged from the drifting speed
+- [ ] 🔴 "Motors not moving": stop, say so (battery / motor link / stuck), no mapping
+- [ ] 🔴 LiDAR odometry steers when it is the only measurement (test bot too)
+- [ ] 🔴 Keep the map: small correction = move recent keyframes; changed + sure = overwrite; unsure = draw nothing; bad enough = wipe
+- [ ] 🔴 Tags never throw the bot away: two rigid pairs (0+1 to excavation, 2+3 to dump, new tag 3), heading from a pair, noise grows towards the picture edge
+- [ ] 🔴 Moved by hand / lost: detect, stop, find the position on the kept map (whole-map match) or by two tags; button "I moved the bot"
+- [ ] 🔴 [R] Floor check by the owner: wheels raised and driving (position stays), push 0.5 m (no smear), motor battery unplugged mid-leg (message, no drift)
+
+**Phase 2: motor link and coordinates**
+- [ ] 🟡 Motor link USB or Wi-Fi (`--motor usb|wifi`, Connections tab); Wi-Fi for testing only; rover firmware stays USB
+- [ ] 🟡 Dig / dump coordinates: shown from the start corner; "set to where the bot is", click on map, saved
+
+**Phase 3: setup modes and GUI**
+- [ ] 🟡 Workshop setup (guided, every step confirmed): connections, E-STOP / CH5, motor directions, LiDAR axes, IMU, camera mounts, PWM / drive, arm
+- [ ] 🟡 Competition setup (from Mission Control, 5 min prelims / 7 finale): connections, depth floor, marker calibration, reference pictures (tags, start area,
+  excavation direction, dump; each skippable, skip = off), orientation + position, initial LiDAR + RealSense map (people kept out), dig / dump points, hands-off
+  test (our reading, confirm), force drive (ignores setup errors; E-STOP, CH5, link loss, tilt, live obstacle stop stay)
+- [ ] 🟡 Behaviour tab clips out of the frame: size the diagrams from their content, wrap labels, zoom / pan
+
+**Phase 4: reference-picture matching (experiment)**
+- [ ] 🟢 DINOv2-small: dump spot on the floor only (top-down warp, reference replaced after every dump); tags / start / excavation as a heading hint; people masked
+
+**Final bot hardware**
+- [ ] 🟡 [R] 3 voltage + current sensors (owner 2026-12-28): what each watches and how it is read is open; use them for battery low / motor not drawing current
+
 ## Test bot, 2026-12-28 session (all UNVERIFIED on the bot unless said; `caterpillar_autonomy/docs/TESTBOT.md`)
 - [ ] 🔴 [R] Start position from one picture with two tags (`start_fix.together`, survey stops): run it on the floor, compare with a tape
 - [ ] 🔴 [R] Motor Wi-Fi: wheels raised, cut the Wi-Fi while turning, the wheels must stop. Test E-STOP and CH5 over it

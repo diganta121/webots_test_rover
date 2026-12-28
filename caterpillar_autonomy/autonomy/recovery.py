@@ -185,6 +185,9 @@ class Recovery:
             return None if n >= int(a("stall_skip_after")) else self._m_stall(n)
         if kind == "not_found":
             return None if n >= int(a("pose_skip_after")) else self._m_rescan()
+        zone = getattr(self.mission, "zone", None)
+        if kind == "lost" and n == 1 and zone is not None and zone.active and zone.look.on:      # we know roughly where the tags are: straight to them
+            return self._m_tag_look("position unsure")
         if kind == "lost":                                      # pose uncertain for a while: spin in place until a marker is seen (tag fix relocalises)
             return None if n >= int(a("lost_skip_after")) else self._m_rescan()
         if kind == "watchdog":
@@ -486,12 +489,20 @@ class Recovery:
         self.gen, self.kind, self.why, self.nav_begun = self._m_first_look(bearing), "look", "start heading", False
         self.mission.enter_recover(t, "first look at a start tag")
 
-    def find_start(self, t):
-        """Not a recovery: before the first leg of a zone mission, find out from the tags where the rover stands. It does not drive before that."""
+    def tag_look(self, t, why):
+        """Not a recovery: turn to the start tags, stand until they corrected the position, go on (tag_look.py). Costs no try."""
+        self.t = t
+        self.resume_state = self.mission.state
+        self.gen, self.kind, self.why, self.nav_begun = self._m_tag_look(why), "look", "tag look", False
+        self.mission.enter_recover(t, "looking at the start tags: " + why)
+
+    def find_start(self, t, again=False):
+        """Not a recovery: before the first leg of a zone mission, find out from the tags where the rover stands. It does not drive before that.
+        again: in the middle of a run (moved by hand, map_keep.py): not found from here = another spot, no FAULT while there is any way left to look."""
         self.t = t
         self.resume_state = self.mission.state
         self.core.forget_pose()
-        self.gen, self.kind, self.why, self.nav_begun = self._m_find_start(), "look", "start position", False
+        self.gen, self.kind, self.why, self.nav_begun = self._m_find_again() if again else self._m_find_start(), "look", "start position", False
         self.mission.enter_recover(t, "finding the start position from the tags")
 
     def _free_ahead(self):
@@ -700,6 +711,36 @@ class Recovery:
                 yield from self._hold(0.5)
         return "fault:start position not found after " + f"{spots} spots: {why}"
 
+    def _m_find_again(self):
+        """find_start, from one spot after another until the run time is over. It ends in a fault only when the rover can neither turn nor go anywhere."""
+        core, zone, stuck, self._free = self.core, self.mission.zone, 0, []
+        while True:
+            a0, turned = core.hist.pose_at(self.t), 0.0
+            gen, sent, last = self._m_find_start(), None, a0[2]
+            while True:
+                try:
+                    cmd = gen.send(sent)
+                except StopIteration as e:
+                    res = e.value
+                    break
+                sent = yield cmd
+                yaw = core.hist.pose_at(self.t)[2]
+                turned, last = turned + abs(wrap(yaw - last)), yaw
+            if not res.startswith("fault") or zone.time_left(self.t) <= 0.0:
+                return res
+            self._note(f"{res[6:]}: looking on from another spot", "WARN")
+            if not core.safety.hold:
+                if self._scan_xy() is not None:
+                    yield from self._move_to_open(zone.c.get("start_survey") or {})
+                else:                                                             # no LiDAR: where the depth camera saw the most free floor
+                    yield from self._to_open_floor(self._free)
+                yield from self._hold(0.5)
+            b = core.hist.pose_at(self.t)
+            stuck = 0 if math.dist(a0[:2], b[:2]) > 0.1 or turned > math.radians(90.0) else stuck + 1
+            if stuck >= 3:
+                return res
+            core.start_fix = type(core.start_fix)(self.cfg["markers"], self.cfg)
+
     def _m_find_start(self):
         S = self.mission.zone.c.get("start_survey") if getattr(self.mission, "zone", None) is not None else None
         if S:
@@ -709,6 +750,7 @@ class Recovery:
         yield from self._measure_tags({})
         for r in range(max(1, int(self._a("rescan_rounds")))):
             done, sign, flipped, t0, free = 0.0, self._shorter_side() or 1.0, False, self.t, []
+            self._free = free
             aimed = len(core.start_fix.good()) > 0
             while core.safety.hold and self.t - t0 < 30.0:     # held (depth camera covered, link lost ...): it cannot turn, so nothing can be concluded
                 yield STOP
@@ -762,6 +804,48 @@ class Recovery:
             n += bool(self.c.obs)
             yield STOP
         self._note("first look: " + (f"heading corrected by tag {self.c.obs[0].id}" if self.c.obs else "no tag seen where one should be"), "INFO")
+        return "resume"
+
+    def _m_tag_look(self, why):
+        """Stand, turn to the heading with the most tags in the picture, wait for good pictures; the corrected position gives a better heading, so again.
+        Not enough tags there: a bit to either side. Bounded by tag_look.time_max_s and the turning budget of the spot."""
+        core, L = self.core, self.mission.zone.look
+        c, t0 = L.c, self.t
+        p0, std0, got = core.tag_shift.copy(), self.mission.zone.pose_std(), []
+        yield from self._hold(float(self._a("turn_settle_s")))
+        for n, off in enumerate((0.0, 0.0, 25.0, -25.0)):
+            q = L.aim(float(core.ekf.x[0]), float(core.ekf.x[1]), core.cam)
+            if q is None:
+                break
+            left, res = wrap(q[0] + math.radians(off) - float(core.ekf.x[2])), "ok"
+            if n == 1 and abs(left) <= math.radians(5.0):
+                continue                                       # the position did not change: the same view again
+            chunk = math.radians(float(self._a("turn_chunk_deg")))
+            while abs(left) > math.radians(5.0) and res == "ok" and self.t - t0 < float(c["time_max_s"]):
+                step = math.copysign(min(abs(left), chunk), left)
+                if self.nav.guard.left() < abs(step) + math.radians(10.0):
+                    res = "the turning budget of this spot is used up"
+                    break
+                res = yield from self._turn_by(step)
+                left -= step
+            yield STOP
+            t1 = self.t
+            while self.t - t1 < float(c["look_s"]) and self.t - t0 < float(c["time_max_s"]) + float(c["look_s"]):
+                got = L.good_pictures(core, t1)
+                if len(got) >= int(c["pictures"]) and got[-1] - got[0] > 0.3:
+                    break
+                yield STOP
+            if len(got) >= int(c["pictures"]) or res != "ok" or self.t - t0 >= float(c["time_max_s"]):
+                break
+        ok = len(got) >= int(c["pictures"])
+        moved = math.dist(core.tag_shift, p0)                      # by the tags alone: turning on the spot slides the rover, that is real motion
+        L.fails = 0 if ok else L.fails + 1
+        L.wait = float(c["retry_m"]) * L.fails
+        if ok:
+            L.way = L.turn = 0.0
+        L.log.append(dict(t=round(self.t, 1), why=why, ok=ok, s=round(self.t - t0, 1), pictures=len(got), moved_m=round(moved, 3)))
+        self._note("tag look: " + (f"{len(got)} pictures with {L.need} or more tags, position corrected by {moved:.2f} m (+-{std0:.2f} -> +-{self.mission.zone.pose_std():.2f} m)"
+                                     if ok else f"not enough tags seen, going on with the position as it is (corrected by {moved:.2f} m meanwhile)") + f", {self.t - t0:.0f} s", "INFO" if ok else "WARN")
         return "resume"
 
     def _m_turn(self, arcs):

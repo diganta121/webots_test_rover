@@ -21,10 +21,11 @@ from . import runinfo
 from .config import ROOT, world_kind
 from .arena_edge import ArenaEdge, box_marks, search_cfg, walls_allowed
 from .wall_fix import WallFix, one_line
-from .pose_error import PoseError
+from .pose_error import DrawnWith, PoseError
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
+from .tag_guard import guard_cfg, heading_wrong, noise_factor, pair_sigma, tag_pairs
 from .tag_heading import TagHeading
 from .lanes import Lanes, settings as lane_settings
 from .explore import CoverageMap, SearchPlanner
@@ -36,6 +37,8 @@ from .encoders import FAULT, EncoderHealth, EncoderOdometry, RawCounts
 from .explorer import LIDAR as LIDAR_ONLY, ExternalDrive, SensorWatch
 from .imu import ImuHeading
 from .imu_motion import ImuMotion
+from .map_keep import MapKeep
+from .motor_watch import MotorWatch
 from .odomwatch import OdomWatch
 from .lidar_proc import OccupancyGrid, corridor_clearance, filter_scan
 from .selfmask import SelfMask, selfmask_cfg
@@ -120,12 +123,17 @@ class AutonomyCore:
         self.detector = TagDetector(cfg, self.cam) if self.f["camera"] else None
         self.imu = ImuHeading(cfg)
         self.motion = ImuMotion(cfg, self.imu.mount)
+        self.motor_watch = MotorWatch(cfg)          # 'motors not moving' (motor_watch.py): stop, try again, fault
         self.odo, self.health = EncoderOdometry(cfg), EncoderHealth(cfg)
         self.wheelm, self.compare, self.collect = WheelMetrics(cfg), OdomCompare(), CollectionMetric()
         self.ekf = make_pose_filter(cfg, self._event)
-        self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id): tag noise self-test
+        self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id, went into the position): tag noise self-test
+        self.tag_shift = np.zeros(2)       # sum of all position corrections by tags (m, arena axes): what a tag look changed
+        self._wall_shift = [0.0, 0.0]      # the same from the arena walls, since it was last reported
+        self.manual_now = False            # the RC switch says manual in this step
         self._still_by = ""                                       # who says that the rover stands: "command" | "camera" (_heading_still)
         self.tagh = TagHeading(cfg, self._event)      # position and heading together from the tags; gyro drift learned while standing (tag_heading.py)
+        self.drawn_with = DrawnWith()     # how sure the position was when each part of the map was drawn (ekf.uncertainty.map_floor)
         self.pose_error = PoseError()      # systematic part of the pose error + distance scale learned from tags (pose_error.py)
         self.hist = PoseHistory()          # odometry-frame pose over time: moves delayed measurements to "now"
         self.tm = Timing()                 # per-section timing windows (p50 / p95 / max), dashboard timing card + graphs
@@ -348,6 +356,7 @@ class AutonomyCore:
         self.keep_in = keepin.KeepIn(cfg)
         self.tagcal = TagCalibration(cfg)
         self.start_fix = None         # StartFix while the rover looks for its start position (zone mission); no tag goes into the filter meanwhile
+        self.keep = MapKeep(self)     # keep the map over corrections; moved by hand / lost (map_keep.py)
         self.pose_found = False       # the position was measured from the tags (not the configured start pose) and the rover was not carried since
         sp = cfg["start_pose"]
         if cfg["world"]["use_start_pose"] and "sigma_m" in sp:
@@ -555,6 +564,7 @@ class AutonomyCore:
 
     def forget_pose(self):
         """Zone mission start: the rover may stand anywhere. Large uncertainty = no virtual walls, no map; tags are only collected (start_fix.py)."""
+        self.keep.reset()                                                  # the start search takes over from a lost position
         x, y, yaw = (float(v) for v in self.ekf.x[:3]) if self.ekf.initialised else (0.0, 0.0, 0.0)
         self.ekf.init_pose(x, y, yaw, 2.0, 3.0, self.t_prev or 0.0)
         self.imu.offset = None
@@ -623,10 +633,19 @@ class AutonomyCore:
                       f"{math.degrees(r['yaw']):.0f} deg +-{math.degrees(r['sigma_yaw']):.0f}" + (f", {r['note']}" if r["note"] else "")
                       + (f"; the tags fit the arena file to {100 * r['misfit']:.0f} cm" if len(r["tags"]) > 1 else ""))
 
-    def _redraw_map(self, jump, why):
-        """Zone mission: the pose was `jump` metres wrong, so everything drawn since is in the wrong place, and the map matcher would pull the
-        pose back to it. Start the map again from here (measured tilt spots stay; the safety layer uses the live sensors, not this map)."""
+    def _redraw_map(self, jump, why, pre=None, solid=True):
+        """Zone mission: the pose was `jump` metres wrong, so what was drawn since is in the wrong place, and the map matcher would pull the
+        pose back to it. map_keep.enabled and the pose before the fix (pre) known: move that part and keep the rest (map_keep.py). Else start the
+        map again from here (measured tilt spots stay; the safety layer uses the live sensors, not this map). solid: two tags or a near one said so."""
+        if pre is not None and self.keep.on:
+            self.keep.correct(jump, why, pre, solid)
+            return
         if jump < float(self.cfg["ekf"].get("redraw_map_m", 0.15)) or self.grid is None:
+            return
+        self._wipe_map(f"map started again: the position was {jump:.2f} m wrong ({why})")
+
+    def _wipe_map(self, text):
+        if self.grid is None:
             return
         self.obstacles.items = [i for i in self.obstacles.items if i["src"] in ("layout", "tilt")]
         self.grid = self._fresh_grid()
@@ -636,7 +655,13 @@ class AutonomyCore:
             self.slam = Slam(self.cfg, self._event)
         if self.stvl is not None:
             self.stvl.clear_all()
-        self._event(f"map started again: the position was {jump:.2f} m wrong ({why})", "WARN", "ekf")
+        self._event(text, "WARN", "ekf")
+
+    def moved_by_hand(self):
+        """The dashboard button 'I moved the bot': stop, keep the map, find the position again (map_keep.py)."""
+        no = self.keep.lose(self.t_prev or 0.0, "moved by hand (button)", moved=True)
+        self._event("operator: the bot was moved" + (f". Nothing to do: {no}" if no else ": stopped, looking for its position"), "WARN" if no else "INFO", "safety")
+        return not no
 
     def _redraw_stuck(self, t):
         """Zone mission: the rover has not moved for ekf.redraw_stuck_s on a drive, and since the map around it was drawn many small corrections, each below
@@ -893,8 +918,10 @@ class AutonomyCore:
             self._event("mission start refused: " + why, "ERROR", "mission")
             return
         if not self.mission.running:
+            self.keep.reset()
             self._new_map()
             self._distrust_position()
+            self._motor_watch_reset()
         self.mission.start(self.t_prev or 0.0 if t is None else t)
         self._event("mission start", "INFO", "mission")
 
@@ -921,6 +948,7 @@ class AutonomyCore:
             return self.start()
         if self.mission.state == "FAULT":
             self._distrust_position()
+            self._motor_watch_reset()
         self.mission.retry(self.t_prev or 0.0)
         self._event("retry", "INFO", "mission")
 
@@ -1034,6 +1062,8 @@ class AutonomyCore:
         if self._lift_s > 0.7:
             self._lift_s = 0.0
             self.pose_found = False
+            if self.keep.on:
+                self.keep.lose(t, "lifted: the wheels stand still, the view moves", moved=True)
             if self.ekf.initialised:
                 self.ekf.P[:2, :2] = np.maximum(self.ekf.P[:2, :2], np.eye(2) * 1.0)      # the next tag may correct the position
             self._event_once("lifted", "the rover was moved by hand (the wheels stand still, the view moves): the position is not valid any more. "
@@ -1196,6 +1226,7 @@ class AutonomyCore:
         self._vo_new = None
         if vo and vo["ok"] and vo.get("_fresh"):
             self.motion.observe_speed(vo["speed"], self.cfg["vo"]["speed_tau_s"])
+            self.motion.observe_motion("front", t, vo["dx"], vo["dy"], vo["dth"])
         # which source drives the pose prediction
         if enc_good:
             ds, dth_enc, src, scale = self.odo.ds, self.odo.dth / self.health.skid, "enc", 1.0 / max(self.health.trust, 0.2)
@@ -1352,6 +1383,40 @@ class AutonomyCore:
         setattr(self, key, (t, ok))
         return ok
 
+    def _fuse_steers(self):
+        """May the fusion move the position? odometry.fuse.steer, and visual odometry is used or the LiDAR is the only measurement there is (no working
+        encoders, no visual odometry: test bot, 2026-12-28). The LiDAR part is off under competition.no_walls (self.lodo is None then)."""
+        return bool(self.cfg["odometry"]["fuse"].get("steer")
+                    and (self.cfg["vo"]["use_for_odometry"] or (self.lodo is not None and not getattr(self, "_enc_good", False))))
+
+    @property
+    def motors_dead(self):
+        """Commanded and nothing moves (motor_watch.py): no drawing into the map meanwhile."""
+        return self.motor_watch.dead
+
+    @property
+    def no_draw(self):
+        """Nothing is drawn into the map: the motors are dead, or the position is lost / the bot is being moved (map_keep.py)."""
+        return self.motors_dead or self.keep.frozen
+
+    def _motor_watch_reset(self):
+        self.motor_watch.reset()
+        self.live_warn.pop("motors", None)
+
+    def _motor_watch_step(self, frame, t, dt):
+        """True while the command is to be held at zero."""
+        mw = self.motor_watch
+        ev = mw.update(t, dt, self.v_prev, self.w_prev, self.motion, getattr(self, "_enc_good", False), bool(self.f["imu"] and self.motion.valid and self.imu.fresh(t)))
+        if ev == "alive":
+            self.live_warn.pop("motors", None)
+            self._event("motors: the rover moves again", "INFO", "safety")
+        elif ev:
+            txt = self.live_warn["motors"] = mw.message()
+            self._event(txt, "ERROR", "safety")
+            if ev == "fault" and self.mission.running:
+                self.mission.fault(txt, t)
+        return mw.holding(t)
+
     def _fuse_step(self, frame, t, dt, ds, dth, src, vo):
         """Both cameras and the LiDAR against the wheel / IMU / commanded distance (odomfuse.py). Returns the corrected step, or None when it only measures
         (odometry.fuse.steer or vo.use_for_odometry off). Never raises: an error switches it off, the wheels go on alone."""
@@ -1372,7 +1437,11 @@ class AutonomyCore:
             if self.lodo is not None and frame.lidar is not None and frame.lidar_new:
                 b = self._lodo_base or (fz.S, fz.TH)
                 self._lodo_base = (fz.S, fz.TH)
-                meas.append(("lidar", self.lodo.update(frame.lidar.xy, float(frame.lidar.t), ((fz.S - b[0]) * fz.x[0], 0.0, fz.TH - b[1]))))
+                m = self.lodo.update(frame.lidar.xy, float(frame.lidar.t), ((fz.S - b[0]) * fz.x[0], 0.0, fz.TH - b[1]))
+                meas.append(("lidar", m))
+                if m is not None and m["ok"]:
+                    self.motion.observe_motion("lidar", t, m["dx"], m["dy"], m["dth"])
+                    self.keep.lidar_motion(m)
             out = fz.step(t, dt, ds, dth, src, meas, self.yaw_src in ("imu", "imu-rate"), base_ok=self.health.state == "OK" and not self.guard.enc_dead,
                           yaw_t=float(frame.imu.t) if c["late_imu"] and self.yaw_src in ("imu", "imu-rate") and frame.imu is not None else None)
             if meas:
@@ -1381,7 +1450,7 @@ class AutonomyCore:
                     self.live_warn["odom_fuse"] = line
                 else:
                     self.live_warn.pop("odom_fuse", None)
-            return out if c.get("steer") and self.cfg["vo"]["use_for_odometry"] else None
+            return out if self._fuse_steers() else None
         except Exception as e:                                      # noqa: BLE001
             self.fuse, self.fuse_error = None, repr(e)
             self._event(f"odometry fusion switched off ({e!r}); the wheels go on alone", "ERROR", "ekf")
@@ -1523,8 +1592,9 @@ class AutonomyCore:
 
     # ------------------------------------------------------------------ heading (tag_heading.py)
     def _joint(self, t):
-        """Zone mission with an IMU: tags correct position and heading together, the filter carries the heading's real uncertainty."""
-        return bool(self.tagh.c["enabled"] and self.mission.zone.active and not hasattr(self.ekf, "members") and self.f["imu"]
+        """Zone mission with an IMU: tags correct position and heading together, the filter carries the heading's real uncertainty. With ekf.tag_guard also
+        while idle: one update per tag counted 60 like pictures as 60 witnesses and walked the heading to what a bent pair said."""
+        return bool(self.tagh.c["enabled"] and (self.mission.zone.active or guard_cfg(self.cfg)["enabled"]) and not hasattr(self.ekf, "members") and self.f["imu"]
                     and self.imu.fresh(t) and self.imu.world_yaw is not None)
 
     def _filter_step(self, t, dt, ds, dth, noise, dl):
@@ -1563,12 +1633,17 @@ class AutonomyCore:
         if self.imu.holding:                                      # the heading may jump back within a second (imu.py): no fix on top of it
             return
         pe, pre = self.pose_error, self.ekf.x.copy()
+        n = self._guard_sees()
         size = float(self.cfg["vision"]["tag_size_m"])
         r = self.tagh.update(self.ekf, [(o, m, float(m.get("size_m") or size)) for o, m in tags], t, self.motion.wz if self.motion.valid else self.w_prev,
                              pe.along(), 0.5 * pe.floor)
         ids = ", ".join(str(o.id) for o, _ in tags)
         if not r["used"]:
             self._event(f"tag {ids} fix rejected by the gate", "DEBUG", "ekf")
+            if r.get("held"):
+                self._held_event(ids, r["held"])
+            if r["yaw"]:                                         # the direction of a far tag still turned the heading: the gyroscope goes on from there
+                self.imu.offset = wrap(float(self.ekf.x[2]) - self.imu.raw)
             if r["opened"]:
                 self._event_once("tagopen", f"tag {ids} does not fit the position again and again: the position is less sure than believed "
                                  f"(now +-{self.ekf.pos_std:.2f} m, heading +-{math.degrees(math.sqrt(self.ekf.P[2, 2])):.0f} deg)", "WARN", "ekf", 5.0)
@@ -1578,22 +1653,75 @@ class AutonomyCore:
         o = min((q for q, _ in tags), key=lambda q: q.range_m)
         x, y, yaw = (float(v) for v in self.ekf.x)
         for q, _ in tags:
-            self.tag_fixes.append((t, x, y, yaw, q.range_m, q.id))
-        self._tag_used(o, t, x, y, yaw, pre, True)
+            self.tag_fixes.append((t, x, y, yaw, q.range_m, q.id, True))
+        self._tag_used(o, t, x, y, yaw, pre, self.mission.zone.active, self._solid_since(n))     # idle (ekf.tag_guard): no map restart
 
-    def _use_tags(self, raw, obs, delta, t):
+    def _guard_sees(self):
+        """Tell every filter's tag guard where the odometry is now. -> its count of fixes by two tags or a near one."""
+        odo, n = tuple(self.hist.pose_at(float("inf"))), None
+        for f in (getattr(self.ekf, "members", None) or {0: self.ekf}).values():
+            g = getattr(f, "guard", None)
+            if g is not None:
+                g.odo, n = odo, g.solids
+        return n
+
+    def _solid_since(self, n):
+        """The fix that was just taken came from two tags or a near one (guard off: every fix counts, as before)."""
+        g = getattr(self.ekf, "guard", None)
+        return g is None or not g.on or g.solids != n
+
+    def _held_event(self, ids, d):
+        self._event_once(f"held{ids}", f"tag {ids} puts the rover {d:.2f} m from where it is believed: not moved that far (needs two tags, or a tag nearer "
+                         f"than {guard_cfg(self.cfg)['near_m']:.1f} m, in several pictures)", "INFO", "ekf", 10.0)
+
+    def _guarded_fix(self, o0, m, delta, pr, pair_s, gc, both):
+        """ekf.tag_guard: the pose one sighting implies now, how many tags stand behind it, and the sigma of a heading taken from two tags.
+        One tag: the position comes from its distance and direction with the rover's OWN heading; its own face angle goes only into the heading."""
+        known = self.ekf.initialised and float(self.ekf.P[2, 2]) < math.radians(gc["heading_known_deg"]) ** 2
+        own = wrap(float(self.ekf.x[2]) - delta[2]) if known else None           # our heading when the picture was taken
+        if pr is not None:
+            yaw, inside = pr[0], o0.id in pr[2]
+            if known:
+                p, dy = float(self.ekf.P[2, 2]), wrap(pr[0] - own)
+                if not heading_wrong(dy, pair_s, p, gc):                     # fits the heading we have: both count by what they are worth
+                    yaw = wrap(own + p / (p + pair_s * pair_s) * dy)
+            q = compose_pose(tag_fix_with_yaw(o0, m, yaw), delta)
+            if known and heading_wrong(dy, pair_s, p, gc, math.hypot(q[0] - self.ekf.x[0], q[1] - self.ekf.x[1]) > gc["jump_m"]):
+                q = compose_pose(tag_fix_with_yaw(o0, m, pr[0]), delta)
+            return (q[0], q[1], wrap(pr[0] + delta[2])), 2 if inside and both else 1, pair_s
+        face = compose_pose(tag_fix(o0, m), delta)
+        if not known:
+            return face, 1, None
+        q = compose_pose(tag_fix_with_yaw(o0, m, own), delta)
+        if o0.range_m <= gc["near_m"] and math.hypot(q[0] - self.ekf.x[0], q[1] - self.ekf.x[1]) > gc["jump_m"]:
+            return face, 1, None                                                 # near and far off: our heading may be what is wrong
+        return (q[0], q[1], face[2]), 1, None
+
+    def _use_tags(self, raw, obs, delta, t, front=True):
         """Tag sightings of one picture (front or rear camera) -> start search / pose filter. raw: robot frame at capture time t; obs: robot frame of now."""
+        gc = guard_cfg(self.cfg)
+        guard = bool(gc["enabled"])
+        if guard:                                                    # a tag near the picture edge or seen at an angle counts less (never dropped)
+            und = self.cam.distorted and self.cfg["vision"].get("undistort", True)
+            ks = [noise_factor(o0, self.cam if front else None, gc, und) for o0 in raw]
+            raw = [dataclasses.replace(o, noise=k) for o, k in zip(raw, ks)]
+            obs = [dataclasses.replace(o, noise=k) for o, k in zip(obs, ks)]
         if self.tagcal.active:
             self.tagcal.add(raw, abs(self.v_prev) + abs(self.w_prev) < 1e-3 and not self.mission.running)
         ec = self.cfg["ekf"]
         # two (or more) map tags in this frame: the heading from the pair (positions only) replaces each tag's own orientation estimate
-        pr = None
+        pr, pair_s, both = None, None, False
         if ec.get("pair_fix", True):
             usable = [(o0, self.cfg["markers"][o0.id]) for o0 in raw if o0.id in self.cfg["markers"]
                       and o0.range_m <= ec["tag_max_range_m"] and o0.view_angle <= math.radians(ec["tag_max_view_angle_deg"])]
             if len(usable) >= 2:
-                pr = pair_yaw(usable, float(ec.get("pair_min_baseline_m", 0.5)))
+                wide = float(ec.get("pair_min_baseline_m", 0.5))
+                pr = pair_yaw(usable, float(gc["pair_floor_m"]) if guard else wide, rigid=tag_pairs(self.cfg))
                 if pr is not None:
+                    if guard:                                        # tags close together: used, with a larger error
+                        a, b = (next(o for o, _ in usable if o.id == i) for i in pr[2])
+                        pair_s = pair_sigma(a, b, pr[1], wide)
+                        both = max(a.noise, b.noise) <= gc["jump_noise_max"]      # both clear of the picture edge: they may confirm a jump
                     self._event_once(f"pair{pr[2]}", f"two tags in view ({pr[2][0]}, {pr[2][1]}, {pr[1]:.2f} m apart): heading from the pair "
                                      f"{math.degrees(pr[0]):.1f} deg", "INFO", "ekf", 30.0)
         joint, tags = self.start_fix is None and self.ekf.initialised and self._joint(t), []
@@ -1607,47 +1735,71 @@ class AutonomyCore:
                                     f"(+-{math.sqrt(mm['var']):.2f} m, {mm['n']} sightings)", "INFO", "memory")
             m = self.cfg["markers"].get(o.id)
             if m is None:
-                self._event_once(f"unk{o.id}", f"tag {o.id} is not in the map (add it in the Setup tab)", "WARN", "vision", 30.0)
+                empty = ((getattr(self.cfg.get("_world"), "L", None) or {}).get("markers") or {}).get(o.id, {}).get("placeholder")
+                self._event_once(f"unk{o.id}", f"tag {o.id} has no measured place yet (run 'Calibrate tags')" if empty
+                                 else f"tag {o.id} is not in the map (add it in the Setup tab)", "WARN", "vision", 30.0)
                 continue
             if o.range_m > (self.tagh.c["max_range_m"] if joint else ec["tag_max_range_m"]) or o.view_angle > math.radians(ec["tag_max_view_angle_deg"]):
                 continue
             if self.tagcal.active:                                  # 'Calibrate tags': measure only, the pose is not touched
                 continue
             if self.start_fix is not None:                          # looking for the start position: collect, believe nothing yet
-                self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t), t)
+                self.start_fix.add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t), t, o0.noise)
+                continue
+            if self.keep.lost is not None:                          # moved / lost: two tags together give the position, no single one is believed
+                self.keep.lost["tags"].add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t), t, o0.noise)
                 continue
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
             if joint:
                 tags.append((o, m))
                 continue
-            fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
-            q = self._tag_angle_misread(o0, m, delta, (fx, fy)) if pr is None else None
+            n_tags, yaw_s, held = 1, None, 0.0
+            if guard:
+                (fx, fy, fyaw), n_tags, yaw_s = self._guarded_fix(o0, m, delta, pr, pair_s, gc, both)
+                if n_tags < 2 and o.range_m > gc["near_m"] and self.ekf.initialised:
+                    d = math.hypot(fx - self.ekf.x[0], fy - self.ekf.x[1])
+                    held = d if d > gc["jump_m"] else 0.0
+                q = None
+            else:
+                fx, fy, fyaw = compose_pose(tag_fix(o0, m) if pr is None else tag_fix_with_yaw(o0, m, pr[0]), delta)   # capture time -> now
+                q = self._tag_angle_misread(o0, m, delta, (fx, fy)) if pr is None else None
             if q is not None:
                 self._event_once(f"flat{o.id}", f"tag {o.id}: distance and direction fit the pose, its angle does not ({math.degrees(wrap(fyaw - float(self.ekf.x[2]))):+.0f} deg): "
                                  "position used, angle not", "INFO", "ekf", 10.0)
                 sp = math.hypot(self.ekf.tag_sigmas(o.range_m)[0], m.get("sigma_m", 0.05), o.range_m * math.sqrt(max(float(self.ekf.P[2, 2]), 0.0)))
                 self.ekf.update_pose(q, [sp, sp, 3.0])                  # 3 rad: says nothing about the heading
                 continue
-            if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"]:
+            if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"] and not (held and self.imu.offset is not None):
                 w = 1.0 if self.imu.offset is None else None
+                k_angle = o.noise * (1.0 if n_tags >= 2 or o.range_m <= gc["near_m"] else gc["face_k"])      # 1 while the guard is off
+                if not guard:
+                    k_angle = 1.0
                 if w is not None or self.mission.zone.active:       # zone mission: average the sightings (the far leg has no tag to correct it)
                     sy = 0.5 * self.ekf.tag_sigmas(o.range_m)[1] if pr is not None else self.ekf.tag_sigmas(o.range_m)[1]
+                    if guard:
+                        sy = yaw_s or self.ekf.tag_sigmas(o.range_m)[1] * k_angle
                     k = self.pose_error.heading_gain(t, sy, math.radians(self.cfg["imu"]["yaw_drift_deg_per_min"]) / 60.0, first=w is not None)
                     w = 1.0 if w is not None else k
+                elif guard:
+                    w = float(self.cfg["imu"]["offset_alpha"]) / k_angle
                 self.imu.zero_world(fyaw, weight=w, t=t)
-            if pr is None and self.mission.zone.active and self.ekf.initialised and self.f["imu"] and self.imu.offset is not None:
+            if not guard and pr is None and self.mission.zone.active and self.ekf.initialised and self.f["imu"] and self.imu.offset is not None:
                 # one tag's apparent angle is 2-6 deg off, which at 3 m puts the rover 0.1-0.3 m to the side. The heading averaged over all
                 # sightings is better: place the rover with that, as far as it is the more certain of the two.
                 yc = float(self.ekf.x[2]) - delta[2]
                 k = self.pose_error.heading_share(self.ekf.tag_sigmas(o.range_m)[1])
                 fx, fy, _ = compose_pose(tag_fix_with_yaw(o0, m, wrap(yc + k * wrap(fyaw - float(self.ekf.x[2])))), delta)
-            self.tag_fixes.append((t, fx, fy, fyaw, o.range_m, o.id))
             re0, pre = self.ekf.reinits, self.ekf.x.copy()
             zone_on = self.mission.zone.active and not hasattr(self.ekf, "members")
             if zone_on:                                             # after a long tag-free leg the filter must believe the tag, not its own drift
                 self.ekf.P[:2, :2] += self.pose_error.S
-            used = self.ekf.update_tag((fx, fy, fyaw), o.range_m, t, extra=m.get("sigma_m", 0.05))
+            more = dict(scale=o.noise, n_tags=n_tags, yaw_sigma=yaw_s) if guard else {}
+            solids = self._guard_sees()
+            used = self.ekf.update_tag((fx, fy, fyaw), o.range_m, t, extra=m.get("sigma_m", 0.05), **more)
+            self.tag_fixes.append((t, fx, fy, fyaw, o.range_m, o.id, bool(used)))      # (a refused one still counts for the noise self-test)
+            if held and not used:
+                self._held_event(str(o.id), held)
             if self.ekf.reinits != re0:
                 self._event(f"pose re-initialised from tag {o.id}: the start pose was wrong or the rover was moved", "WARN", "ekf",
                             jump=round(math.hypot(*(self.ekf.x[:2] - pre[:2])), 2))
@@ -1655,23 +1807,24 @@ class AutonomyCore:
                 self._event(f"tag {o.id} fix rejected by the gate (disagrees with the pose estimate by "
                             f"{math.hypot(fx - pre[0], fy - pre[1]):.2f} m)", "DEBUG", "ekf")
             if used:
-                self._tag_used(o, t, fx, fy, fyaw, pre, zone_on)
+                self._tag_used(o, t, fx, fy, fyaw, pre, zone_on, self._solid_since(solids))
             elif zone_on:
                 self.ekf.P[:2, :2] -= self.pose_error.S
         if tags:
             self._joint_tags(tags, t)
 
-    def _tag_used(self, o, t, fx, fy, fyaw, pre, zone_on):
-        """A tag fix went into the filter (pre = the pose before it): tell everything that was placed with the old pose."""
+    def _tag_used(self, o, t, fx, fy, fyaw, pre, zone_on, solid=True):
+        """A tag fix went into the filter (pre = the pose before it): tell everything that was placed with the old pose. solid: two tags or a near one."""
+        self.tag_shift = self.tag_shift + (self.ekf.x[:2] - pre[:2])
         if self.lanes is not None:
             self.lanes.tag_fix(pre, self.ekf.x, float(self.ekf.pos_std))
         self._rock_jump(pre, t)
         if zone_on:
-            self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}")
+            self._redraw_map(float(np.hypot(*(self.ekf.x[:2] - pre[:2]))), f"corrected by tag {o.id}", pre, solid)
         self._map3d_anchor()                                # the open 3-D tiles move by the correction (nothing is redrawn)
         self._terrain_anchor(pre)                           # so do the floor map's just-measured cells
         n0 = sum(self.pose_error.measured.values())
-        self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0], o.range_m, pose=self.ekf.x[:2])
+        self.pose_error.tag_fix(fx, fy, self.ekf.tag_sigmas(o.range_m)[0] * o.noise, o.range_m, pose=self.ekf.x[:2])
         if zone_on:                                         # stay open for the next, nearer fix: 100 frames of a far tag share one error
             for i in (0, 1):
                 self.ekf.P[i, i] = max(self.ekf.P[i, i], (0.5 * self.pose_error.floor) ** 2)
@@ -1681,7 +1834,7 @@ class AutonomyCore:
                         + (f". To keep it: robot.wheel_radius_m = {k * float(self.cfg['robot']['wheel_radius_m']):.4f}" if abs(k - 1) > 0.03 else ""), "INFO", "ekf")
         self.sightings[o.id] = dict(pose=self.ekf.x.copy(), crumb_seq=self._crumb_base + len(self.crumbs), t=t)
         if self.slam:
-            sp, sy = self.ekf.tag_sigmas(o.range_m)
+            sp, sy = (v * o.noise for v in self.ekf.tag_sigmas(o.range_m))
             self.slam.add_prior_now((fx, fy, fyaw), (sp, sp, sy), self.ekf.x)
 
     def _rear_current(self, d):
@@ -1697,7 +1850,7 @@ class AutonomyCore:
         if not d or self.rear_trust is None or d["t"] <= self._rear_t or not self._rear_current(d):
             return
         t = self._rear_t = float(d["t"])
-        far = self.tagh.c["max_range_m"] if self.start_fix is None and self.ekf.initialised and self._joint(t) else self.cfg["ekf"]["tag_max_range_m"]      # as in _use_tags
+        far = self.tagh.c["max_range_m"] if self.start_fix is None and self.ekf.initialised and self._joint(t) else self.cfg["ekf"]["tag_max_range_m"]   # as in _use_tags
         raw = [o for o in (to_obs(q, t) for q in d["obs"]) if o.id in self.cfg["markers"]
                and all(math.isfinite(v) for v in (*o.p_robot, o.normal_heading)) and 0.2 < o.range_m <= far]
         self.rear_obs = []                                          # until 2026-12-26 the last sighting stayed: the log showed tags in view for minutes after it
@@ -1712,7 +1865,7 @@ class AutonomyCore:
                     self._event(self.rear_trust.text or "rear and front camera agree again", "INFO" if self.rear_trust.ok and not (self.rear_trust.verified and self.rear_trust.text) else "WARN", "vision")
         if self.rear_trust.ok:
             self._event_once("rearuse", "rear camera: its tag sightings are used for the position", "INFO", "vision", 60.0)
-            self._use_tags(raw, obs, delta, t)
+            self._use_tags(raw, obs, delta, t, front=False)
 
     # ------------------------------------------------------------------ ai branch: VLM advisor
     def _ai_submit(self, img, t, want):
@@ -1740,7 +1893,7 @@ class AutonomyCore:
             if mc.get("use_for_safety", True):
                 self.safety.set_extra("monodepth", t, xy)
             near = xy[np.hypot(xy[:, 0], xy[:, 1]) <= float(mc.get("map_max_m", 2.5))] if len(xy) else xy
-            if mc.get("use_for_map", True) and self.grid is not None and self.ekf.initialised and len(near):
+            if mc.get("use_for_map", True) and self.grid is not None and self.ekf.initialised and len(near) and not self.no_draw:
                 self.grid.integrate(Pose2D(*self.ekf.x), near, free=True)        # only the reliable range: < 2 m err ~0.14 m, 3-4 m ~0.8 m
 
     def ai_inject(self, msg):
@@ -1914,10 +2067,12 @@ class AutonomyCore:
         self._toc("lidar")
         if self.range_src == "lidar":
             self._wall_update(scan.xy, t)
-            self._range_update(scan.xy, t, (self.cfg["lidar"]["x_m"], self.cfg["lidar"]["y_m"]))
+            self._range_seen(scan.xy, t, (self.cfg["lidar"]["x_m"], self.cfg["lidar"]["y_m"]))
 
     def _wall_update(self, xy, t):
         """Zone mission (tags only in the start zone): correct x or y from an arena wall in view (wall_fix.py)."""
+        if self.keep.frozen:                                          # lost, or being moved: no wall may correct (and "confirm") the position
+            return
         if self.wall_fix is None or not walls_allowed(self.cfg) or self.start_fix is not None or not self.mission.zone.active or not self.ekf.initialised or hasattr(self.ekf, "members"):
             return
         pre = self.ekf.x.copy()
@@ -1930,15 +2085,19 @@ class AutonomyCore:
             self.imu.zero_world(wrap(float(self.ekf.x[2]) + r[2]), weight=k, t=t)         # the line of the wall is a compass
             self.ekf.x[:2] += self.pose_error.swing(turn)                                 # the leg since the last tag was driven with that heading error
         self._rock_jump(pre, t)
-        self._redraw_map(abs(r[1]), "corrected from an arena wall")
+        d = self.ekf.x[:2] - pre[:2]                                  # what the filter really did: it takes a part of the residual r[1] each time
+        self._redraw_map(float(np.hypot(*d)) if self.keep.on else abs(r[1]), "corrected from an arena wall", pre, solid=False)
         self._map3d_anchor()
         self._terrain_anchor(pre)
         if self.slam:
             sg = [2.0, 2.0, 1.0]
             sg[r[0]] = 0.08
             self.slam.add_prior_now(self.ekf.x, sg, pre)
-        if abs(r[1]) > 0.15:
-            self._event_once(f"wallfix{r[0]}", f"position corrected by {r[1]:+.2f} m in {'xy'[r[0]]} from the arena wall in view", "INFO", "ekf", 5.0)
+        s = self._wall_shift
+        s[0], s[1] = s[0] + float(d[0]), s[1] + float(d[1])
+        if abs(s[r[0]]) > 0.15:
+            self._event(f"position corrected by {s[r[0]]:+.2f} m in {'xy'[r[0]]} from the arena wall in view (added up since the last such line)", "INFO", "ekf")
+            s[r[0]] = 0.0
 
     def _real_edges(self, pts):
         """Zone mission in an arena of known size: the platform can only end AT the arena boundary, and an edge lies at or before the point
@@ -1995,10 +2154,29 @@ class AutonomyCore:
         z[axis], sig[axis] = float(self.ekf.x[axis]), 5.0
         return dict(r, z=z, sig=sig)
 
+    def _range_seen(self, xy, t, lxy, **kw):
+        """_range_update; afterwards the filter is no surer of the position than the map was drawn with (ekf.uncertainty.map_floor): the map is our own
+        drawing, and scan after scan that fits it is one witness, not many."""
+        e = self.ekf
+        if not (self.cfg["ekf"].get("uncertainty") or {}).get("map_floor") or self.grid is None or not e.initialised or hasattr(e, "members") or not len(xy):
+            return self._range_update(xy, t, lxy, **kw)
+        before, g, n = [float(e.P[i, i]) for i in (0, 1)], self.grid, self.grid.scans
+        now = 0.5 * float(np.trace(self.pose_error.cov(e)))
+        self._range_update(xy, t, lxy, **kw)
+        near = xy[np.hypot(xy[:, 0], xy[:, 1]) <= float(self.cfg["slam"]["max_match_range_m"])]
+        floor = self.drawn_with.var(g, e.x, near, now)
+        for i in (0, 1):
+            e.P[i, i] = max(float(e.P[i, i]), min(before[i], floor))
+        if self.grid.scans != n and len(near):
+            self.drawn_with.drawn(self.grid, e.x, near, 0.5 * float(np.trace(self.pose_error.cov(e))))
+
     def _range_update(self, scan_xy, t, lxy, match_every=None, min_points=None):
         """One range scan (robot frame points; lxy = sensor position on the robot) into SLAM (landmarks, scan match, keyframes, loop
         closure) and the occupancy grid. The LiDAR scan or, with the LiDAR off, the depth camera's pseudo-scan (self.range_src)."""
         if self.grid is None or not self.ekf.initialised:
+            return
+        draw = self.keep.scan(t, scan_xy)                    # False: the position is lost, or the scan does not fit the map (map_keep.py)
+        if self.motors_dead or self.keep.lost is not None:
             return
         sc = self.cfg["slam"]
         scan = LidarScan(t, scan_xy)
@@ -2025,7 +2203,7 @@ class AutonomyCore:
                             self.slam.add_prior_now(r["z"], r["sig"], pre)
                     else:
                         self._event_once("slamgate", "scan match disagrees with the filter (gated out)", "DEBUG", "slam", 3.0)
-            if self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy, min_points=min_points):           # (c) keyframes, loops, optimisation
+            if draw and self.slam.maybe_keyframe(t, self.ekf.x, scan.xy, lxy, min_points=min_points):  # (c) keyframes, loops, optimisation
                 self._kf_since_opt += 1
                 # zone mission: tags and walls are absolute; a look-alike corner of a small arena (score 0.6) moved the pose 0.45 m
                 loop = self.slam.find_loop() if walls and not self.mission.zone.active else None
@@ -2051,8 +2229,8 @@ class AutonomyCore:
         # map only with a good pose and not while spinning fast (smeared, wrong-heading scans are what makes the map drift)
         lc = self.cfg["lidar"]
         wz = self.motion.wz if (self.f["imu"] and self.motion.valid) else self.w_prev
-        if self.ekf.pos_std <= lc.get("map_max_std_m", 1e9) and abs(wz) <= lc.get("map_max_wz_rad_s", 1e9):
-            self.grid.integrate(Pose2D(*self.ekf.x), scan.xy)
+        if draw and (self.ekf.pos_std <= lc.get("map_max_std_m", 1e9) or self.keep.adrift) and abs(wz) <= lc.get("map_max_wz_rad_s", 1e9):
+            self.grid.integrate(Pose2D(*self.ekf.x), scan.xy, **self.keep.draw_args())
         else:
             self.slam_last["map_skipped"] = self.slam_last.get("map_skipped", 0) + 1
         self._toc("map")
@@ -2119,7 +2297,7 @@ class AutonomyCore:
                     self._event(why, "ERROR", "depth")
                     if self.mission.running:
                         self.mission.fault(why, t)
-                if len(self.near_mem.blind_new) and dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
+                if len(self.near_mem.blind_new) and dc["use_for_map"] and self.grid is not None and self.ekf.initialised and not self.no_draw:
                     # REGR-F: the stop row is transient; as grid evidence it survives the back-off, so A* does not replan across the unseen corner
                     self.grid.mark_occupied(Pose2D(*self.ekf.x), self.near_mem.blind_new, float(dc.get("blind_grid_logodds", 3.0)))
                     self._event("depth camera: blind stop row written into the map (depth.blind_to_grid)", "INFO", "depth")
@@ -2132,7 +2310,7 @@ class AutonomyCore:
         if len(res.edges):
             self._event_once("depth_edge", f"depth camera: floor drop-off {float(np.hypot(res.edges[:, 0], res.edges[:, 1]).min()):.2f} m ahead "
                              "(platform edge)", "INFO", "depth", 5.0)
-            if dc["use_for_map"] and self.grid is not None and self.ekf.initialised:
+            if dc["use_for_map"] and self.grid is not None and self.ekf.initialised and not self.no_draw:
                 self.grid.integrate(Pose2D(*self.ekf.x), res.edges, free=False)
         if self.terrain is not None:
             try:
@@ -2148,9 +2326,9 @@ class AutonomyCore:
             sxy = res.scan if len(res.scan) else res.obstacles
             if len(sxy):
                 self._wall_update(sxy, t)
-                self._range_update(sxy, t, (float(dc["x_m"]), float(dc["y_m"])), match_every=self.cfg["slam"].get("depth_match_every", 3),
-                                   min_points=int(self.cfg["slam"].get("depth_min_points", 15)))
-        elif dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles):
+                self._range_seen(sxy, t, (float(dc["x_m"]), float(dc["y_m"])), match_every=self.cfg["slam"].get("depth_match_every", 3),
+                                 min_points=int(self.cfg["slam"].get("depth_min_points", 15)))
+        elif dc["use_for_map"] and self.grid is not None and self.ekf.initialised and len(res.obstacles) and not self.no_draw:
             self.grid.integrate(Pose2D(*self.ekf.x), res.obstacles, free=False)
         if len(res.craters) and self.ekf.initialised and self.ekf.pos_std < 0.6:
             pose = Pose2D(*self.ekf.x)
@@ -2725,6 +2903,7 @@ class AutonomyCore:
         self._acc = {}
         self._tic()
         self._ai_t = t
+        self.manual_now = bool(frame.manual)
         if self.start_fix is not None and not self.mission.running and not self._fix_idle:
             self._fix_idle, self.start_fix = True, StartFix(self.cfg["markers"], self.cfg)      # stopped while looking for the start: go on collecting (from here:
         if self._fix_idle and self.start_fix is not None:                             # the rover may be carried now). The filter cannot take the first tag
@@ -2809,6 +2988,9 @@ class AutonomyCore:
             self.pose_error.moved(ds * math.cos(th) - dl * math.sin(th), ds * math.sin(th) + dl * math.cos(th), osrc_key)
             if f["imu"] and self.imu.fresh(t) and self.motion.valid:
                 self.pose_error.slid(dth, math.hypot(self.motion.roll, self.motion.pitch))
+            k_turn = float((self.cfg["ekf"].get("uncertainty") or {}).get("turn_m_per_rad", 0.0) or 0.0)
+            if k_turn > 0.0:
+                self.pose_error.turned(dth, k_turn)
             self._filter_step(t, dt, ds, dth, noise if hasattr(self.ekf, "members") else noise * float((self.cfg["ekf"].get("noise_scale") or {}).get(self.ekf.kind, 1.0)), dl)
             self._crumb()
             self._set_track("ekf", self.ekf.x)
@@ -2877,8 +3059,14 @@ class AutonomyCore:
                         floor=self._floor_now if self.ext is not None else None)
         self._keep_in(t)
         # ---- mission
+        motor_hold = self._motor_watch_step(frame, t, dt)
+        lost_hold = self.keep.step(frame, t, dt)
         if self.estop:
             raw = DriveCommand(reason="estop")
+        elif motor_hold or lost_hold:
+            if frame.manual and f["motion"]:                 # the mission must know that CH5 went to manual: afterwards manual_resume_s and the arm first
+                self.mission.step(c, frame.mech, True, t)
+            raw = DriveCommand(reason=self.live_warn.get("motors", "motors not moving") if motor_hold else lost_hold)
         elif self.override is not None and t < self.override[2]:
             raw = DriveCommand(self.override[0], self.override[1], reason="manual drive (dashboard)",
                                pwm_override=(self.override[3] if len(self.override) > 3 else None))
@@ -2887,7 +3075,7 @@ class AutonomyCore:
         else:
             raw = self.mission.step(c, frame.mech, frame.manual, t)
         self.mission.recovery.dither_sample(t, raw.v, raw.w)     # the navigator's commanded v, w, before safety (recovery.py dither)
-        if self.ekf.initialised:
+        if self.ekf.initialised and self.keep.lost is None:
             self.mission.recovery.lost_sample(t, self.ekf.pos_std, t - self.ekf.last_tag_t)   # lost pose: spin and find a marker (recovery.py lost)
         if self.ext is not None:
             self.ext.idle(t)             # no-op when the navigator delegated this tick
@@ -3126,7 +3314,7 @@ class AutonomyCore:
             ai=self.ai.status() if self.ai is not None else None,
             monodepth=self.md.status() if self.md is not None else None,
             tag_passes=self.detector.pass_report() if self.detector else None,
-            odom_fuse=(dict(self.fuse.status(self.t_prev or 0.0), steers=bool(self.cfg["odometry"]["fuse"].get("steer") and self.cfg["vo"]["use_for_odometry"]))
+            odom_fuse=(dict(self.fuse.status(self.t_prev or 0.0), steers=self._fuse_steers())
                        if self.fuse is not None else (dict(error=self.fuse_error) if self.fuse_error else None)),
             rear=(dict(trust=self.rear_trust.ok, text=self.rear_trust.text, tags=[int(o.id) for o in self.rear_obs] if (self.t_prev or 0.0) - self._rear_t < 1.0 else [])
                   if self.rear_trust is not None else None),

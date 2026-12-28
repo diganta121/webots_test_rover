@@ -157,6 +157,7 @@ TOGGLES = [
     ("camera.flip_h", "Camera mirror left/right", "both"),
     ("camera.flip_v", "Camera flip top/bottom", "both"),
     ("lidar.mirror", "LiDAR angles run clockwise", "both"),
+    ("ekf.tag_guard.enabled", "Tags correct the position but never throw it (edge tags count less; UNVERIFIED)", "both"),
     ("vo.use_for_odometry", "Use visual odometry for driving", "both"),
     ("slam.loop_closure", "SLAM loop closure", "both"),
     ("yolo.avoid_craters", "Avoid craters", "both"),
@@ -677,6 +678,8 @@ class App:
                 c.emergency(False)
             elif name == "retry":
                 c.retry()
+            elif name == "moved":
+                return c.moved_by_hand()
             elif name == "tagcal":
                 return self.tag_calibration(str(arg))
             elif name == "drive" and c.estop:

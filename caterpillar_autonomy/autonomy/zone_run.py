@@ -19,12 +19,17 @@ Berm (zones.berm.enabled, mission profile cac10): the dump is a POSE, not a poin
 arm's reach away from it, facing it, after a short straight run-up; a blocked side is changed for the next one. Before a dump a poor position is checked at
 the start tags, on the way. Sides are chosen without the arena walls. Clock (zones.clock.enabled): a further cycle, or a further scoop, is only begun
 when the time left covers it; at run_s the mission ends and says what was achieved.
+
+Tag looks (zones.tag_look.enabled, tag_look.py): before EVERY dump a point with as many start tags as possible in one picture, there a stop until two or more
+tags corrected the position; and between the tags a short look every few metres or turns.
 """
 import math
 import random
 
 from .arena_edge import walls_allowed
+from .keepin import fence_box
 from .mathutil import wrap
+from .tag_look import TagLook
 
 DEFAULTS = dict(stuck_s=90.0, near_m=2.5, far_stall_s=60.0, far_stall_s_per_m=6.0, cycle_s=400.0, cycle_route_m=16.0, cycle_max_s=900.0, return_speed_frac=0.5, return_extra_s=40.0, no_progress_s=12.0, blocked_accept_s=2.0, progress_m=0.10,
                 accept_margin_m=0.08, retry_shift_m=0.25, dump_tries=4, reloc_std_m=0.30, reloc_done_std_m=0.12, reloc_dist_m=1.8,
@@ -134,6 +139,7 @@ def dig_xy(cfg):
 class ZoneRun:
     def __init__(self, mission):
         self.m = mission
+        self.look = TagLook(mission.cfg)
         self.reset()
 
     def reset(self):
@@ -163,6 +169,9 @@ class ZoneRun:
         self.summary = []              # one dict per cycle: what happened (telemetry, scoring)
         self.side, self.redo = 0, 0    # berm: index into berm_sides in use, arrivals at the berm that were not good enough (this cycle)
         self.check_until = self.look_t0 = None             # berm: the position check at the start tags ends at this time / it stands and looks since
+        self.stop_cyc = None           # the cycle for which the tag stop before the dump was decided
+        self.looks = 0                 # tag looks already made at the tag stop of this cycle
+        self.look.reset()
         self.took = {}                 # clock: seconds the last dig leg / dump leg of this run took ("dig" / "dump")
         self.leg_t0 = None             # ... (cycle, phase, time) the leg began
         self.result = ""               # what was achieved, set at the end of the run
@@ -356,6 +365,8 @@ class ZoneRun:
     def arrived(self, t):
         """The navigator is at a waypoint. True = handled here: the run-up and the tag check go straight on, without the stop of a normal waypoint."""
         st = self.step
+        if st.get("look"):
+            return self._at_tag_stop(t)
         if not self.berm["enabled"] or st.get("phase") is None:
             return False
         if st.get("runup"):
@@ -368,6 +379,15 @@ class ZoneRun:
         if known or t - self.look_t0 > float(self.berm["check_look_s"]):
             self._note(f"position check: +-{self.pose_std():.2f} m" + ("" if known else ", no better from here: going on"), "INFO")
             self.m._next(t, "position check done")
+        return True
+
+    def _at_tag_stop(self, t):
+        """At the point with the good view: look once, then go on whatever came of it."""
+        if self.looks or not self._level():
+            self.m._next(t, "tag stop done")
+        else:
+            self.looks += 1
+            self.m.recovery.tag_look(t, "stop before the dump")
         return True
 
     def _work_here(self, t, d):
@@ -418,14 +438,97 @@ class ZoneRun:
             self.leg_key, self.leg_s = key, 0.0
             self.lane, self.lane_fail = 0, set()
             self.near_best, self.stall_s = math.inf, 0.0
+        self._tag_stop(t, st, n)
         if self.berm["enabled"]:
-            return self._on_berm_step(t, st, n)
+            return self._on_berm_step(t, self.step, n)
+        st = self.step
         if st["phase"] == "dump" and st["kind"] == "goto_waypoint" and not self.reloc and self.competition:
             std = self.pose_std()
             if std > float(self.c["reloc_std_m"]) and self._reloc_point():
                 self.reloc = True
                 self.m.plan.insert(self.m.idx, dict(kind="goto_waypoint", target="w:z_tags", cycle=n, phase="reloc"))
                 self._note(f"position error about {std:.2f} m: passing the start tags before the dump", "INFO")
+
+    # ---------------------------------------------------------------- tag looks (zones.tag_look)
+    def _tag_stop(self, t, st, n):
+        """A dump leg begins: put a stop at a point with a good view of the start tags in front of it, once per cycle. Not when the time left is needed."""
+        L, k, p = self.look, self.core, self._pose()
+        if st["phase"] != "dump" or st["kind"] != "goto_waypoint" or self.reloc or self.stop_cyc == n or not (L.on and L.c["before_dump"] and self.competition) or k is None or p is None:
+            return
+        w, v, lim = self._wp(str(st["target"])[2:]), max(float(self.m.cfg["approach"]["v_max_mps"]), 0.02), float(L.c["time_max_s"])
+        spare = self.time_left(t) - (self.clock["enabled"] or self.bank) * (self.leg_need("dump") + float(self.clock["arm_dump_s"]))
+        if w is None or spare < lim + float(L.c["detour_max_m"]) / v:
+            return
+        self.stop_cyc = n
+        later = sum(1 for s in self.m.plan[self.m.idx:] if s.get("kind") == "excavate")          # the cycles after this one: not lost for a look nobody needs
+        if self.clock["enabled"] and later and self.pose_std() <= self.std_ok() and spare < later * self.cycle_need() + float(self.clock["margin_s"]) + 15.0:
+            self._note(f"no stop at the start tags: the time is needed for the next cycle and the position is known to +-{self.pose_std():.2f} m", "INFO")
+            return
+        box, grid = self._stand_box(), k.grid
+        q = L.spot(p, (w["x"], w["y"]), box, None if grid is None else grid.blocked_world, k.cam, v, float(self.m.cfg["search"]["aim_rate_rad_s"]) * 0.6)
+        if q is None:
+            self._note(f"no point on the way shows {L.need} start tags in one picture: straight to the dump", "INFO")
+            return
+        x, y, yaw, ids = q
+        if grid is not None and not (self._reachable(p[:2], (x, y)) and self._reachable((x, y), (w["x"], w["y"]))):
+            self._note("the point with the best view of the start tags cannot be reached: straight to the dump", "INFO")
+            return
+        self.reloc, self.looks, self.look_t0 = True, 0, None
+        self.m.cfg["waypoints"]["z_tags"] = dict(x=x, y=y, yaw=None, tol_m=0.4, arrive_m=0.2, pass_through=False)
+        self.check_until = t + 2.0 * math.dist(p[:2], (x, y)) / v + lim + 15.0
+        self.m.plan.insert(self.m.idx, dict(kind="goto_waypoint", target="w:z_tags", cycle=n, phase="reloc", look=True))
+        self._note(f"stop at ({x:.1f}, {y:.1f}) on the way to the dump to look at the start tags {', '.join(map(str, ids))} (position now +-{self.pose_std():.2f} m)", "INFO")
+
+    def _soft_look(self, c, t, d):
+        """A short look at the start tags from where the rover stands: due by distance or turns, tags can be seen from here, room and turning budget left."""
+        L, k, m = self.look, self.core, self.m
+        if not L.on or k is None or self.step.get("scoop") or m.nav.mode != "MAP" or c.blocked or d < float(L.c["goal_near_m"]):
+            return False
+        why = L.due(self.pose_std())
+        p = self._pose()
+        if not why or p is None or self.bank_short(t) or (self.clock["enabled"] and self.clock_short(t, int(self.step["cycle"]), 1)):
+            return False
+        q = L.aim(p[0], p[1], k.cam)
+        if q is None or len(q[1]) < L.need or m.nav.guard.left() < abs(wrap(q[0] - p[2])) + math.radians(90.0) or not self._level():
+            return False
+        self._note(f"{why}: looking at the start tags {', '.join(map(str, q[1]))} from here", "INFO")
+        m.recovery.tag_look(t, why)
+        return True
+
+    def back_to_tags(self, t, why):
+        """The position is only roughly known (map_keep.py): look at the start tags from here, or go back to where they can be seen; then the same step again."""
+        L, k, m, p = self.look, self.core, self.m, self._pose()
+        st = self.step
+        if not self.competition or k is None or p is None or st.get("phase") in (None, "reloc") or st["kind"] != "goto_waypoint":
+            return False
+        q = L.aim(p[0], p[1], k.cam) if L.on else None
+        if q is not None and len(q[1]) >= L.need:
+            m.recovery.tag_look(t, why)
+            return True
+        if not self._reloc_point():
+            return False
+        w = self._wp("z_tags")
+        s = L.spot((w["x"], w["y"], w["yaw"]), (w["x"], w["y"]), self._stand_box(), None, k.cam) if L.on else None
+        if s is not None:
+            m.cfg["waypoints"]["z_tags"] = w = dict(x=s[0], y=s[1], yaw=None, tol_m=0.4, arrive_m=0.2, pass_through=False)
+        self.reloc, self.looks, self.look_t0 = self.reloc or st["phase"] == "dump", 0, None      # (the stop before the dump is this one)
+        v = max(float(m.cfg["approach"]["v_max_mps"]), 0.02)
+        self.check_until = t + 2.0 * math.dist(p[:2], (w["x"], w["y"])) / v + float(L.c["time_max_s"]) + 15.0
+        m.plan.insert(m.idx, dict(kind="goto_waypoint", target="w:z_tags", cycle=st["cycle"], phase="reloc", **({"look": True} if L.on else {})))
+        self._note(f"{why}: back to ({w['x']:.1f}, {w['y']:.1f}), where the start tags can be seen", "WARN")
+        m._enter_step(t, "back to the start tags")
+        return True
+
+    def _stand_box(self):
+        """(x0, x1, y0, y1) the middle of the rover may stand in, or None: no known limits."""
+        rb = self.m.cfg["robot"]
+        box, body = self._rect() or fence_box(self.m.cfg), 0.5 * math.hypot(float(rb["length_m"]), float(rb["width_m"])) + 0.05
+        return None if box is None else (box[0] + body, box[1] - body, box[2] + body, box[3] - body)
+
+    def _level(self):
+        """No turning on the spot for a look on a slope: the rover slides there (autonomy.look_around_max_tilt_deg)."""
+        mo = getattr(self.core, "motion", None)
+        return mo is None or not mo.valid or math.degrees(max(abs(float(mo.roll)), abs(float(mo.pitch)))) <= float(self.m.cfg["autonomy"].get("look_around_max_tilt_deg", 6.0))
 
     def _on_berm_step(self, t, st, n):
         m, b = self.m, self.berm
@@ -555,6 +658,8 @@ class ZoneRun:
         self.t_now = t
         if st.get("phase") is None:
             return
+        if self.look.on and self.core is not None:
+            self.look.count(self.core, getattr(c, "ds", 0.0), getattr(c, "dth", 0.0))
         if self.clock["enabled"] and self.time_left(t) <= 0.0 and m.state in ("GOTO", "RECOVER"):      # (an arm that is out ends its work first)
             return self.finish(t, "the run time is over")
         k = self.core
@@ -565,7 +670,8 @@ class ZoneRun:
                 and k.f["camera"] and k.f["ekf"] and m.cfg.get("markers")):
             if m.state == "GOTO":                                # (Stop and Start again on the way: the position is still good, pose_found stays)
                 self.looked = True
-                m.recovery.find_start(t)
+                m.recovery.find_start(t, again=k.keep.find_pending)
+                k.keep.find_pending = False
             return                                               # no clocks and no distances while the position is unknown
         self.cyc_s += c.dt
         self.ctx = c
@@ -585,6 +691,10 @@ class ZoneRun:
             self.late = True
             self._note(f"over the {self.cyc_lim:.0f} s cycle limit at {m.step_text()}")
         if kind != "goto_waypoint" or not self.competition or state not in ("GOTO", "RECOVER"):
+            return
+        if st.get("look"):
+            if state == "GOTO" and (self.looks or t > self.check_until):
+                m._next(t, "tag stop done" if self.looks else "tag stop not reached in time")
             return
         if st["phase"] == "reloc" and self.berm["enabled"]:
             known = self.pose_std() <= self.std_ok()
@@ -626,6 +736,8 @@ class ZoneRun:
                 self._note(f"no tag seen yet: turning {math.degrees(b):+.0f} deg to a start tag first, the heading was only set by hand", "INFO")
                 m.recovery.first_look(t, b)
                 return
+        if state == "GOTO" and self._soft_look(c, t, d):
+            return
         if st["phase"] == "dig":
             if d < 1.2 and (self.berm["enabled"] or not st.get("scoop")) and state == "GOTO" and m.nav.kind == "point" and m.nav.point is not None and m.nav.point[2] is None:
                 m.nav.point = (m.nav.point[0], m.nav.point[1], self.dig_heading(c))
@@ -697,7 +809,7 @@ class ZoneRun:
         """Bearing (rad, robot frame) of the start tag that needs the smallest turn; None when tags were seen just now or none is near enough.
         A start heading set by hand is several degrees off, and 8 m further that is 1 m to the side (Webots, Nav2 seed 2: 7.7 deg)."""
         k, p = self.core, self._pose()
-        if k is None or p is None or sum(1 for f in k.tag_fixes if t - f[0] < 5.0) >= 8:
+        if k is None or p is None or sum(1 for f in k.tag_fixes if t - f[0] < 5.0 and (len(f) < 7 or f[6])) >= 8:
             return None
         out, cc = [], self.m.cfg["camera"]
         pitch, lens = math.radians(float(cc["pitch_deg"])), float(cc.get("x_m", 0.0))

@@ -14,6 +14,7 @@ from ..mathutil import wrap
 from ..imu import G
 from ..types import DepthFrame, DriveCommand, ImuSample, LidarScan, MechStatus, SensorFrame
 from ..vision import CameraModel, render_tag_image
+from .tag_errors import bend
 from .pile import DumpWatch
 
 
@@ -39,6 +40,9 @@ class KinSim:
         sg = s["wheel_gain_sigma"]
         self.gain_l, self.gain_r = 1 + sg * self.rng.standard_normal(), 1 + sg * self.rng.standard_normal()
         self.stall_left = self.stall_right = False
+        self.shake = 0.0                   # fault switch: somebody carries the rover, its IMU shakes (RMS, m/s^2)
+        self.motors_dead = False           # fault switch: commands are accepted, the motors do nothing (flat battery, dead link)
+        self.acc_bias = (0.0, 0.0)         # fault switch: extra accelerometer bias, robot frame (x, y), m/s^2
         self.imu_yaw_acc = 0.0
         self.yaw_start = self.yaw
         self.terrain = None                # sim.terrain (autonomy/sim/terrain.py): built by sync_world; None = the flat world of old
@@ -119,6 +123,8 @@ class KinSim:
         vr_c = cmd.v + cmd.w * T / 2.0
         if s.get("turn_sign", 1) < 0:                      # test: the sides are wired the other way round (turns opposite to the command)
             vl_c, vr_c = vr_c, vl_c
+        if self.motors_dead:
+            vl_c = vr_c = 0.0
         a = min(1.0, dt / max(s["motor_lag_s"], 1e-3))
         self.vl += a * (vl_c - self.vl)
         self.vr += a * (vr_c - self.vr)
@@ -265,6 +271,9 @@ class KinSim:
             warped = cv2.warpPerspective(bmp, H, (cam.width, cam.height), flags=cv2.INTER_AREA)
             mask = cv2.warpPerspective(np.full_like(bmp, 255), H, (cam.width, cam.height), flags=cv2.INTER_NEAREST)
             img = np.where(mask > 0, warped, img)
+        k = float(self.cfg["sim"].get("lens_error_k", 0.0) or 0.0)
+        if k and not rear:                                                   # fault switch: lens curvature the camera model does not know
+            img = bend(img, cam, k)
         img = cv2.GaussianBlur(img, (0, 0), 0.8)
         noise = (self.nrng if rear else self.rng).normal(0, self.noise("camera_px_sigma"), img.shape)
         return np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8)
@@ -586,7 +595,10 @@ def imu_sample(self):
     q = _mat_to_quat(R_ws)
     n = self.rng.normal
     vib = 0.05 + s.get("vib_gain", 1.2) * abs(self.v_true) + 0.4 * abs(self.w_true)
-    lin_r = np.array([self.a_f + 0.03, self.a_l - 0.02, 0.0]) + n(0, s_noise(self, "imu_acc_sigma"), 3) + n(0, vib, 3)
+    if abs(self.vl) + abs(self.vr) > 0.01:                          # running motors shake the body, also when the rover is stuck
+        vib += float(s.get("vib_motor", 0.0))
+    vib += getattr(self, "shake", 0.0)
+    lin_r = np.array([self.a_f + 0.03 + self.acc_bias[0], self.a_l - 0.02 + self.acc_bias[1], 0.0]) + n(0, s_noise(self, "imu_acc_sigma"), 3) + n(0, vib, 3)
     gyro_r = np.array([0.0, 0.0, ks * self.w_true]) + n(0, s_noise(self, "imu_gyro_sigma"), 3)
     if self.terrain is not None:                                       # tilted body: roll / pitch rates and the vertical acceleration
         lin_r[2] += self.a_u

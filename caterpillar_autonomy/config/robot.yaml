@@ -105,6 +105,26 @@ mission:
       redo_max: 2              # not good enough for min_share on arrival: drive there again this often, then every other side once, then dump anyway
       check_s: 30.0            # position check at the start tags: given up this long after the drive there should be over
       check_look_s: 2.0        # ... and standing in front of a tag at most this long
+    tag_look:                  # look at the start tags on purpose (autonomy/tag_look.py; owner 2026-12-28). ON in profiles.hardware. UNVERIFIED on the rover
+      enabled: false
+      before_dump: true        # every dump: first a stop where as many tags as possible are in one picture, until they corrected the position. false = only the soft looks
+      want_tags: 3             # the stop is chosen for this many tags in one picture (fewer when the arena has fewer) ...
+      min_tags: 2              # ... but this many must be; a good picture is one with this many tags in the position fix
+      detour_max_m: 2.0        # longest detour for that stop; no such point = straight to the dump
+      near_m: 0.7              # a tag is readable from this distance ...
+      far_m: 4.5               # ... to this one, ...
+      min_px: 20.0             # ... at least this many pixels wide in the picture, ...
+      view_angle_deg: 55.0     # ... seen at most this far from straight on, ...
+      edge_deg: 5.0            # ... and this far inside the left and right picture edge
+      every_m: 6.0             # soft look: this much driven since the last good look (0 = off) ...
+      every_turns: 3.0         # ... or this many turns (0 = off): stop, turn to the tags, take the position, go on. Only where 2 tags can be seen from
+      turn_deg: 90.0           # one turn = this much heading change added up, left or right
+      std_m: 0.6               # ... or when the claimed position error is above this (0 = off)
+      retry_m: 1.5             # after a look that found nothing: not again before this much was driven (each further failure as much longer)
+      goal_near_m: 0.8         # no soft look this near the dig or dump point
+      pictures: 4              # good pictures that end a look
+      look_s: 3.0              # waiting for them at most this long per heading ...
+      time_max_s: 25.0         # ... and one whole look takes at most about this long: then it goes on with the position as it is
     clock:                     # cycles against the run time (limits.run_s). A cycle, or a further scoop, begins only when the time left covers it
       enabled: false           # switched on by the mission profiles below
       min_cycles: 2            # these are tried as long as there is any hope; a later one only with margin_s to spare
@@ -352,6 +372,15 @@ imu:
   vel_tau_enc_s: 0.6           # ... toward the encoder speed when encoders are healthy
   pivot_vel_tau_s: 0.2         # during a pivot command (v = 0) the IMU speed is pulled to 0 this fast (an off-centre IMU feels w^2 r as a phantom speed)
   v_clamp_mps: 1.0             # the IMU speed estimate is never larger than this (the rover is far slower)
+  # --- no healthy encoders: an accelerometer bias must not drive the position (imu_motion.py; 2026-12-28: dead motors, 14 m of pose). UNVERIFIED ---
+  cmd_bound_s: 0.4             # the speed stays between 0 and the commands of the last this-many seconds (motor lag); a camera-measured speed may exceed it. 0 = no bound
+  vel_tau_steady_s: 0.5        # the same speed command for 0.5 s: the accelerometer is not integrated (only bias and shaking then) and the speed follows the command this fast. 0 = off
+  quiet_still_s: 0.0           # > 0: no vibration (below vib_moving) this long = the motors do not run: speed 0, bias learned, even while commanded, unless the gyro
+                               # turns or a camera / LiDAR sees motion. Longer than the pause of pulsed motors. On in profiles.hardware; off where driving barely
+                               # shakes the IMU (Webots: median 0.03-0.08 m/s^2 while driving)
+  witness_s: 2.0               # a camera / LiDAR "sees motion": within this time ...
+  witness_m: 0.03              # ... one source adds up to more than this way ...
+  witness_deg: 5.0             # ... or this turn
   slip_min_dv: 0.04            # speed step (m/s) needed before a slip check is made
   slip_ratio_low: 0.6          # measured/expected speed gain below this = slipping ...
   slip_persist_evals: 3        # ... for this many checks in a row (4 per second) before it counts
@@ -470,6 +499,82 @@ ekf:                           # pose filter (the section keeps its old name)
   tag_max_view_angle_deg: 70.0
   reinit_max_range_m: 3.0      # only tags closer than this can re-initialise the pose after repeated rejections (wrong start pose)
   reinit_count: 3
+  tag_pairs: []                # tags that are one rigid thing: [{ids: [0, 1], spacing_m: null}]. spacing_m = centre to centre by tape, held fixed by 'Calibrate
+                               # tags'; null = from the marker positions. A heading from two tags of one pair goes before one from two pairs
+  tag_guard:                   # tags correct the pose but never throw it away (autonomy/tag_guard.py). ON in profiles.hardware. UNVERIFIED on the rover
+    enabled: false
+    step_m: 0.10               # one far tag moves the position by at most this per picture ...
+    jump_m: 0.5                # ... and by this in all. A larger correction needs two tags, or one nearer than near_m, in reinit_count pictures that agree
+    near_m: 1.5
+    unsure_k: 1.5              # position honestly unsure: one far tag, clear of the picture edge, may move it by this many standard deviations in all ...
+    unsure_m: 1.0              # ... but never more than this
+    agree_m: 0.35              # claims of a large correction agree within this ...
+    agree_rad: 0.25            # ... and this heading
+    window_s: 6.0              # ... within this time
+    min_span_s: 0.3            # ... over at least this long
+    forget_m: 1.5              # after this much driving single far tags may move the position by jump_m again
+    face_k: 4.0                # one far tag's own face angle counts this many times less
+    edge_from: 0.35            # picture edge (lens curvature): from this share of the way to the corner the noise grows ...
+    edge_k: 3.0                # ... to 1 + this at the corner. CALIBRATE (the lens calibration with the board out to the corners lets it go down)
+    view_k: 0.5                # view angle: noise x (1 + view_k * (1 / cos - 1))
+    noise_max: 6.0
+    jump_noise_max: 1.8        # a sighting noisier than this (edge, angle) cannot confirm a large correction
+    pair_floor_m: 0.15         # a heading from two tags is used down to this distance apart; under pair_min_baseline_m it counts as worse
+    heading_known_deg: 20.0    # heading std below this: one tag's position comes from the rover's own heading
+  uncertainty:                 # the claimed position error must not be smaller than the real one (pose_error.py). ON in profiles.hardware. UNVERIFIED on the rover
+    turn_m_per_rad: 0.0        # a turn may slide the rover this much sideways per radian: added to the uncertainty until the next tag fix. 0 = off. CALIBRATE
+    map_floor: false           # a scan match makes the position no surer than it was when that part of the map was drawn
+# Keep the map (owner 2026-12-28: do not wipe it unnecessarily; wiping is fine when things are bad enough and it gets the job done), and notice that the bot
+# was moved by hand or is lost (autonomy/map_keep.py). ON in profiles.hardware (rover and test bot) and profiles.webots. UNVERIFIED on the rover
+map_keep:
+  enabled: false               # false = a correction of ekf.redraw_map_m or more wipes the map (the dashboard button 'I moved the bot' works either way)
+  move_max_m: 1.0              # corrections are added up; from ekf.redraw_map_m on, the cells and keyframes drawn since the last good fix (two tags or a near
+                               # one) move with them. A single correction larger than this moves nothing (the fit check decides)
+  # drawing
+  sure_std_m: 0.15             # position std below this = sure: the new readings may overwrite old cells ...
+  overwrite_logodds: 3.0       # ... no cell then keeps more evidence than this either way (grid limits are -4 and 6)
+  trust_full_std_m: 0.10       # a scan counts fully up to this position std ...
+  trust_zero_std_m: 0.35       # ... less and less towards this ...
+  trust_min: 0.35              # ... but never less than this
+  # does the scan still fit the map? (LiDAR only, never with competition.no_walls)
+  fit_tol_m: 0.10              # a point this near a mapped hit fits
+  fit_ok: 0.6                  # below this share of fitting points, and ...
+  free_min: 0.12               # ... at least this share on floor the map knows as free (an unexplored corner is no misfit): nothing is drawn
+  fit_points: 40               # fewer LiDAR points than this (nearer than slam.max_match_range_m, above the floor when tilted) say nothing ...
+  fit_sectors: 4               # ... nor do points in fewer than this many of the 12 sectors of 30 deg (legs of people, a large empty arena)
+  lost_scans: 8                # this many such scans in a row, over at least lost_s = lost
+  lost_s: 1.0
+  sure_tag_s: 3.0              # ... unless a tag this recent makes the position sure: then the map is wrong ...
+  contradict_s: 5.0            # ... and after this long it is wiped
+  # moved by hand: watched only while nothing is commanded (no drive, no dashboard drive, no RC manual, mechanism idle)
+  idle_s: 1.5                  # nothing commanded this long first (coasting, ringing)
+  carry_shake_s: 1.5           # this much shaking = carried
+  tilt_deg: 12.0               # tilt changed by this = lifted
+  move_m: 0.25                 # the LiDAR odometry moved this far AND ...
+  fit_moved: 0.75              # ... the scan fits less than this (a person walking by moves a few points only)
+  way_forget_s: 30.0           # ... in about this time (the noise of a long standstill is no motion)
+  # lost: nothing lets it drive or turn again before it was left in peace
+  calm_s: 2.0                  # no vibration (imu.vib_moving), no turning, no tilting, no motion in the LiDAR, no RC driving for this long
+  calm_wz: 0.15                # turning (rad/s)
+  calm_tilt_deg: 3.0           # tilt change
+  calm_move_m: 0.10            # motion seen by the LiDAR within calm_s
+  # finding it again
+  found_score: 0.6             # whole-map match: at least this score ...
+  found_margin: 0.06           # ... and this much better than the next different place; twice in a row
+  yaw_span_deg: 30.0           # searched around the IMU heading (all headings without an IMU)
+  timeout_s: 15.0              # not found by then (without the time it is being carried): the map is wiped. Carried: search for the tags. No sign of it: keep the
+                               # rough position and go back to the tags. No tags to look for: a running mission faults
+  blind_timeout_s: 4.0         # the same when there is no search on the map (competition.no_walls, no LiDAR): only two tags in view could help from here
+
+# "Motors not moving" (autonomy/motor_watch.py): drive or turn command, no vibration, no turn, no camera / LiDAR motion, no healthy encoders -> stop, try again,
+# then mission fault. Needs imu.quiet_still_s > 0. UNVERIFIED on the rover
+motors_dead:
+  after_s: 2.0                 # this long without any sign of motion while commanded (0 = off)
+  hold_s: 3.0                  # then the command is zero this long ...
+  retries: 3                   # ... and tried again this often before the mission faults
+  min_v_mps: 0.03              # smaller commands than these are not judged
+  min_w_rad_s: 0.2
+
 cmd_model:                     # command-model dead reckoning (not odometry). CALIBRATE gains on the real floor (auto-tuner 'cmd_model')
   v_gain: 0.85
   w_gain: 0.80
@@ -1895,6 +2000,8 @@ sim:
   spectators: 0                # people walking outside the arena (seen by the LiDAR through acrylic, by the depth camera and simulated YOLO)
   marker_noise_m: 0.02         # the TRUE tag positions differ this much from the map (setup variance)
   marker_noise_deg: 1.0
+  lens_error_k: 0.0            # fault switch: lens curvature the camera model does not know (autonomy/sim/tag_errors.py): the picture corner is drawn this
+                               # share farther out (negative: barrel)
   floor_texture: false         # textured floor in the rendered camera image (needed for visual odometry)
   imu_mount_deg: [0, 0, 0]     # simulated IMU mounting rotation (z, y, x degrees) to test the mount calibration
   turn_sign: 1                 # -1 = the simulated rover turns the OPPOSITE way to the command (swapped sides): tests the turn guards
@@ -1906,6 +2013,7 @@ sim:
   gyro_units: rad              # 'deg' = the simulated firmware sends the gyro in deg/s (tests imu.gyro_scale)
   imu_yaw_scale: 1.0           # simulated IMU heading / gyro that reads this much of the real rotation (0.5 = half): tests the turn check
   vib_gain: 1.2
+  vib_motor: 0.0               # extra accelerometer noise (m/s^2) while the simulated motors run, also when stuck (test bot: 0.3-1.3 measured while driving)
   depth_hz: 8.0
   pole_radius_m: 0.07          # marker poles are LiDAR-visible (the board itself is above the scan plane)
   wheel_gain_sigma: 0.04       # per-run multiplicative wheel slip bias
@@ -2148,11 +2256,13 @@ bots:
     stvl: {enabled: false}
     vo: {enabled: false, use_for_odometry: false}
     yolo: {enabled: false}
-    odometry: {fuse: {steer: false}}
+    odometry: {fuse: {steer: true}}     # no encoders, no visual odometry: the LiDAR scan match is the only measurement and moves the position. UNVERIFIED
     imu: {source: bno055, gyro_scale: 0.017453}      # this board sends deg/s (steps of 1/16, measured 2026-12-26)
     world: {arena_file: config/arena_testbot.yaml, kind: learned, learned: {box: [-2.0, -2.0, 12.0, 10.0]}}    # an unknown room, no tags needed
     # keep_in: the course plus slack_m is a hard fence (planners, safety, mission: autonomy/keepin.py). 2026-12-27 it drove out of the course
     competition: {no_walls: false, keep_in: {enabled: true, slack_m: 0.3}}      # no_walls false: an ordinary room, no encoders, matching the LiDAR to the room
+    ekf:                       # tags 0+1 face excavation, 2+3 face dump (owner 2026-12-28). CALIBRATE spacing_m: tape, centre to centre, then 'Calibrate tags'
+      tag_pairs: [{ids: [0, 1], spacing_m: null}, {ids: [2, 3], spacing_m: null}]
     tag_calibration: {enabled: true}      # dashboard 'Calibrate tags': tag 0 taped, the others measured from it (autonomy/tagcal.py)
     memory: {dir: data_testbot}
     mission:                   # scaled competition course of config/arena_testbot.yaml. No mechanism: it stands 3 s where it would dig / dump
@@ -2164,7 +2274,8 @@ bots:
         # lay 1 m outside the course, 2026-12-27)
         dump_point: {x_m: 0.6, y_m: 2.05}
         # no driving before two tags agree (owner 2026-12-27): each pair's distance within max_pair_err_m of the arena file, position and facing within max_yaw_deg
-        start_fix: {min_tags: 2, min_base_m: 0.45, max_misfit_m: 0.05, max_pair_err_m: 0.05, max_yaw_deg: 25.0}   # 10 -> 25 (owner 2026-12-28: tag faces too noisy)
+        start_fix: {min_tags: 2, min_base_m: 0.45, max_misfit_m: 0.05, max_pair_err_m: 0.05, max_yaw_deg: 25.0,   # 10 -> 25 (owner 2026-12-28: tag faces too noisy)
+                    max_pair_err_between_m: 0.15}      # 5 cm holds inside a rigid pair (ekf.tag_pairs), this between the pairs
         dig_point: {x_m: 3.0, y_m: 0.5}                    # from the start corner: 3 m towards excavation
         excavation: {tol_m: 0.3}
         dump: {x_m: 0.1, y_m: -1.55, tol_m: 0.25}          # from the start pose, y up: 2 m straight in front of tag 2
@@ -2184,6 +2295,9 @@ profiles:
     vo: {enabled: true, use_for_odometry: true, downscale: 1}
     camera_rear: {enabled: true, verified: true, x_m: 0.18, y_m: 0.16, z_m: 0.6, pitch_deg: 5.0, width: 640, height: 480, hfov_rad: 1.04}
     ros_bridge: {lidar_z_m: 0.13}
+    ekf: {tag_guard: {enabled: true}}                    # as on the rover (owner 2026-12-28). Not tried in Webots yet, only in the kinematic simulator
+    mission: {zones: {tag_look: {enabled: true}}}        # stop at the start tags before every dump: about 12 s per cycle in the kinematic simulator
+    map_keep: {enabled: true}                            # as on the rover (owner 2026-12-28). UNVERIFIED there
     stage: 6                   # all simulated devices on: camera, IMU, encoders, LiDAR, mechanism
     robot:                     # the owner's rover (CAD model BOT_URDF, tools/cad_rover.py). Until 2026-12-23 a stock ROSbot: 0.24 x 0.20 m, wheel radius 0.043
       wheel_radius_m: 0.0845
@@ -2214,7 +2328,7 @@ profiles:
       enabled: true
       planner: {enabled: false}
       safety: {slow: false, stop: false}
-    mission: {zones: {lanes: {enabled: false}, limits: {bank: true}}}
+    mission: {zones: {lanes: {enabled: false}, limits: {bank: true}, tag_look: {enabled: true}}}      # tag_look: owner 2026-12-28, UNVERIFIED on the rover
     encoders:
       counts_per_rev: 4096     # owner-supplied 2026-12-24, UNVERIFIED on the rover: check with a 2 m tape drive (the odometry watch also proposes a value from straight drives)
     robot:                     # 160 mm wheels, 50 RPM => 0.419 m/s no-load rim speed (not a safe speed)
@@ -2242,9 +2356,13 @@ profiles:
     camera: {<<: *rs_mount, width: 1280, height: 720, hfov_rad: 1.05, fps: 30, fourcc: MJPG}
     vision: {nthreads: 4, quad_decimate: 2.0, budget_ms: 30, tag_size_m: 0.18}   # tag_size_m: the printed tag is 18 cm (owner measured 2026-12-09); 0.2683 had made every tag range 1.5x too long, so the rover overshot its stand-off
     vo: {enabled: true, use_for_odometry: true, downscale: 2}          # the FRONT camera may move the position (needed by odometry.fuse.steer)
-    ekf: {redraw_stuck_s: 60.0, tag_heading: {enabled: true, drift_from_tags: true}}        # as in the simulator (owner 2026-12-26). UNVERIFIED on the rover. tag_heading in Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
+    ekf: {redraw_stuck_s: 60.0, tag_heading: {enabled: true, drift_from_tags: true}, tag_guard: {enabled: true},   # tag_guard, uncertainty 2026-12-28, UNVERIFIED
+          uncertainty: {turn_m_per_rad: 0.02, map_floor: true}}
+                               # as in the simulator (owner 2026-12-26). UNVERIFIED on the rover. tag_heading in Webots, two courses, one run each: 3 trips with it, 1 and 2 without (a wall touched both times)
+    map_keep: {enabled: true}  # keep the map over pose corrections; moved by hand / lost: stop, find it on the map or from two tags. UNVERIFIED on the rover
     lanes: {enabled: true}     # driven lanes and reversing up to 2 m on the own track, as in the simulator (owner 2026-12-26). NOTHING LOOKS BEHIND while camera_rear is off. UNVERIFIED on the rover
     odometry: {fuse: {steer: true}}            # camera (+ LiDAR when on) corrects the wheel distance (slip). false = measured and shown only
+    sim: {vib_motor: 0.3}                      # only read by the simulator: running motors shake as on the bot
     runtime: {control_hz: 50}
     search: {vantage_from_layout: false, scan_first: true}       # rover: only tags it has REALLY seen give vantage points; otherwise explore
     memory: {load_map: false, map_load_scale: 0.5}   # every run starts with an empty map (owner 2026-12-25: only what the rover measured in this run). If switched on: a reloaded map starts half as confident, so new scans fix old drift quickly
@@ -2283,10 +2401,12 @@ profiles:
       mechanism_baud: 115200
       camera_index: 0
       camera_name: ""          # Linux: take the webcam whose name contains this (v4l2-ctl --list-devices) instead of camera_index. "" = by index
-    slam: {max_match_range_m: 3.8}
+    # landmarks off (2026-12-28): the LiDAR took the wall beside a tag post for the tag, 10-25 cm behind it, at every scan: position 0.3 m off with "+-2 cm".
+    # Kinematic simulator, test bot course: 1-4 cm mean error without, 7-29 cm with. UNVERIFIED on the rover
+    slam: {max_match_range_m: 3.8, landmarks: false}
     # IMU: fused = the D435i IMU and the BNO055 both drive the yaw rate (IMU_FUSION.md). Each one alone is the fallback when the other is silent.
     # No magnetometer anywhere (rulebook). Set source: bno055 to go back to the sensor board alone.
-    imu: {source: fused}
+    imu: {source: fused, quiet_still_s: 1.5}   # quiet_still_s: no vibration = the motors do not run (speed 0, 'motors not moving'). UNVERIFIED on the rover
     # LiDAR: RPLIDAR A2M12 on a USB adapter (HARDWARE_V2.md section 2). The Delta2C path stays: set kind: delta2c and lidar_baud 921600 (4.09 m cap).
     lidar: {footprint_mode: circumscribed, kind: rplidar, min_range_m: 0.15, max_range_m: 12.0, grid_max_ray_m: 4.0, mirror: true, yaw_deg: 0.0,   # CALIBRATE yaw_deg (mount)
             occ_thresh: 1.6, map_max_std_m: 0.30, map_max_wz_rad_s: 0.6}   # occ_thresh 1.6 = two close hits, not one stray return.

@@ -133,6 +133,77 @@ class ScanMatcher:
         return best, s0, sig
 
 
+# ----------------------------------------------------------------------------- whole-map localisation (moved by hand, autonomy/map_keep.py)
+def scan_fit(occupied_L, res, origin, pose, pts, tol, occ_min=0.5, free_max=-0.2):
+    """How a scan (robot frame) fits a log-odds map at `pose`: (share of the points within tol of a mapped hit, share that lies on floor the map
+    knows as free, mapped hit cells). Points on unknown cells are neither: an unexplored corner is no contradiction. None without points."""
+    occ = occupied_L > occ_min
+    n_occ = int(occ.sum())
+    if len(pts) == 0:
+        return None
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    ix = ((pose[0] + c * pts[:, 0] - s * pts[:, 1] - origin[0]) / res).astype(int)
+    iy = ((pose[1] + s * pts[:, 0] + c * pts[:, 1] - origin[1]) / res).astype(int)
+    ok = (ix >= 0) & (iy >= 0) & (iy < occ.shape[0]) & (ix < occ.shape[1])
+    if not ok.any():
+        return 0.0, 0.0, n_occ
+    k = max(int(round(tol / res)), 0)
+    near = cv2.dilate(occ.astype(np.uint8), np.ones((2 * k + 1, 2 * k + 1), np.uint8))
+    hit = near[iy[ok], ix[ok]] > 0
+    free = ~hit & (occupied_L[iy[ok], ix[ok]] < free_max)
+    return float(hit.sum()) / len(pts), float(free.sum()) / len(pts), n_occ
+
+
+def global_match(L, res, origin, pts, yaw_hint=None, yaw_span=math.pi, step_deg=4.0, sigma=0.08, occ_min=0.5, free_max=-0.2,
+                 min_sep_m=0.35, min_sep_rad=math.radians(20.0), peaks=6):
+    """Where on the whole map does this scan fit (no start guess)? L: log-odds grid; pts: robot frame (N, 2). The rover can only stand on floor the
+    map knows as free. yaw_hint +- yaw_span: the heading the IMU carried along (None = all headings).
+    Returns dict(pose, score, second) - second = the best score of a clearly DIFFERENT pose (0 = there is none): the caller accepts only a clear
+    winner - or None (too little map or scan)."""
+    occ = L > occ_min
+    free = L < free_max
+    if int(occ.sum()) < 30 or len(pts) < 20 or not free.any():
+        return None
+    field = LikelihoodField(occ, res, origin, cap=0.5)
+    G = field.score_field(sigma)
+    reach = int(math.ceil(float(np.hypot(pts[:, 0], pts[:, 1]).max()) / res)) + 1
+    padded = cv2.copyMakeBorder(G, reach, reach, reach, reach, cv2.BORDER_CONSTANT, value=0)
+    step = math.radians(step_deg)
+    if yaw_hint is None or yaw_span >= math.pi:
+        yaws = np.arange(-math.pi, math.pi - step / 2, step)
+    else:
+        n = int(math.ceil(yaw_span / step))
+        yaws = float(yaw_hint) + np.arange(-n, n + 1) * step
+    S = np.zeros((len(yaws),) + G.shape, np.float32)
+    w = np.float32(1.0 / len(pts))
+    for k, th in enumerate(yaws):
+        c, s = math.cos(th), math.sin(th)
+        ix = np.round((c * pts[:, 0] - s * pts[:, 1]) / res).astype(int) + reach
+        iy = np.round((s * pts[:, 0] + c * pts[:, 1]) / res).astype(int) + reach
+        T = np.zeros((2 * reach + 1, 2 * reach + 1), np.float32)
+        np.add.at(T, (iy, ix), w)
+        S[k] = cv2.matchTemplate(padded, T, cv2.TM_CCORR)
+    S[:, ~free] = 0.0
+    matcher = ScanMatcher(dict(match_sigma_m=sigma))
+    rr = int(math.ceil(min_sep_m / res))
+    found = []
+    for _ in range(peaks):
+        k, i, j = np.unravel_index(int(np.argmax(S)), S.shape)
+        if S[k, i, j] < 0.25:
+            break
+        start = (origin[0] + (j + 0.5) * res, origin[1] + (i + 0.5) * res, wrap(float(yaws[k])))
+        pose, score, _sig = matcher.match(field, start, pts, None, 2 * res, step)
+        found.append((float(score), pose))
+        near = np.array([abs(wrap(float(a - yaws[k]))) < min_sep_rad for a in yaws])
+        S[near, max(i - rr, 0):i + rr + 1, max(j - rr, 0):j + rr + 1] = 0.0
+    if not found:
+        return None
+    found.sort(key=lambda q: -q[0])
+    score, pose = found[0]
+    other = [s for s, p in found[1:] if math.hypot(p[0] - pose[0], p[1] - pose[1]) > min_sep_m or abs(wrap(p[2] - pose[2])) > min_sep_rad]
+    return dict(pose=(float(pose[0]), float(pose[1]), float(pose[2])), score=score, second=max(other, default=0.0))
+
+
 # ----------------------------------------------------------------------------- landmark (circle) detection
 def detect_circles(pts, gap=0.12, r_min=0.04, r_max=0.35, min_pts=3, max_pts=45):
     """Rocks / tag poles in a scan: (x, y, r, n) in the robot frame. Straight segments (walls) are rejected."""
@@ -428,6 +499,24 @@ class Slam:
         T_node_now = relative(n["odo"], np.asarray(pose_now, float))
         z_node = compose(np.asarray(z, float), inverse(T_node_now))
         self.graph.add_prior(len(self.nodes) - 1, z_node, [1 / max(sig[0], 0.01) ** 2, 1 / max(sig[1], 0.01) ** 2, 1 / max(sig[2], 0.005) ** 2])
+
+    def move_since(self, first, T, until=None):
+        """A correction: the keyframes from index `first` on (before `until`) were placed with a pose that was wrong by the world transform T. They (and their
+        priors) move by it; older ones stay. The odometry edge across the border is taken anew."""
+        first, end = max(int(first), 0), len(self.nodes) if until is None else min(int(until), len(self.nodes))
+        if first >= end:
+            return 0
+
+        def inside(i):
+            return first <= i < end
+        for n in self.nodes[first:end]:
+            for key in ("pose", "applied", "odo"):
+                n[key] = compose(T, n[key])
+        g = self.graph
+        g.edges = [(i, j, relative(self.nodes[i]["odo"], self.nodes[j]["odo"]) if inside(i) != inside(j) else z, info) for i, j, z, info in g.edges]
+        g.priors = [(i, compose(T, z) if inside(i) else z, info) for i, z, info in g.priors]
+        self.field = None
+        return end - first
 
     def _world_pts(self, node):
         c, s = math.cos(node["pose"][2]), math.sin(node["pose"][2])

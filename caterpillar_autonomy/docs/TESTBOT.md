@@ -50,6 +50,43 @@ bash scripts/rover.sh calibrate --bot testbot        # self-tests that move it
   file and sets "Flip vertical".
 - First moves: `python3 tools/testbot_move.py --raised`, then `--floor`.
 
+## Changes of 2026-12-28 (run once on the bot, 2026-12-29: the position still goes wrong, see below)
+Simulator: position error on this course up to 0.07 m with walls, 0.30 m without (`../EXPLORER.md`). Each change is still UNVERIFIED by itself on the floor.
+
+| Change | What you see | Switch off |
+|---|---|---|
+| Without encoders the speed stays between 0 and the command | a dead battery no longer moves the position | `imu.cmd_bound_s: 0`, `imu.vel_tau_steady_s: 0` |
+| "MOTORS NOT MOVING" | stops, retries 3 times, then fault: check battery, motor link, stuck | `motors_dead.after_s: 0` |
+| LiDAR scan odometry moves the position | | `odometry.fuse.steer: false` |
+| Tag guard | one far tag moves the position at most 0.1 m a picture, 0.5 m in all; more needs two tags or one within 1.5 m | `ekf.tag_guard.enabled: false` |
+| Map is kept | corrections are added up; from 0.15 m on, what was drawn since the last good fix (two tags or a near one) moves with them; a scan that does not fit is not drawn | `map_keep.enabled: false` |
+| Moved by hand or lost | holds still until left in peace for 2 s, finds itself on the map or from two tags; button **I moved the bot**. Not found in 15 s (4 s with no walls): map wiped; carried = turns for the tags, no sign of carrying = keeps the rough position and goes back to the tags | `map_keep.enabled: false` |
+| Two rigid tag pairs | 0+1 face excavation, 2+3 face dump | `ekf.tag_pairs: []` |
+
+**Tag 3** (new, faces dump, beside tag 2): its place in the arena file is made up and not used until **Calibrate tags** has measured it.
+To do on the floor: tape the centre-to-centre spacing of 0-1 and of 2-3 into `bots.testbot.ekf.tag_pairs[].spacing_m`, mount tag 3, run Calibrate tags with a
+tag of each pair in view together, check one distance between the pairs by tape.
+
+## Run of 2026-12-29 (`logs/20261229_015145_stage5_hardware.jsonl`, walls on, no arm, no sand)
+Two runs of 2 cycles (3:50 and 3:45). Errors are the rover's own figure except where two tags checked it.
+
+| Dump | Cycle | Rover's own | By the tags |
+|---|---|---|---|
+| 1 | 88 s | 7 cm | none in view |
+| 2 | 128 s | 11 cm | none in view |
+| 3 | 111 s | 14 cm | about 30 cm (rough, moving) |
+| 4 | 89 s | on the point until the tags corrected it | 49 cm short (standing) |
+
+| Found | Detail |
+|---|---|
+| **Heading reads 19 % short** | `imu.yaw_scale: 0.8096` in this computer's `user_overrides.yaml`; turns measured from the tags fit the IMU x 1.23. Set it to 1.0 before the next run. That it causes the jumps below is likely, not proven |
+| Map search took a wrong place | 02:01:29, outside the arena, tags 1.3 m away |
+| One near tag trusted while turning | about 0.6 m the wrong way, then back |
+| Disagreement left standing | 0.5 - 0.7 m for 30 s with two tags in view |
+| LiDAR dropouts | 1 - 3 s twice in run 1, over 110 s after run 2 |
+| Speed setting | drives about 1.5 x `hardware.full_pwm_speed_mps`; measure with a 2 m drive |
+| Fine | standing vibration 0.02 (limit 0.12); the tags fitted the arena file at the start |
+
 ## What it cannot do
 - The LiDAR sees one flat slice. Anything lower, holes and steps are invisible to it: flat floor only, someone beside it.
 - No encoders, no tags: the position comes from matching the LiDAR to the room. A large empty room or a long smooth corridor makes it guess.

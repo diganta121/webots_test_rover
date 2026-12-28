@@ -154,7 +154,31 @@ class PosePF(PoseEKF):
             pass
         self._reweight(-0.5 * m2)
 
-    def update_tag(self, fix, rng, t=0.0, extra=0.0):
+    def _tag_gate_update(self, z, R):                     # ekf.tag_guard: accepted when ANY particle supports the fix
+        d = self.S - z
+        d[:, 2] = _wrap(d[:, 2])
+        m2 = np.einsum("ni,ij,nj->n", d, np.linalg.inv(R), d)
+        if float(m2.min()) > self.c["gate_chi2"]:
+            return False
+        self._reweight(-0.5 * m2)
+        return True
+
+    def _reset_to(self, x, P):
+        self.x, self.P = np.array(x, float), np.array(P, float)
+        self._spawn(self.x, self.P)
+
+    def _shift(self, d):
+        self.S[:, :2] += d + self.rng.standard_normal((self.N, 2)) * float(np.hypot(*d))
+        self._moments()
+
+    def _widen(self, m):
+        more = math.sqrt(max(min(0.005, 0.5 * m * m - max(self.P[0, 0], self.P[1, 1])), 0.0))
+        self.S[:, :2] += self.rng.standard_normal((self.N, 2)) * more
+        self._moments()
+
+    def update_tag(self, fix, rng, t=0.0, extra=0.0, scale=1.0, n_tags=1, yaw_sigma=None):
+        if self.guard.on and self.initialised:
+            return self._guarded_tag(np.array(fix, float), rng, t, extra, scale, n_tags, yaw_sigma)
         sp, sy = self.tag_sigmas(rng)
         sp = math.hypot(sp, extra)
         sy = math.hypot(sy, extra * 0.3)
@@ -434,14 +458,14 @@ class FilterBank:
             f.inflate(pos, yaw)
         self._refresh()
 
-    def update_tag(self, fix, rng, t=0.0, extra=0.0):
+    def update_tag(self, fix, rng, t=0.0, extra=0.0, scale=1.0, n_tags=1, yaw_sigma=None):
         z = np.array(fix, float)
         self.fix_log.append((t, float(z[0]), float(z[1]), float(z[2]), float(rng)))
         res = {}
         for n, f in self.members.items():
             pre = (f.x.copy(), f.P.copy()) if f.initialised else None
             rej0 = f.rejected
-            res[n] = f.update_tag(fix, rng, t, extra)
+            res[n] = f.update_tag(fix, rng, t, extra, scale, n_tags, yaw_sigma)
             if pre is not None:
                 sp, sy = f.tag_sigmas(rng)
                 sp, sy = math.hypot(sp, extra), math.hypot(sy, extra * 0.3)
@@ -453,7 +477,8 @@ class FilterBank:
                     nis = float("nan")
                 if nis == nis and rng <= float(self.c.get("calibration_max_range_m", 3.5)):
                     self.cal.record(n, math.hypot(y[0], y[1]), abs(y[2]), nis, rng, res[n])
-            if f.rejected > rej0 and rng <= self.c.get("reinit_max_range_m", 3.0):
+            held = f.guard.on and n_tags < 2 and rng > f.guard.c["near_m"]           # ekf.tag_guard refuses those on purpose: not a lost filter
+            if f.rejected > rej0 and not held and rng <= self.c.get("reinit_max_range_m", 3.0):
                 self.rej_run[n] = self.rej_run.get(n, 0) + 1
             elif res[n]:
                 self.rej_run[n] = 0

@@ -405,3 +405,15 @@
 ## 2026-12-28 testbot bring-up (summary of the lines above; nothing committed)
 - Done: lens calibration, motor Wi-Fi + timeout fix, sensor firmware (Wi-Fi upload, batched TCP, IMU zeros), start position from one picture, webcam reopen. Boards flashed.
 - Owner reports it moves. Open items: TODO.md "Test bot, 2026-12-28 session". How to: caterpillar_autonomy/docs/TESTBOT.md.
+
+## 2026-12-28 evening: pose runaway, tags, map (plan approved by the owner; nothing committed; simulator only)
+- Cause of the runaway in logs 060320 / 061219: no encoders, distance from the integrated accelerometer (bias -0.17 m/s^2), stall hidden by the drift, LiDAR odometry not allowed to steer, map wiped at every tag correction.
+- Written (agents): speed bounded by the command, motor_watch.py ("motors not moving"), LiDAR odometry steers; tag_guard.py + tag pairs 0+1 / 2+3; tests test_drift_faults (13 fail + 1 error of 18 on HEAD, 18 OK after), test_tag_pairs (20 OK).
+- Written (agent): map_keep.py (keep the map; moved or lost bot held, found by whole-map match or two tags; button "I moved the bot"), test_map_keep 16 OK. Moves grid cells instead of rebuilding from keyframes (a rebuild left them under the occupied threshold).
+- In work: tag checkpoint before the dump, tag look, honest uncertainty.
+- Demo (kinematic sim, test bot, frozen copy with unfinished map work): 2 cycles dug and dumped, but up to 0.8 - 0.9 m off; the tag guard refused correct single-tag fixes. Logs: caterpillar_autonomy/logs/sim_demo_20261228_drift/ (not in git).
+- Baseline on untouched HEAD, 21 test files: all OK except 1 known FAIL in test_testbot_course. No Webots run yet. No hardware touched. `claude doctor` clean, Claude Code up to date (2.1.358).
+
+- 2026-12-28 night: drift traced to slam.landmarks (wall taken for a tag post), off for testbot; independent review found 15 issues incl. 2 safety (drive while carried, CH5 ignored during a hold), fix agent running; Webots easy3:9x5 FAIL (arm vs wall at dig 7, no HEAD baseline). All UNVERIFIED, nothing committed.
+- 2026-12-29: review findings fixed (both safety ones included), accept-far-tag-from-several-viewpoints tried and removed. Main session re-run: 32 test files pass, only the old testbot_course failure; red and not re-run here: learned_map x2, search x1, sim_missions x1. Open list in TODO.md. UNVERIFIED, nothing committed.
+- 2026-12-29: test bot run 01:51 did 2x2 cycles; dump 4 0.49 m short; imu.yaw_scale 0.8096 in user_overrides reads 19 % short (not changed, owner asked). Fix plan proposed, not started. Committed and pushed on nav/realsense-explorer with 4 tests red (learned_map x2, search, sim_missions; from the fix agent's report, not re-run). Installed 4 user skills from github Ashwin312007.

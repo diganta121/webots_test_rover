@@ -371,6 +371,10 @@ class OdomFuse:
         if s.mode == "depth":                                   # 3D points are not outvoted by a flat-floor picture
             live = [q for q in live if q.mode == "depth" or q.name == "lidar"]
         others = [q.ratio for q in live if q is not s and not q.dropped]
+        unsound = s.name == "lidar" and not base_ok             # an IMU / command distance (no sound wheels) is no witness against the LiDAR
+        if unsound and len(others) < 2:
+            s.dropped = False
+            return
         if base_ok and s.mode != "depth" and abs(r - 1.0) > tol:
             twin = [q for q in live if q is not s and abs(r - q.ratio) < tol * max(abs(q.ratio), 0.3) and abs(q.ratio - 1.0) > tol]
             if twin:                                            # two independent sources measure the same slip: that is a slip
@@ -388,7 +392,7 @@ class OdomFuse:
                 s.good += 1
                 s.dropped = s.good < need
             return
-        med = float(np.median(others + [r, 1.0]))
+        med = float(np.median(others + [r] + ([] if unsound else [1.0])))
         far = abs(r - med) > tol * max(abs(med), 0.3) and all(abs(r - o) > tol * max(abs(o), 0.3) for o in others)
         worst = far and all(abs(r - med) >= abs(o - med) for o in others)
         if worst and not s.dropped:

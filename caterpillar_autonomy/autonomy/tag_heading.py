@@ -15,7 +15,9 @@ import math
 
 import numpy as np
 
+from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
 from .mathutil import wrap
+from .tag_guard import heading_wrong, pair_sigma
 
 GATE = {2: 13.8, 4: 18.5, 6: 22.5, 8: 26.1}      # chi-square, p = 0.999
 DEFAULTS = dict(enabled=True, bearing_deg=0.7, range_m=0.03, range_rel=0.03, lag_s=0.04, max_range_m=8.0, share_s=1.5, alone=4.0, floor_yaw_deg=0.7, near_sizes=8.0, near_yaw_deg=5.0,
@@ -97,6 +99,12 @@ class TagHeading:
             P0[:2, :2] += extra
         x0 = ekf.x.copy()
         keep = list(tags)
+        g = getattr(ekf, "guard", None)
+        g = g if g is not None and g.on else None
+        if g is not None:
+            res = self._claim(g, ekf, x0, P0, keep, t, wz)
+            if res is not None:
+                return res
         ok = self._fits(x0, P0, keep, wz)
         if not ok and len(keep) > 2:                                                 # one wrong tag among three must not cost the picture
             for i in range(len(tags)):
@@ -104,8 +112,14 @@ class TagHeading:
                 if self._fits(x0, P0, some, wz):
                     keep, ok = some, True
                     break
+        strong = g is None or self._strong(g, keep)
         if not ok:
-            return self._refuse(ekf, t)
+            was = ekf.P.diagonal()[:2].copy()
+            r = self._refuse(ekf, t)
+            if not strong:                                                           # one far tag opens the position a little, not without end
+                for i in (0, 1):
+                    ekf.P[i, i] = min(ekf.P[i, i], max(was[i], 0.5 * g.open_m ** 2))
+            return r
         self.refused.clear()
         f = max(float(self.c["alone"]), self.c["share_s"] / min(max(t - self.t_tag, 0.02), self.c["share_s"]))      # one picture after a gap: a share only
         self.t_tag = t
@@ -120,7 +134,15 @@ class TagHeading:
             x = x0 + K @ (y - H @ d)
         P = (np.eye(3) - K @ H) @ P0 @ (np.eye(3) - K @ H).T + K @ (R * f) @ K.T
         for o, m, size in keep:
-            x, P = self._own_angle(x, P, o, m, size, ekf, t)
+            x, P = self._own_angle(x, P, o, m, size, ekf, t, 1.0 if strong else g.c["face_k"])
+        if g is not None:
+            if strong:
+                g.solid()
+                g.run = []
+            else:                                                                    # one far tag: a capped step (what is held back stays unsure)
+                e = x[:2] - g.limit(x0[:2], x[:2], self._reach(g, P0, [(o, m) for o, m, _ in keep]))
+                x[:2] -= e
+                P[:2, :2] += np.outer(e, e)
         fy = math.radians(self.c["floor_yaw_deg"])
         for i, lim in ((0, floor_m), (1, floor_m), (2, fy)):
             P[i, i] = max(P[i, i], lim * lim)
@@ -152,11 +174,12 @@ class TagHeading:
         for o, m, _ in tags:
             dx, dy = m["x"] - x[0], m["y"] - x[1]
             r = max(math.hypot(dx, dy), 0.2)
+            k = getattr(o, "noise", 1.0)                                                # picture edge, view angle (ekf.tag_guard)
             sm = float(m.get("sigma_m", 0.05))
             h += [wrap(math.atan2(dy, dx) - x[2]), r]
             H += [[dy / r ** 2, -dx / r ** 2, -1.0], [-dx / r, -dy / r, 0.0]]
             z += [math.atan2(o.p_robot[1], o.p_robot[0]), math.hypot(*o.p_robot)]
-            R += [sb ** 2 + (sm / r) ** 2, (self.c["range_m"] + self.c["range_rel"] * r) ** 2 + sm ** 2]
+            R += [(sb * k) ** 2 + (sm / r) ** 2, ((self.c["range_m"] + self.c["range_rel"] * r) * k) ** 2 + sm ** 2]
         return np.array(h), np.array(H), np.array(z), np.diag(R)
 
     def _fits(self, x, P, tags, wz):
@@ -165,10 +188,110 @@ class TagHeading:
         y[0::2] = [wrap(v) for v in y[0::2]]
         return float(y @ np.linalg.solve(H @ P @ H.T + R, y)) <= GATE.get(len(y), 26.1 + 3.5 * (len(y) - 8))
 
-    def _own_angle(self, x, P, o, m, size, ekf, t):
+    # ---------------------------------------------------------------- never throw (ekf.tag_guard)
+    def _strong(self, g, tags):
+        """Two tags that stand as the arena file says, or a near one; none of them so near the edge or so slanted that it cannot be relied on."""
+        good = [(o, m) for o, m, _ in tags if getattr(o, "noise", 1.0) <= g.c["jump_noise_max"]]
+        return bool(good) and (min(o.range_m for o, _ in good) <= g.c["near_m"] or (len(good) > 1 and pair_yaw(good, g.c["pair_floor_m"]) is not None))
+
+    @staticmethod
+    def _reach(g, P0, tags):
+        """TagGuard.reach for the honest uncertainty of the position (what the filter does not know of included)."""
+        return g.reach(math.sqrt(max(float(P0[0, 0] + P0[1, 1]), 0.0)), min(getattr(o, "noise", 1.0) for o, _ in tags))
+
+    @staticmethod
+    def _spread(c, tags, yaw):
+        """How far apart (m) the places are that these tags give, with the heading of their best pair."""
+        two = [(o, m) for o, m, _ in tags]
+        pr = pair_yaw(two, c["pair_floor_m"])
+        at = np.array([tag_fix_with_yaw(o, m, yaw if pr is None else pr[0])[:2] for o, m in two])
+        return float(np.hypot(*(at - at.mean(0)).T).max()) + (1.0 if pr is None else 0.0)
+
+    def _claim(self, g, ekf, x0, P0, tags, t, wz):
+        """Where this picture alone puts the rover. Within jump_m of the filter: None (the usual update). Farther, or two tags against the heading: one
+        far tag is not believed; two tags or a near one are, when several pictures agree. -> None or the result of update()."""
+        c = g.c
+        if len(tags) > 2 and not self._fits(x0, P0, tags, wz):
+            some = [tags[:i] + tags[i + 1:] for i in range(len(tags))]
+            if any(self._fits(x0, P0, q, wz) for q in some):                          # all but one say the position is right: that one is a misread, no jump
+                return None
+            tags = min([tags] + some, key=lambda q: self._spread(c, q, float(x0[2])) + (0.0 if len(q) < len(tags) else -0.15))      # else those that agree with each other
+        seen = [(o, m) for o, m, _ in tags]
+        good = [(o, m) for o, m in seen if getattr(o, "noise", 1.0) <= c["jump_noise_max"]]      # only these can confirm a large correction
+        pr = pair_yaw(good, c["pair_floor_m"]) if len(good) > 1 else None
+        near = any(o.range_m <= c["near_m"] for o, _ in good)
+        seen = good or seen
+        yaw, sy, turned = float(x0[2]), None, False
+        if pr is not None:
+            a, b = (next(o for o, _ in seen if o.id == i) for i in pr[2])
+            sy = pair_sigma(a, b, pr[1], float(ekf.c.get("pair_min_baseline_m", 0.5)))
+            dy = wrap(pr[0] - yaw)
+            turned = heading_wrong(dy, sy, P0[2, 2], c)                                # two tags say the heading itself is wrong
+            yaw = pr[0] if turned else wrap(yaw + P0[2, 2] / (P0[2, 2] + sy * sy) * dy)      # else both count by what they are worth
+        w = np.array([1.0 / (getattr(o, "noise", 1.0) * (0.03 + 0.02 * o.range_m)) ** 2 for o, _ in seen])
+
+        def place(a):
+            q = (w[:, None] * np.array([tag_fix_with_yaw(o, m, a)[:2] for o, m in seen])).sum(0) / w.sum()
+            return q, math.hypot(*(q - x0[:2]))
+        xy, d = place(yaw)
+        if pr is not None and not turned and heading_wrong(wrap(pr[0] - float(x0[2])), sy, P0[2, 2], c, d > c["jump_m"]):
+            yaw, turned = pr[0], True
+            xy, d = place(yaw)
+        if d <= (c["jump_m"] if pr is not None or near else self._reach(g, P0, seen)) and not turned:
+            return None
+        if pr is None:
+            o, m = min(seen, key=lambda q: q[0].range_m)
+            if not near:
+                ekf.rejected += 1
+                ekf._widen(g.open_m)
+                return dict(used=False, opened=False, yaw=self._bearing_only(ekf, o, m, t), held=d)
+            x, y, yaw = tag_fix(o, m)                                                 # near: its own angle is good, so a wrong heading is found too
+            xy = np.array([x, y])
+            if math.hypot(*(xy - x0[:2])) <= c["jump_m"]:
+                return None
+        z = np.array([xy[0], xy[1], yaw])
+        if not g.agrees(z, t, int(ekf.c.get("reinit_count", 3))):
+            ekf.rejected += 1
+            return dict(used=False, opened=False, yaw=0.0, held=d)
+        if self._fits(x0, P0, tags, wz):
+            return None
+        o, m = min(seen, key=lambda q: q[0].range_m)
+        sp, so = ekf.tag_sigmas(o.range_m)
+        k = getattr(o, "noise", 1.0)
+        sp, sy = math.hypot(sp * k, float(m.get("sigma_m", 0.05))), sy or so * k
+        ekf._reset_to(z, np.diag([sp * sp, sp * sp, sy * sy]) * 2.0)
+        g.solid()
+        self.refused.clear()
+        self.link, self.t_tag = 0.0, t
+        self.opened += 1
+        ekf.reinits += 1
+        ekf.accepted += 1
+        ekf.last_tag_t = t
+        return dict(used=True, opened=False, yaw=wrap(yaw - x0[2]))
+
+    def _bearing_only(self, ekf, o, m, t):
+        """A far tag whose distance does not fit still tells the heading by its direction, at a low weight; a direction that does not fit is left alone."""
+        dx, dy = m["x"] - ekf.x[0], m["y"] - ekf.x[1]
+        r = max(math.hypot(dx, dy), 0.2)
+        e = wrap(math.atan2(dy, dx) - math.atan2(o.p_robot[1], o.p_robot[0]) - ekf.x[2])
+        s2 = (math.radians(self.c["bearing_deg"]) * getattr(o, "noise", 1.0)) ** 2 + (float(m.get("sigma_m", 0.05)) / r) ** 2 + (ekf.pos_std / r) ** 2
+        p = float(ekf.P[2, 2])
+        if e * e > 9.0 * (p + s2):
+            return 0.0
+        f = max(float(self.c["alone"]), self.c["share_s"] / min(max(t - self.t_tag, 0.02), self.c["share_s"]))
+        self.t_tag = t
+        k = p / (p + s2 * f)
+        ekf.x[2] = wrap(ekf.x[2] + k * e)
+        ekf.P[:2, 2] *= 1.0 - k
+        ekf.P[2, :2] *= 1.0 - k
+        ekf.P[2, 2] = max(p * (1.0 - k), math.radians(self.c["floor_yaw_deg"]) ** 2)
+        return float(k * e)
+
+    def _own_angle(self, x, P, o, m, size, ekf, t, worse=1.0):
         """The angle the tag itself seems to stand at. It flips when seen from nearly head-on, so from far it only helps a heading that is worse."""
         near = o.range_m <= self.c["near_sizes"] * size
         s = math.hypot(ekf.tag_sigmas(o.range_m)[1], math.radians(self.c["near_yaw_deg"])) if near else math.radians(self.c["far_yaw_deg"])
+        s *= getattr(o, "noise", 1.0) * (1.0 if near else worse)
         if not near and P[2, 2] < (0.5 * s) ** 2:
             return x, P
         y = wrap(m["normal_yaw"] - o.normal_heading - x[2])

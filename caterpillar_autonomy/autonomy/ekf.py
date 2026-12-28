@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .mathutil import wrap
+from .tag_guard import TagGuard
 
 
 class PoseEKF:
@@ -21,6 +22,7 @@ class PoseEKF:
         self.last_tag_t = -1e9
         self._reject_run = []                 # consecutive rejected fixes (kidnapped / wrong start pose detector)
         self.reinits = 0
+        self.guard = TagGuard(self.c)           # tags correct the pose but never throw it away (ekf.tag_guard)
 
     def init_pose(self, x, y, yaw, sigma_m, sigma_yaw, t=0.0):
         """Start from an approximate known pose (layout start pose) with its uncertainty."""
@@ -28,6 +30,7 @@ class PoseEKF:
         self.P = np.diag([sigma_m ** 2, sigma_m ** 2, sigma_yaw ** 2])
         self.initialised = True
         self.last_tag_t = t
+        self.guard.reset()
 
     # ------------------------------------------------------------ prediction
     def predict(self, ds, dth, noise_scale=1.0, dt=None, dl=0.0):
@@ -71,9 +74,12 @@ class PoseEKF:
         c = self.c
         return c["tag_sigma_pos0"] + c["tag_sigma_pos_k"] * rng, c["tag_sigma_yaw0"] + c["tag_sigma_yaw_k"] * rng
 
-    def update_tag(self, fix, rng, t=0.0, extra=0.0):
+    def update_tag(self, fix, rng, t=0.0, extra=0.0, scale=1.0, n_tags=1, yaw_sigma=None):
         """fix = (x, y, yaw) of the robot implied by one known-pose tag. Returns True if used.
-        extra = the tag's own map-position uncertainty (setup variance, layout sigma_m)."""
+        extra = the tag's own map-position uncertainty (setup variance, layout sigma_m). Used by ekf.tag_guard only (scale 1, the rest ignored without it):
+        scale = noise of this sighting (TagObs.noise), n_tags = tags of the same picture that agree on this fix, yaw_sigma = of a heading from two tags."""
+        if self.guard.on and self.initialised:
+            return self._guarded_tag(np.array(fix, float), rng, t, extra, scale, n_tags, yaw_sigma)
         sp, sy = self.tag_sigmas(rng)
         sp = math.hypot(sp, extra)
         sy = math.hypot(sy, extra * 0.3)
@@ -111,6 +117,66 @@ class PoseEKF:
         self.accepted += 1
         self.last_tag_t = t
         return True
+
+    # ------------------------------------------------------------ tags that never throw (ekf.tag_guard)
+    def _guarded_tag(self, z, rng, t, extra, scale, n_tags, yaw_sigma):
+        g = self.guard
+        c = g.c
+        sp, sy = self.tag_sigmas(rng)
+        strong = (n_tags >= 2 or rng <= c["near_m"]) and scale <= c["jump_noise_max"]
+        sp = math.hypot(sp * scale, extra)
+        if yaw_sigma:
+            sy = math.hypot(yaw_sigma, extra * 0.3)
+        else:
+            sy = math.hypot(sy * scale * (1.0 if n_tags >= 2 or rng <= c["near_m"] else c["face_k"]), extra * 0.3)      # one far tag's own angle barely counts
+        R = np.diag([sp * sp, sp * sp, sy * sy])
+        most = c["jump_m"] if strong else g.reach(self.pos_std, scale)
+        far = math.hypot(z[0] - self.x[0], z[1] - self.x[1]) > most
+        before = self.x[:2].copy()
+        if not far and self._tag_gate_update(z, R):
+            if strong:
+                g.solid()
+            else:
+                xy = g.limit(before, self.x[:2], most)
+                self._shift(xy - self.x[:2])
+            g.run = []
+        elif not strong:
+            self.rejected += 1
+            if far:
+                self._widen(g.open_m)              # we may be that far off: say so, but stay
+            return False
+        elif not g.agrees(z, t, int(self.c.get("reinit_count", 3))):
+            self.rejected += 1
+            return False
+        else:                                      # several pictures, from two tags or from near: believed
+            if not self._tag_gate_update(z, R):
+                self._reset_to(z, R * 2.0)
+                self.reinits += 1
+            g.solid()
+        self.accepted += 1
+        self.last_tag_t = t
+        return True
+
+    def _tag_gate_update(self, z, R):
+        y = z - self.x
+        y[2] = wrap(y[2])
+        if float(y @ np.linalg.solve(self.P + R, y)) > self.c["gate_chi2"]:
+            return False
+        self._update(z, R, np.eye(3), [2])
+        return True
+
+    def _reset_to(self, x, P):
+        self.x, self.P = np.array(x, float), np.array(P, float)
+
+    def _shift(self, d):
+        """Move the position by d (a correction taken back); what was taken back stays in the uncertainty."""
+        self.x[:2] += d
+        self.P[:2, :2] += np.outer(d, d)
+
+    def _widen(self, m):
+        """The position is less sure than believed: open it step by step, never beyond a std of m."""
+        for i in (0, 1):
+            self.P[i, i] = max(self.P[i, i], min(self.P[i, i] + 0.005, 0.5 * m * m))
 
     def update_pose(self, z, sig, gate=True):
         """Absolute pose measurement (scan matching) with per-axis sigmas. Returns True if used."""
@@ -170,21 +236,26 @@ def tag_fix_with_yaw(obs, marker, yaw):
     return marker["x"] - (c * px - s * py), marker["y"] - (s * px + c * py), yaw
 
 
-def pair_yaw(pairs, min_baseline=0.5, tol_m=0.25, tol_frac=0.15):
+def pair_yaw(pairs, min_baseline=0.5, tol_m=0.25, tol_frac=0.15, rigid=None):
     """Robot heading from TWO tags seen in one frame: the direction between their map positions minus the direction between their
     measured positions (robot frame). Uses only range + bearing (precise), never a tag's estimated orientation (a single tag seen
     head-on is 5-6 deg off, up to 17 deg, in the simulator). pairs = [(obs, marker)]. Returns (yaw, baseline_m, ids) or None.
-    A pair whose measured separation disagrees with the map (> max(tol_m, tol_frac * map distance)) is not used (a wrong id / map)."""
-    best = None
+    A pair whose measured separation disagrees with the map (> max(tol_m, tol_frac * map distance)) is not used (a wrong id / map).
+    rigid = [(id, id, spacing or None)] (ekf.tag_pairs): two tags of one rigid pair go before any other two, however far apart the others are."""
+    best, best_in = None, False
+    fixed = {frozenset((a, b)): s for a, b, s in rigid or ()}
     for i in range(len(pairs)):
         for j in range(i + 1, len(pairs)):
             (o1, m1), (o2, m2) = pairs[i], pairs[j]
             wx, wy = m2["x"] - m1["x"], m2["y"] - m1["y"]
             px, py = o2.p_robot[0] - o1.p_robot[0], o2.p_robot[1] - o1.p_robot[1]
-            wd, pd = math.hypot(wx, wy), math.hypot(px, py)
+            key = frozenset((o1.id, o2.id)) if fixed else None
+            inside = key in fixed
+            wd, pd = (fixed.get(key) if inside else None) or math.hypot(wx, wy), math.hypot(px, py)
             if pd < min_baseline or abs(pd - wd) > max(tol_m, tol_frac * wd):
                 continue
-            if best is None or pd > best[1]:
+            if best is None or (inside, pd) > (best_in, best[1]):
+                best_in = inside
                 best = (wrap(math.atan2(wy, wx) - math.atan2(py, px)), pd, (o1.id, o2.id))
     return best
 

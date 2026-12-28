@@ -24,6 +24,7 @@ class PoseError:
         self.odo = np.zeros(2)          # unscaled odometry position (world)
         self.src = "cmd"
         self.slide = 0.0                # possible slide downhill while turning, since the last tag fix (m)
+        self.spin = 0.0                 # possible slide by turning at all, since the last tag fix (m)
         self.lost = 0.0                 # wheel travel that was slip, since the last tag fix (m)
         self._by = {}                   # source -> distance driven since the last scale measurement started
         self._wall_d = 0.0              # distance over which the last wall measured the scale
@@ -93,10 +94,16 @@ class PoseError:
         self.slide += SLIDE_M_PER_RAD * math.sin(min(tilt, 0.6)) * abs(turn)
         self.S += (self.slide ** 2 - a ** 2) * np.eye(2)
 
+    def turned(self, dth, m_per_rad):
+        """A skid-steer turn does not go exactly round the point we think it does: the possible sideways slide adds up with the turning, until the next fix."""
+        a = self.spin
+        self.spin += m_per_rad * abs(dth)
+        self.S += (self.spin ** 2 - a ** 2) * np.eye(2)
+
     def tag_fix(self, x, y, sigma, rng=0.0, pose=None):
         """An accepted fix: clears the systematic part and, over at least 1 m between two fixes, measures the distance scale.
         pose: the filter's position after this fix."""
-        self.S[:], self.D[:], self.leg[:], self.lost, self.slide = 0.0, 0.0, 0.0, 0.0, 0.0
+        self.S[:], self.D[:], self.leg[:], self.lost, self.slide, self.spin = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
         self.floor = max(FLOOR_STD, 0.022 * rng)                # 5 m away: 11 cm, the same in every frame (tag angle, camera mounting)
         p = np.array([x, y], float)
         if self._ref is None:
@@ -178,3 +185,31 @@ class PoseError:
             return None
         return dict(a=round(a, 3), b=round(b, 3), th=round(math.atan2(vec[1, 1], vec[0, 1]), 3),
                     level="green" if a <= green_m else "amber" if a <= amber_m else "red")
+
+
+class DrawnWith:
+    """How sure the position was when each part of the map was drawn. A scan that fits a map drawn with a position 20 cm off is no proof that the position is
+    good to 2 cm (test bot in the simulator, 2026-12-28: 4885 matches in a row against its own drifted map, "+-1 cm", 18 cm off)."""
+
+    CELL = 0.5                          # m
+
+    def __init__(self):
+        self.v, self.grid = {}, None    # (ix, iy) -> least position variance (one axis, m^2) any scan had that hit there
+
+    def _keys(self, pose, xy):
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        k = np.floor(np.column_stack([pose[0] + c * xy[:, 0] - s * xy[:, 1], pose[1] + s * xy[:, 0] + c * xy[:, 1]]) / self.CELL).astype(int)
+        return np.unique(k, axis=0, return_counts=True)
+
+    def drawn(self, grid, pose, xy, var):
+        if grid is not self.grid:                                   # wiped or built anew: nothing is known about it
+            self.v, self.grid = {}, grid
+        for k in map(tuple, self._keys(pose, xy)[0]):
+            self.v[k] = min(self.v.get(k, math.inf), var)
+
+    def var(self, grid, pose, xy, now):
+        """The variance of the map this scan was compared with; `now` (that of the position now) where nothing was drawn before."""
+        if len(xy) == 0 or grid is not self.grid:
+            return now
+        k, n = self._keys(pose, xy)
+        return float(np.average([self.v.get(tuple(q), now) for q in k], weights=n))

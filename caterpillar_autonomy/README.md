@@ -9,6 +9,10 @@ construction zone with the berm).
 
 Current code: `main` (since 2026-12-25 the same as the work branch `nav/realsense-explorer`). It holds everything: v1 to v6, `ai-vlm`, `rules-2026`, `calib-lab`, V7 RealSense / terrain / VIO, the v8 / v9 work, the ROS 2 node stack, and since 2026-12-13 the Nav2 explorer on the persistent 3D floor map (the default start since 2026-12-25, `--nav explorer`; `--nav native` is our own navigator). Verified in the kinematic simulator and Webots; **not yet on the real rover with this version.** Timeline and branch table: the root `../README.md`; merge record of the early branches: `../docs/BRANCHES.md`; open work: `../TODO.md`. Finished run analyses and result reports are in `reports/`; old READMEs in `../docs/archive/readmes/`.
 
+**2026-12-29 (branch `nav/realsense-explorer`):** fixes for the position running away without encoders, two rigid tag pairs with a guard against a wrong
+tag, map keeping and finding a moved bot. Run once on the test bot: two runs of 2 cycles, but the position still jumped and the last dump was 0.49 m short.
+4 tests are red that passed before these changes. **Not tried on the rover.** Open work: `../TODO.md`; test bot and run results: `docs/TESTBOT.md`.
+
 ## The rover now (2026-12-23)
 
 * **On the real rover:** START_HERE.md (quick test), FIELD_TEST.md (one hour, one page), OPEN_ITEMS.md (what is open).

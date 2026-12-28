@@ -16,7 +16,8 @@ from tests.tag_heading_sim import legs, make_core, run, sight, stand  # noqa: E4
 
 D8 = (0.0, 0.0, math.radians(8.0))
 FAR = (5.3, 2.6, math.pi - 0.35)                      # 5.4 m from the tag corner, looking at it
-OLD = {"ekf": {"tag_heading": {"enabled": False}}}
+NO_GUARD = {"ekf": {"tag_guard": {"enabled": False}}}      # on in the webots profile since 2026-12-28
+OLD = {"ekf": {"tag_heading": {"enabled": False}, **NO_GUARD["ekf"]}}
 
 
 def honest(o):
@@ -151,6 +152,23 @@ class MisreadTests(IsolatedTest):
         r = core.tagh.update(core.ekf, [(o, core.cfg["markers"][o.id], 0.18) for o in obs], 10.1)
         self.assertTrue(r["used"])
         self.assertLess(np.hypot(core.ekf.x[0] - FAR[0], core.ekf.x[1] - FAR[1]), 0.2)
+
+    def test_a_tag_that_stays_wrong_does_not_throw_the_rover(self):
+        """2026-12-28: with ekf.tag_guard on, a tag 25 deg off in every picture moved the rover 1.1 - 1.4 m although the two others were right."""
+        for guard in (True, False):
+            for bad in (0, 1, 2):
+                core = make_core(ekf={"tag_guard": {"enabled": guard}})
+                run(core, *stand(10, *FAR), seed=1)
+                rng, b = np.random.default_rng(0), math.radians(25)
+                for k in range(60):
+                    t = 10.0 + k * 0.12
+                    obs = sight(core, FAR, rng, t)
+                    for o in obs:
+                        if o.id == bad:
+                            x, y = o.p_robot
+                            o.p_robot = (math.cos(b) * x - math.sin(b) * y, math.sin(b) * x + math.cos(b) * y)
+                    core.tagh.update(core.ekf, [(o, core.cfg["markers"][o.id], 0.18) for o in obs], t)
+                    self.assertLess(np.hypot(core.ekf.x[0] - FAR[0], core.ekf.x[1] - FAR[1]), 0.2, (guard, bad, k))
 
 
 class DriftTests(IsolatedTest):

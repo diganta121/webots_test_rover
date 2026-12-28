@@ -112,6 +112,7 @@ class OccupancyGrid:
         w, h = lc["grid_size_m"]
         self.nx, self.ny = int(w / self.res), int(h / self.res)
         self.L = np.zeros((self.ny, self.nx), np.float32)
+        self.stamp = np.zeros((self.ny, self.nx), np.int32)      # scan number of the last hit of a cell (move_hits)
         self.hit, self.free = lc["hit_logodds"], lc["free_logodds"]
         self.thresh = lc["occ_thresh"]
         self.max_ray = lc["grid_max_ray_m"]
@@ -271,8 +272,36 @@ class OccupancyGrid:
         except Exception:
             return False
 
-    def integrate(self, pose, pts_robot, free=True):
-        """Add one scan. free=False only adds hits (depth-camera obstacles: their rays do not clear the 2D map).
+    def move_hits(self, moves, since):
+        """Pose corrections [(scan number, world transform T)], oldest first: the occupied cells hit after scan number `since` were drawn with the wrong pose.
+        Each cell moves by the corrections that came after its last hit; a wall drawn between two corrections already has the first one in it.
+        Older ones stay, and the cells left behind become unknown (the next scans say what is there). Returns the number of cells moved."""
+        m = (self.stamp > since) & (self.stamp <= moves[-1][0]) & (self.L > 0)
+        iy, ix = np.nonzero(m)
+        if len(ix) == 0:
+            return 0
+        x, y = self.ox + (ix + 0.5) * self.res, self.oy + (iy + 0.5) * self.res
+        A, T = [], np.zeros(3)
+        for _, q in reversed(moves):                                   # T: this correction and all the later ones
+            c, s = math.cos(T[2]), math.sin(T[2])
+            T = np.array([T[0] + c * q[0] - s * q[1], T[1] + s * q[0] + c * q[1], T[2] + q[2]])
+            A.append(T)
+        T = np.array(A[::-1])[np.searchsorted([n for n, _ in moves], self.stamp[m], side="left")].T
+        c, s = np.cos(T[2]), np.sin(T[2])
+        nx = np.floor((T[0] + c * x - s * y - self.ox) / self.res).astype(int)
+        ny = np.floor((T[1] + s * x + c * y - self.oy) / self.res).astype(int)
+        val = self.L[m]
+        self.L[m] = 0.0
+        self.stamp[m] = 0
+        ok = (nx >= 0) & (nx < self.nx) & (ny >= 0) & (ny < self.ny)
+        np.maximum.at(self.L, (ny[ok], nx[ok]), val[ok])
+        self.stamp[ny[ok], nx[ok]] = self.scans
+        self._dirty()
+        return int(ok.sum())
+
+    def integrate(self, pose, pts_robot, free=True, trust=1.0, limit=None):
+        """Add one scan. trust (0..1): the weight of this scan's evidence (an uncertain pose counts less). limit: no cell keeps more evidence
+        than this either way, so that new readings overwrite old cells quickly (autonomy/map_keep.py: position sure). free=False only adds hits (depth-camera obstacles: their rays do not clear the 2D map).
 
         A beam whose return is beyond max_ray has no hit inside the grid, but the sensor did see the space up to max_ray: that part is
         free, so it clears (it used to be dropped, and an obstacle removed from a long-range arena stayed in the map for ever: the
@@ -304,7 +333,7 @@ class OccupancyGrid:
         if free:
             fr = np.zeros_like(self.L)
             fr[iy[inb], ix[inb]] = 1.0
-            self.L += fr * self.free
+            self.L += fr * self.free * trust
         reach = d <= self.max_ray                              # hits: only the returns inside the grid's range
         if reach.any():
             wx, wy, d = wx[reach], wy[reach], d[reach]
@@ -314,8 +343,9 @@ class OccupancyGrid:
             hits = np.zeros_like(self.L)
             wgt = np.clip(1.15 - d[ok] / self.max_ray, 0.35, 1.0) if self.rw else 1.0      # far hits count less: refined up close
             hits[hy[ok], hx[ok]] = wgt
-            self.L += hits * ((self.hit - self.free) if free else self.hit)   # cancel the free update on hit cells, add the hit
-        np.clip(self.L, -4.0, 6.0, out=self.L)
+            self.L += hits * trust * ((self.hit - self.free) if free else self.hit)   # cancel the free update on hit cells, add the hit
+            self.stamp[hits > 0] = self.scans + 1
+        np.clip(self.L, -min(4.0, limit or 4.0), min(6.0, limit or 6.0), out=self.L)
         self.scans += 1
         self._dirty()
 
@@ -333,6 +363,7 @@ class OccupancyGrid:
         if not ok.any():
             return 0
         self.L[iy[ok], ix[ok]] = np.maximum(self.L[iy[ok], ix[ok]], float(logodds))
+        self.stamp[iy[ok], ix[ok]] = self.scans
         self._dirty()
         return int(ok.sum())
 

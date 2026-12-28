@@ -2,6 +2,20 @@
 
 Format: date - question - votes (seat: option, confidence) - result - undo - look again. How: `docs/agents/COUNCIL.md`.
 
+## 2026-12-28 Tag checkpoints (owner, after watching the simulator demo)
+- Before going to the dump zone, pass a point from which at least 3 of the 4 tags are seen (code: prefers 3, accepts 2, drives straight on if there is no such spot or no time).
+- A soft recovery (look for the tags again) every few metres of travel and every 3 turns. Distances and the time cost are to be measured in the simulator.
+- Why: with one tag in view the map and position were not put right; the error grows when turning and driving away from the tags.
+
+## 2026-12-28 Map, setup modes, tag pairs (owner)
+- **Map:** do not wipe it without need; when things are bad enough, wiping is fine as long as the job gets done. Changed surroundings with low position uncertainty:
+  fuse and overwrite with the new readings.
+- **Two setups, both with confirmation:** workshop (before the competition) and competition (at the arena). Reference pictures of tags, start area, excavation
+  direction and dump spot, each skippable (skip switches the feature off). Force drive past errors.
+- **Tags:** a tag error must never throw the bot away, also the error that changes with the place in the picture; tags still give orientation. A fourth tag:
+  0+1 face excavation, 2+3 face dump; spacing inside a pair is precise, between the pairs it may be wrong.
+- **Final bot:** 3 voltage + current sensors.
+
 ## 2026-12-26 Walls (owner)
 Owner: "use walls". Rover, simulators and test bot use them by default. The rulebook forbids it for mapping, navigation and collision avoidance (autonomy rules 3 and 4;
 the owner was told). `--no-walls` (or `CATERPILLAR_NO_WALLS=1`) = a run by the rules, nothing can switch the walls on again; `tools/no_wall_proof.py` proves that mode.

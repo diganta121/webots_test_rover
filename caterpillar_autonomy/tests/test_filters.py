@@ -25,6 +25,7 @@ from tests.harness import front_of_cfg, run_mission  # noqa: E402
 
 def cfg_(**ekf):
     c = load_config(profile="webots", stage=4)
+    c["ekf"]["tag_guard"] = dict(c["ekf"]["tag_guard"], enabled=False)       # the filters themselves; the guard has tests/test_tag_pairs.py
     c["ekf"].update(ekf)
     return c
 

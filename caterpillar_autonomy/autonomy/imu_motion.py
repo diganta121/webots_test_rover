@@ -4,10 +4,14 @@ Velocity is integrated acceleration pulled gently toward a reference (encoders i
 an absolute source such as visual odometry via observe_speed()).  With no absolute source the reference is the command
 model with a long time constant, so quick real accelerations (and their absence = slip) show up first.
 
+Without healthy encoders an accelerometer bias must not drive the position (2026-12-28: motors dead, commands going on, 14 m of pose):
+the speed stays between 0 and the recent commands (imu.cmd_bound_s), a steady command is followed without integrating (imu.vel_tau_steady_s),
+and with imu.quiet_still_s no vibration means speed 0, unless the gyro turns or a camera / LiDAR sees motion (observe_motion). UNVERIFIED.
+
 Checks (thresholds in config imu.*, CALIBRATE on the real rover):
   slip_ratio  measured speed change / expected speed change for command steps          (<1 = wheels slipping / heavy load)
   turn_ratio  gyro yaw rate / commanded yaw rate during turns
-  stalled     commanded forward for >stall_s but no vibration, no acceleration
+  stalled     commanded forward for >stall_s but no vibration, no acceleration (with encoders also: no speed)
   tilt        |roll|/|pitch| warn and stop levels;   bump: sudden acceleration spike
 speed_scale (min_speed_scale..1.0) shrinks a little per second while slipping and recovers slowly ("slow down a bit").
 """
@@ -51,13 +55,42 @@ class ImuMotion:
         self._bump_t = -1e9
         self._ext = []                                  # (v, tau) absolute speed observations this step
         self.events = []
+        self.quiet = False                              # no vibration for imu.quiet_still_s: the motors do not run
+        self._shake_t = None                            # last time the vibration said "running"
+        self._cmds = collections.deque()                # (t, v_ref) of the last imu.cmd_bound_s: the speed stays inside
+        self._commanded = False                         # a drive was commanded at least once: before that there is nothing to bound by
+        self._ext_last = (-1e9, 0.0)                    # (t, v) last absolute speed observation: may widen that bound
+        self._seen = collections.deque()                # (t, source, dx, dy, dth) a camera / the LiDAR measured
+        self._ref_was, self._steady_s = 0.0, 0.0        # the command speed of the last sample, unchanged this long
 
     def observe_speed(self, v, tau=0.5):
         self._ext.append((v, tau))
 
+    def observe_motion(self, source, t, dx, dy, dth):
+        """A camera or the LiDAR measured this motion (robot frame). Only a witness that the rover moves, it does not set the speed."""
+        self._seen.append((t, source, float(dx), float(dy), float(dth)))
+        while self._seen and t - self._seen[0][0] > float(self.c.get("witness_s", 2.0)):
+            self._seen.popleft()
+
+    def seen_moving(self, t):
+        """True when one source has seen a way or a turn add up over the last witness_s (noise around zero cancels, motion does not)."""
+        total = {}
+        for te, source, dx, dy, dth in self._seen:
+            if t - te <= float(self.c.get("witness_s", 2.0)):
+                a = total.setdefault(source, [0.0, 0.0, 0.0])
+                a[0], a[1], a[2] = a[0] + dx, a[1] + dy, a[2] + dth
+        return any(math.hypot(x, y) > float(self.c.get("witness_m", 0.03)) or abs(a) > math.radians(float(self.c.get("witness_deg", 5.0)))
+                   for x, y, a in total.values())
+
+    @property
+    def shaking(self):
+        return self.vib >= self.c["vib_moving"]
+
     def reset(self):
         self.v = 0.0
         self.ds = 0.0
+        self._cmds.clear()
+        self._seen.clear()
 
     def update_batch(self, t, dt, samples, v_cmd, w_cmd, v_ref, ref_is_encoder=False):
         """Process EVERY IMU sample since the last control step (the sensor board sends 100 Hz, the loop runs slower).
@@ -107,6 +140,18 @@ class ImuMotion:
         if lin is None:
             self.valid = s.gyro is not None
             return self
+        # ---- vibration (RMS of the high-passed acceleration magnitude)
+        mag = float(np.linalg.norm(lin))
+        self._amag_lp += (dt / (0.4 + dt)) * (mag - self._amag_lp)
+        hp = mag - self._amag_lp
+        self._vibq.append(hp * hp)
+        self.vib = math.sqrt(sum(self._vibq) / len(self._vibq))
+        if self._shake_t is None or self.shaking:
+            self._shake_t = t
+        quiet_s = float(c.get("quiet_still_s", 0.0) or 0.0)
+        self.quiet = quiet_s > 0.0 and t - self._shake_t >= quiet_s      # long enough to bridge the pauses of pulsed motors
+        seen = self.seen_moving(t)
+        parked = self.quiet and not ref_is_encoder and not seen and abs(wz) <= 0.08      # commanded or not
         # ---- stationary bookkeeping: accelerometer bias and zero-velocity update
         moving_cmd = abs(v_cmd) > 0.01 or abs(w_cmd) > 0.02
         self._still = 0.0 if (moving_cmd or abs(wz) > 0.08) else self._still + dt
@@ -116,16 +161,14 @@ class ImuMotion:
             self.v *= 0.5
             if abs(self.v) < 0.01:
                 self.v = 0.0
+        elif parked:
+            self.bias_f += 0.03 * (lin[0] - self.bias_f)
+            self.bias_l += 0.03 * (lin[1] - self.bias_l)
         a_f, a_l = lin[0] - self.bias_f, lin[1] - self.bias_l
         k = dt / (0.12 + dt)
         self.a_f += k * (a_f - self.a_f)
         self.a_l += k * (a_l - self.a_l)
-        # ---- vibration (RMS of the high-passed acceleration magnitude) and impact
-        mag = float(np.linalg.norm(lin))
-        self._amag_lp += (dt / (0.4 + dt)) * (mag - self._amag_lp)
-        hp = mag - self._amag_lp
-        self._vibq.append(hp * hp)
-        self.vib = math.sqrt(sum(self._vibq) / len(self._vibq))
+        # ---- impact
         if abs(a_f) > c["bump_acc"] or abs(a_l) > c["bump_acc"]:
             if t - self._bump_t > 1.0:
                 self.events.append(("WARN", "imu", f"impact/bump: a_f={a_f:.1f} a_l={a_l:.1f} m/s^2"))
@@ -133,12 +176,19 @@ class ImuMotion:
         self.bump = (t - self._bump_t) < 0.5
         # ---- velocity: integrate, then pull toward the reference
         pivot_cmd = abs(v_cmd) < 0.01 and abs(w_cmd) > 0.02
-        if not pivot_cmd:                                # a pivot has no forward travel: its accelerometer reading is w^2 r, not speed
+        # No encoders and the same command for a while: the true forward acceleration is about zero, what the accelerometer still reads is bias
+        # and shaking. It is not integrated then, and the speed follows the command quickly (imu.vel_tau_steady_s).
+        steady_tau = float(c.get("vel_tau_steady_s", 0.0) or 0.0)
+        self._steady_s = self._steady_s + dt if abs(v_ref - self._ref_was) <= 0.05 * dt + 1e-9 else 0.0     # a ramp is not steady
+        self._ref_was = v_ref
+        steady = steady_tau > 0.0 and not ref_is_encoder and abs(v_cmd) > 0.01 and self._steady_s >= 0.5
+        if not pivot_cmd and not steady:                 # a pivot has no forward travel: its accelerometer reading is w^2 r, not speed
             self.v += self.a_f * dt
-        tau = c["vel_tau_enc_s"] if ref_is_encoder else c["vel_tau_s"]
+        tau = c["vel_tau_enc_s"] if ref_is_encoder else steady_tau if steady else c["vel_tau_s"]
         self.v += (dt / tau) * (v_ref - self.v)
         for vm, tm in self._ext:
             self.v += (dt / max(tm, dt)) * (vm - self.v)
+            self._ext_last = (t, vm)
         self._ext = []
         if pivot_cmd:
             # Pivot command: a skid-steer pivot has no forward speed. An IMU off the turning centre feels a steady centripetal
@@ -147,6 +197,18 @@ class ImuMotion:
             self.v += (dt / max(float(c.get("pivot_vel_tau_s", 0.2)), dt)) * (0.0 - self.v)
         vmax = float(c.get("v_clamp_mps", 1.0))
         self.v = clamp(self.v, -vmax, vmax)
+        bound_s = float(c.get("cmd_bound_s", 0.0) or 0.0)
+        self._cmds.append((t, v_ref))
+        while self._cmds and t - self._cmds[0][0] > bound_s:
+            self._cmds.popleft()
+        self._commanded = self._commanded or abs(v_cmd) > 0.01     # not at the start: the encoders have no first difference yet
+        if bound_s > 0.0 and self._commanded and not ref_is_encoder:   # between 0 and what was commanded (with the motor lag); a measured speed may exceed it
+            refs = [r for _, r in self._cmds] + [0.0]
+            if t - self._ext_last[0] <= 0.5:
+                refs.append(self._ext_last[1])
+            self.v = clamp(self.v, min(refs), max(refs))
+        if parked:
+            self.v = 0.0
         self.ds = self.v * dt
         self.dist += abs(self.ds)
         # ---- consistency windows
@@ -155,7 +217,11 @@ class ImuMotion:
             self._t_eval = t
             self._evaluate(t)
         # ---- stall: commanded forward, nothing happens
-        quiet = abs(v_cmd) > 0.05 and abs(self.v) < 0.03 and self.vib < c["vib_moving"] and abs(self.a_f) < 0.1
+        quiet = abs(v_cmd) > 0.05 and not self.shaking and abs(self.a_f) < 0.1
+        if quiet_s > 0.0 and not ref_is_encoder:         # the speed is no evidence here: it is made from the command
+            quiet = quiet and not seen
+        else:
+            quiet = quiet and abs(self.v) < 0.03
         self._move_t = self._move_t + dt if quiet else 0.0
         stalled = self._move_t > c["stall_s"]
         if stalled and not self.stalled:

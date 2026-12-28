@@ -14,6 +14,9 @@ markers:
   0: {x: 0.05, y: 0.25, facing_deg: 0.0,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
   1: {x: 0.047, y: 0.946, facing_deg: 0.7,  center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces excavation
   2: {x: 0.591, y: -0.094, facing_deg: 90.7, center_z: 0.12, size_m: 0.18, sigma_m: 0.03}     # faces dump
+  # CALIBRATE: tag 3 (the owner adds it beside tag 2). The place below is made up and NOT used (placeholder) until 'Calibrate tags' measures it.
+  # Pairs 0+1 and 2+3: robot.yaml bots.testbot.ekf.tag_pairs.
+  3: {x: 1.29, y: -0.094, facing_deg: 90.7, center_z: 0.12, size_m: 0.18, sigma_m: 0.30, placeholder: true}     # faces dump  CALIBRATE
 boxes: []
 obstacles: []
 tasks: {}

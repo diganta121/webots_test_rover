@@ -147,6 +147,8 @@ class WorldMap:
     def markers_internal(self):
         out = {}
         for mid, m in self.L["markers"].items():
+            if m.get("placeholder"):                     # its place was never measured (arena file): not used until 'Calibrate tags' or a Setup edit
+                continue
             x, y = self.l2i(m["x"], m["y"])
             out[int(mid)] = dict(x=x, y=y, normal_yaw=self.yaw_from_display_heading(self.heading_l2d(m["facing_deg"])),
                                  center_z=m.get("center_z", 0.45), size_m=m.get("size_m", 0.40), sigma_m=m.get("sigma_m", 0.05))
@@ -238,6 +240,7 @@ class WorldMap:
     def set_marker(self, mid, x=None, y=None, facing_deg=None, **extra):
         m = self.L["markers"].setdefault(int(mid), dict(x=1.0, y=1.0, facing_deg=0.0, center_z=0.45, size_m=0.4, sigma_m=0.05))
         if x is not None or y is not None:
+            m.pop("placeholder", None)                   # the owner gave it a place
             dx, dy = self.l2d(m["x"], m["y"])
             m["x"], m["y"] = self.d2l(dx if x is None else x, dy if y is None else y)
         if facing_deg is not None:

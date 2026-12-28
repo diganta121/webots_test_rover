@@ -9,6 +9,7 @@ Where every document in this repository lives and what it is for. The friend's d
 | [`../README.md`](../README.md) | Overview, repo map and the current status line. |
 | [`../TODO.md`](../TODO.md) | Open work, owner decisions, what is done (with commits). |
 | [`../caterpillar_autonomy/ROVER_DAY.md`](../caterpillar_autonomy/ROVER_DAY.md) | The older first-run checklist for `main_real.py` (no ROS), in order (debug mode first), every step with Run / Expect / If not; uses `tools/rover_preflight.py` and `main_real.py --mode`. |
+| [`../caterpillar_autonomy/docs/TESTBOT.md`](../caterpillar_autonomy/docs/TESTBOT.md) | The small test bot: wiring, start, course in the room, and the changes of 2026-12-28 (position, tags). |
 | [`HANDOVER.md`](HANDOVER.md) | **Where the work stands (2026-12-25):** results, what we learned, the owner's facts and rules. |
 | [`../caterpillar_autonomy/START_HERE.md`](../caterpillar_autonomy/START_HERE.md), [`FIELD_TEST.md`](../caterpillar_autonomy/FIELD_TEST.md) | **Next rover session:** quick test, then the one-hour plan. |
 | [`../caterpillar_autonomy/ROVER_SH.md`](../caterpillar_autonomy/ROVER_SH.md) | **`rover.sh`: examples for every command and option.** |

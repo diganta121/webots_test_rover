@@ -22,6 +22,7 @@ class TagObs:
     corners_px: tuple = ()            # the four detected corners (image pixels), for the dashboard overlay
     agree: int = 1                    # how many preprocessing passes found this tag (multi-pass mode): the detection confidence
     cam_xyz: tuple = ()               # the tag centre in the CAMERA frame (x right, y down, z forward, m) from the pose solution: z is compared with the depth image
+    noise: float = 1.0                # how many times the usual noise this sighting has: picture edge, view angle (tag_guard.noise_factor; 1 while the guard is off)
 
 
 @dataclass

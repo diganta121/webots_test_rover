@@ -738,3 +738,25 @@ distance more than 5 % off 13 (0 / 2 / 4 / 7); lethal ground 12 (0 / 0 / 3 / 9);
 
 **Compare with this table only over 3 runs or more:** the same layout gives 0, 2 and 1 trips (easy3 2) or PASS and FAIL (easy 1, easy2 1).
 Logs: `logs/series_983a025/` in the main checkout (this computer, not in git).
+
+## 2026-12-28: test bot course, kinematic simulator demo (one run, uncommitted tree with unfinished map work)
+
+Watched by the owner. Settings: `bots.testbot`, flip_v, no rocks, motor vibration 0.3; runner and logs in `logs/sim_demo_20261228_drift/` (not in git).
+
+| | Result |
+|---|---|
+| Mission | 2 of 2 cycles dug and dumped (as the rover counted them) |
+| Position error against the simulator's truth | 0.16 m at the first dig; **up to 0.8 - 0.9 m** later, mostly driving away from the tags |
+| Map | walls drawn well inside the arena (owner's photo) |
+| Tag guard | refused single-tag fixes of 0.62 - 0.84 m that were right |
+| Claimed uncertainty | ±1.4 cm while 18 cm off |
+
+One run, not scored, not comparable with the Webots series. No conclusion yet whether today's changes made it worse than HEAD; that comparison is running.
+
+### 2026-12-28 23:35, visible Webots run `easy3:9x5|1` (label drift1228): FAIL
+Code: 46bb804 + uncommitted Phase 1 (before the review fixes); `tag_look`, `tag_guard`, `map_keep` on. This course runs **without LiDAR**, so the LiDAR
+drift fix and "lost / moved by hand" were not exercised.
+DONE at 438.5 s; 8 digs, 4 dumps (0.05 - 0.14 m off); no rock touched; 1 jam (2.4 s); position error mean 0.10 m, p95 0.26, max 0.39.
+**FAIL: the arm would touch a wall (config arm) at dig 7.** No run of the old code on this course yet, so it is not known whether the change causes it.
+The tag stop before the dump ran 4 times (13 - 18 s each) with the error already <= 0.09 m: no accuracy gain here. Its log line "position corrected by
+0.43 m" counted the skid while turning, not a correction.
