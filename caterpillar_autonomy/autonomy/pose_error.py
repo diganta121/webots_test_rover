@@ -9,6 +9,7 @@ SCALE_STD = {"enc": 0.05, "vio": 0.06, "vo": 0.08, "imu": 0.20, "cmd": 0.25}    
 FLOOR_STD = 0.04                                                                    # never better than this: tag placement, camera mount, delays (m)
 SLOPE_MIN, SLIDE_M_PER_RAD = math.radians(3.0), 0.9                                   # turning on a slope: 1-sigma slide per radian = 0.9 m x sin(tilt)
 YAW_STD = 0.035                                                                     # heading offset left after the tag fixes (rad)
+SHORT_M, SHORT_STEP = 2.0, 0.08     # one tag-to-tag stretch under 2 m changes the scale by 0.08 at most: 20 cm of fix error is 20 % of 1 m. CALIBRATE
 
 
 class PoseError:
@@ -114,15 +115,17 @@ class PoseError:
         if d_odo < 1.0 and sum(self._by.values()) < 3.0:        # still near the last start point (or, after a loop, back at it: start anew)
             return
         if d_odo >= 1.0:
-            self._learn(float(np.hypot(*(p - self._ref[0]))) / d_odo, (2.0 * max(sigma, 0.04) ** 2 + (0.03 * sum(self._by.values())) ** 2) / d_odo ** 2 + 0.02 ** 2)     # out and back: little left of a long drive
+            self._learn(float(np.hypot(*(p - self._ref[0]))) / d_odo, (2.0 * max(sigma, 0.04) ** 2 + (0.03 * sum(self._by.values())) ** 2) / d_odo ** 2 + 0.02 ** 2,     # out and back: little left of a long drive
+                        SHORT_STEP if d_odo < SHORT_M else math.inf)
         self._ref, self._by, self._wall_d = (p, self.odo.copy()), {}, 0.0
         self._start_wall(p, sigma, pose)
 
     def _start_wall(self, p, sigma, pose):
         self._wall_ref, self._wall_e = (p if pose is None else np.array(pose[:2], float), float(sigma)), None
 
-    def _learn(self, z, r):
-        """One measured true / odometry distance ratio with variance r. Only when one source drove (nearly) the whole stretch."""
+    def _learn(self, z, r, step=math.inf):
+        """One measured true / odometry distance ratio with variance r. Only when one source drove (nearly) the whole stretch.
+        step: the most the scale may change by it."""
         total = sum(self._by.values())
         src = max(self._by, key=self._by.get) if self._by else None
         if src is None or self._by[src] < 0.9 * total or not 0.4 < z < 2.2:
@@ -130,6 +133,8 @@ class PoseError:
         e = self.get(src)
         prior = e[1] if src in self.measured else max(e[1], 0.15 ** 2)      # nobody has measured this rover's wheels yet: believe the first real measurement
         k = prior / (prior + r)
+        if k * abs(z - e[0]) > step:
+            k = step / abs(z - e[0])        # also leaves the variance open, so the next stretches can confirm or take back
         e[0], e[1] = min(max(e[0] + k * (z - e[0]), 0.5), 2.0), (1.0 - k) * prior + 1e-5
         self.measured[src] = self.measured.get(src, 0) + 1
 

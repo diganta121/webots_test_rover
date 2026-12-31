@@ -15,6 +15,8 @@ Run one at a time; the PC ran out of memory on 2027-01-01.
 | timing log | cycle_time, zone_time, zone_bank | read it in a Webots run |
 | start lines (sources, old user settings) | start_lines, config_yaml | no_walls, terrain_attitude |
 | final bot profile and preflight | final_bot, comp_preflight, config_yaml | ROS start with --comp --bot final |
+| route trail after a big fix | route_trail_jump, terrain_hidden | Webots with a forced 1 m correction |
+| distance scale step | distance_scale_step, zone_pose | Webots with a wrong wheel radius |
 | camera mount step keeps floor values | cam_mount_checks, vo_scale_limit | self-test on the bot |
 | dig / dump points from the dashboard | zone_points, gui_split | click through the page; on the bot |
 | review fixes: rear camera, arm message | extra_failures, rear_process, hardware | unplug the rear camera and the arm board on the bot |
