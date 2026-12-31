@@ -18,7 +18,7 @@ class CompPreflightTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def load(self, arena, **extra):
-        return load_config(profile="hardware", overrides={"world": {"arena_file": arena}, "vision": {"tag_size_m": 0.18},
+        return load_config(profile="hardware", overrides={"world": {"arena_file": arena}, "vision": {"tag_size_m": 0.185},
                                                           "competition": {"no_walls": True}, "depth": {"enabled": True}, "features": {"lidar": True}, "mission": {"profiles": {"use": "cac10"}}, **extra})
 
     def test_field_arena_without_walls_is_a_go(self):

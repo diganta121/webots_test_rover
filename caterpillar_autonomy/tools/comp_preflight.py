@@ -25,7 +25,7 @@ def check(cfg):
         fails.append("the arena walls are used: start with --no-walls")
     if (comp.get("keep_in") or {}).get("enabled") or comp.get("keep_in_box"):
         warns.append("a keep-in limit from the arena size is on: not yet allowed by the judges (docs/NO_WALLS.md)")
-    if cfg.get("bot"):
+    if cfg.get("bot") not in (None, "", "final"):
         fails.append(f"the settings of another robot are loaded (bot {cfg['bot']!r})")
     world = getattr(cfg.get("_world"), "L", None) or {}
     start = (world.get("zones") or {}).get("start")

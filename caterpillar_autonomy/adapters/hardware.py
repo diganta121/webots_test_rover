@@ -413,6 +413,7 @@ class MechanismEsp32:
     def __init__(self, link, cfg=None, v2=False):
         self.link = link
         self.guard = None
+        self.board_actions = tuple(((cfg or {}).get("arm") or {}).get("board_actions") or ())     # OLD_ARM_ACTIONS the board does right itself
         if cfg is not None:
             from autonomy.arm.guard import ArmGuard
             self.guard = ArmGuard(cfg)
@@ -472,7 +473,7 @@ class MechanismEsp32:
         self.last_seq = seq
         why = ""
         if self.v2:
-            why = (f"the 4-DOF board would drive {action} to a pose of the old arm" if action in self.OLD_ARM_ACTIONS
+            why = (f"the 4-DOF board would drive {action} to a pose of the old arm" if action in self.OLD_ARM_ACTIONS and action not in self.board_actions
                    else self.guard.block() if self.guard is not None else "")
         if why:
             self.st = MechStatus("error", seq, action, f"REFUSED, nothing sent: {why}")
@@ -679,6 +680,12 @@ def _imu_line(alive, t_last, why, now):
     if not why and not alive:
         why = "no samples yet" if t_last is None else f"silent for {age} s"
     return dict(alive=bool(alive), age_s=age, why="" if alive else why)
+
+
+def needs_bno085(cfg):
+    """The board IMU on the Jetson I2C pins is wanted: on its own, or as the second one of imu.source fused."""
+    src = str(cfg["imu"].get("source", "")).lower()
+    return src in ("bno085", "bno08x") or (src == "fused" and str((cfg["imu"].get("fusion") or {}).get("primary", "")) == "bno085")
 
 
 DEFAULT_IMU_SOURCE = "bno055"               # when config has no imu.source (robot.yaml sets auto once the core wiring is in)
@@ -1250,7 +1257,7 @@ class HardwareIO:
                 self.imu_link.on_line = lambda s: self.stream.feed_line(s)
             except Exception as e:
                 self._problem(f"IMU link failed: {e!r}", "IMU")
-        if str(cfg["imu"].get("source", "")).lower() in ("bno085", "bno08x") and self._want("sensor"):
+        if needs_bno085(cfg) and self._want("sensor"):
             self.connect_bno085()
         if (cfg["features"]["mechanism"] or self.only) and self._want("mechanism"):
             self.connect_mechanism(h["mechanism_port"])

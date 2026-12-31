@@ -2238,6 +2238,30 @@ platforms:
 # `bash scripts/rover.sh up hw --bot testbot` or `python main_real.py --bot testbot`. On top of profiles.hardware, so all safety rules stay.
 # What the dashboard saves goes into the block `testbot:` of user_overrides.yaml, never into the rover's `hardware:`. docs/TESTBOT.md
 bots:
+  final:                       # the competition bot (owner 2027-01-01). Start: rover.sh up hw --comp --bot final. Own settings block "final:" in user_overrides.yaml
+    features: {imu: true, encoders: true, mechanism: true, lidar: true}
+    depth: {enabled: true}
+    robot: {wheel_radius_m: 0.08, track_width_m: 0.45}       # 16 cm wheels, 40 mm wide. 0.32 m between wheel centres; 0.45 = effective skid-steer track, CALIBRATE
+    lidar: {kind: rplidar}                                    # model unknown: CALIBRATE lidar_baud, mount
+    hardware: {lidar_baud: 256000}
+    imu: {source: fused, fusion: {primary: bno085}}           # RealSense IMU + BNO086 (same driver as BNO085), on the Jetson I2C pins
+    camera_rear: {enabled: true, pitch_deg: 10.0, yaw_deg: 180.0}      # "slight downward tilt": CALIBRATE all of camera_rear (self-test 'Rear camera')
+    vision: {tag_size_m: 0.185}
+    safety: {reverse_max_seen_m: 8.0}                         # owner 2027-01-01: reverse as far as the floor map measured the ground behind as good
+    arm: {board_actions: [DUMP]}                              # the board's DUMP only opens the gate servo (owner 2027-01-01): not an old arm pose
+    competition: {no_walls: true}
+    world: {arena_file: config/arena_2026_zones.yaml}         # EDIT on the day
+    memory: {dir: data_final, load_map: false}
+    mission:
+      mode: auto
+      cycles_total: 3
+      profiles: {use: cac10}
+      dump: {action_timeout_s: 45.0}                          # a dump takes about 30 s
+      zones:
+        enabled: true
+        excavation: {x_m: 7.45, y_m: -1.2, tol_m: 0.5}        # EDIT: metres from the START pose
+        dump: {x_m: 0.2, y_m: -2.4, tol_m: 0.3}               # EDIT
+        clock: {arm_dig_s: 30.0, arm_dump_s: 30.0}
   testbot:                     # small temporary bot (owner 2026-12-26): Delta2C LiDAR on the sensor ESP32 + FPV camera on a USB receiver, 2 motor channels (motor_esp32_test)
     stage: 5
     features: {imu: true, encoders: false, mechanism: false, lidar: true}       # imu: the BNO055 on the sensor board (found 2026-12-26)

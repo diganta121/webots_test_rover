@@ -26,7 +26,7 @@ hardware:
     wheel_radius_m: 0.0845     # CAD model of 2026-12-19; EDIT from the 2 m drive: new = old x (tape distance / distance the rover shows)
   vision:
     pass_mode: fallback        # 'all' took 69 ms per frame at 1280x720 on the laptop (14 fps), this takes 12 ms
-    tag_size_m: 0.18           # EDIT: ruler, black square edge
+    tag_size_m: 0.185          # EDIT: ruler, black square edge
   explorer:
     odom_source: fused         # Nav2 explorer: the setting all Webots runs of 2026-12-22 used
   camera:
