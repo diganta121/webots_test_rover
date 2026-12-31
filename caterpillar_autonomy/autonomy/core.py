@@ -2549,6 +2549,9 @@ class AutonomyCore:
         if tr is None or not self.ekf.initialised:
             return
         try:
+            far = float(((self.cfg.get("terrain") or {}).get("anchor") or {}).get("max_jump_m", 1.0))
+            if self.route is not None and (pre is None or math.hypot(self.ekf.x[0] - pre[0], self.ekf.x[1] - pre[1]) > far):
+                self.route.trail = []                        # in the old place: route.solve would open the moved craters under it
             if pre is None:
                 if self.lanes is not None:
                     self.lanes.pending = []                  # nobody knows where that was
