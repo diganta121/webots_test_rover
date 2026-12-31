@@ -43,6 +43,7 @@ class SafetySupervisor:
         self.lane_back = 0.0          # the core says so every tick: metres behind the tail that lie on the rover's own fresh track (lanes.py; odometry, no position)
         self._lane_back = 0.0         # ... as used in this cycle
         self.lane_max = float((cfg.get("lanes") or {}).get("reverse_max_m", 0.0) or 0.0)
+        self.rear_sure = False        # the core says so every tick: the position that map is read at was just confirmed by a tag (core._position_sure)
         self._rear_ok = False         # ... as used in this cycle (one answer counts for one cycle, so it can never be old)
         self.slow = None              # map3d: (t, points (N,2) robot frame, v_mps) remembered obstacles: a speed cap only, never a stop
         self.scan = None
@@ -72,6 +73,8 @@ class SafetySupervisor:
         lim = float(self.sc["reverse_max_work_m"] if work else self.sc["reverse_max_m"])
         if self._rear_ok:
             lim = max(lim, float(self.sc["reverse_max_seen_m"]))        # not blind: this run measured the ground behind (floor map)
+            if self.rear_sure:                                          # owner 2027-01-01: farther only when we are sure where that ground is
+                lim = max(lim, float(self.sc.get("reverse_max_sure_m", 0.0)))
         if self._lane_back > 0.0:                                       # owner 2026-12-25: up to 2 m on ground the body itself covered, never beyond that track
             lim = max(lim, min(self.lane_max, self.back_m + self._lane_back))
         return lim

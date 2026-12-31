@@ -2544,6 +2544,14 @@ class AutonomyCore:
         except Exception as e:                                              # noqa: BLE001
             self._terrain_fail("anchor", e)
 
+    def _position_sure(self, t):
+        """High confidence in where the floor map lies under the rover: small error claimed AND a tag confirmed the position lately."""
+        c = self.cfg["safety"].get("reverse_sure") or {}
+        if not self.ekf.initialised or self.ekf.pos_std > float(c.get("std_m", 0.15)):
+            return False
+        fixes = (f[0] for f in reversed(self.tag_fixes) if len(f) <= 6 or f[6])       # refused ones do not count
+        return t - next(fixes, -math.inf) <= float(c.get("tag_age_s", 30.0))
+
     def _behind_good(self, pose):
         """For reverse_leg.py: a function (metres) -> the floor map measured that much ground behind the tail as good, or None when it may not steer."""
         tr = self.terrain
@@ -2551,7 +2559,8 @@ class AutonomyCore:
             return None
         rb = self.cfg["robot"]
         p = (float(pose.x), float(pose.y), float(pose.yaw))
-        return lambda dist: tr.free_behind(p, float(rb["length_m"]), float(rb["width_m"]), float(dist))
+        short = float(self.cfg["safety"]["reverse_max_seen_m"])                      # farther than this the safety layer lets through only when sure
+        return lambda dist: (dist <= short or self._position_sure(self.t_prev or 0.0)) and tr.free_behind(p, float(rb["length_m"]), float(rb["width_m"]), float(dist))
 
     def _terrain_use(self, t):
         """Every tick: the speed cap from the ground class under and ahead of the rover (terrain.use.speed)."""
@@ -2564,6 +2573,7 @@ class AutonomyCore:
                 self._rear_free = bool(tr.use("safety") and tr.trusted(self) and tr.free_behind(
                     tuple(float(v) for v in self.ekf.x[:3]), float(rb["length_m"]), float(rb["width_m"]), 0.35))
             self.safety.rear_seen = self._rear_free
+            self.safety.rear_sure = self._position_sure(t)
             lane = self.lanes.mask(tr.emap) if self.lanes is not None and self.lanes.c["speed"] else None
             if tr.use("speed") and tr.trusted(self):
                 if t - self._tr_use_t >= 0.1:
