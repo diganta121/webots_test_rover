@@ -2544,6 +2544,15 @@ class AutonomyCore:
         except Exception as e:                                              # noqa: BLE001
             self._terrain_fail("anchor", e)
 
+    def _behind_good(self, pose):
+        """For reverse_leg.py: a function (metres) -> the floor map measured that much ground behind the tail as good, or None when it may not steer."""
+        tr = self.terrain
+        if tr is None or pose is None or not (tr.use("safety") and tr.trusted(self)):
+            return None
+        rb = self.cfg["robot"]
+        p = (float(pose.x), float(pose.y), float(pose.yaw))
+        return lambda dist: tr.free_behind(p, float(rb["length_m"]), float(rb["width_m"]), float(dist))
+
     def _terrain_use(self, t):
         """Every tick: the speed cap from the ground class under and ahead of the rover (terrain.use.speed)."""
         tr = self.terrain
@@ -3142,7 +3151,7 @@ class AutonomyCore:
                         planner=self.planner if sc.get("explore", True) else None, learned=learned, learned_views=views,
                         search_marker=learned, measured=self.yaw_src in ("imu", "imu-rate", "camera"),
                         wheel_fault=bool(f["encoders"] and self.health.state != "OK") or bool(f["imu"] and self.motion.valid and self.motion.stalled),
-                        ai=self._ai_ctx(t), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"), stop_source=self.safety.info.get("source", ""),
+                        ai=self._ai_ctx(t), behind=self._behind_good(pose_trusted), ext=self.ext, trail=self.trail, clearance=self.safety.info.get("clearance"), stop_source=self.safety.info.get("source", ""),
                         trav=self._steer_trav(), route=self._route_update(t, pose_trusted),
                         floor=self._floor_now if self.ext is not None else None)
         self._keep_in(t)

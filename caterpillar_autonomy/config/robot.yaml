@@ -34,6 +34,16 @@ mission:
   # tolerance, so each cycle digs a little further along the zone: the dig spot moves dig_shift_m sideways per cycle, perpendicular to
   # the start -> excavation line, alternating sides, clamped to +-dig_shift_max_m); dump is judged on distance alone (dump.tol_m).
   # Offsets are in the ARENA frame (internal x right / y up) from the start pose position. Waypoints z_dig_<n> / z_dump are generated.
+  reverse_dump:                # back the last stretch to the dump over ground the floor map measured as good (autonomy/reverse_leg.py). Off until a simulator run shows it. UNVERIFIED
+    enabled: false
+    targets: ["w:z_dump"]
+    max_m: 4.0                 # only from this near the dump
+    stop_m: 0.8                # the last metre is driven the usual way (final heading)
+    turn_max_deg: 60.0         # the dump at most this far off straight behind
+    align_deg: 12.0            # turn on the spot until within this, then back
+    speed_mps: 0.15
+    k_w: 1.2
+    w_max: 0.4
   zones:
     enabled: false
     excavation: {x_m: 3.0, y_m: 0.0, tol_m: 0.5}      # CALIBRATE: from the organisers' brief

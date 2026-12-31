@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from .reverse_leg import ReverseLeg
 from .lidar_proc import PathFollower, astar, line_free, rear_known_free, rear_on_trail, rear_seen_blocked
 from .mathutil import Pose2D, clamp, wrap
 from .native import NativeDrive
@@ -89,6 +90,7 @@ def make_ctx(**kw):
     d = dict(t=0.0, dt=0.05, obs=None, ds=0.0, dth=0.0, pose=None, hint_pose=None, marker=None,
              blocked=False, held=False, grid=None, map_ok=False, avoid_ok=False, fov=1.0, imu=False, wz=0.0, cam_fps=10.0,
              retrace=None, planner=None, learned=None, learned_views=(), search_marker=None, measured=False, wheel_fault=False, ai=None,
+             behind=None,                           # (m) -> True: the strip behind the tail of that length is good ground (reverse_leg.py)
              ext=None, trail=None,                  # ext: explorer.ExternalDrive (nav:=explorer) or None = the navigator drives itself
              clearance=None,                        # safety corridor clearance (m from the bumper) of the last command, None = not measured
              stop_source="",                        # which safety source held the rover last ("lidar", "depth", "depth_blind" = camera blind ...), "" = none
@@ -194,6 +196,7 @@ class Navigator:
         self.a, self.s = cfg["approach"], cfg["search"]
         self.tr = TargetTracker()
         self.follower = PathFollower(cfg)
+        self.reverse_leg = ReverseLeg(cfg)
         self.native = NativeDrive(cfg) if "explorer" in cfg else None      # explorer mode: our own driver on our route (native.py)
         self.hardware = cfg["profile"] == "hardware"
         self.mode = IDLE
@@ -587,6 +590,10 @@ class Navigator:
         if c.pose is not None:                                 # before the hand-over: Nav2 follows the route to this point too
             G = c.pose.to_world(tr.S)
             self.goal_w, self.goal_t = (float(G[0]), float(G[1])), c.t
+        back = self.reverse_leg.step(self.leg, self.target, d, beta, c.behind) if c.pose is not None and tr.src in ("map", "point") else None
+        if back is not None:
+            self._go(MAP, lambda: self._pre() + "backing to the dump over mapped ground")
+            return back
         if self._delegate(c, fresh, d):
             return self._external(c, d)
         if c.ext is not None and self._native_leg == self.leg and self._leg_open(c, fresh, d):
