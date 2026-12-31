@@ -219,6 +219,10 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
       <div class="small" style="margin:6px 0">The map is the arena seen from above. The default layout is the rulebook drawing (start zone top-left, x right, y down, metres).</div>
       <div class="row"><button onclick="world({op:'apply_start'})">Reset the pose estimate to the start pose</button></div>
       <div class="row"><button onclick="if(confirm('Reset all setup edits to the factory layout?'))world({op:'reset_layout'})">Reset layout</button></div></div>
+    <div class="card" style="margin-top:12px"><h2>Dig / dump points <span class="small">saved; refused while the mission runs</span></h2>
+      <div class="small" id="zonePts"></div>
+      <div class="row"><button onclick="setZonePoint({which:'dig',here:true})">Set dig to where the bot is</button><button onclick="setZonePoint({which:'dump',here:true})">Set dump to where the bot is</button></div>
+      <div class="small">Or choose "Set dig point" / "Set dump point" above the map and click. With the berm on, the dump point is the berm target (where the sand goes); "where the bot is" then means where the bucket would open.</div></div>
     <div class="card" style="margin-top:12px"><h2>Capture a tag position</h2>
       <div class="small">Put the rover on the start pose, turn it so the tag is in view, then capture: the tag's position is measured by the camera.</div>
       <div class="row"><select id="capId"></select><select id="capUse"><option value="start">rover is on the start pose</option><option value="ekf">use the current estimate</option></select><button class="acc" onclick="world({op:'capture_marker',id:+$('capId').value,use:$('capUse').value})">Capture</button></div></div>

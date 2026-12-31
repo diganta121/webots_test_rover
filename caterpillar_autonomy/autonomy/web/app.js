@@ -73,7 +73,7 @@ function buildOnce(s) {
 const LAY = {grid: true, scan: true, trail: true, slam: false, crumbs: false, learned: true, sigma: true, seen: false, tags: true, wp: true};
 document.querySelectorAll('[data-layer]').forEach(c => c.onchange = () => { LAY[c.dataset.layer] = c.checked; });
 const ED = {tool: 'select', sel: null, drag: null, moved: false};
-const TOOLS = [['select', 'Select / drag'], ['rock', '+ Rock'], ['crater', '+ Crater'], ['marker', '+ Tag'], ['wp', '+ Waypoint'], ['delete', 'Delete']];
+const TOOLS = [['select', 'Select / drag'], ['rock', '+ Rock'], ['crater', '+ Crater'], ['marker', '+ Tag'], ['wp', '+ Waypoint'], ['dig', 'Set dig point'], ['dump', 'Set dump point'], ['delete', 'Delete']];
 $('toolbar').innerHTML = TOOLS.map(t => `<button data-tool="${t[0]}" class="${t[0] == 'select' ? 'sel' : ''}">${t[1]}</button>`).join('');
 $('toolbar').onclick = e => { const t = e.target.dataset.tool; if (!t) return; ED.tool = t;
   document.querySelectorAll('#toolbar button').forEach(b => b.classList.toggle('sel', b.dataset.tool === t)); };
@@ -128,6 +128,8 @@ function drawMap(cv) {
   {const s = W.start; const [x, y] = px(s.x, s.y); if (LAY.sigma) { c.beginPath(); c.arc(x, y, Math.max(3, s.sigma_m * sc), 0, 7); c.strokeStyle = '#66bb6a88'; c.stroke(); }
     arrow(s.x, s.y, s.heading_deg, 0.45, '#66bb6a', 3); c.beginPath(); c.arc(x, y, 7, 0, 7); c.fillStyle = '#66bb6a'; c.fill(); c.fillStyle = '#fff'; c.fillText('start', x + 9, y - 6);
     if (ED.sel && ED.sel[0] == 'start') { c.strokeStyle = '#4da3ff'; c.strokeRect(x - 10, y - 10, 20, 20); } }
+  for (const [n, p] of Object.entries(W.zone_points || {})) { const [x, y] = px(p.x, p.y); c.strokeStyle = c.fillStyle = n == 'dig' ? '#ffee58' : '#ef5350';
+    c.beginPath(); c.moveTo(x, y - 8); c.lineTo(x + 8, y); c.lineTo(x, y + 8); c.lineTo(x - 8, y); c.closePath(); c.stroke(); c.font = '11px system-ui'; c.fillText(n, x + 10, y + 4); }
   if (W.target) { const [x, y] = px(W.target.x, W.target.y); c.strokeStyle = '#ff7043'; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 8, 0, 7); c.moveTo(x - 12, y); c.lineTo(x + 12, y); c.moveTo(x, y - 12); c.lineTo(x, y + 12); c.stroke(); c.lineWidth = 1; }
   if (W.truth) { const [x, y] = px(W.truth.x, W.truth.y); c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.moveTo(x - 6, y - 6); c.lineTo(x + 6, y + 6); c.moveTo(x + 6, y - 6); c.lineTo(x - 6, y + 6); c.stroke(); c.lineWidth = 1; }
   if (W.robot) { const r = W.robot, [x, y] = px(r.x, r.y); if (LAY.sigma && r.std) { c.beginPath(); c.arc(x, y, Math.max(4, r.std * sc), 0, 7); c.strokeStyle = '#4dd0e166'; c.stroke(); }
@@ -151,6 +153,7 @@ msc.addEventListener('mousedown', e => {
   if (ED.tool === 'rock' || ED.tool === 'crater') { world({op: 'add_obstacle', kind: ED.tool, x: wx, y: wy}); return; }
   if (ED.tool === 'marker') { const id = prompt('Tag ID to add / move here?', '3'); if (id !== null && id !== '') world({op: 'set_marker', id: +id, x: wx, y: wy, facing_deg: 0}); return; }
   if (ED.tool === 'wp') { world({op: 'add_waypoint', x: wx, y: wy}); return; }
+  if (ED.tool === 'dig' || ED.tool === 'dump') { setZonePoint({which: ED.tool, x: wx, y: wy}); return; }
   if (ED.tool === 'delete' && h) { if (h[0] === 'obs') world({op: 'del_obstacle', uid: h[1]}); else if (h[0] === 'marker') world({op: 'del_marker', id: +h[1]}); else if (h[0] === 'wp') world({op: 'del_waypoint', name: h[1]}); return; }
   ED.sel = h ? [h[0], h[1]] : null; ED.drag = h; ED.moved = false; showSel();
 });
@@ -205,6 +208,12 @@ function selApply() {
   else if (t === 'wp') { const nn = $('f_wname').value.trim(), hv = $('f_wh').value; world({op: 'set_waypoint', name: id, new_name: nn && nn !== id ? nn : undefined, x: v('x'), y: v('y'), heading_deg: hv === '' ? null : +hv, tol_m: v('tol'), pass_through: $('f_wpass').checked});
     if (nn && nn !== id) ED.sel = ['wp', nn]; }
 }
+// ---- excavation / dump points of the zone mission (autonomy/zone_points.py)
+function setZonePoint(a) { world({op: 'set_zone_point', ...a}).then(r => { if (!r || !r.ok) alert('The ' + a.which + ' point was not saved. The reason is in the Log tab.'); }); }
+function zoneRender() {
+  const z = (W && W.zone_points) || {};
+  $('zonePts').innerHTML = Object.keys(z).length ? Object.entries(z).map(([n, p]) => `<div>${n}: ${fmt(p.from_x)} m right, ${fmt(p.from_y)} m down from the start corner</div>`).join('') : 'no zone mission';
+}
 // ---- waypoints and routes (Setup tab; drawn on every map)
 const RCOL = ['#ffca28', '#4dd0e1', '#ba68c8', '#aed581', '#ff8a65'];
 function drawWaypoints(c, px, sc) {
@@ -245,7 +254,7 @@ async function worldLoop() {
   if (TAB === 'setup' || TAB === 'dash' || TAB === 'vis') {
     if (!ED.drag) { try { W = await getj('/api/world'); } catch (e) {} }
     if (TAB === 'dash') drawMap($('mapDash'));
-    else if (TAB === 'setup') { routeRender(); drawMap($('mapSetup')); const a = document.activeElement; if (!ED.drag && !(a && (a.id || '').startsWith('f_'))) showSel(); }
+    else if (TAB === 'setup') { routeRender(); zoneRender(); drawMap($('mapSetup')); const a = document.activeElement; if (!ED.drag && !(a && (a.id || '').startsWith('f_'))) showSel(); }
   }
   setTimeout(worldLoop, TAB === 'setup' ? 300 : 600);
 }

@@ -37,6 +37,8 @@ def world_extras(c):
         ex["search_goal"] = dict(x=pl["x"], y=pl["y"], kind=pl.get("kind"))
     cov = c.coverage
     sub = np.ascontiguousarray(cov.seen[::2, ::2])
+    from .zone_points import zone_points        # local import: zone_points imports the mission
+    ex["zone_points"] = zone_points(c.cfg)
     ex["seen"] = dict(res=cov.res * 2, x0=cov.x0, y0=cov.y0, shape=list(sub.shape), bits=base64.b64encode(np.packbits(sub.ravel()).tobytes()).decode("ascii"))
     return ex
 
@@ -54,6 +56,7 @@ def world_view(w, c, ex):
         x, y = w.i2d(tr[0], tr[1])
         d["truth"] = dict(x=x, y=y, heading_deg=w.display_heading_from_yaw(tr[2]))
     d["trail"] = [list(w.i2d(*p)) for p in c.trail[-300:]]
+    d["zone_points"] = {k: dict(p, y=H - p["y"]) for k, p in (ex.get("zone_points") or {}).items()}
     rt = ex.get("route")
     d["route_active"] = dict(rt) if rt else None
     if c.last_scan is not None and e.initialised and len(c.last_scan.xy):

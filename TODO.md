@@ -51,7 +51,7 @@ Dump 4 ended 0.49 m short (two tags, standing still). Found in it:
 
 **Phase 2: motor link and coordinates**
 - [ ] 🟡 Motor link USB or Wi-Fi (`--motor usb|wifi`, Connections tab); Wi-Fi for testing only; rover firmware stays USB — **blocked:** code work, small: `tcp://` motor ports already work (46bb804); no `--motor usb|wifi` flag and no switch in the Connections tab
-- [ ] 🟡 Dig / dump coordinates: shown from the start corner; "set to where the bot is", click on map, saved — **blocked:** code work, medium: `zones.dig_point` / `dump_point` exist in the config only; no "set to where the bot is" or map click for them
+- [x] 🟡 Dig / dump coordinates: shown from the start corner; "set to where the bot is", click on map, saved — **done** 2027-01-01 (`autonomy/zone_points.py`, map tools and two buttons); `tests/test_zone_points.py` and the page NOT run
 
 **Phase 3: setup modes and GUI**
 - [ ] 🟡 Workshop setup (guided, every step confirmed): connections, E-STOP / CH5, motor directions, LiDAR axes, IMU, camera mounts, PWM / drive, arm — **blocked:** code work, large: no guided workshop setup in the GUI (single self-tests exist)

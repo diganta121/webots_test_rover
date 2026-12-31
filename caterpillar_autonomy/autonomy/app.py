@@ -940,6 +940,9 @@ class App:
         w = self.cfg["_world"]
         op = a["op"]
         c = self.core
+        if op == "set_zone_point":                # dig / dump point of the zone mission: a setting, not a layout edit
+            from .zone_points import set_zone_point
+            return set_zone_point(self, a)
         if op == "set_marker":
             w.set_marker(a["id"], a.get("x"), a.get("y"), a.get("facing_deg"), sigma_m=a.get("sigma_m"), center_z=a.get("center_z"), size_m=a.get("size_m"))
         elif op == "del_marker":
