@@ -38,7 +38,7 @@ def zone_points(cfg):
 
 def set_zone_point(app, a):
     """a = dict(which="dig"|"dump", x, y in the display frame (map click)) or dict(which, here=True) (where the rover is). True when saved."""
-    from .config import set_path
+    from .app import set_path              # local import: app imports this module when the dashboard uses it
     cfg, c = app.cfg, app.core
     w, which = cfg["_world"], a.get("which")
 

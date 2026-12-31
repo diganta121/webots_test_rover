@@ -19,7 +19,7 @@ def fake_app(cfg, running=False, pose=(3.0, 2.0, 0.0), found=True):
     core = types.SimpleNamespace(mission=types.SimpleNamespace(running=running), pose_found=found,
                                  ekf=types.SimpleNamespace(initialised=True, x=list(pose), pos_std=0.05),
                                  _event=lambda *a, **k: events.append(a))
-    app = types.SimpleNamespace(cfg=cfg, core=core, lock=threading.RLock(), events=events)
+    app = types.SimpleNamespace(cfg=cfg, core=core, lock=threading.RLock(), events=events, profile="webots")
     app._persist = lambda path, value: App._persist(app, path, value)
     return app
 
@@ -45,6 +45,7 @@ class ZonePointTest(IsolatedTest):
 
     def test_wins_over_a_mission_profile(self):
         app = fake_app(config(use="cac10"))
+        self.assertEqual(apply_profile(app.cfg), "")                                    # as Mission does when the app starts
         self.assertTrue(set_zone_point(app, dict(which="dig", x=6.0, y=1.5)))
         self.assertTrue(set_zone_point(app, dict(which="dump", x=1.2, y=4.0)))           # berm on: the berm target
         cfg = config(use="cac10")
