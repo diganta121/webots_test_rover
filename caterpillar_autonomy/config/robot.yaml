@@ -2259,7 +2259,11 @@ bots:
   final:                       # the competition bot (owner 2027-01-01). Start: rover.sh up hw --comp --bot final. Own settings block "final:" in user_overrides.yaml
     features: {imu: true, encoders: true, mechanism: true, lidar: true}
     depth: {enabled: true}
-    robot: {wheel_radius_m: 0.08, track_width_m: 0.45}       # 16 cm wheels, 40 mm wide. 0.32 m between wheel centres; 0.45 = effective skid-steer track, CALIBRATE
+    camera: {source: realsense}
+    stage: 6                                                  # the whole mission with dig and dump
+    arena_edge: {walls: acrylic}                              # EDIT: solid if the walls are not clear
+    approach: {v_max_mps: 0.15}                               # raise in steps, a stop test before each; CALIBRATE
+    robot: {wheel_radius_m: 0.08, track_width_m: 0.45, v_max_mps: 0.15}       # 16 cm wheels, 40 mm wide. 0.32 m between wheel centres; 0.45 = effective skid-steer track, CALIBRATE
     lidar: {kind: rplidar}                                    # model unknown: CALIBRATE lidar_baud, mount
     hardware: {lidar_baud: 256000}
     imu: {source: fused, fusion: {primary: bno085}}           # RealSense IMU + BNO086 (same driver as BNO085), on the Jetson I2C pins

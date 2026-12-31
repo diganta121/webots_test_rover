@@ -30,6 +30,15 @@ class FinalBotTests(unittest.TestCase):
     def test_preflight_says_go(self):
         self.assertEqual(check(self.cfg)[0], [])
 
+    def test_missing_sensors_are_a_no_go_and_unmeasured_values_are_listed(self):
+        fails, warns = check(self.cfg)
+        self.assertTrue(any(w.startswith("not measured yet") and "wheel_radius" in w for w in warns), warns)
+        self.cfg["camera_rear"]["enabled"] = False
+        self.cfg["imu"]["source"] = "realsense"
+        fails = " | ".join(check(self.cfg)[0])
+        self.assertIn("rear camera is off", fails)
+        self.assertIn("not fused", fails)
+
     def test_fused_imu_connects_the_board_imu(self):
         self.assertTrue(needs_bno085(self.cfg))
 

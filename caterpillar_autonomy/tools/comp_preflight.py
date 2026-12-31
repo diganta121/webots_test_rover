@@ -55,7 +55,43 @@ def check(cfg):
         warns.append("the arm / dump mechanism is off: no sand, so only the travel points")
     if int(cfg["mission"].get("cycles_total", 0)) < 2:
         warns.append("fewer than 2 cycles planned: 600 points need 2")
+    if cfg.get("bot") == "final":
+        check_final(cfg, fails, warns)
     return fails, warns + list(cfg.get("_config_warnings") or [])
+
+
+def check_final(cfg, fails, warns):
+    """What the owner said the competition bot has (2027-01-01): two cameras, the RealSense IMU and a BNO086, an RPLIDAR."""
+    cam, rear, imu = cfg.get("camera") or {}, cfg.get("camera_rear") or {}, cfg.get("imu") or {}
+    if int(cfg.get("stage", 0)) < 6:
+        fails.append(f"stage {cfg.get('stage')}: the dig / dump mission needs stage 6")
+    if cam.get("source") != "realsense":
+        fails.append(f"the front camera is {cam.get('source')!r}, not the RealSense")
+    if not rear.get("enabled"):
+        fails.append("the rear camera is off (camera_rear.enabled)")
+    if str(imu.get("source")) != "fused" or str((imu.get("fusion") or {}).get("primary")) != "bno085":
+        fails.append("the two IMUs are not fused (imu.source: fused, imu.fusion.primary: bno085)")
+    if (cfg.get("lidar") or {}).get("kind") != "rplidar":
+        fails.append("the LiDAR kind is not rplidar")
+    if not rear.get("verified"):
+        warns.append("the rear camera's position is not measured (camera_rear.verified)")
+    if not (cfg.get("realsense_mount") or {}).get("x_verified"):
+        warns.append("the RealSense position is not measured (realsense_mount.x_verified)")
+    warns.extend("not measured yet: " + line for line in calibrate_lines())
+
+
+def calibrate_lines(path=os.path.join(ROOT, "config", "robot.yaml")):
+    """The lines of bots.final in robot.yaml that are still marked CALIBRATE or EDIT."""
+    out, inside = [], False
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("  final:"):
+                inside = True
+            elif inside and line.strip() and not line.startswith("    "):
+                break
+            elif inside and ("CALIBRATE" in line or "EDIT" in line):
+                out.append(" ".join(line.split()))
+    return out
 
 
 def main():
