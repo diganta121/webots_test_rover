@@ -30,20 +30,25 @@ def _end_all():
         w.join()
 
 
-def keep_alive(spin, alive, log, retries=20, wait_s=0.5):
-    """Call spin() while alive(). A raise is logged and spin() is tried again after a growing wait, at most `retries` times in all."""
-    fails = 0
+def keep_alive(spin, alive, log, retries=20, wait_s=0.5, quiet_s=30.0):
+    """Call spin() while alive(). A raise is logged and spin() is tried again after a growing wait, at most `retries` times in a row: after
+    quiet_s without a raise the count starts again."""
+    fails, since = 0, 0.0
     while alive():
         try:
             spin()
         except Exception as e:                           # noqa: BLE001
             if not alive():
                 return
+            if time.monotonic() - since >= quiet_s:
+                fails = 0
             fails += 1
             log(f"thread body failed ({fails}/{retries}): {e!r}")
             if fails > retries:
+                log(f"ERROR: thread body gave up after {fails} failures: the thread ends: {e!r}")
                 return
             time.sleep(min(wait_s * fails, 5.0))
+            since = time.monotonic()                     # the quiet time does not count our own wait
 
 
 class VisionWorker:

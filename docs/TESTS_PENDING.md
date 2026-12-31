@@ -15,6 +15,10 @@ Run one at a time; the PC ran out of memory on 2027-01-01.
 | timing log | cycle_time, zone_time, zone_bank | read it in a Webots run |
 | start lines (sources, old user settings) | start_lines, config_yaml | no_walls, terrain_attitude |
 | final bot profile and preflight | final_bot, comp_preflight, config_yaml | ROS start with --comp --bot final |
+| camera mount step keeps floor values | cam_mount_checks, vo_scale_limit | self-test on the bot |
+| dig / dump points from the dashboard | zone_points, gui_split | click through the page; on the bot |
+| review fixes: rear camera, arm message | extra_failures, rear_process, hardware | unplug the rear camera and the arm board on the bot |
+| review fixes: reverse budget, recovery hold, keep_alive, carried tags | review_recovery_reverse, review_fixes, reverse_leg, fail_recover, real_log_faults, webots_faults, tag_pairs | Webots doubt recovery |
 
 Also not run: Webots with LiDAR + depth + both cameras, --no-walls, easy / easy2 / easy3 x 3 seeds; colcon build from a clean copy; Python 3.10
 compile; ARM64 build. Known red: test_native supervisor hash (old); test_sim_missions does_not_give_up (no IMU).

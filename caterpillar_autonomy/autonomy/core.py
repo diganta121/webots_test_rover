@@ -1724,7 +1724,9 @@ class AutonomyCore:
 
     def _with_carried(self, tags, t, turning):
         """Doubt recovery only: a tag seen before the turn counts with the one in view now, moved by the odometry since (turned on the spot, so the
-        gyroscope carries it). Two tags then give place and heading, as if both were in one picture. Not from a picture taken in the turn."""
+        gyroscope carries it). Two tags then give place and heading, as if both were in one picture. Not from a picture taken in the turn.
+        One stored sighting is not a new witness in every later picture: it counts ekf.reinit_count times at most (what a large correction needs),
+        min_span_s apart, until the tag is really seen again."""
         rc = self.mission.recovery
         if not (rc.active and rc.kind == "doubt"):
             self._carry = {}
@@ -1733,16 +1735,20 @@ class AutonomyCore:
             return tags
         now, ac = tuple(self.hist.pose_at(float("inf"))), self.cfg["autonomy"]
         out, ids = list(tags), {o.id for o, _ in tags}
-        for i, (t0, o, m, odo) in self._carry.items():
+        need, gap = int(self.cfg["ekf"].get("reinit_count", 3)), float(guard_cfg(self.cfg)["min_span_s"])
+        for i, (t0, o, m, odo, used, last) in list(self._carry.items()):
             dx, dy, dth = between(odo, now)
             if i in ids or t - t0 > float(ac.get("doubt_carry_s", 30.0)) or math.hypot(dx, dy) > float(ac.get("doubt_carry_move_m", 0.1)):
                 continue
+            if used >= need or t - last < gap:
+                continue
+            self._carry[i] = (t0, o, m, odo, used + 1, t)
             px, py = o.p_robot[0] - dx, o.p_robot[1] - dy
             p = (math.cos(dth) * px + math.sin(dth) * py, math.cos(dth) * py - math.sin(dth) * px)
             out.append((dataclasses.replace(o, t=t, p_robot=p, range_m=math.hypot(*p), bearing=math.atan2(p[1], p[0]),
                                             normal_heading=wrap(o.normal_heading - dth)), m))
         for o, m in tags:
-            self._carry[o.id] = (t, o, m, now)
+            self._carry[o.id] = (t, o, m, now, 0, -math.inf)
         return out
 
     def _use_tags(self, raw, obs, delta, t, front=True):
@@ -2568,7 +2574,9 @@ class AutonomyCore:
         rb = self.cfg["robot"]
         p = (float(pose.x), float(pose.y), float(pose.yaw))
         short = float(self.cfg["safety"]["reverse_max_seen_m"])                      # farther than this the safety layer lets through only when sure
-        return lambda dist: (dist <= short or self._position_sure(self.t_prev or 0.0)) and tr.free_behind(p, float(rb["length_m"]), float(rb["width_m"]), float(dist))
+        sf = self.safety      # it counts the whole reverse run (back_m): when what is left of it no longer covers the rest, the leg is given up
+        return lambda dist: (dist <= sf.reverse_limit(False) - sf.back_m and (dist <= short or self._position_sure(self.t_prev or 0.0))
+                             and tr.free_behind(p, float(rb["length_m"]), float(rb["width_m"]), float(dist)))
 
     def _terrain_use(self, t):
         """Every tick: the speed cap from the ground class under and ahead of the rover (terrain.use.speed)."""

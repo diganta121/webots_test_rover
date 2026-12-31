@@ -92,6 +92,7 @@ class Recovery:
         self.gen = None
         self.kind = ""
         self.why = ""
+        self._paused = ""                 # kind of the manoeuvre that waits while an "exception" hold runs
         self.resume_state = None
         self.nav_begun = False
 
@@ -131,7 +132,7 @@ class Recovery:
         if self.active and kind == "jam" and self.kind not in JAM_NO_INTERRUPT + ("jam",):
             self._note(f"jam interrupts the running {self.kind} recovery: {why[:100]}")        # 6 of 21 jams were in a recovery or ran into one
             self.gen = None
-        elif self.active and (kind == self.kind or kind not in ("watchdog", "tilt", "exception")):
+        elif self.active and (kind in (self.kind, self._paused) or kind not in ("watchdog", "tilt", "exception")):
             return True                                         # already recovering: the maneuver is bounded, do not stack
         if self.total >= int(self._a("max_recoveries")):
             if not self._renew_budget(why):
@@ -151,13 +152,20 @@ class Recovery:
         self.total += 1
         self.by_kind[kind] = self.by_kind.get(kind, 0) + 1
         zone = getattr(ms, "zone", None)
+        if kind == "exception" and self.active:                 # hold only, then the running manoeuvre goes on where it was (not dropped halfway)
+            self._note(f"{kind} #{n} ({why[:120]}); holding the {self.kind} recovery; {self.total}/{self._a('max_recoveries')}", kind=kind, rung=n)
+            self._paused = self.kind
+            self.gen, self.kind = self._m_exception_then(self.kind, self.why, self.gen), kind
+            self.why = why
+            ms.enter_recover(t, f"{kind}: {why}"[:160])
+            return True
         gen = None if zone is not None and zone.no_more_tries(kind, n) else self._plan(kind, n, why)
         if gen is None:
             ms.skip_target(t, f"{kind} failed {n} times ({why})")
             return True
         if ms.state != ms.RECOVER:
             self.resume_state = ms.state
-        self.gen, self.kind, self.why, self.nav_begun = gen, kind, why, False
+        self.gen, self.kind, self.why, self.nav_begun, self._paused = gen, kind, why, False, ""
         ms.enter_recover(t, f"{kind}: {why}"[:160])
         return True
 
@@ -1318,6 +1326,12 @@ class Recovery:
             yield STOP
         self._note("the core runs again: resuming")
         return "resume"
+
+    def _m_exception_then(self, kind, why, gen):
+        """The exception hold on top of a running manoeuvre: stand still, then that manoeuvre goes on."""
+        yield from self._m_exception()
+        self.kind, self.why, self._paused = kind, why, ""
+        return (yield from gen)
 
     def _m_watchdog(self):
         wd = self.core.wd
