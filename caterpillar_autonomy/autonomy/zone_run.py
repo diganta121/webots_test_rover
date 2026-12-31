@@ -460,6 +460,9 @@ class ZoneRun:
         if w is None or spare < lim + float(L.c["detour_max_m"]) / v:
             return
         self.stop_cyc = n
+        if L.fresh(self.pose_std(), self.std_ok()):
+            self._note(f"no stop at the start tags: they were seen {L.way:.1f} m ago (position +-{self.pose_std():.2f} m)", "INFO")
+            return
         later = sum(1 for s in self.m.plan[self.m.idx:] if s.get("kind") == "excavate")          # the cycles after this one: not lost for a look nobody needs
         if self.clock["enabled"] and later and self.pose_std() <= self.std_ok() and spare < later * self.cycle_need() + float(self.clock["margin_s"]) + 15.0:
             self._note(f"no stop at the start tags: the time is needed for the next cycle and the position is known to +-{self.pose_std():.2f} m", "INFO")

@@ -10,7 +10,8 @@ import math
 from .mathutil import wrap
 
 DEFAULTS = dict(enabled=False, before_dump=True, want_tags=3, min_tags=2, detour_max_m=2.0, near_m=0.7, far_m=4.5, min_px=20.0, view_angle_deg=55.0, edge_deg=5.0,
-                every_m=6.0, every_turns=3.0, turn_deg=90.0, std_m=0.6, retry_m=1.5, goal_near_m=0.8, pictures=4, look_s=3.0, time_max_s=25.0)
+                every_m=6.0, every_turns=3.0, turn_deg=90.0, std_m=0.6, retry_m=1.5, goal_near_m=0.8, pictures=4, look_s=3.0, time_max_s=25.0,
+                fresh_m=0.0)
 
 
 def look_cfg(cfg):
@@ -82,6 +83,10 @@ class TagLook:
         if 0.0 < float(c["std_m"]) < std:
             return f"position only known to +-{std:.2f} m"
         return ""
+
+    def fresh(self, std, std_ok):
+        """The stop before a dump is not needed: a good look (either camera) within the last fresh_m metres and the position is still well known. 0 = off."""
+        return float(self.c["fresh_m"]) > 0.0 and self.t_good is not None and self.way <= float(self.c["fresh_m"]) and std <= std_ok
 
     # ---------------------------------------------------------------- geometry
     def _lens(self, cam):

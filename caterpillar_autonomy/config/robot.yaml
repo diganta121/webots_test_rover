@@ -2262,6 +2262,7 @@ bots:
         excavation: {x_m: 7.45, y_m: -1.2, tol_m: 0.5}        # EDIT: metres from the START pose
         dump: {x_m: 0.2, y_m: -2.4, tol_m: 0.3}               # EDIT
         clock: {arm_dig_s: 30.0, arm_dump_s: 30.0}
+        tag_look: {enabled: true, fresh_m: 2.0}             # no stop before a dump when the tags (front or rear camera) were seen in the last 2 m
   testbot:                     # small temporary bot (owner 2026-12-26): Delta2C LiDAR on the sensor ESP32 + FPV camera on a USB receiver, 2 motor channels (motor_esp32_test)
     stage: 5
     features: {imu: true, encoders: false, mechanism: false, lidar: true}       # imu: the BNO055 on the sensor board (found 2026-12-26)
