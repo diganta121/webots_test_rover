@@ -25,7 +25,7 @@ from .pose_error import DrawnWith, PoseError
 from .depth import DepthProcessor
 from .channels import Channel, PoseHistory, compose_pose, pts_to_now, to_now
 from .ekf import pair_yaw, tag_fix, tag_fix_with_yaw
-from .tag_guard import guard_cfg, heading_wrong, noise_factor, pair_sigma, tag_pairs
+from .tag_guard import between, flip_agrees, guard_cfg, heading_wrong, noise_factor, pair_sigma, tag_pairs
 from .tag_heading import TagHeading
 from .lanes import Lanes, settings as lane_settings
 from .explore import CoverageMap, SearchPlanner
@@ -129,6 +129,9 @@ class AutonomyCore:
         self.ekf = make_pose_filter(cfg, self._event)
         self.tag_fixes = collections.deque(maxlen=400)   # (capture t, x, y, yaw of the robot implied by the tag, range, tag id, went into the position): tag noise self-test
         self.tag_shift = np.zeros(2)       # sum of all position corrections by tags (m, arena axes): what a tag look changed
+        self._held_t = -math.inf          # latest picture whose tags would move the position and were not believed (recovery.py doubt)
+        self._carry = {}                  # doubt recovery: tag id -> (t, sighting, marker, odometry pose) of a tag seen before the rover turned
+        self._flips = []                  # claims of a large heading change (ekf.tag_guard, _flip_held)
         self._wall_shift = [0.0, 0.0]      # the same from the arena walls, since it was last reported
         self.manual_now = False            # the RC switch says manual in this step
         self._still_by = ""                                       # who says that the rover stands: "command" | "camera" (_heading_still)
@@ -1594,7 +1597,7 @@ class AutonomyCore:
     def _joint(self, t):
         """Zone mission with an IMU: tags correct position and heading together, the filter carries the heading's real uncertainty. With ekf.tag_guard also
         while idle: one update per tag counted 60 like pictures as 60 witnesses and walked the heading to what a bent pair said."""
-        return bool(self.tagh.c["enabled"] and (self.mission.zone.active or guard_cfg(self.cfg)["enabled"]) and not hasattr(self.ekf, "members") and self.f["imu"]
+        return bool(self.tagh.c["enabled"] and (self.mission.zone.active or (guard_cfg(self.cfg)["enabled"] and self.cfg["markers"])) and not hasattr(self.ekf, "members") and self.f["imu"]
                     and self.imu.fresh(t) and self.imu.world_yaw is not None)
 
     def _filter_step(self, t, dt, ds, dth, noise, dl):
@@ -1641,6 +1644,7 @@ class AutonomyCore:
         if not r["used"]:
             self._event(f"tag {ids} fix rejected by the gate", "DEBUG", "ekf")
             if r.get("held"):
+                self._held_t = t
                 self._held_event(ids, r["held"])
             if r["yaw"]:                                         # the direction of a far tag still turned the heading: the gyroscope goes on from there
                 self.imu.offset = wrap(float(self.ekf.x[2]) - self.imu.raw)
@@ -1648,6 +1652,7 @@ class AutonomyCore:
                 self._event_once("tagopen", f"tag {ids} does not fit the position again and again: the position is less sure than believed "
                                  f"(now +-{self.ekf.pos_std:.2f} m, heading +-{math.degrees(math.sqrt(self.ekf.P[2, 2])):.0f} deg)", "WARN", "ekf", 5.0)
             return
+        self._held_t = -math.inf
         self.imu.offset, self.imu.t_zero = wrap(float(self.ekf.x[2]) - self.imu.raw), t
         self.imu.drift_rate = self.tagh.drift.rate                                   # what stops and tags say about the drift
         o = min((q for q, _ in tags), key=lambda q: q.range_m)
@@ -1697,6 +1702,41 @@ class AutonomyCore:
             return face, 1, None                                                 # near and far off: our heading may be what is wrong
         return (q[0], q[1], face[2]), 1, None
 
+    def _flip_held(self, fyaw, t, gc):
+        """ekf.tag_guard: one picture does not replace a known heading with one far from it; several that agree do, as for a position jump."""
+        if not self.ekf.initialised or self.imu.offset is None or float(self.ekf.P[2, 2]) >= math.radians(gc["heading_known_deg"]) ** 2:
+            return False
+        if abs(wrap(fyaw - float(self.ekf.x[2]))) <= 2.0 * gc["agree_rad"]:
+            return False
+        if flip_agrees(self._flips, wrap(fyaw - self.imu.raw), t, gc, int(self.cfg["ekf"].get("reinit_count", 3))):
+            return False
+        self._event_once("flip", f"a tag picture turns the heading by {math.degrees(wrap(fyaw - float(self.ekf.x[2]))):+.0f} deg: not taken until "
+                         "several pictures agree", "INFO", "ekf", 5.0)
+        return True
+
+    def _with_carried(self, tags, t, turning):
+        """Doubt recovery only: a tag seen before the turn counts with the one in view now, moved by the odometry since (turned on the spot, so the
+        gyroscope carries it). Two tags then give place and heading, as if both were in one picture. Not from a picture taken in the turn."""
+        rc = self.mission.recovery
+        if not (rc.active and rc.kind == "doubt"):
+            self._carry = {}
+            return tags
+        if turning:
+            return tags
+        now, ac = tuple(self.hist.pose_at(float("inf"))), self.cfg["autonomy"]
+        out, ids = list(tags), {o.id for o, _ in tags}
+        for i, (t0, o, m, odo) in self._carry.items():
+            dx, dy, dth = between(odo, now)
+            if i in ids or t - t0 > float(ac.get("doubt_carry_s", 30.0)) or math.hypot(dx, dy) > float(ac.get("doubt_carry_move_m", 0.1)):
+                continue
+            px, py = o.p_robot[0] - dx, o.p_robot[1] - dy
+            p = (math.cos(dth) * px + math.sin(dth) * py, math.cos(dth) * py - math.sin(dth) * px)
+            out.append((dataclasses.replace(o, t=t, p_robot=p, range_m=math.hypot(*p), bearing=math.atan2(p[1], p[0]),
+                                            normal_heading=wrap(o.normal_heading - dth)), m))
+        for o, m in tags:
+            self._carry[o.id] = (t, o, m, now)
+        return out
+
     def _use_tags(self, raw, obs, delta, t, front=True):
         """Tag sightings of one picture (front or rear camera) -> start search / pose filter. raw: robot frame at capture time t; obs: robot frame of now."""
         gc = guard_cfg(self.cfg)
@@ -1725,6 +1765,8 @@ class AutonomyCore:
                     self._event_once(f"pair{pr[2]}", f"two tags in view ({pr[2][0]}, {pr[2][1]}, {pr[1]:.2f} m apart): heading from the pair "
                                      f"{math.degrees(pr[0]):.1f} deg", "INFO", "ekf", 30.0)
         joint, tags = self.start_fix is None and self.ekf.initialised and self._joint(t), []
+        turning = abs(self.motion.wz if self.motion.valid else self.w_prev) > float(gc["turn_wz"])
+        alone = len({o.id for o in raw if o.id in self.cfg["markers"]}) == 1
         for o0, o in zip(raw, obs):
             if self.ekf.initialised:
                 pre_pose = (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2]))
@@ -1749,6 +1791,14 @@ class AutonomyCore:
             if self.keep.lost is not None:                          # moved / lost: two tags together give the position, no single one is believed
                 self.keep.lost["tags"].add(o.id, o0.p_robot, o0.normal_heading, o0.range_m, self.hist.pose_at(t), t, o0.noise)
                 continue
+            if guard and turning and alone and self.ekf.initialised and float(self.ekf.P[2, 2]) < math.radians(gc["heading_known_deg"]) ** 2:
+                # a picture taken in a turn may be placed wrong (its time): one tag, however near, makes no large correction then
+                q = compose_pose(tag_fix_with_yaw(o0, m, wrap(float(self.ekf.x[2]) - delta[2])), delta)
+                d = math.hypot(q[0] - self.ekf.x[0], q[1] - self.ekf.x[1])
+                if d > float(gc["turn_m"]):
+                    self._event_once(f"turn{o.id}", f"tag {o.id} puts the rover {d:.2f} m off while it turns: one tag, not believed until it stops turning",
+                                     "INFO", "ekf", 5.0)
+                    continue
             if self.ekf.initialised:                                # plausibility: is the tag where the pose (before this fix) says it is?
                 self.pcheck.tag_seen(t, o, m, (float(self.ekf.x[0]), float(self.ekf.x[1]), float(self.ekf.x[2])), self.ekf.pos_std)
             if joint:
@@ -1770,7 +1820,7 @@ class AutonomyCore:
                 sp = math.hypot(self.ekf.tag_sigmas(o.range_m)[0], m.get("sigma_m", 0.05), o.range_m * math.sqrt(max(float(self.ekf.P[2, 2]), 0.0)))
                 self.ekf.update_pose(q, [sp, sp, 3.0])                  # 3 rad: says nothing about the heading
                 continue
-            if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"] and not (held and self.imu.offset is not None):
+            if self.f["imu"] and self.imu.raw is not None and o.range_m <= self.cfg["imu"]["offset_max_range_m"] and not (held and self.imu.offset is not None)                     and not (guard and self._flip_held(fyaw, t, gc)):
                 w = 1.0 if self.imu.offset is None else None
                 k_angle = o.noise * (1.0 if n_tags >= 2 or o.range_m <= gc["near_m"] else gc["face_k"])      # 1 while the guard is off
                 if not guard:
@@ -1811,7 +1861,45 @@ class AutonomyCore:
             elif zone_on:
                 self.ekf.P[:2, :2] -= self.pose_error.S
         if tags:
-            self._joint_tags(tags, t)
+            self._joint_tags(self._with_carried(tags, t, turning), t)
+        if (guard and pr is not None and not turning and self.ekf.initialised and self.start_fix is None and self.keep.lost is None
+                and not self.tagcal.active and not (self.f["imu"] and self.imu.holding)):
+            self._unstick([(o0, o) for o0, o in zip(raw, obs) if o0.id in pr[2]], pr[0], delta, t, gc)
+
+    def _unstick(self, two, yaw, delta, t, gc):
+        """ekf.tag_guard: two tags and the filter have disagreed for too long (TagGuard.stuck): the filter takes what the tags say. yaw: the pair's heading
+        at picture time. At least one of the two is clear of the picture edge and neither is far into it: two edge tags bent alike agree with each other."""
+        noise = [o0.noise for o0, _ in two]
+        if len(two) != 2 or min(noise) > gc["jump_noise_max"] or max(noise) > gc["stuck_noise_max"]:
+            return
+        if any(o.range_m > self.cfg["ekf"]["tag_max_range_m"] for _, o in two):
+            return
+        a, b = (self.cfg["markers"][o0.id] for o0, _ in two)
+        if abs(math.dist(two[0][0].p_robot, two[1][0].p_robot) - math.hypot(a["x"] - b["x"], a["y"] - b["y"])) > gc["stuck_fit_m"]:
+            return
+        self._guard_sees()
+        g = getattr(self.ekf, "guard", None)
+        if g is None:
+            return
+        at = [compose_pose(tag_fix_with_yaw(o0, self.cfg["markers"][o0.id], yaw), delta) for o0, _ in two]
+        w = [1.0 / k ** 2 for k in noise]
+        x, y = (sum(k * q[i] for k, q in zip(w, at)) / sum(w) for i in (0, 1))
+        z = (x, y, wrap(yaw + delta[2]))
+        if not g.stuck(z, self.ekf.x, t):
+            return
+        pre = self.ekf.x.copy()
+        o = min((o for _, o in two), key=lambda q: q.range_m)
+        sp = self.ekf.tag_sigmas(o.range_m)[0] * max(noise)
+        for f in (getattr(self.ekf, "members", None) or {0: self.ekf}).values():
+            f._reset_to(z, np.diag([sp * sp, sp * sp, math.radians(3.0) ** 2]))
+            f.guard.solid()
+            f.reinits += 1
+            f.last_tag_t = t
+        if self.f["imu"] and self.imu.raw is not None:
+            self.imu.offset, self.imu.t_zero = wrap(float(self.ekf.x[2]) - self.imu.raw), t
+        self._event(f"two tags have put the rover {math.hypot(x - pre[0], y - pre[1]):.2f} m from where it was believed for {gc['stuck_s']:g} s: "
+                    "their position is taken", "WARN", "ekf")
+        self._tag_used(o, t, z[0], z[1], z[2], pre, self.mission.zone.active)
 
     def _tag_used(self, o, t, fx, fy, fyaw, pre, zone_on, solid=True):
         """A tag fix went into the filter (pre = the pose before it): tell everything that was placed with the old pose. solid: two tags or a near one."""
@@ -3077,6 +3165,7 @@ class AutonomyCore:
         self.mission.recovery.dither_sample(t, raw.v, raw.w)     # the navigator's commanded v, w, before safety (recovery.py dither)
         if self.ekf.initialised and self.keep.lost is None:
             self.mission.recovery.lost_sample(t, self.ekf.pos_std, t - self.ekf.last_tag_t)   # lost pose: spin and find a marker (recovery.py lost)
+            self.mission.recovery.doubt_sample(t, t - self._held_t, self.safety.info.get("limit", ""))     # held, place doubted: a second tag
         if self.ext is not None:
             self.ext.idle(t)             # no-op when the navigator delegated this tick
             raw = self._sensor_watch(t, raw)

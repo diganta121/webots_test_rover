@@ -130,7 +130,7 @@ mission:
       min_cycles: 2            # these are tried as long as there is any hope; a later one only with margin_s to spare
       margin_s: 20.0
       leg_s: 0.0               # one way out or back; 0 = from the distance and approach.v_max_mps, then as measured in the run
-      arm_dig_s: 60.0          # owner 2026-12-25: a dig takes about a minute on the real rover. Before (GUESS 24): autonomy/arm run on the simulated arm with the arm.* placeholders took 24.1 s for a scoop ...
+      arm_dig_s: 30.0          # owner 2026-12-31: one EXCAVATE = 3 scoops, 30 s (2026-12-25: 60). Before (GUESS 24): autonomy/arm run on the simulated arm with the arm.* placeholders took 24.1 s for a scoop ...
       arm_dump_s: 12.0         # GUESS: ... and 11.5 s for a dump
       hold_sim: true           # simulators only: a scoop / dump takes at least this long (their arm answers after 2 - 4 s). Never on the rover
   # MISSION PROFILES: `use` names one block, which is laid over `mission:` when the mission is built (it wins over user_overrides.yaml: change the block, or use: null).
@@ -521,6 +521,12 @@ ekf:                           # pose filter (the section keeps its old name)
     jump_noise_max: 1.8        # a sighting noisier than this (edge, angle) cannot confirm a large correction
     pair_floor_m: 0.15         # a heading from two tags is used down to this distance apart; under pair_min_baseline_m it counts as worse
     heading_known_deg: 20.0    # heading std below this: one tag's position comes from the rover's own heading
+    turn_wz: 0.2               # turning faster than this (rad/s) ...
+    turn_m: 0.2                # ... one tag alone, however near, may not ask for a correction larger than this
+    stuck_m: 0.35              # two tags this far from the filter ...
+    stuck_s: 5.0               # ... for this long on end, not turning: their position is taken
+    stuck_noise_max: 3.0       # neither of the two noisier than this (and one at most jump_noise_max) ...
+    stuck_fit_m: 0.08          # ... and they are seen as far apart as the arena file says, within this (a bent picture does not get that right)
   uncertainty:                 # the claimed position error must not be smaller than the real one (pose_error.py). ON in profiles.hardware. UNVERIFIED on the rover
     turn_m_per_rad: 0.0        # a turn may slide the rover this much sideways per radian: added to the uncertainty until the next tag fix. 0 = off. CALIBRATE
     map_floor: false           # a scan match makes the position no surer than it was when that part of the map was drawn
@@ -1234,6 +1240,9 @@ lidar:
   map_max_std_m: 1.0e+9        # only add scans to the map while the pose std is below this (rover: 0.30)
   map_max_wz_rad_s: 1.0e+9     # ... and the rover turns slower than this (rover: 0.6; scans are deskewed, but pivots still smear)
 autonomy:                      # recovery.py: what happens when something falls apart
+  exception_max_s: 2.0         # the core raising longer than this = fault
+  exception_clear_s: 2.0       # this long without an exception before the mission goes on
+  exception_retries: 3         # times per mission step
   mode: competition            # competition = bounded recovery ladders, never stop for a human (interventions cost points) | debug = fault and wait (old behaviour)
   max_recoveries: 20           # in use at once (run total minus refunds); over it the mission faults as in debug mode
   max_renewals: 3              # budget spent: renew it (clear per-step counters + tilt keep-outs) this many times per run before the mission faults; 0 = fault at once
@@ -1277,6 +1286,10 @@ autonomy:                      # recovery.py: what happens when something falls 
   rescan_explore_m: 0.8        # ... forward distance between laps (>= search.spot_reset_m so the spin cap counts a new spot; the safety supervisor still decides)
   pose_skip_after: 2
   look_around_deg: 360.0       # stuck / no path: spin on the spot up to this much looking for a marker (a tag fix corrects the pose); stops at the first tag
+  doubt_hold_s: 5.0            # held by the safety check while a tag that is not believed puts the rover elsewhere: turn for a second tag
+  doubt_retries: 2             # times per mission step
+  doubt_carry_s: 30.0          # ... a tag seen before the turn still counts this long
+  doubt_carry_move_m: 0.1      # ... and only while the odometry says the rover stayed this close
   clear_map_after_n: 3         # no path: from the n-th failure at a step, forget the learned map near the rover (stale phantoms from pose drift) and look around
   clear_map_free_logodds: -0.4  # cleared cells get this log-odds (negative = weakly known free so the back-off may reverse; 0 = unknown, the back-off then refuses)
   clear_map_radius_m: 2.5      # ... within this radius (layout obstacles and tilt keep-outs stay)
@@ -1317,7 +1330,7 @@ sim_real:                      # REALISTIC WEBOTS MODE (2026-12-25): healthy but
   cycles: 3                    # what a real-... case runs unless told otherwise (owner 2026-12-25: 3 full cycles in 600 s) ...
   limit_s: 600.0               # ... the rover's own time bank (mission.zones.limits.run_s) gets the same number
   arm:                         # standing still while the arm works, per scoop and per dump; from our own arm simulation with the speeds of `arm.dig` / `arm.dump`
-    dig_s: 60.0                # owner 2026-12-25: a dig takes about a minute on the real rover (= mission.zones.clock.arm_dig_s; before: 24.0 from our arm simulation)
+    dig_s: 30.0                # owner 2026-12-31: one EXCAVATE = 3 scoops, 30 s (= mission.zones.clock.arm_dig_s; before: 24.0 from our arm simulation)
     dump_s: 11.5               # GUESS: tests/test_arm.run_dig; the arm lengths there are placeholders, never timed on the rover
   mount:                       # true mount minus configured mount, front and rear camera each; size from .. to, random sign
     pitch_deg: [1.0, 2.0]      # [real] 2 deg between two days
@@ -2389,6 +2402,9 @@ profiles:
       # A dead motor link (USB pulled, board reset) is reopened on the SAME port, in the background, while the rover is held at zero.
       motor_boot_s: 1.6        # wait after opening the port: it resets an ESP32 dev board (first connect and every reconnect)
       motor_reconnect_s: 1.0   # wait before the first reconnect try; doubles after each failed try
+      mechanism_boot_s: 1.6
+      mechanism_reconnect_s: 1.0
+      mechanism_reconnect_max_s: 8.0
       motor_reconnect_max_s: 8.0   # longest wait between tries
       mechanism_port: auto
       # LiDAR ESP32 (Delta2C-PRO_D_V001 sketch): COM port at 921600, or tcp://HOST:8888 over Wi-Fi.

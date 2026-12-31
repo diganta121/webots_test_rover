@@ -327,8 +327,9 @@ class BrainNode(Node):
         ex = SingleThreadedExecutor()
         ex.add_node(self.fast)
         try:
-            while self._fast_run and rclpy.ok():
-                ex.spin_once(timeout_sec=0.1)
+            from autonomy.workers import keep_alive      # one bad message must not stop state and IMU for the rest of the run
+            keep_alive(lambda: ex.spin_once(timeout_sec=0.1), lambda: self._fast_run and rclpy.ok(),
+                       lambda m: self.get_logger().error("state / IMU " + m))
         except (KeyboardInterrupt, ExternalShutdownException):
             pass
         except Exception as e:                           # noqa: BLE001  no state and no IMU any more: ros_io calls both stale and the rover holds

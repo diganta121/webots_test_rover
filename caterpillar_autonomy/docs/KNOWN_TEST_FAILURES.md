@@ -156,3 +156,12 @@ mean limiting manual driving in the motor firmware: the owner's decision.
 | test_learned_map `..._with_slam_on_...` | passed on 983a025, 0.879 of 0.9 on a loaded machine: loop closure has a time budget | TEST: `runtime.deterministic`; limits unchanged, seeds 1 - 3 pass | fixed |
 | test_review_fixes yaw scale, test_telemetry stvl, test_auth | - | - | pass |
 | test_fuzz_stop_memory `test_case_30_...` | a person reverses into the rock by hand (Group H) | none | open, owner decides |
+
+## 2026-12-31: learned_map garage (0.755 / 0.713), testbot tag distances, test bot start fault
+- Two causes of the garage failures, both from c1474ef switching things on in `profiles.webots`: (1) `map_keep.draw_args` (trust, overwrite limit)
+  applied to the depth camera's pseudo-scan: fixed, LiDAR only now. (2) `core._joint` uses the joint tag / heading mode while idle whenever
+  `ekf.tag_guard` is on, also in a world with no tags: **open** (patch for `core.py`: `... or (guard_cfg(self.cfg)["enabled"] and self.cfg["markers"])`).
+  With (1) alone 2 tests stay red (run 2 FAULT 'target not found'; 0.829 of 0.9). With (1) + (2), patched in memory, all 3 GarageRunTests pass.
+- testbot_course: the test still expected the old tag places (tags 1-2: 0.89 m, now 1.17 m). 19 tests OK.
+- Test bot start fault 'tags do not stand as the arena file says': `imu.yaw_scale: 0.8096` on the (exact) simulated IMU, reproduced; without it the
+  start works. A wrong setting, not a code bug. The owner's file in this checkout no longer has it.

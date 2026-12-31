@@ -142,7 +142,7 @@ class TwoTagTests(IsolatedTest):
         p[2] = (p[2][0] - 0.2, p[2][1] + 0.15)
         bad = self.look(c, p).solve((1.0, 0.5, math.pi))["bad"]
         self.assertIn("measured", bad)
-        self.assertIn("arena file 0.89 m", bad)
+        self.assertIn("tags 1-2 measured 0.95 m, arena file 1.17 m", bad)
 
     def test_sliding_while_turning_does_not_move_the_tags(self):
         """The rover slides 0.4 m that the odometry never learns of (no encoders): first one tag alone, then the other, then both in one picture."""

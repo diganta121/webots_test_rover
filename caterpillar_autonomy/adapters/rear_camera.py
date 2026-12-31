@@ -8,6 +8,7 @@ The core uses them like the front camera's (autonomy/rear_tags.py). A missing or
 import base64
 import copy
 import glob
+import multiprocessing
 import os
 import threading
 import time
@@ -146,3 +147,75 @@ class RearCamera:
         self._run = False
         self._th.join(timeout=1.0)
         self.cam.close()
+
+
+def _child(cfg, pipe, factory):
+    """The rear camera's own process: its own interpreter, so the tag search never holds up the motor loop."""
+    rear = None
+    try:
+        rear = factory(cfg, log=lambda s: pipe.send(("log", s)))
+        parent = multiprocessing.parent_process()
+        while (parent is None or parent.is_alive()) and not (pipe.poll(0.02) and pipe.recv() == "stop"):
+            aux = {}
+            rear.fill(aux)
+            if aux:
+                pipe.send(("aux", aux))
+    except (BrokenPipeError, EOFError, KeyboardInterrupt):
+        pass
+    except Exception as e:                                              # noqa: BLE001
+        try:
+            pipe.send(("log", f"rear camera off: {e}"))
+        except OSError:
+            pass
+    finally:
+        if rear is not None:
+            rear.close()
+
+
+class RearCameraProcess:
+    """RearCamera in a process of its own, with the same fill() / close(). A dead process is started again; old sightings are dropped with it."""
+
+    def __init__(self, cfg, log=print, factory=RearCamera, retry_s=2.0):
+        self.cfg, self.log, self.factory, self.retry_s = cfg, log, factory, float(retry_s)
+        self.aux, self.proc, self.pipe, self._next = {}, None, None, 0.0
+        self._start()
+
+    def _start(self):
+        ctx = multiprocessing.get_context("spawn")                      # fork would copy the parent's threads' locks
+        self.pipe, child = ctx.Pipe()
+        plain = {k: self.cfg[k] for k in ("camera", "camera_rear", "vision", "hardware", "markers", "vo") if k in self.cfg}
+        self.proc = ctx.Process(target=_child, args=(plain, child, self.factory), daemon=True, name="rear-camera")
+        self.proc.start()
+        child.close()
+
+    def fill(self, aux):
+        """Called every control cycle; never blocks."""
+        try:
+            while self.pipe.poll():
+                kind, val = self.pipe.recv()
+                if kind == "log":
+                    self.log(val)
+                else:
+                    self.aux.update(val)
+        except (EOFError, OSError):
+            pass
+        if not self.proc.is_alive():
+            if not self._next:
+                self.aux, self._next = {}, time.monotonic() + self.retry_s
+                self.log(f"rear camera process ended: starting it again in {self.retry_s:.0f} s")
+            elif time.monotonic() >= self._next:
+                self._next = 0.0
+                self.pipe.close()
+                self._start()
+        aux.update(self.aux)
+        self.aux.pop("rear_jpg", None)                                  # the picture goes out once
+
+    def close(self):
+        try:
+            self.pipe.send("stop")
+        except OSError:
+            pass
+        self.proc.join(timeout=2.0)
+        if self.proc.is_alive():
+            self.proc.terminate()
+        self.pipe.close()

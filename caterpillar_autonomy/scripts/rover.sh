@@ -4,7 +4,7 @@
 #
 #   bash scripts/rover.sh check
 #   bash scripts/rover.sh build
-#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav explorer|native|nav2] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale] [--floor-map record|steer]
+#   bash scripts/rover.sh up <sim|webots|hw|monitor> [--nav explorer|native|nav2] [--world NAME] [--no-rviz] [--no-gui] [--stage N] [--max-pwm N] [--no-server] [--ai MODEL] [--headless] [--no-dashboard] [--allow-stale] [--floor-map record|steer] [--comp]
 #   bash scripts/rover.sh status
 #   bash scripts/rover.sh probe <check|mission|nav2|rates|kill --node X>     test a running stack (it MOVES the rover)
 #   bash scripts/rover.sh down
@@ -549,7 +549,7 @@ PY
 cmd_up() {
   local mode="${1:-}"; shift || true
   case "$mode" in sim|webots|hw|monitor) ;; *) die "usage: rover.sh up <sim|webots|hw|monitor> [options]" ;; esac
-  local nav=explorer rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false floor_map=
+  local nav=explorer rviz=true gui=true server=true stage="" maxpwm="" ai="" headless=false web=true world=lunar_arena stale_ok=false floor_map= comp=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --nav) nav="${2:-}"; shift 2 ;;
@@ -565,6 +565,7 @@ cmd_up() {
       --max-pwm) maxpwm="${2:-}"; shift 2 ;;
       --no-walls) export CATERPILLAR_NO_WALLS=1; shift ;;    # competition run: the arena walls are used for nothing
       --bot) export CATERPILLAR_BOT="${2:-}"; shift 2 ;;     # hw: another robot of robot.yaml bots:, e.g. testbot
+      --comp) comp=true; export CATERPILLAR_NO_WALLS=1; shift ;;   # competition start: no walls, and tools/comp_preflight.py must say GO
       --ai) ai="${2:-}"; shift 2 ;;                 # run the AI advisor here: --ai ollama:qwen2.5vl:3b | mock
       *) die "unknown option: $1" ;;
     esac
@@ -596,6 +597,9 @@ cmd_up() {
   require_fresh_build "$stale_ok"
   source_ros
   require_cv
+  if [ "$comp" = true ]; then
+    python3 "$STACK_DIR/tools/comp_preflight.py" || die "Competition preflight: NO-GO (see above). Nothing was started."
+  fi
   if [ "$nav" = explorer ] && [ "$mode" != monitor ]; then
     explorer_summary "$mode" "${stage:--1}" "$floor_map" || die "The explorer cannot start with this config (see above). Nothing was started."
     [ -n "$floor_map" ] && warn "--floor-map $floor_map: for THIS run only, nothing is saved. UNVERIFIED on the real rover."

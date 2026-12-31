@@ -14,7 +14,8 @@ from .mathutil import wrap
 
 DEFAULTS = dict(enabled=False, step_m=0.10, jump_m=0.5, near_m=1.5, agree_m=0.35, agree_rad=0.25, window_s=6.0, min_span_s=0.3, forget_m=1.5, face_k=4.0,
                 edge_from=0.35, edge_k=3.0, view_k=0.5, noise_max=6.0, jump_noise_max=1.8, pair_floor_m=0.15, heading_known_deg=20.0,
-                unsure_k=1.5, unsure_m=1.0)
+                unsure_k=1.5, unsure_m=1.0,
+                turn_wz=0.2, turn_m=0.2, stuck_m=0.35, stuck_s=5.0, stuck_noise_max=3.0, stuck_fit_m=0.08)
 
 
 def guard_cfg(cfg):
@@ -55,6 +56,14 @@ def heading_wrong(dy, sigma, var, c, jumps=False):
     return abs(dy) > max(3.0 * math.sqrt(sigma * sigma + var), 0.0 if jumps else 2.0 * c["agree_rad"])
 
 
+def flip_agrees(run, offset, t, c, need):
+    """A large change of the IMU heading offset. run: [(picture time, offset)] of the last claims, changed in place. True when `need` pictures (and most of
+    the recent claims) say the same. The offset does not change when the rover turns, so no odometry is needed."""
+    run[:] = [r for r in run if 0.0 <= t - r[0] <= c["window_s"] and r[0] != t][-23:] + [(t, offset)]      # one claim per picture
+    same = [tt for tt, o in run if abs(wrap(o - offset)) <= c["agree_rad"]]
+    return len(same) >= need and 2 * len(same) > len(run) and max(same) - min(same) >= c["min_span_s"]
+
+
 def pair_sigma(o1, o2, baseline, min_baseline):
     """Heading error (rad) from two tags' positions: what each position is off across the line between them. Tags nearer together than
     ekf.pair_min_baseline_m are not left out; their heading counts as worse. One tag bent farther than the other tilts the line, so here the noise
@@ -86,6 +95,27 @@ class TagGuard:
     def reset(self):
         self.solid()
         self.run = []                         # (picture time, claimed pose, odometry pose)
+        self.doubt = []                       # the same, of two-tag pictures that disagree with the filter (stuck)
+
+    def stuck(self, z, x, t):
+        """Two tags put the rover at z, the filter has it at x. True when they have said so, stuck_m or more apart, for stuck_s on end: the usual updates
+        did not get there (they can turn the heading instead, or a tag near the picture edge may not confirm a jump), so the tags are to be taken."""
+        c = self.c
+        if math.hypot(z[0] - x[0], z[1] - x[1]) < c["stuck_m"] or (self.doubt and t - self.doubt[-1][0] > 2.0):
+            self.doubt = []
+            if math.hypot(z[0] - x[0], z[1] - x[1]) < c["stuck_m"]:
+                return False
+        self.doubt.append((t, np.array(z, float), self.odo))
+        while len(self.doubt) > 1 and t - self.doubt[1][0] >= c["stuck_s"]:
+            self.doubt.pop(0)
+        if t - self.doubt[0][0] < c["stuck_s"]:
+            return False
+        now = [q if o is None or self.odo is None else compose_pose(q, between(o, self.odo)) for _, q, o in self.doubt]
+        same = sum(math.hypot(q[0] - z[0], q[1] - z[1]) <= c["agree_m"] and abs(wrap(q[2] - z[2])) <= c["agree_rad"] for q in now)
+        if same < 0.8 * len(now):
+            return False
+        self.doubt = []
+        return True
 
     def solid(self):
         """Two tags or a near one have spoken: single far tags may move the pose by jump_m again."""

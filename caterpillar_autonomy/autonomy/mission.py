@@ -394,6 +394,8 @@ class Mission:
 
     def fault(self, why, t, kind=None):
         """kind: the fault class (recovery.KINDS). In competition mode a recovery ladder may take over instead; no kind = always a fault."""
+        if kind is None and why.startswith("core exception:"):
+            kind = "exception"               # competition mode: held, and on again when the core runs (recovery.py)
         if self.zone.on_fault(why, t, kind):
             return
         if kind and self.recovery.engage(kind, why, t):

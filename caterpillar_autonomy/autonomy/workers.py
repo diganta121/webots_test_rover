@@ -30,6 +30,22 @@ def _end_all():
         w.join()
 
 
+def keep_alive(spin, alive, log, retries=20, wait_s=0.5):
+    """Call spin() while alive(). A raise is logged and spin() is tried again after a growing wait, at most `retries` times in all."""
+    fails = 0
+    while alive():
+        try:
+            spin()
+        except Exception as e:                           # noqa: BLE001
+            if not alive():
+                return
+            fails += 1
+            log(f"thread body failed ({fails}/{retries}): {e!r}")
+            if fails > retries:
+                return
+            time.sleep(min(wait_s * fails, 5.0))
+
+
 class VisionWorker:
     def __init__(self, fn, mode="inline", name="vision"):
         self.fn, self.mode = fn, mode

@@ -18,7 +18,7 @@ import threading
 
 import numpy as np
 
-from .arena_edge import walls_allowed
+from .arena_edge import arena_rect, walls_allowed
 from .mathutil import wrap
 from .pose_error import PoseError
 from .slam import compose, global_match, inverse, scan_fit
@@ -149,8 +149,9 @@ class MapKeep:
         core._event(f"map moved with the correction of {way:.2f} m ({why}): {n} cells and {k} keyframes drawn since the last good fix", "WARN", "ekf")
 
     def draw_args(self):
-        """grid.integrate settings for the live scan: an uncertain pose counts less; a sure one may overwrite old cells."""
-        if not self.on:
+        """grid.integrate settings for the live scan: an uncertain pose counts less; a sure one may overwrite old cells. LiDAR only, like the fit
+        check: the depth camera's narrow, noisy pseudo-scan overwrote its own walls (simulated garage 2026-12-31: map precision 0.89 -> 0.71)."""
+        if not self.on or self.core.range_src != "lidar":
             return {}
         std, full, zero = self.core.ekf.pos_std, float(self.c["trust_full_std_m"]), float(self.c["trust_zero_std_m"])
         trust = 1.0 if std <= full else max(float(self.c["trust_min"]), 1.0 - (std - full) / max(zero - full, 1e-3))
@@ -377,8 +378,14 @@ class MapKeep:
             threading.Thread(target=work, daemon=True, name="map-search").start()
 
     def _judge(self, t, r, pts):
-        """Accept only a clear winner, seen twice."""
+        """Accept only a clear winner inside the arena, seen twice."""
         L = self.lost
+        box = arena_rect(self.core.cfg)
+        if r is not None and box is not None and not (box[0] <= r["pose"][0] <= box[1] and box[2] <= r["pose"][1] <= box[3]):
+            L["cand"] = None                                 # seen 2026-12-29: (3.10, -0.18), outside: no such place, so no winner at all
+            self.core._event_once("searchout", f"search on the map: the best place ({r['pose'][0]:.2f}, {r['pose'][1]:.2f}) is outside the arena: not believed",
+                                  "INFO", "slam", 5.0)
+            return
         fit = None if r is None else self._fit(r["pose"], pts)
         clear = (fit is not None and r["score"] >= float(self.c["found_score"]) and r["score"] - r["second"] >= float(self.c["found_margin"])
                  and fit[0] >= float(self.c["fit_ok"]))

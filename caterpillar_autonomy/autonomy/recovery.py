@@ -11,7 +11,9 @@ The ladders (full table in RECOVERY.md):
                                                       at most autonomy.look_around_max per step, then the ladders below take over
   stall     wheel stalled / camera stall              1: reverse, retry   2: reverse, turn away 45 deg, replan   3: skip
   not_found target / pose lost                        1: stop, rotate in place (spin cap respected) until a tag shows, retry   2: skip
-  watchdog  a critical worker went silent             hold, resume 2 s after every worker answers again; a LiDAR / IMU silent longer
+  doubt     held while a tag puts us elsewhere  turn on the spot (no arcs, no driving) until a second tag corrects the position; debug mode too
+  exception the core raised while driving             stop, resume after 2 s without one; raising for longer than 2 s, or a 4th time on one step, faults
+  watchdog  a critical worker went silent             hold (for as long as it takes), resume 2 s after every worker answers again; a LiDAR / IMU silent longer
                                                       than autonomy.sensor_dead_s is DROPPED for the run (LiDAR only when depth can guard);
                                                       restored when it has been back for autonomy.sensor_restore_s
   link      motor link lost                           (safety holds) resume 2 s after the link is stable, at most max_link_resumes times
@@ -37,8 +39,8 @@ from .safety import SOURCES
 from .turnguard import TurnGuard
 
 DEGRADABLE = ("lidar", "imu", "sensor")
-KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck", "dither", "lost", "jam")
-JAM_NO_INTERRUPT = ("watchdog", "tilt", "look")     # the rover is held or looking around on purpose: a jam alarm does not cut these short
+KINDS = ("turn", "no_path", "stall", "not_found", "watchdog", "tilt", "stuck", "dither", "lost", "jam", "exception", "doubt")
+JAM_NO_INTERRUPT = ("watchdog", "tilt", "look", "exception")     # the rover is held or looking around on purpose: a jam alarm does not cut these short
 STOP = (0.0, 0.0, None, False, "recovery: stopped")
 DITHER_NO_TASK = ("excavate", "dump", "pause")      # mission steps where moving back and forth is part of the job (not a fault)
 
@@ -83,6 +85,8 @@ class Recovery:
         self._dither_quiet_t = -math.inf
         self._lost_since = None
         self._lost_quiet_t = -math.inf
+        self._doubt_since = None
+        self._exc_t0 = self._exc_t = -math.inf      # first and latest core exception of the running "exception" recovery
 
     def cancel(self):
         self.gen = None
@@ -113,13 +117,21 @@ class Recovery:
     # ------------------------------------------------------------------ entry
     def engage(self, kind, why, t):
         """A fault of class `kind` happened. True = a recovery took over (the mission goes on), False = fault as in debug mode."""
-        if not self.enabled or kind not in KINDS or not self.mission.running:
+        if not (self.enabled or kind == "doubt") or kind not in KINDS or not self.mission.running:      # doubt: no fault to keep, so in debug mode too
             return False
         ms = self.mission
+        if kind == "exception":
+            limit = float(self.cfg["autonomy"].get("exception_max_s", 2.0))
+            if self.active and self.kind == "exception":
+                self._exc_t = t
+                return t - self._exc_t0 <= limit                # it does not go away: fault
+            if self.counts.get(kind, 0) >= int(self.cfg["autonomy"].get("exception_retries", 3)):
+                return False
+            self._exc_t0 = self._exc_t = t
         if self.active and kind == "jam" and self.kind not in JAM_NO_INTERRUPT + ("jam",):
             self._note(f"jam interrupts the running {self.kind} recovery: {why[:100]}")        # 6 of 21 jams were in a recovery or ran into one
             self.gen = None
-        elif self.active and (kind == self.kind or kind not in ("watchdog", "tilt")):
+        elif self.active and (kind == self.kind or kind not in ("watchdog", "tilt", "exception")):
             return True                                         # already recovering: the maneuver is bounded, do not stack
         if self.total >= int(self._a("max_recoveries")):
             if not self._renew_budget(why):
@@ -169,6 +181,10 @@ class Recovery:
     def _plan(self, kind, n, why):
         a = self._a
         self._note(f"{kind} #{n} ({why[:120]}); recovery {self.total}/{a('max_recoveries')}", kind=kind, rung=n)
+        if kind == "exception":
+            return self._m_exception()
+        if kind == "doubt":
+            return self._m_doubt()
         if kind == "turn":
             return None if n >= int(a("turn_skip_after")) else self._m_turn(arcs=n >= 2)
         if kind == "stuck":
@@ -926,6 +942,31 @@ class Recovery:
         self._note("look around: no marker seen in a full lap")
         return False
 
+    def _m_doubt(self):
+        """Turn on the spot, stopping after each step to look, until the tags have corrected the position (core._with_carried) or a full turn is done.
+        Turns only: no arc, no drive (the position is doubted), and the safety supervisor and the spot's spin cap decide."""
+        chunk = math.radians(float(self._a("turn_chunk_deg")))
+        total = math.radians(float(self._a("look_around_deg")))
+        fixes, done, side, flipped = self.core.ekf.reinits, 0.0, 1.0, False
+        yield from self._hold(float(self._a("turn_settle_s")))
+        while done < total and self.nav.guard.left() >= chunk and not self.nav.guard.exceeded:
+            res = yield from self._turn_by(side * chunk)
+            yield from self._hold(float(self._a("turn_settle_s")))
+            if self.core.ekf.reinits != fixes:
+                self._note("doubt: a second tag corrected the position")
+                break
+            if res == "blocked" and not flipped:
+                side, flipped, done = -side, True, 0.0
+                continue
+            if res != "ok":
+                self._note(f"doubt: turn stopped ({res}, {self._stop_source()})")
+                break
+            done += chunk
+        if self.nav.kind == "tag" and isinstance(self.nav.target, int):
+            self.nav.begin(self.nav.target, self.nav.offset)
+            self.nav_begun = True
+        return "resume"
+
     def _m_look_around(self, back=False):
         yield from self._hold(0.5)
         if back:
@@ -981,6 +1022,20 @@ class Recovery:
         self._lost_quiet_t = t + float(self._a("lost_cooldown_s"))
         self._lost_since = None
         self.engage("lost", f"pose std {pos_std:.2f} m for {hold:g} s with no tag in view", t)
+
+    def doubt_sample(self, t, held_age_s, limit):
+        """Called by the core every control cycle. Held with a doubted position: the tags in view put the rover elsewhere (not believed: one far tag)
+        and the safety check stops it for autonomy.doubt_hold_s (walls placed from that very position). Turns on the spot for a second tag."""
+        ms = self.mission
+        if not (ms.running and ms.state == ms.GOTO) or held_age_s > 1.0 or limit not in ("obstacle ahead", "pivot blocked"):
+            self._doubt_since = None
+            return
+        if self._doubt_since is None:
+            self._doubt_since = t
+        hold = float(self._a("doubt_hold_s"))
+        if t - self._doubt_since >= hold and self.counts.get("doubt", 0) < int(self._a("doubt_retries")):
+            self._doubt_since = None
+            self.engage("doubt", f"held for {hold:g} s ({limit}) while a tag puts the rover elsewhere", t)
 
     def expire_keepouts(self, t):
         """Forget tilt keep-out discs older than autonomy.tilt_keepout_ttl_s (0 = never). Called every control cycle."""
@@ -1257,6 +1312,13 @@ class Recovery:
         self._note(f"rescan: no marker after {rounds} laps; resuming on the current pose")
         return "resume"
 
+    def _m_exception(self):
+        """Stand still until the core has run for a while without raising, then go on."""
+        while self.t - self._exc_t < float(self.cfg["autonomy"].get("exception_clear_s", 2.0)):
+            yield STOP
+        self._note("the core runs again: resuming")
+        return "resume"
+
     def _m_watchdog(self):
         wd = self.core.wd
         t0, ok_since = self.t, None
@@ -1273,8 +1335,9 @@ class Recovery:
             dead = [n for n in crit if n in DEGRADABLE and (wd.ages.get(n) or 0.0) >= float(self._a("sensor_dead_s"))]
             if dead and len(dead) == len(crit) and self._degrade(dead):
                 continue
-            if self.t - t0 > float(self._a("wait_max_s")):
-                return "fault:" + wd.text()
+            if self.t - t0 > float(self._a("wait_max_s")):    # a FAULT would end the one attempt for a part that may still come back: stand and wait
+                self._note(f"{wd.text()}: still waiting, standing still", "ERROR")
+                t0 = self.t
 
     # ------------------------------------------------------------------ sensors: drop a dead one for the run, restore it later
     def _degrade(self, names):

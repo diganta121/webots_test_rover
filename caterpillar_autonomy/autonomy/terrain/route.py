@@ -167,6 +167,7 @@ class Route:
         self.hurry = False                      # True once: the next route at the next chance, not after period_s
         self._other_t = -1e9                    # when the way that is only shown was computed last
         self._pool = None                       # the worker process
+        self._pool_fails = 0                    # in a row; a few are answered by a new process
 
     def clear(self):
         self.result, self._last = None, (-1e9, None)
@@ -247,7 +248,13 @@ class Route:
                     import multiprocessing                   # starved the control loop (medium 2026-12-25: tick 85 ms, IMU messages 1 s late, rover held)
                     self._pool = multiprocessing.get_context("spawn").Pool(1, initializer=_quiet)
                 r = self._pool.apply_async(solve, args).get(timeout=float(self.cfg["terrain"]["route"].get("solve_timeout_s", 20.0)))
-            except Exception as e:                           # noqa: BLE001  no worker process: as before, in this thread
+                self._pool_fails = 0
+            except Exception as e:                           # noqa: BLE001  the process died or hung: a new one next time; none after 3: this thread
+                self._pool_fails += 1
+                if self._pool_fails <= 3:
+                    self.close()
+                    self.log(f"route planner: worker process failed ({e!r}), starting a new one ({self._pool_fails}/3)", "WARN", "nav")
+                    raise
                 self.log(f"route planner: no worker process ({e!r}), planning in the main process (slower control loop)", "WARN", "nav")
                 self.close()
                 self.cfg["terrain"]["route"]["own_process"] = False

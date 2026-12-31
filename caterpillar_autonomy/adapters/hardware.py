@@ -718,6 +718,10 @@ class HardwareIO:
         self._sensor_connected_t = 0.0
         self._sensor_thread = None
         self._sensor_next = 0.0
+        self.mech_link_factory = lambda port, baud: SerialLink(port, baud).start()      # a seam for the tests
+        self._mech_port = None             # set by connect_mechanism, cleared by a deliberate disconnect("mechanism")
+        self._mech_thread, self._mech_next, self._mech_fails = None, 0.0, 0
+        self._bno_seen, self._bno_thread, self._bno_next, self._bno_fails = False, None, 0.0, 0
         self._sensor_fails = 0
         self._sensor_lost_t = None
         self._sensor_generation = 0
@@ -1058,22 +1062,92 @@ class HardwareIO:
         cands = [port] if port not in (None, "", "auto") else [x for x in self.list_ports() if x not in self.used.values()]
         for p in cands:
             try:
-                link = SerialLink(p, self.h["mechanism_baud"]).start()
-                got = []
-                link.on_line = got.append
-                time.sleep(1.6)
-                link.write_line("HELLO,1")
-                time.sleep(0.6)
-                if any("ESP32_MECHANISM" in g for g in got):
-                    self.mech, self.used["mechanism"] = MechanismEsp32(link, self.cfg, v2=not any(x.strip() == "HELLO_ACK,1,ESP32_MECHANISM,1" for x in got)), p
+                mech = self._open_mechanism(p)
+                if mech is not None:
+                    self.mech, self.used["mechanism"], self._mech_port = mech, p, p
                     self.log(f"mechanism ESP32 on {p}")
                     self._clear("mechanism")
                     return True
-                link.close()
             except Exception:
                 pass
         self._problem("mechanism ESP32 not found: mechanism actions will be NACKed", "mechanism")
         return False
+
+    def _open_mechanism(self, port):
+        """A greeted MechanismEsp32, or None. Sends only HELLO: a (re)connect never moves the arm."""
+        link = self.mech_link_factory(port, self.h["mechanism_baud"])
+        got = []
+        try:
+            link.on_line = got.append
+            time.sleep(float(self.h.get("mechanism_boot_s", 1.6)))
+            link.write_line("HELLO,1")
+            t0 = time.monotonic()
+            while not any("ESP32_MECHANISM" in g for g in got) and time.monotonic() - t0 < 0.6:
+                time.sleep(0.02)
+            if any("ESP32_MECHANISM" in g for g in got):
+                return MechanismEsp32(link, self.cfg, v2=not any(x.strip() == "HELLO_ACK,1,ESP32_MECHANISM,1" for x in got))
+        except Exception:
+            link.close()
+            raise
+        link.close()
+        return None
+
+    def supervise_mechanism(self):
+        """Call every control cycle; never blocks. Reopen the SAME port when the mechanism link died, with a growing wait."""
+        m, port = self.mech, self._mech_port
+        if m is None or port is None or getattr(m.link, "alive", True):
+            return
+        if (self._mech_thread is not None and self._mech_thread.is_alive()) or time.monotonic() < self._mech_next:
+            return
+        self._problem(f"mechanism link lost on {port}: reconnecting", "mechanism")
+        self._mech_thread = threading.Thread(target=self._reconnect_mechanism, args=(m, port), daemon=True, name="mechanism-reconnect")
+        self._mech_thread.start()
+
+    def _reconnect_mechanism(self, old, port):
+        old.link.close()                                    # release the port first
+        err = "no HELLO_ACK from the board"
+        try:
+            new = self._open_mechanism(port)
+        except Exception as e:
+            new, err = None, repr(e)
+        if self.mech is not old or self._mech_port != port:  # disconnected meanwhile
+            if new is not None:
+                new.close()
+            return
+        if new is None:
+            self._mech_fails += 1
+            wait = min(float(self.h.get("mechanism_reconnect_s", 1.0)) * 2 ** self._mech_fails, float(self.h.get("mechanism_reconnect_max_s", 8.0)))
+            self._mech_next = time.monotonic() + wait
+            self.log(f"mechanism link on {port}: {err}; retry in {wait:.1f} s")
+            return
+        self._mech_fails, self.mech = 0, new
+        self._clear("mechanism")
+        self.log(f"mechanism link restored on {port}")
+
+    def supervise_bno085(self):
+        """The BNO085 reader gives up after bno085.max_errors failed reads. Once it has worked, start it again, with a growing wait."""
+        b = self.bno
+        if b is None:
+            return
+        if b.running:
+            self._bno_seen = True
+            return
+        if not self._bno_seen or (self._bno_thread is not None and self._bno_thread.is_alive()) or time.monotonic() < self._bno_next:
+            return
+        wait = min(float(self.h.get("sensor_reconnect_s", 1.0)) * 2 ** self._bno_fails, float(self.h.get("sensor_reconnect_max_s", 8.0)))
+        self._bno_fails += 1
+        self._bno_next = time.monotonic() + wait
+
+        def again():
+            if b.start().running:
+                self._bno_fails = 0
+                self._clear("BNO085")
+                self.log("BNO085 reads again")
+            else:
+                self._problem(f"BNO085 is off: {b.off_reason} (next try in {wait:.1f} s)", "BNO085")
+        self.log(f"BNO085 stopped ({b.off_reason if hasattr(b, 'off_reason') else ''}): starting it again")
+        self._bno_thread = threading.Thread(target=again, daemon=True, name="bno085-restart")
+        self._bno_thread.start()
 
     def supervise_camera(self):
         """Call every control cycle; never blocks. A USB webcam that drops off comes back as a new device, the open handle stays dead: close it and
@@ -1152,6 +1226,8 @@ class HardwareIO:
                 pass
             setattr(self, attr, None)
         self.used.pop(kind, None)
+        if kind == "mechanism":
+            self._mech_port = None
         if kind == "motor":
             self._motor_port = None                 # a deliberate disconnect: the supervisor must not bring it back
             self._rc_lost_t, self._rc_fails = None, 0
@@ -1181,9 +1257,9 @@ class HardwareIO:
         if (cfg["features"]["camera"] or self.only) and self._want("camera"):
             self.connect_camera()
             if (cfg.get("camera_rear") or {}).get("enabled") and not self.only:
-                from .rear_camera import RearCamera
+                from .rear_camera import RearCameraProcess
                 try:
-                    self.rear = RearCamera(cfg, self.log)
+                    self.rear = RearCameraProcess(cfg, self.log)
                     self._clear("rear camera")
                 except Exception as e:                         # an extra: the rover drives without it
                     self._problem(f"rear camera: {e}", "rear camera")
@@ -1195,6 +1271,8 @@ class HardwareIO:
         self.supervise_motor()                  # reopen a dead motor link (non-blocking); every front end (main_real, ROS host) reads frames
         self.supervise_camera()                 # reopen a webcam that dropped off the USB
         self.supervise_sensor()                 # recover a silent sensor/IMU ESP32 stream without blocking this frame
+        self.supervise_mechanism()
+        self.supervise_bno085()
         f = SensorFrame(t=time.monotonic())
         cam = self.cam
         if cam is not None and hasattr(cam, "depth_on"):

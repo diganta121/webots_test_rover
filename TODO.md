@@ -20,9 +20,9 @@ Dump 4 ended 0.49 m short (two tags, standing still). Found in it:
 
 **Open after 2026-12-28**
 - [ ] 🔴 Wrongly sure and more than 0.5 m off: one far tag still does not put it right (`test_search` wrong_start_pose, `test_sim_missions` does_not_give_up are red for this). Accepting it from several viewpoints was tried and removed
-- [ ] 🔴 `test_learned_map` 2 garage tests red (0.813 < 0.9, 0.793 < 0.85); they pass on the old code
+- [ ] 🔴 `test_learned_map` 2 garage tests red: depth part fixed in `map_keep.py`; still needs the one-line `core._joint` patch (`docs/KNOWN_TEST_FAILURES.md`, 2026-12-31)
 - [ ] 🔴 Webots `easy3:9x5|1` FAIL (arm would touch a wall at dig 7): run the old code on the same course to see if it is ours; rerun with the review fixes
-- [ ] 🟡 With `user_overrides.yaml` loaded the simulated test bot faults at the start ("tags do not stand as the arena file says"), also before the review fixes. Cause not found
+- [x] 🟡 Simulated test bot faulted at the start with `user_overrides.yaml`: cause `imu.yaw_scale: 0.8096` (19 % short heading in the start turn). A wrong setting, no code change
 - [ ] 🟡 New heading rule (a repeated tag pair overrides our heading) needs a review
 - [ ] 🟡 Dashboard drive buttons do nothing while the bot is held (lost, motors not moving); only Stop / Start or CH5 manual
 - [ ] 🟡 Replay `recordings/20261228_022300_hardware_stage5` against the new code (plan step 7)
