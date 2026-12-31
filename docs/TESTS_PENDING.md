@@ -1,0 +1,19 @@
+# Tests and simulator runs still to run (work/competition-ready)
+
+Run one at a time; the PC ran out of memory on 2027-01-01.
+
+| Change | Unit tests run | Still to run |
+|---|---|---|
+| everything on the branch | only the files named below | every tests/test_*.py (200+), compared with nav/realsense-explorer |
+| position fixes, far-tag turn, heading flip | position_bugs, search, map_keep, tag_pairs, tag_heading, drift_faults, recovery | sim_missions (1 known failure), learned_map after the last core.py patch |
+| auto-recovery | fail_recover, recovery* | Webots fault runs; ROS node kill test |
+| rear camera process | rear_process, rear_camera, hardware | rover.sh build; on the bot |
+| skip stop at tags (fresh_m) | tag_fresh, zone_mission | Webots: cycle time and dig position error with it on and off |
+| backing to the dump | reverse_leg, native, explorer | test_nav2* ; Webots with mission.reverse_dump on, with and without Nav2 |
+| long reverse only when sure | reverse_sure, safety_reverse, safety_sweep | Webots near craters with drift |
+| dump jerk | dump_jerk, fsm | on the bot with sand |
+| timing log | cycle_time, zone_time, zone_bank | read it in a Webots run |
+| final bot profile and preflight | final_bot, comp_preflight, config_yaml | ROS start with --comp --bot final |
+
+Also not run: Webots with LiDAR + depth + both cameras, --no-walls, easy / easy2 / easy3 x 3 seeds; colcon build from a clean copy; Python 3.10
+compile; ARM64 build. Known red: test_native supervisor hash (old); test_sim_missions does_not_give_up (no IMU).
