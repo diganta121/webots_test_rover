@@ -24,3 +24,7 @@ Run one at a time; the PC ran out of memory on 2027-01-01.
 
 Also not run: Webots with LiDAR + depth + both cameras, --no-walls, easy / easy2 / easy3 x 3 seeds; colcon build from a clean copy; Python 3.10
 compile; ARM64 build. Known red: test_native supervisor hash (old); test_sim_missions does_not_give_up (no IMU).
+
+Run singly on 2027-01-01 and passing: cam_mount_checks, zone_points, extra_failures, review_recovery_reverse, route_trail_jump, distance_scale_step,
+vo_scale_limit, reverse_leg, fail_recover, hardware, rear_camera, zone_pose, review_fixes, start_lines, terrain_hidden, gui_split, arm.
+test_recovery: not finished (stopped for low memory). The table rows above still list the runs as first planned.
