@@ -40,3 +40,6 @@ Nothing here has been tried on this bot. Wheels raised and power cut-off in reac
 - RPLIDAR model (sets the baud rate).
 - Is the BNO086 on the Jetson I2C pins (assumed) or on an ESP32?
 - `tests/test_native.py` records the old hash of `safety.py` (changed in 6338664, and on 2027-01-01 for the reverse limit). Accept the file and update the hash?
+
+## Other bot-only TODO items
+Every open `[R]` item in `TODO.md` belongs to this list too (search for `[R]`).
