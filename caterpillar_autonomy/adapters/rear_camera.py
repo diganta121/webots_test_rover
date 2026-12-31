@@ -151,20 +151,25 @@ class RearCamera:
 
 def _child(cfg, pipe, factory):
     """The rear camera's own process: its own interpreter, so the tag search never holds up the motor loop."""
-    rear = None
+    rear, lock = None, threading.Lock()
+
+    def send(msg):                                                     # the "rear tags" thread logs too: a Connection is not thread-safe
+        with lock:
+            pipe.send(msg)
+
     try:
-        rear = factory(cfg, log=lambda s: pipe.send(("log", s)))
+        rear = factory(cfg, log=lambda s: send(("log", s)))
         parent = multiprocessing.parent_process()
         while (parent is None or parent.is_alive()) and not (pipe.poll(0.02) and pipe.recv() == "stop"):
             aux = {}
             rear.fill(aux)
             if aux:
-                pipe.send(("aux", aux))
+                send(("aux", aux))
     except (BrokenPipeError, EOFError, KeyboardInterrupt):
         pass
     except Exception as e:                                              # noqa: BLE001
         try:
-            pipe.send(("log", f"rear camera off: {e}"))
+            send(("log", f"rear camera off: {e}"))
         except OSError:
             pass
     finally:
@@ -173,11 +178,14 @@ def _child(cfg, pipe, factory):
 
 
 class RearCameraProcess:
-    """RearCamera in a process of its own, with the same fill() / close(). A dead process is started again; old sightings are dropped with it."""
+    """RearCamera in a process of its own, with the same fill() / close(). A dead process is started again with a growing wait, until GIVE_UP
+    ends in a row without any data; old sightings are dropped with it. `problem` is what is wrong ("" = nothing), for the health panel."""
+    GIVE_UP, MAX_WAIT_S = 6, 30.0
 
     def __init__(self, cfg, log=print, factory=RearCamera, retry_s=2.0):
         self.cfg, self.log, self.factory, self.retry_s = cfg, log, factory, float(retry_s)
         self.aux, self.proc, self.pipe, self._next = {}, None, None, 0.0
+        self.problem, self._fails = "", 0
         self._start()
 
     def _start(self):
@@ -189,7 +197,19 @@ class RearCameraProcess:
         child.close()
 
     def fill(self, aux):
-        """Called every control cycle; never blocks."""
+        """Called every control cycle; never blocks, never raises (an extra must not stop the run)."""
+        try:
+            self._receive()
+            aux.update(self.aux)
+            self.aux.pop("rear_jpg", None)                              # the picture goes out once
+        except Exception as e:                                          # noqa: BLE001
+            self._drop(f"error: {e!r}")
+
+    def _receive(self):
+        if self.proc is None:
+            if self._fails < self.GIVE_UP and time.monotonic() >= self._next:
+                self._start()
+            return
         try:
             while self.pipe.poll():
                 kind, val = self.pipe.recv()
@@ -197,20 +217,30 @@ class RearCameraProcess:
                     self.log(val)
                 else:
                     self.aux.update(val)
+                    self.problem, self._fails = "", 0
         except (EOFError, OSError):
-            pass
+            return self._drop("process ended")
         if not self.proc.is_alive():
-            if not self._next:
-                self.aux, self._next = {}, time.monotonic() + self.retry_s
-                self.log(f"rear camera process ended: starting it again in {self.retry_s:.0f} s")
-            elif time.monotonic() >= self._next:
-                self._next = 0.0
-                self.pipe.close()
-                self._start()
-        aux.update(self.aux)
-        self.aux.pop("rear_jpg", None)                                  # the picture goes out once
+            self._drop("process ended")
+
+    def _drop(self, why):
+        """Kill what is left of the process and plan the next start."""
+        proc, pipe, self.proc, self.pipe, self.aux = self.proc, self.pipe, None, None, {}
+        for end in (lambda: proc.is_alive() and proc.terminate(), lambda: pipe.close()):
+            try:
+                end()
+            except Exception:                                           # noqa: BLE001  never started, or gone already
+                pass
+        self._fails += 1
+        wait = min(self.retry_s * 2 ** (self._fails - 1), self.MAX_WAIT_S)
+        self._next = time.monotonic() + wait
+        then = f"starting it again in {wait:.0f} s" if self._fails < self.GIVE_UP else f"given up after {self._fails} tries"
+        self.problem = f"{why}: {then}"
+        self.log(f"rear camera {self.problem}")
 
     def close(self):
+        if self.proc is None:
+            return
         try:
             self.pipe.send("stop")
         except OSError:

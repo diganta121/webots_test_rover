@@ -1127,9 +1127,21 @@ class HardwareIO:
             self._mech_next = time.monotonic() + wait
             self.log(f"mechanism link on {port}: {err}; retry in {wait:.1f} s")
             return
+        new.reconnected = True                              # its new ArmGuard is unconfirmed: _extra_problems() says so
         self._mech_fails, self.mech = 0, new
         self._clear("mechanism")
         self.log(f"mechanism link restored on {port}")
+
+    def _extra_problems(self):
+        """Problems read from the present state (they go away by themselves): arm after a reconnect, rear camera."""
+        out = []
+        mech, rear = self.mech, getattr(self, "rear", None)
+        guard = getattr(mech, "guard", None)
+        if guard is not None and mech.v2 and getattr(mech, "reconnected", False) and not guard.confirmed:
+            out.append('mechanism reconnected: the arm needs confirm_home ("Arm is at home", Arm tab) before it moves again')
+        if getattr(rear, "problem", ""):
+            out.append(f"rear camera {rear.problem}")
+        return out
 
     def supervise_bno085(self):
         """The BNO085 reader gives up after bno085.max_errors failed reads. Once it has worked, start it again, with a growing wait."""
@@ -1528,7 +1540,7 @@ class HardwareIO:
             bno085=self.bno.status() if self.bno is not None else None,
             realsense=cam.status() if (cam is not None and hasattr(cam, "imu_status")) else None,
             problems=list(self.problems) + ([f"arm: {arm_stop}"] if arm_stop else []) + ([cam.diagnosis()] if (cam is not None and hasattr(cam, "diagnosis") and cam.diagnosis()) else [])
-            + self._imu_problems())
+            + self._imu_problems() + self._extra_problems())
 
     def _encoder_health(self):
         m = self.motor
