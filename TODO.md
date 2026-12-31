@@ -20,7 +20,7 @@ Dump 4 ended 0.49 m short (two tags, standing still). Found in it:
 
 **Open after 2026-12-28**
 - [x] 🔴 Wrongly sure and more than 0.5 m off: one far tag still does not put it right (`test_search` wrong_start_pose, `test_sim_missions` does_not_give_up are red for this). Accepting it from several viewpoints was tried and removed — **done 2027-01-01:** test_search OK: doubted position turns for a second tag (simulator)
-- [ ] 🔴 `test_learned_map` 2 garage tests red: depth part fixed in `map_keep.py`; still needs the one-line `core._joint` patch (`docs/KNOWN_TEST_FAILURES.md`, 2026-12-31) — **blocked:** not done in the 2027-01-01 low-RAM pass
+- [ ] 🔴 `test_learned_map` 2 garage tests red: depth part fixed in `map_keep.py`; still needs the one-line `core._joint` patch (`docs/KNOWN_TEST_FAILURES.md`, 2026-12-31) — **blocked:** the patch is in `core._joint` (2026-12-31 work), the slow garage tests have not been rerun since (PC low on RAM)
 - [ ] 🔴 Webots `easy3:9x5|1` FAIL (arm would touch a wall at dig 7): run the old code on the same course to see if it is ours; rerun with the review fixes — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)
 - [x] 🟡 Simulated test bot faulted at the start with `user_overrides.yaml`: cause `imu.yaw_scale: 0.8096` (19 % short heading in the start turn). A wrong setting, no code change
 - [x] 🟡 New heading rule (a repeated tag pair overrides our heading) needs a review — **done 2027-01-01:** reviewed; large flips now need several pictures, HeadingFlipTests OK
@@ -111,7 +111,7 @@ easy2 L2 3 of 3 PASS, easy L3 2 of 3, easy3 L1 0 of 3 (one with all 3 trips), me
 - [ ] 🔴 [R] **LiDAR and RealSense must give the same distance for the same point.** Self-test at a flat wall, 1 / 2 / 3 m away, square to it, then turned about 30 deg: fit a line to
   the LiDAR points and to the depth points at the LiDAR's height, compare distance and angle. Difference that stays the same = place on the rover (`x_m`, `y_m`), one that grows with the
   distance = depth scale, angle = `lidar.yaw_deg`. One tape measurement decides which of the two is right. Target: 2 cm and 1 deg. Warn while driving when they disagree
-- [ ] 🔴 Reliable with EITHER sensor alone: depth dies -> goes on with the LiDAR at 0.15 m/s (is so); LiDAR dies -> the rover stands for ever although the RealSense works (`lidar.required`). Being fixed (`work/onesensor`) — **blocked:** not done in the 2027-01-01 low-RAM pass
+- [ ] 🔴 Reliable with EITHER sensor alone: depth dies -> goes on with the LiDAR at 0.15 m/s (is so); LiDAR dies -> the rover stands for ever although the RealSense works (`lidar.required`). Being fixed (`work/onesensor`) — **blocked:** owner decides: going on without the LiDAR changes what stops the rover (`lidar.required`). No `work/onesensor` branch is on this PC
 - [x] Both sensors are in one map: LiDAR hits are added to the depth floor map, for our route (`core._route_update`) and for Nav2 (`/terrain/costs`). Real LiDAR map checked on the test bot (LiDAR only)
 - [ ] 🟡 Test bot (`caterpillar_autonomy/docs/TESTBOT.md`): boards, map, Nav2 start and drive commands tested without motor battery. Open: FPV camera, directions with wheels in the air, LiDAR mirror / yaw, PWM, speed — **blocked:** not done in the 2027-01-01 low-RAM pass
 
@@ -138,7 +138,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 **P1, before anybody says "ready for the competition"**
 - [ ] 🔴 3 trips in 600 s with 60 s digs, all rover errors, 3 layouts x 3 runs per course. First table with real 60 s digs (633e644) on 91fbe1e: 0 of 12 PASS, 3 of 12 with 3 trips (EXPLORER.md) — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)
 - [ ] 🔴 `medium` with all errors: no lethal ground, no crater (91fbe1e: 22, 20 and 2 entries in layouts 1 - 3) — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)
-- [ ] 🟡 No-walls proof: passed on 91fbe1e, rover settings and `cac.json` settings, with a 60 s drive. Open: a log line of every source that may move the position or the map (the switches exist: `arena_edge.walls_allowed`) — **blocked:** not done in the 2027-01-01 low-RAM pass
+- [x] 🟡 No-walls proof: passed on 91fbe1e, rover settings and `cac.json` settings, with a 60 s drive. Open: a log line of every source that may move the position or the map (the switches exist: `arena_edge.walls_allowed`) — **done** 2027-01-01: one start line, `core._sources_line`; `tests/test_start_lines.py` 2 of 2 OK
 - [x] Map only from this run (7c37127): nothing saved is loaded in any profile, Start and Stop + Start begin empty; `tests/test_fresh_map.py` plants an old map and layout
 - [x] Whole test suite on one exact commit (91fbe1e): 175 of 177 files pass, no crash, both failures explained (`docs/KNOWN_TEST_FAILURES.md`, Group I)
 - [x] `test_telemetry` stvl: the test waits for a message with voxels, passes
@@ -161,7 +161,7 @@ Only points that were not in this file, or are wider than what is here. **[R]** 
 
 **P2, reliability**
 - [x] Every run says what it was (806a1db, `autonomy/runinfo.py`): commit, dirty or not, config hash, overrides, seed / layout, world. Not in it: Webots version, build time
-- [ ] 🟡 The rover start prints every setting that `user_overrides.yaml` changes (done, 806a1db); a warning when it is older than the defaults is open. Real case 2026-12-25: old camera values (0.583 m, 14 deg UP) won over 0.60 m / 20 deg down without a word — **blocked:** not done in the 2027-01-01 low-RAM pass
+- [x] 🟡 The rover start prints every setting that `user_overrides.yaml` changes (done, 806a1db); a warning when it is older than the defaults is open. Real case 2026-12-25: old camera values (0.583 m, 14 deg UP) won over 0.60 m / 20 deg down without a word — **done** 2027-01-01: note when the file is older than robot.yaml and changes something (`config.py`); `tests/test_start_lines.py` 2 of 2 OK
 - [x] Fault table again: done 2026-12-26, see "Fault tests" below
 - [ ] 🟡 Every recovery (back-off, look round, retry, skip, Nav2 restart): fault injected, share that worked, false alarms, longest time, no new contact — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)
 - [ ] 🟡 Time and memory: worst control cycle, age of the sensor data, memory per node, route planner killed in mid-run; here and on the Jetson — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)

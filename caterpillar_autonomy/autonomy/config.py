@@ -226,6 +226,8 @@ def load_config(path=None, stage=None, profile=None, overrides=None):
         raw["stage"] = int(stage)                          # before, `--stage 0` silently ran stage 6 when user_overrides.yaml said stage: 6
     raw["_config_warnings"] = ["user_overrides.yaml entry ignored: " + d for d in dropped]
     raw["_config_notes"] = []                              # true but not a fault: shown (preflight WARN, health panel), never a NO-GO
+    if changed["user"] and os.path.getmtime(uo) < os.path.getmtime(path):     # 2026-12-25: old camera values won over the new ones without a word
+        raw["_config_notes"].append(f"user_overrides.yaml is older than robot.yaml and changes {len(changed['user'])} setting(s): check that they are still meant")
     if os.environ.get("CATERPILLAR_DATA_DIR"):            # tests: keep away from your real data/ folder
         raw["memory"]["dir"] = os.environ["CATERPILLAR_DATA_DIR"]
     from .world import inject_world

@@ -262,6 +262,7 @@ class AutonomyCore:
         self.vg_rate = Channel("camera_gyro", 64, hold_s=cfg["vo"].get("visual_gyro_hold_s", 0.35))
         self.vg_last = None
         self.vg_pending = 0.0                  # camera-gyro angle measured but not yet used by the odometry
+        self._event(self._sources_line(), "INFO", "core")
         rt = cfg.get("runtime", {})
         vmode = rt.get("vision_worker", "auto")
         if vmode == "auto":
@@ -1592,6 +1593,13 @@ class AutonomyCore:
             self._ai_submit(img, t, want)
         if self.md is not None:
             self.md.submit(img, t, self._ai_t)
+
+    def _sources_line(self):
+        """One start line naming what may move the position or the map (the no-walls proof for the judges, docs/NO_WALLS.md)."""
+        on = lambda v: "on" if v else "off"
+        return ("position / map sources: tags " + on(self.cfg.get("markers") and self.f["camera"]) + ", wheels " + on(self.f["encoders"]) +
+                ", IMU " + on(self.f["imu"]) + ", ground camera odometry " + on(self.vo) + ", camera gyro " + on(self.vgyro) +
+                "; from the walls: wall fix " + on(self.wall_fix) + ", LiDAR odometry " + on(self.lodo) + ", any wall use " + on(walls_allowed(self.cfg)))
 
     # ------------------------------------------------------------------ heading (tag_heading.py)
     def _joint(self, t):

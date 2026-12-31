@@ -13,6 +13,7 @@ Run one at a time; the PC ran out of memory on 2027-01-01.
 | long reverse only when sure | reverse_sure, safety_reverse, safety_sweep | Webots near craters with drift |
 | dump jerk | dump_jerk, fsm | on the bot with sand |
 | timing log | cycle_time, zone_time, zone_bank | read it in a Webots run |
+| start lines (sources, old user settings) | start_lines, config_yaml | no_walls, terrain_attitude |
 | final bot profile and preflight | final_bot, comp_preflight, config_yaml | ROS start with --comp --bot final |
 
 Also not run: Webots with LiDAR + depth + both cameras, --no-walls, easy / easy2 / easy3 x 3 seeds; colcon build from a clean copy; Python 3.10
