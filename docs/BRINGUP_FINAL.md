@@ -31,6 +31,7 @@ Nothing here has been tried on this bot. Wheels raised and power cut-off in reac
 | approach / robot v_max_mps | 0.15 | raise only after its stop test |
 | dump time (mission.zones.clock.arm_dump_s) | 30 s | stopwatch |
 | mission.zones excavation / dump x_m, y_m; world arena tags | guesses | on the day, tape |
+| arena_edge.walls | acrylic | on the day: `solid` if the arena walls are not clear |
 | body size robot.length_m, width_m | 0.50, 0.51 | tape, arm stowed |
 
 ## Off until proven (settings)
