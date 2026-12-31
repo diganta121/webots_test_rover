@@ -2114,6 +2114,8 @@ calibration:
   floor_z_spread_m: 0.02       # the camera height of the individual fits may scatter this much (repeatability)
   floor_max_pitch_change_deg: 25  # a fitted floor plane further than this from the mounted depth.pitch_deg is a wall, not the floor
   floor_max_z_change_m: 0.3
+  mount_floor_max_pitch_diff_deg: 0.7   # camera mount (tag pattern) vs the depth floor result (RealSense): further apart = warn; the floor value is kept
+  mount_floor_max_z_diff_m: 0.015       # the same for the camera height
   mask_max_deg: 90             # self-detection mask: more than this many degrees of LiDAR (or depth fraction below) is the world, not the rover
   mask_max_depth_frac: 0.3
   mask_near_warn: 5            # unmasked returns closer than selfmask.lidar_max_m (per scan) that make the check warn

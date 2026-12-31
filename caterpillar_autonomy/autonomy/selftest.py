@@ -2129,12 +2129,52 @@ class SelfTest:
                f"Was: z {cc['z_m']:.3f}, pitch {cc.get('pitch_deg', 0.0):+.1f}, yaw {cc.get('yaw_deg', 0.0):+.1f}.")
         if med["rms_px"] > 3.0 or spread > 1.0:
             return WARN, txt + f" Not applied: the fit is poor (rms > 3 px or pitch spread {spread:.1f} deg): a tag is not where calib_pattern says, or the lens needs the chessboard step first.", med
-        self._mount_fix("camera", pitch_deg=round(med["pitch_deg"], 2), yaw_deg=round(med["yaw_deg"], 2), z_m=round(med["z_m"], 3))
+        # The pattern cannot separate pitch / height / forward position (CALIB_CROSSCHECK F3); the floor plane can: its values are kept.
+        floor, cal = self._floor_mount(), self.app.cfg.get("calibration") or {}
+        off = [f"{name} {med[k]:.{n}f} vs {floor[k]:.{n}f} {unit}" for k, name, unit, n, tol in (
+            ("pitch_deg", "pitch", "deg", 2, float(cal.get("mount_floor_max_pitch_diff_deg", 0.7))),
+            ("z_m", "height", "m", 3, float(cal.get("mount_floor_max_z_diff_m", 0.015)))) if k in floor and abs(med[k] - floor[k]) > tol]
+        self._mount_fix("camera", yaw_deg=round(med["yaw_deg"], 2), **{k: round(med[k], n) for k, n in (("pitch_deg", 2), ("z_m", 3)) if k not in floor})
+        # x / y: proposed (Discard takes them back) only when the floor confirms this fit and the frames agree. A RealSense's forward position
+        # also moves the depth obstacles: without a tape check it stays the cautious 0 (invariant 25).
+        place = []
+        if len(floor) == 2 and not off and all(np.ptp([r[k] for r in sols]) <= 0.02 for k in ("x_m", "y_m")):
+            tape = not self._one_device() or (self.app.cfg.get("realsense_mount") or {}).get("x_verified")
+            place = ["x_m", "y_m"] if tape else ["y_m"]
+            self._mount_fix("camera", **{k: round(med[k], 3) for k in place})
         if self._one_device():
             self._mount_fix("depth", roll_deg=round(med["roll_deg"], 2))
         if abs(med["roll_deg"]) > 2.0:
             txt += " The camera is ROLLED by more than 2 deg: level it on its mount (the floor map corrects the roll, tags and visual odometry do not)."
-        return PASS, txt + " Applied (pitch, yaw, height); x / y are only reported.", med
+        done = ["yaw"] + [name for k, name in (("pitch_deg", "pitch"), ("z_m", "height")) if k not in floor] + [k[0] for k in place]
+        txt += f" Applied: {', '.join(done)}."
+        if floor:
+            txt += f" Kept from the depth floor / stored measurement: {', '.join(k for k in ('pitch_deg', 'z_m') if k in floor)}."
+        if "x_m" not in place:
+            txt += " x is only reported (needs a matching depth floor result, steady frames, and on a RealSense a tape-checked x_verified)."
+        if "y_m" not in place:
+            txt += " y is only reported."
+        if off:
+            return WARN, txt + (f" DISAGREES with the floor: {'; '.join(off)}. Run 'Depth camera floor calibration' again on flat floor and check "
+                                "calib_pattern by tape."), med
+        return PASS, txt, med
+
+    def _floor_mount(self):
+        """{pitch_deg, z_m} of a one-device camera that are already measured: this session's depth floor result, else what the calibration
+        ledger stored and the settings still hold. {} = nothing measured (or a separate depth camera)."""
+        from . import calreport
+        if not self._one_device():
+            return {}
+        out = {c["path"].split(".")[1]: float(c["after"]) for c in self.step("depth_floor")["changes"]
+               if c["path"] in ("depth.pitch_deg", "depth.z_m") and c["state"] != "discarded"}
+        if out:
+            return out
+        led, dc = calreport.load_ledger(self.app.cfg), self.app.cfg["depth"]
+        for k in ("pitch_deg", "z_m"):
+            v = (led.get(f"depth.{k}") or {}).get("value")
+            if isinstance(v, (int, float)) and abs(v - float(dc[k])) < 1e-6:
+                out[k] = float(v)
+        return out
 
     def _one_device(self):
         """Colour and depth come from the same RealSense: they have one mount (config.one_mount)."""
@@ -2179,7 +2219,7 @@ class SelfTest:
         info = dict(bearing_deg=round(b, 2), tag_facing_err_deg=round(nrm, 1), old=old, new=new, spread_deg=round(math.degrees(float(np.std(ys))), 2))
         if abs(b) < 0.3:
             return PASS, f"camera points straight (tag bearing {b:+.2f} deg)", info
-        self.fix("camera.yaw_deg", new)
+        self._mount_fix("camera", yaw_deg=new)
         return PASS, (f"tag bearing was {b:+.2f} deg: camera.yaw_deg {old} -> {new} (live now; run again to check). "
                       f"Tag normal is {nrm:+.0f} deg off square"), info
 
