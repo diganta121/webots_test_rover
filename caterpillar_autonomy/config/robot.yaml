@@ -175,6 +175,12 @@ mission:
   dump:
     settle_s: 0.5
     action_timeout_s: 15.0
+    jerk:                      # shake the sand out while the gate is open: back and forward. Off until tried with sand. UNVERIFIED
+      enabled: false
+      start_s: 3.0             # after the dump command (the gate is open by then)
+      count: 2
+      leg_s: 0.4               # each way
+      speed_mps: 0.1
 
 # ---------------------------------------------------------------- vision
 camera:

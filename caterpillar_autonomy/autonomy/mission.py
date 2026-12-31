@@ -252,6 +252,17 @@ STOPPED, GOTO, PAUSE, ARM_DOWN, ADVANCE, ARM_UP, RETREAT, SETTLE, DUMP, DONE, FA
 RECOVER = "RECOVER"            # competition mode: a recovery maneuver (recovery.py) is running instead of a fault
 
 
+def dump_jerk(j, since_s):
+    """Speed now (m/s) of the short back-and-forth that shakes the sand out while the gate is open (mission.dump.jerk; owner 2027-01-01).
+    `count` times back then forward, leg_s each way, so the rover ends where it stood. 0 = stand. UNVERIFIED."""
+    j = j or {}
+    leg = float(j.get("leg_s", 0.4))
+    s = since_s - float(j.get("start_s", 3.0))
+    if not j.get("enabled") or leg <= 0.0 or not 0.0 <= s < 2.0 * leg * int(j.get("count", 2)):
+        return 0.0
+    return float(j.get("speed_mps", 0.1)) * (-1.0 if s % (2.0 * leg) < leg else 1.0)
+
+
 class Mission:
     def __init__(self, cfg, nav):
         self.cfg, self.nav = cfg, nav
@@ -819,6 +830,9 @@ class Mission:
             f, done = ({}, True) if self._arm_ended else self._mech("DUMP", mech, t, max(float(mc["dump"]["action_timeout_s"]), slow))
             self._arm_ended = done
             out.mech_action, out.mech_seq = f.get("mech_action"), f.get("mech_seq", 0)
+            v = 0.0 if done else dump_jerk(mc["dump"].get("jerk"), t - self.t_state)
+            if v:
+                out.v, out.reason = v, "dumping: shaking the load out"
             if done and (not self.zone.active or t - self.t_state >= self.zone.arm_min_s("dump")):
                 self._set(SETTLE, t, "dumped")
         out.reverse_long = out.reverse_long or st in (RETREAT, DUMP, SETTLE, ARM_UP, ARM_DOWN)   # excavating / dumping: longer reverse allowed
