@@ -136,6 +136,25 @@ def dig_xy(cfg):
     return float(cfg["start_pose"]["x"]) + float(z["excavation"]["x_m"]), float(cfg["start_pose"]["y"]) + float(z["excavation"]["y_m"])
 
 
+TIME_KINDS = ("drive", "turn", "tags", "dig", "dump", "stand")
+
+
+def time_kind(state, phase, recovery, ds, dth, dt):
+    """Where this control step's time goes, for the per-cycle log: one of TIME_KINDS."""
+    if state == "DUMP":
+        return "dump"
+    if state.startswith("EXC_") or (phase == "dig" and state == "SETTLE"):
+        return "dig"
+    if phase == "reloc" or recovery == "look":
+        return "tags"
+    dt = max(dt, 1e-3)
+    return "drive" if abs(ds) / dt > 0.02 else "turn" if abs(dth) / dt > 0.05 else "stand"
+
+
+def time_text(spent):
+    return ", ".join(f"{k} {spent.get(k, 0.0):.0f} s" for k in TIME_KINDS) + f", all {sum(spent.values()):.0f} s"
+
+
 class ZoneRun:
     def __init__(self, mission):
         self.m = mission
@@ -172,6 +191,7 @@ class ZoneRun:
         self.stop_cyc = None           # the cycle for which the tag stop before the dump was decided
         self.looks = 0                 # tag looks already made at the tag stop of this cycle
         self.look.reset()
+        self.spent = {}                      # cycle number -> {kind: seconds} (time_kind)
         self.took = {}                 # clock: seconds the last dig leg / dump leg of this run took ("dig" / "dump")
         self.leg_t0 = None             # ... (cycle, phase, time) the leg began
         self.result = ""               # what was achieved, set at the end of the run
@@ -306,6 +326,8 @@ class ZoneRun:
                                     + (f" at {q['t']:.0f} s, about {100 * q['share']:.0f} % on the berm by our own position" if "share" in q else "") for q in s) or "nothing done"))
         self.m.reason = self.result
         self.m.log("run over: " + self.result, "INFO" if good else "WARN", "mission")
+        for n, spent in sorted(self.spent.items()):
+            self.m.log(f"time of cycle {n + 1}: {time_text(spent)}", "INFO", "mission")
 
     def arm_min_s(self, kind):
         """The least time a scoop / dump takes. Simulators only: their arm is done in 2 - 4 s, which makes every run look faster than it can be."""
@@ -661,6 +683,10 @@ class ZoneRun:
         self.t_now = t
         if st.get("phase") is None:
             return
+        r = m.recovery
+        k = time_kind(m.state, st["phase"], r.kind if r.active else None, getattr(c, "ds", 0.0), getattr(c, "dth", 0.0), c.dt)
+        spent = self.spent.setdefault(int(st.get("cycle", 0)), {})
+        spent[k] = spent.get(k, 0.0) + c.dt
         if self.look.on and self.core is not None:
             self.look.count(self.core, getattr(c, "ds", 0.0), getattr(c, "dth", 0.0))
         if self.clock["enabled"] and self.time_left(t) <= 0.0 and m.state in ("GOTO", "RECOVER"):      # (an arm that is out ends its work first)
@@ -690,6 +716,7 @@ class ZoneRun:
             if self.berm["enabled"]:
                 self.summary[-1].update(share=round(self.landing(), 2), t=round(t - self.t0, 1))
             self._note(f"dumped after {self.cyc_s:.0f} s" + ("" if self.summary[-1]["dug"] else f" (empty: {self.summary[-1]['why']})"), "INFO")
+            self._note(f"time so far: {time_text(self.spent.get(int(st.get('cycle', 0)), {}))}", "INFO")
         if not self.late and self.cyc_s > self.cyc_lim:
             self.late = True
             self._note(f"over the {self.cyc_lim:.0f} s cycle limit at {m.step_text()}")
