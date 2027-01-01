@@ -1,4 +1,5 @@
 """Zero-dependency web dashboard (standard library + OpenCV). Open http://127.0.0.1:8765 (port in config dashboard.port)."""
+import glob
 import json
 import math
 import os
@@ -318,6 +319,7 @@ def api_get(app, path, query=""):
             out["note"] = f"Ports, camera setup and calibration are {USE_MAIN_REAL}."
         if q.get("cams") and hasattr(io, "probe_cameras"):
             out["cameras"] = io.probe_cameras()
+        out["video"] = sorted(glob.glob("/dev/v4l/by-id/*-video-index0"))      # stable names for the rear camera (Linux; empty elsewhere)
         return 200, out, "application/json"
     if path == "/rear.jpg":                                      # the webcam that looks backwards (under ROS: the small picture of aux rear_jpg, RosIO.rear_image)
         def rear_jpg():

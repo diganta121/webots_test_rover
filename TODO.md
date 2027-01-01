@@ -1,5 +1,7 @@
 # TODO
 
+- [x] 🔴 (owner, emergency 2027-01-02) rear camera on the Dashboard and Connections tabs; its picture also never reached `/rear.jpg` on the rover (the camera's own process did not keep it). Checked on the laptop with the webcam; not on the Jetson.
+
 ## Plan of 2026-12-28 (owner approved): pose runaway, map, tags, setup modes, picture references (all UNVERIFIED until tried on a bot)
 Why: hardware logs `20261228_060320`, `20261228_061219`. Motors stopped moving the bot, commands went on, and the position ran from (2.2, -0.5) to (7.7, -14.8):
 distance came from the integrated accelerometer (no encoders), the drift hid the stall detector, LiDAR odometry said "standing" but was not allowed to steer,

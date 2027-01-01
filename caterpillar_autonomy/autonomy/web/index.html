@@ -140,6 +140,7 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
   <div class="small" id="fullHome">Not run yet. Steps that need your hands are listed as "skipped: needs you" with the reason.</div></div>
 <div class="grid" style="margin-top:10px">
   <div class="card"><h2>Camera <span><label class="small"><input type="checkbox" id="ovl"> check overlay</label> <span id="camNote" class="chip"></span></span></h2><img id="vid" alt="camera"><div class="small" id="camInfo"></div></div>
+  <div class="card" id="rearDashCard" style="display:none"><h2>Rear camera <span id="rearDashNote" class="chip"></span></h2><img id="rearDash" alt="rear camera"></div>
   <div class="card"><h2>LiDAR (robot view)</h2><img id="lid" alt="lidar"></div>
   <div class="card" style="grid-column:span 2;min-width:340px"><h2>World map <span class="small">cyan = estimate, white x = truth (sim), orange + = target</span></h2><canvas id="mapDash" height="330"></canvas></div>
   <div class="card wide"><h2>Command chain <span class="small" id="chainNote">what the navigator wants -&gt; what is left after safety -&gt; after the ramps -&gt; the PWM -&gt; the line sent</span></h2>
@@ -320,6 +321,9 @@ svg.fsm text.note{font-size:11px;fill:#8c99a8}svg.fsm text.sline{font-size:12px;
     <div class="row"><select id="camSource"><option value="webcam">webcam</option><option value="realsense">Intel RealSense</option></select>
       <label class="small">index</label><select id="camIndex"></select><button onclick="post('/api/cmd',{name:'connect',arg:{kind:'camera',source:$('camSource').value,index:+$('camIndex').value}})">Connect</button><button onclick="probeCams()">Find cameras</button></div>
     <div class="small" id="camProbe"></div></div>
+  <div class="card"><h2>Rear camera <span id="cRear" class="chip"></span></h2>
+    <div class="row"><select id="rearDev"></select><button onclick="conn('rear',$('rearDev').value)">Connect</button><button onclick="conn('disconnect','rear')">Disconnect</button></div>
+    <img id="rearConn" alt="rear camera"><div class="small" id="rearNote"></div></div>
   <div class="card"><h2>Mechanism ESP32 <span id="cMech" class="chip"></span></h2>
     <div class="row"><select id="mechPort"></select><button onclick="conn('mechanism',$('mechPort').value)">Connect</button><button onclick="conn('disconnect','mechanism')">Disconnect</button></div></div>
   <div class="card wide"><h2>Camera setup <span class="small">what the camera really delivers</span></h2>

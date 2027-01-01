@@ -1248,7 +1248,7 @@ class HardwareIO:
     def disconnect(self, kind):
         if kind == "camera":
             self._cam_wanted = False
-        attr = {"motor": "motor", "mechanism": "mech", "camera": "cam", "sensor": "sensor_link", "imu": "imu_link"}.get(kind)
+        attr = {"motor": "motor", "mechanism": "mech", "camera": "cam", "rear": "rear", "sensor": "sensor_link", "imu": "imu_link"}.get(kind)
         o = getattr(self, attr, None) if attr else None
         if o is not None:
             try:
@@ -1288,13 +1288,23 @@ class HardwareIO:
         if (cfg["features"]["camera"] or self.only) and self._want("camera"):
             self.connect_camera()
             if (cfg.get("camera_rear") or {}).get("enabled") and not self.only:
-                from .rear_camera import RearCameraProcess
-                try:
-                    self.rear = RearCameraProcess(cfg, self.log)
-                    self._clear("rear camera")
-                except Exception as e:                         # an extra: the rover drives without it
-                    self._problem(f"rear camera: {e}", "rear camera")
+                self.connect_rear()
         return self
+
+    def connect_rear(self):
+        """The backward webcam (camera_rear), also from the Connections tab. An extra: the rover drives without it."""
+        self.disconnect("rear")
+        if not (self.cfg.get("camera_rear") or {}).get("enabled"):
+            self._problem("rear camera is switched off (camera_rear.enabled)", "rear camera")
+            return False
+        from .rear_camera import RearCameraProcess
+        try:
+            self.rear = RearCameraProcess(self.cfg, self.log)
+            self._clear("rear camera")
+            return True
+        except Exception as e:
+            self._problem(f"rear camera: {e}", "rear camera")
+            return False
 
     # ------------------------------------------------------------ frame
     def read_frame(self):
@@ -1541,6 +1551,9 @@ class HardwareIO:
                        link_error=getattr(sl, "error", "") if sl else "", reconnects=getattr(self, "sensor_reconnects", 0),
                        reconnecting=getattr(self, "_sensor_lost_t", None) is not None, **self.stream.health(lb),
                        status=self.stream.status[-3:], net=self.stream.net[-2:]),
+            rear=dict(enabled=bool((self.cfg.get("camera_rear") or {}).get("enabled")), connected=self.rear is not None,
+                      ok=getattr(self.rear, "image", None) is not None, problem=getattr(self.rear, "problem", ""),
+                      device=str((self.cfg.get("camera_rear") or {}).get("device", "auto"))),
             camera=dict(connected=cam is not None, ok=bool(cam and cam.ok), kind=(cam.__class__.__name__ if cam else None),
                         index=self.h["camera_index"], depth=bool(cam is not None and getattr(cam, "depth", None) is not None),
                         fps=round(getattr(cam, "fps", 0.0), 1) if cam else None, actual=getattr(cam, "actual", None) if cam else None,

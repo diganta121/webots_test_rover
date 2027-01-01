@@ -318,7 +318,7 @@ function render(s) {
   }
   $('flipH').classList.toggle('on', !!(s.flips && s.flips.h)); $('flipV').classList.toggle('on', !!(s.flips && s.flips.v));
   renderNarr(s); renderChain(s); renderRates(s); renderCamInfo(s);
-  if (TAB === 'sens') { renderSens(s); renderTimingTbl(s); } if (TAB === 'vis') renderVis(s); if (TAB === 'tools') renderTools(s); if (TAB === 'conn') renderConn(s);
+  if (TAB === 'sens') { renderSens(s); renderTimingTbl(s); } if (TAB === 'vis') renderVis(s); if (TAB === 'tools') renderTools(s); if (TAB === 'conn') renderConn(s); if (TAB === 'dash') renderRearDash(s);
   renderST(s.selftest);
 }
 
@@ -491,6 +491,18 @@ function drawPat(r) {
 }
 
 // ================================================================ CONNECTIONS
+const rearShown = {};
+function rearShow(id, rr) {                       // at most twice a second, only when the camera is on
+  $(id).style.display = rr.connected ? '' : 'none';
+  if (rr.connected && Date.now() - (rearShown[id] || 0) > 500) { rearShown[id] = Date.now(); $(id).src = '/rear.jpg?' + rearShown[id]; }
+}
+function renderRearDash(s) {
+  const rr = (s.health || {}).rear || {};
+  $('rearDashCard').style.display = rr.enabled ? '' : 'none';
+  if (!rr.enabled) return;
+  chip($('rearDashNote'), rr.ok ? 'live' : rr.problem || 'no picture', rr.ok ? 'ok' : 'bad');
+  rearShow('rearDash', rr);
+}
 async function loadPorts() {
   try { const r = await getj('/api/ports'); $('connNote').style.display = r.hardware ? 'none' : ''; $('connNote').textContent = r.hardware ? '' : r.note || 'This is the simulator / Webots: there are no serial devices to connect. These controls work when you run main_real.py.';
     const opts = '<option value="auto">auto</option>' + r.serial.map(p => `<option>${p}</option>`).join('');
@@ -501,6 +513,9 @@ async function loadPorts() {
     pick('motorPort', hc.motor_port); pick('mechPort', hc.mechanism_port);
     if (hc.lidar_port && String(hc.lidar_port).startsWith('tcp')) $('sensorTcp').value = hc.lidar_port; else pick('sensorPort', hc.lidar_port);
     $('camIndex').innerHTML = [0, 1, 2, 3, 4, 5].map(i => `<option>${i}</option>`).join(''); if (hc.camera_index != null) $('camIndex').value = hc.camera_index;
+    const dev = (S.health || {}).rear || {};
+    $('rearDev').innerHTML = '<option value="auto">auto</option>' + (r.video || []).map(p => `<option value="${esc(p)}">${esc(p.split('/').pop())}</option>`).join('');
+    pick('rearDev', dev.device);
     if (S.camera_source) $('camSource').value = S.camera_source; if (hc.lidar_baud) $('sensorBaud').value = hc.lidar_baud;
   } catch (e) {}
 }
@@ -511,6 +526,10 @@ function renderConn(s) {
   chip($('cMotor'), m.connected ? (m.link_ok ? 'connected ' + (m.port || '') : 'connected, silent') : 'not connected', m.connected && m.link_ok ? 'ok' : 'bad');
   chip($('cSensor'), l.connected ? 'connected ' + (l.port || '') : 'not connected', l.connected ? 'ok' : 'bad');
   chip($('cCam'), c.connected ? (c.ok ? (c.kind || 'ok') : 'no frames') : 'off', c.ok ? 'ok' : 'bad');
+  const rr = h.rear || {};
+  chip($('cRear'), rr.connected ? (rr.ok ? 'connected' : 'no picture') : rr.enabled ? 'not connected' : 'off', rr.ok ? 'ok' : rr.enabled ? 'bad' : '');
+  $('rearNote').textContent = rr.problem || (rr.enabled ? '' : 'switched off (camera_rear.enabled in the settings)');
+  rearShow('rearConn', rr);
   chip($('cMech'), me.connected ? 'connected ' + (me.port || '') : 'not connected', me.connected ? 'ok' : '');
   $('motorKv').innerHTML = m.connected ? kvRows([['CH5', m.ch5 ?? '-'], ['RC valid', m.rc_valid], ['Manual', m.manual], ['Sent PWM L / R', (m.sent_pwm || []).join(' / ')], ['ACKs / errors', `${m.acks} / ${m.errs}`]]) : '';
   const is = l.imustat || {};

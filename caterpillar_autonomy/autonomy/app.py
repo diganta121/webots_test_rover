@@ -1457,6 +1457,8 @@ class App:
                 self.set_param("camera.source", a["source"])
             if a.get("index") is not None:
                 self.set_param("hardware.camera_index", int(a["index"]))
+        elif kind == "rear" and spec:
+            self.set_param("camera_rear.device", spec)
         elif kind in ("motor", "sensor", "mechanism") and spec is not None:
             key = {"motor": "motor_port", "sensor": "lidar_port", "mechanism": "mechanism_port"}[kind]
             self.set_param(f"hardware.{key}", spec or "auto")
@@ -1473,6 +1475,8 @@ class App:
                     ok = self.io.connect_mechanism(h["mechanism_port"])
                 elif kind == "camera":
                     ok = self.io.connect_camera()
+                elif kind == "rear":
+                    ok = self.io.connect_rear()
                 elif kind == "disconnect":
                     self.io.disconnect(spec)
                     ok = True

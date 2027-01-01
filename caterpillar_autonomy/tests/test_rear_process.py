@@ -3,7 +3,9 @@ import os
 import time
 import unittest
 
-from adapters.rear_camera import RearCameraProcess
+import numpy as np
+
+from adapters.rear_camera import RearCameraProcess, jpg_text
 
 
 class FakeRear:
@@ -17,6 +19,11 @@ class FakeRear:
         pass
 
 
+class PictureRear(FakeRear):
+    def fill(self, aux):
+        aux["rear_jpg"] = jpg_text(np.full((90, 160, 3), 200, np.uint8))
+
+
 class RearProcessTests(unittest.TestCase):
     def wait(self, r, ok, secs=20.0):
         end = time.monotonic() + secs
@@ -27,6 +34,16 @@ class RearProcessTests(unittest.TestCase):
                 return aux
             time.sleep(0.02)
         self.fail("timed out")
+
+    def test_the_dashboard_picture_is_kept(self):
+        """aux gets the small picture once; the dashboard asks for it whenever it likes."""
+        r = RearCameraProcess({"camera_rear": {}}, log=lambda s: None, factory=PictureRear, retry_s=0.1)
+        self.addCleanup(r.close)
+        self.assertIsNone(r.image)
+        self.wait(r, lambda a: "rear_jpg" in a)
+        self.assertEqual(r.image.shape[:2], (180, 320))
+        r._drop("test")
+        self.assertIsNone(r.image)
 
     def test_data_arrives_from_another_process_and_it_is_restarted(self):
         r = RearCameraProcess({"camera_rear": {}}, log=lambda s: None, factory=FakeRear, retry_s=0.1)

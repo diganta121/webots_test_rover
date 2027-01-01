@@ -186,6 +186,7 @@ class RearCameraProcess:
         self.cfg, self.log, self.factory, self.retry_s = cfg, log, factory, float(retry_s)
         self.aux, self.proc, self.pipe, self._next = {}, None, None, 0.0
         self.problem, self._fails = "", 0
+        self._jpg, self._jpg_t = None, 0.0                          # the last small picture, for the dashboard
         self._start()
 
     def _start(self):
@@ -217,6 +218,8 @@ class RearCameraProcess:
                     self.log(val)
                 else:
                     self.aux.update(val)
+                    if val.get("rear_jpg"):
+                        self._jpg, self._jpg_t = val["rear_jpg"], time.monotonic()
                     self.problem, self._fails = "", 0
         except (EOFError, OSError):
             return self._drop("process ended")
@@ -232,11 +235,21 @@ class RearCameraProcess:
             except Exception:                                           # noqa: BLE001  never started, or gone already
                 pass
         self._fails += 1
+        self._jpg = None                                                # never show an old picture as a live one
         wait = min(self.retry_s * 2 ** (self._fails - 1), self.MAX_WAIT_S)
         self._next = time.monotonic() + wait
         then = f"starting it again in {wait:.0f} s" if self._fails < self.GIVE_UP else f"given up after {self._fails} tries"
         self.problem = f"{why}: {then}"
         self.log(f"rear camera {self.problem}")
+
+    @property
+    def image(self):
+        """The newest small picture (BGR), None without one from the last few seconds. Decoded only when somebody looks."""
+        if self._jpg is None or time.monotonic() - self._jpg_t > 5.0:
+            return None
+        import cv2
+        import numpy as np
+        return cv2.imdecode(np.frombuffer(base64.b64decode(self._jpg), np.uint8), cv2.IMREAD_COLOR)
 
     def close(self):
         if self.proc is None:
