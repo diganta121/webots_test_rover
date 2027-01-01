@@ -1498,6 +1498,8 @@ safety:
   reverse_max_m: 0.5           # a straight reverse run never exceeds this (no rear camera, little rear LiDAR). Pivots do not reset it
   reverse_max_work_m: 2.0      # the same limit while the mission is excavating / dumping (retreat from the dig, dump)
   reverse_max_sure_m: 0.0      # ... and this when, besides that, the position is sure (safety.reverse_sure): 0 = no farther than reverse_max_seen_m
+  lidar_lost_v_mps: 0.10       # top speed after the LiDAR was dropped for the run and only the depth camera guards (owner 2027-01-01). CALIBRATE
+  lidar_lost_w_rad_s: 0.35     # ... and the top turn rate then: the camera sees only ahead. CALIBRATE
   reverse_sure: {std_m: 0.15, tag_age_s: 30.0}     # sure = position error at most this AND a tag confirmed it this recently
   reverse_max_seen_m: 1.5      # ... and this while the floor map measured the ground behind in this run and it is drivable (only when it may steer: terrain.use.safety)
   reverse_reset_fwd_m: 0.2     # forward driving this far ends a reverse run (the budget is full again)
@@ -2269,7 +2271,7 @@ bots:
     arena_edge: {walls: acrylic}                              # EDIT: solid if the walls are not clear
     approach: {v_max_mps: 0.15}                               # raise in steps, a stop test before each; CALIBRATE
     robot: {wheel_radius_m: 0.08, track_width_m: 0.45, v_max_mps: 0.15}       # 16 cm wheels, 40 mm wide. 0.45 m between wheel centres (owner 2027-01-01); the skid-steer turn track may be wider, CALIBRATE
-    lidar: {kind: rplidar}                                    # model unknown: CALIBRATE lidar_baud, mount
+    lidar: {kind: rplidar}                                    # RPLIDAR A2M12 (owner 2027-01-01): CALIBRATE mount
     hardware: {lidar_baud: 256000}
     imu: {source: fused, fusion: {primary: bno085}}           # RealSense IMU + BNO086 (same driver as BNO085), on the Jetson I2C pins
     camera_rear: {enabled: true, pitch_deg: 10.0, yaw_deg: 180.0}      # "slight downward tilt": CALIBRATE all of camera_rear (self-test 'Rear camera')

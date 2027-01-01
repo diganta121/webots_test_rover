@@ -39,10 +39,11 @@ Nothing here has been tried on this bot. Wheels raised and power cut-off in reac
 ## Off until proven (settings)
 `mission.reverse_dump.enabled` (needs a simulator run), `mission.dump.jerk.enabled` (needs sand).
 
-## Open questions for the owner
-- RPLIDAR model (sets the baud rate).
-- Is the BNO086 on the Jetson I2C pins (assumed) or on an ESP32?
-- `tests/test_native.py` records the old hash of `safety.py` (changed in 6338664, and on 2027-01-01 for the reverse limit). Accept the file and update the hash?
+## Answered by the owner 2027-01-01
+- LiDAR: RPLIDAR A2M12 (`hardware.lidar_baud: 256000`, motor `dtr+cmd`). Mount, mirror and `yaw_deg` still to check on the bot.
+- IMU: BNO086 on the Jetson I2C pins (header pins 3 SDA, 5 SCL). Check that it answers at 0x4A.
+- LiDAR lost mid-run: drive on with the depth camera, slower. **Check:** unplug the LiDAR in a slow run: the rover stands 3 s, drops it,
+  goes on at `safety.lidar_lost_v_mps` (CALIBRATE) and does not back up blind. Plug it in again: restored after 5 s. UNVERIFIED.
 
 ## Other bot-only TODO items
 Every open `[R]` item in `TODO.md` belongs to this list too (search for `[R]`).

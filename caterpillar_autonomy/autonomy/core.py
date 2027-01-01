@@ -3223,6 +3223,7 @@ class AutonomyCore:
         self.safety.scale = self.motion.speed_scale if (f["imu"] and self.motion.valid) else 1.0
         tilt_now = bool(f["imu"] and self.motion.valid and self.motion.tilt_stop)
         gate_hold = self.mission.recovery.gate(frame, tilt_now, t)
+        self.safety.lidar_lost = "lidar" in self.mission.recovery.degraded
         self.safety.lane_back = self.lanes.back_m(self.hist.pose_at(float("inf"))) if self.lanes is not None else 0.0
         tilt_escape = bool(tilt_now and not gate_hold and self.mission.recovery.tilt_escape)
         self.safety.hold = (gate_hold or ("tilt too large" if tilt_now and not tilt_escape else

@@ -127,6 +127,7 @@ class SafetySupervisor:
 
     keep_out = None            # core, competition.keep_in: (x, y) robot frame, the way out of the course while the rover is believed beyond it
     in_fence = False           # core: arena_edge.inside
+    lidar_lost = False         # core: the LiDAR was dropped for this run, only the depth camera guards (owner 2027-01-01)
 
     def set_extra(self, name, t, pts):
         self.extra[name] = (t, pts)
@@ -286,6 +287,11 @@ class SafetySupervisor:
             return self._zero(self.hold)
         v = clamp(cmd.v * self.scale, -self.rb["v_max_mps"], self.rb["v_max_mps"])
         w = clamp(cmd.w * max(self.scale, 0.85), -self.rb["w_max_rad_s"], self.rb["w_max_rad_s"])
+        if self.lidar_lost:      # nothing sees behind or beside any more: slower (same curve), and back only along the own track
+            k = min(1.0, float(self.sc["lidar_lost_v_mps"]) / max(abs(v), 1e-9), float(self.sc["lidar_lost_w_rad_s"]) / max(abs(w), 1e-9))
+            v, w = v * k, w * k
+            if v < 0.0 and not cmd.retrace:
+                v, info["limit"], info["blocked"] = 0.0, "no rear coverage", True
         extra_on = any(t - e[0] <= self.sc.get("extra_max_age_s", 1.0) and len(e[1]) for e in self.extra.values())
         lidar_mode = self.use_lidar and self.lc["required"]
         if lidar_mode or extra_on or self.no_forward:

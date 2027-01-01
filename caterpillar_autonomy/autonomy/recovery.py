@@ -592,7 +592,7 @@ class Recovery:
         if d > 0:
             yield from self._drive_forward(d, label)
             return
-        if not self.cfg["lidar"].get("rear_coverage", False):
+        if not self.cfg["lidar"].get("rear_coverage", False) or self.core.safety.lidar_lost:
             return
         v, done, t0 = float(self._a("reverse_speed_mps")), 0.0, self.t
         while done < -d and self.t - t0 < -d / v * 3.0 + 2.0 and not self._rear_blocked() and not self._reverse_capped():

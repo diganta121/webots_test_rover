@@ -510,11 +510,13 @@ class SlotTests(unittest.TestCase):
 
 
 class SafetyTests(unittest.TestCase):
-    def test_the_supervisor_is_the_one_of_983a025(self):
+    def test_the_supervisor_is_the_approved_one(self):
         import hashlib
         p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "autonomy", "safety.py")
         with open(p, "rb") as f:
-            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), "2996d226bb713a07b453a9df143fded2a21e6b03b5d17ae7d622875c2146466b")      # a change of safety.py is the owner's decision: then change this too
+            text = f.read().replace(b"\r\n", b"\n")      # a Windows checkout has CRLF: the same file
+        # approved by the owner 2027-01-01 (keep-in stop, long reverse when sure, LiDAR lost). A change of safety.py is the owner's decision: then change this too
+        self.assertEqual(hashlib.sha256(text).hexdigest(), "1300b65010c323ebeb4290d87d56274880dc68b3d43581a4516d55ab643c955d")
 
 
 if __name__ == "__main__":
