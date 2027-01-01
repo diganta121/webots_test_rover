@@ -417,3 +417,6 @@
 - 2026-12-28 night: drift traced to slam.landmarks (wall taken for a tag post), off for testbot; independent review found 15 issues incl. 2 safety (drive while carried, CH5 ignored during a hold), fix agent running; Webots easy3:9x5 FAIL (arm vs wall at dig 7, no HEAD baseline). All UNVERIFIED, nothing committed.
 - 2026-12-29: review findings fixed (both safety ones included), accept-far-tag-from-several-viewpoints tried and removed. Main session re-run: 32 test files pass, only the old testbot_course failure; red and not re-run here: learned_map x2, search x1, sim_missions x1. Open list in TODO.md. UNVERIFIED, nothing committed.
 - 2026-12-29: test bot run 01:51 did 2x2 cycles; dump 4 0.49 m short; imu.yaw_scale 0.8096 in user_overrides reads 19 % short (not changed, owner asked). Fix plan proposed, not started. Committed and pushed on nav/realsense-explorer with 4 tests red (learned_map x2, search, sim_missions; from the fix agent's report, not re-run). Installed 4 user skills from github Ashwin312007.
+
+## 2027-01-01 LiDAR lost, safety hash
+- LiDAR dropped mid-run: depth drives on capped, reverse only by retrace. safety.py hash in test_native updated (owner). Unit tests only; full suite paused at 7/214.

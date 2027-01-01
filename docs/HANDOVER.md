@@ -1,3 +1,14 @@
+# Handover, 2027-01-01 (Windows to Ubuntu)
+
+- **Branch `work/competition-ready`** (from `c1474ef`, the code proven on the test bot). Not merged. Nothing newer has driven, in Webots or on the rover.
+- **Next:** run every `caterpillar_autonomy/tests/test_*.py` one at a time and compare failures with `c1474ef`. On Windows only 7 of 214 ran; `test_ai` failed there, not yet compared.
+  Earlier known failures on `c1474ef`: `test_search` 1, `test_sim_missions` 1, `test_learned_map` 2, `test_testbot_course` 1.
+- Then: Webots with the `bots.final` sensors and `--no-walls` (`docs/TESTS_PENDING.md`), ROS clean build, Python 3.10, then `docs/BRINGUP_FINAL.md` on the bot.
+- The arm is being done by someone else: home angles disagree (`arm.joints.*.home_deg` vs `arm.guard.home_deg`), theirs to set.
+- Goal text: `docs/GOAL_COMPETITION.md`, plan: `docs/PLAN_COMPETITION.md`. Owner decisions: end of `DECISIONS.md`.
+
+---
+
 # Handover, 2026-12-25 night (native Ubuntu)
 
 What a new session needs that is not obvious from the code. Task list: top of `/TODO.md`. Results: `caterpillar_autonomy/EXPLORER.md`. Decisions: `DECISIONS.md`.

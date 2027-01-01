@@ -64,3 +64,7 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 - 2026-12-28 (owner): on hardware nothing is simulated in place of a broken device.
 - 2027-01-01 (owner): tilt escape approved: `recovery.tilt_stuck_s: 8.0` stays on (reverse only, after the tilt stop has held 8 s). UNVERIFIED on sand.
 - 2027-01-01 (owner): arm board reconnect mid-run: reconnect, send the arm to fold, do not extend it again in that run. Servo arm, no homing.
+- 2027-01-01 (owner): LiDAR lost mid-run with the depth camera working: continue, more cautiously (`safety.lidar_lost_v_mps` 0.10, `lidar_lost_w_rad_s` 0.35, no reverse except retracing). Explorer mode (not used by the final bot) still stands still. UNVERIFIED on the bot.
+- 2027-01-01 (owner): final bot: RPLIDAR A2M12; BNO086 on the Jetson I2C pins.
+- 2027-01-01 (owner): `safety.py` approved as it is; the hash in `tests/test_native.py` is updated and ignores line endings.
+- 2027-01-01 (owner): no decision-tree rewrite before the competition; NO_WALLS appendix cut at handover; LiDAR map not made slope-aware; no firmware rock stop in manual; telemetry setting unchanged; no licence, version 0.1; stay with pip.
