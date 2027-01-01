@@ -1972,7 +1972,10 @@ arm:
     backoff_dps: 20.0
     backoff_settle_s: 0.4                                     # then look at the current again
     backoff_max: 3                                            # at most this many steps, then stop and ask the operator in any case
-  sim:                                                        # simulated soil (autonomy/arm/sim.py): resistance grows with depth and speed
+    # arm board reconnected during a run: no "Arm is at home", only home_deg is sent, no dig / dump until the next Start (owner 2027-01-01)
+    fold_settle_s: 2.0                                        # CALIBRATE, UNVERIFIED: the board must report home this long before the rover drives (reports are not measured)
+    fold_timeout_s: 60.0                                      # not folded after this long (from the link loss): mission fault
+  sim:                                                       # simulated soil (autonomy/arm/sim.py): resistance grows with depth and speed
     idle_mA: 120.0
     move_mA_per_dps: 4.0
     soil_mA_per_m: 14000.0

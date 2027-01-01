@@ -468,12 +468,20 @@ class MechanismEsp32:
             self.st = MechStatus("error", seq, self.st.action, p[2])
 
     def request(self, action, seq):
+        if action in ("ARM_REJOIN", "ARM_FOLD_END"):           # words of the mission to the guard (mission.py), never written to the board
+            if self.guard is not None and self.v2:
+                if action == "ARM_REJOIN":
+                    self.guard.rejoin(time.monotonic())
+                else:
+                    self.guard.fold_only = False
+            return
         if seq == self.last_seq:
             return                                             # never replay a command (review: idempotent)
         self.last_seq = seq
         why = ""
         if self.v2:
             why = (f"the 4-DOF board would drive {action} to a pose of the old arm" if action in self.OLD_ARM_ACTIONS and action not in self.board_actions
+                   else "the arm board was reconnected in this run: fold only" if self.guard is not None and self.guard.fold_only
                    else self.guard.block() if self.guard is not None else "")
         if why:
             self.st = MechStatus("error", seq, action, f"REFUSED, nothing sent: {why}")
@@ -542,7 +550,7 @@ class MechanismEsp32:
             self._flush_hold()
             if back is not None:
                 self._write_joints([round(a, 1) for a in back], float(g.g["backoff_dps"]), now)
-            fb.block = g.block()
+            fb.block, fb.fold_only = g.block(), g.fold_only
         return fb
 
     def operator(self, action):
@@ -728,6 +736,7 @@ class HardwareIO:
         self.mech_link_factory = lambda port, baud: SerialLink(port, baud).start()      # a seam for the tests
         self._mech_port = None             # set by connect_mechanism, cleared by a deliberate disconnect("mechanism")
         self._mech_thread, self._mech_next, self._mech_fails = None, 0.0, 0
+        self._mech_lost, self._mech_gen = False, 0        # for the mission: link dead now, and how often it died
         self._bno_seen, self._bno_thread, self._bno_next, self._bno_fails = False, None, 0.0, 0
         self._sensor_fails = 0
         self._sensor_lost_t = None
@@ -1104,6 +1113,8 @@ class HardwareIO:
         m, port = self.mech, self._mech_port
         if m is None or port is None or getattr(m.link, "alive", True):
             return
+        if not getattr(self, "_mech_lost", False):
+            self._mech_lost, self._mech_gen = True, getattr(self, "_mech_gen", 0) + 1
         if (self._mech_thread is not None and self._mech_thread.is_alive()) or time.monotonic() < self._mech_next:
             return
         self._problem(f"mechanism link lost on {port}: reconnecting", "mechanism")
@@ -1129,6 +1140,7 @@ class HardwareIO:
             return
         new.reconnected = True                              # its new ArmGuard is unconfirmed: _extra_problems() says so
         self._mech_fails, self.mech = 0, new
+        self._mech_lost = False
         self._clear("mechanism")
         self.log(f"mechanism link restored on {port}")
 
@@ -1246,7 +1258,7 @@ class HardwareIO:
             setattr(self, attr, None)
         self.used.pop(kind, None)
         if kind == "mechanism":
-            self._mech_port = None
+            self._mech_port, self._mech_lost = None, False
         if kind == "motor":
             self._motor_port = None                 # a deliberate disconnect: the supervisor must not bring it back
             self._rc_lost_t, self._rc_fails = None, 0
@@ -1339,6 +1351,8 @@ class HardwareIO:
         if self.mech is not None:
             st = self.mech.st
             f.mech = MechStatus(st.state, st.seq, st.action, st.result, arm=self.mech.arm_feedback())
+            if f.mech.arm is not None:
+                f.mech.arm.lost, f.mech.arm.link_gen = getattr(self, "_mech_lost", False), getattr(self, "_mech_gen", 0)
         else:
             f.mech = MechStatus("unavailable")
         f.aux["beats"] = self.heartbeats()

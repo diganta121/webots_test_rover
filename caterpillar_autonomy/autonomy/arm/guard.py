@@ -4,7 +4,10 @@ simulated arm does not use it. It never relaxes the servos (the arm would fall):
     not confirmed --confirm_home()--> free --overload / OVL / lost current data / bad angle / board restart--> stopped --clear_stop()--> free
 
 An overload seen by the host first makes a few small steps back along the path just travelled (arm.guard.backoff_*), then stops as well:
-after any stop the operator decides. Pure logic, no serial port: poll() returns the angles of a back-off step, the adapter sends them.
+after any stop the operator decides.
+
+rejoin() is the one way to "free" without the operator (owner 2027-01-01: the board was reconnected during a run): fold-only. Only the home
+(folded) pose is accepted, and no back-off step is made (back along the path would unfold the arm). Pure logic, no serial port: poll() returns the angles of a back-off step, the adapter sends them.
 """
 import math
 from collections import deque
@@ -22,7 +25,9 @@ class ArmGuard:
         self.mon = CurrentMonitor(cfg["arm"]["current"])
         self.confirmed = False                # per connection: a new program or a reconnect asks again
         self.stop_why = ""
-        self.hold_due = False                 # the adapter sends one HOLD
+        self.fold_only = False                # set by rejoin(): nothing but the folded pose
+        self.rejoin_why = ""                  # why the last rejoin() was refused
+        self.hold_due = False                # the adapter sends one HOLD
         self.awake = False                    # the servos were driven since the confirmation
         self.estop = False                    # emergency stop: no back-off motion until the next accepted command
         self.ovl = False
@@ -41,8 +46,18 @@ class ArmGuard:
         """The operator says that the arm is at home. -> "" (accepted) or why not."""
         why = self.stop_why or self._home_why(servo) or self._rest_why(now)
         if not why:
-            self.confirmed, self.awake = True, False
+            self.confirmed, self.awake, self.fold_only = True, False, False
             self.trail.clear()
+        return why
+
+    def rejoin(self, now):
+        """After a reconnect during a run, no operator: free for the folded pose only. -> "" (accepted) or why not.
+        The board restarted with the link and reports its home angles wherever the arm is, so only the configuration is compared."""
+        why = self.stop_why or self._home_why(list(self.g["home_deg"])) or self._rest_why(now)
+        if not why:
+            self.confirmed, self.awake, self.fold_only = True, False, True
+            self.trail.clear()
+        self.rejoin_why = why
         return why
 
     def clear_stop(self, now):
@@ -87,7 +102,7 @@ class ArmGuard:
     # ------------------------------------------------------------ commands
     def block(self):
         """Why no arm command is accepted now ("" = free)."""
-        return self.stop_why or ("" if self.confirmed else NOT_CONFIRMED)
+        return self.stop_why or ("" if self.confirmed else self.rejoin_why or NOT_CONFIRMED)
 
     def bad_target(self, servo, speed):
         """Why these servo angles are refused ("" = fine): never clamped, the board would do that without a word."""
@@ -108,6 +123,8 @@ class ArmGuard:
         why = self.block()
         if why:
             return why
+        if self.fold_only and any(abs(a - h) > 0.11 for a, h in zip(servo, self.g["home_deg"])):     # (angles are sent with 0.1 deg)
+            return "the arm board was reconnected in this run: only the folded pose is sent"
         bad = self.bad_target(servo, speed)
         if bad or not self._fresh(now):
             self._stop(f"arm command refused: {bad}" if bad else "no fresh current data from the arm board")
@@ -153,7 +170,7 @@ class ArmGuard:
         if active and not self.stop_why and now >= self.quiet_until:
             for ev in self.mon.update(now, False)[:1]:
                 self._stop(f"arm {ev.kind}: {ev.msg}")
-                if ev.kind in ("level", "rise"):
+                if ev.kind in ("level", "rise") and not self.fold_only:
                     self.back = dict(n=0, t=now)
         return self._back_step(now, servo) if self.back is not None and now >= self.back["t"] else None
 

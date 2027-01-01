@@ -29,7 +29,7 @@ presses "Clear arm stop" on the Arm tab; the mission goes to FAULT and says why.
 | 3 | ACTION numbers | Program start time x 1000 + mission number; answers from an earlier program are ignored. |
 | 4 | Limits | `arm.guard.limit_*` (270 degree table) and `arm.joints.*.limit_*`, the tighter one. Outside, NaN or a wrong count: refused and stop. |
 | 5 | Resting currents | At the confirmation: left, right, total and total - left - right must be within +-1000 mA (1 s mean). No data = refused too. |
-| 6 | "Arm is at home" | Needed after every program start, reconnect or board restart. Refused when the board reports other angles than home, or when `arm.joints.*.home_deg` is not the board's home. |
+| 6 | "Arm is at home" | Needed after every program start, board restart, or reconnect outside a run. Refused when the board reports other angles than home, or when `arm.joints.*.home_deg` is not the board's home. A USB reconnect **during a run** needs no operator (owner 2027-01-01): the mission sends only `arm.guard.home_deg` (`JOINTS`), waits until the board has reported it for `fold_settle_s`, then drives on without digging or dumping until the next Start. The reports are the board's commands, not measurements; a restarted board jumps to home with its first `JOINTS`. UNVERIFIED. |
 | 7 | OVL, lost or old current data (0.5 s), brown-out | Stop. After OVL there is no back-off: the board drops commands while the current is high. |
 | 8 | Overload seen by the host | At once 3 degrees back along the reported path, again after 0.4 s if the current is still high, at most 3 steps. Then always stop. Never after an emergency stop. |
 

@@ -66,6 +66,9 @@ class ArmFeedback:
     nack: str = ""                    # last JOINTS refusal (LIMITS_NOT_CONFIRMED ...), "" = none
     ovl: str = ""                     # the board's own last-line stop reason ("" = none)
     block: str = ""                   # real arm: why the host sends no arm command until the operator acts (autonomy/arm/guard.py), "" = free
+    lost: bool = False                # real arm: the mechanism link is dead and being reopened (adapters/hardware.py)
+    link_gen: int = 0                 # real arm: counts the link losses, so the mission sees one it missed (manual)
+    fold_only: bool = False           # real arm: after a reconnect in a run the guard accepts the home (folded) pose only
 
 
 @dataclass

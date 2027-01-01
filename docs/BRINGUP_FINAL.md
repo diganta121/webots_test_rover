@@ -12,6 +12,8 @@ Nothing here has been tried on this bot. Wheels raised and power cut-off in reac
 2. E-STOP, CH5 manual, power cut-off.
 3. Arm board (own ESP, not the repo sketch): `EXCAVATE` does 3 scoops and answers DONE within 45 s; `DUMP` only opens the gate and answers DONE;
    current readings arrive. Confirm the arm home position before every run, or every arm command is refused.
+   Check: unplug the arm board's USB during a run (wheels raised, arm dug out): the rover must stand until the arm is really folded, then drive on
+   without digging or dumping; the board must obey `JOINTS` to the home pose (arm.guard.home_deg). Never tried.
 4. Sensors: RealSense picture and depth; rear camera; RPLIDAR; both IMUs named in the health panel.
 5. Self-tests: camera mount and floor, rear camera, IMU mount, turn direction and size.
 6. On the floor: 2 m tape drive; stop test at each speed (0.15, then 0.20, 0.25); stop before a real hole and a low rock.

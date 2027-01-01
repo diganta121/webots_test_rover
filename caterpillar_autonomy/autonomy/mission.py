@@ -285,6 +285,8 @@ class Mission:
         self.hw = cfg.get("profile") == "hardware"
         self.arm_out = self.mech_on and self.hw      # an arm action was sent and nothing says that the arm is up again (real arm: unknown after a program start)
         self._arm_was = False
+        self.arm_locked = False      # the arm board was reconnected in this run: fold, then no dig and no dump until the next start()
+        self._link_gen, self._rejoin_ok, self._folded_t = None, False, None
         self._mech_sent, self._mech_busy = 0.0, False
         self.mech_resend_s = float(mc.get("mech_resend_s", 2.0))
         self._dist = 0.0
@@ -370,6 +372,7 @@ class Mission:
     def start(self, t):
         if self.state in (STOPPED, DONE, FAULT):
             self.idx, self.cycle, self.reason = 0, 0, ""
+            self.arm_locked, self._link_gen, self._rejoin_ok = False, None, False
             self.route = None
             self._arm_task = self._mech_pending = None           # an old DONE must not count for a new command
             self.recovery.reset_run()
@@ -397,6 +400,7 @@ class Mission:
             self.reason = ""
             self.running = True
             self.nav.retry()
+            self._link_gen, self._rejoin_ok = None, False      # the run had ended: a reconnect since then needs confirm_home
             self.step_t0 = t                     # a fresh time budget, or a step time-out faults again at once
             if self.state == FAULT and self.mech_on and self.arm_out:
                 self._mech_pending = self._arm_task = None
@@ -485,6 +489,7 @@ class Mission:
     def _set(self, state, t, why=""):
         self.t_state, self._dist = t, 0.0
         self._arm_ended = False              # the mechanism answered DONE in this state (ZoneRun.arm_min_s may keep the rover standing longer)
+        self._folded_t = None
         self._to(state, why, force=True)
 
     def _enter_step(self, t, why=""):
@@ -510,6 +515,9 @@ class Mission:
         step = self.plan[self.idx]
         kind, tid = step["kind"], step.get("target")
         why += f"step {self.idx + 1}/{len(self.plan)}: {self.step_text()}"
+        if self.arm_locked and kind in ("excavate", "dump"):
+            self.log(f"mission {why}: SKIPPED, the arm stays folded after the arm board reconnect", "WARN", "mission")
+            return self._next(t, f"{kind} skipped (arm folded)")
         if kind == "goto":
             if isinstance(tid, str) and tid.startswith("p:"):
                 task = self.cfg["tasks"].get(tid[2:])
@@ -660,6 +668,53 @@ class Mission:
             return "no feedback from the arm board" if self.arm is not None else ""
         return fb.block
 
+    def _link_check(self, mech, t):
+        """The arm board link died during this run: from here on fold only (owner 2027-01-01: no homing, do not extend mid run)."""
+        fb = mech.arm if mech is not None and self.mech_on and self.hw else None
+        if fb is None:
+            return
+        if self._link_gen is None:
+            self._link_gen = fb.link_gen
+        if fb.link_gen <= self._link_gen:
+            return
+        self._link_gen = fb.link_gen
+        self.arm_locked = self._rejoin_ok = self.arm_out = True
+        self._mech_pending = self._arm_task = None
+        self.recovery.cancel()
+        self.log("arm board link lost during the run: the arm is folded, no more digging or dumping in this run", "WARN", "mission")
+        self._set(RECOVER_ARM, t, "arm board link lost during a run: fold the arm")
+
+    def _fold(self, mech, t, out):
+        """RECOVER_ARM of a locked arm: the rover stands until the board, reconnected, has been at the folded pose for fold_settle_s."""
+        g = self.cfg["arm"]["guard"]
+        fb = mech.arm if mech is not None else None
+        limit = float(g.get("fold_timeout_s", 60.0))
+        if t - self.t_state > limit:
+            seen = "no feedback from the arm board" if fb is None or fb.lost else fb.block or fb.nack or f"board state {fb.state!r}"
+            return self.fault(f"arm: not folded {limit:g} s after the arm board link was lost ({seen})", t)
+        if fb is None or fb.lost:
+            self._folded_t = None
+            return
+        if fb.block and not fb.fold_only and self._rejoin_ok:                # the new guard: no confirm_home, fold only
+            self._folded_t = None
+            out.mech_action, out.mech_seq = "ARM_REJOIN", max(1, self.seq)   # asked again until it has enough current readings
+            return
+        if fb.block or fb.nack:
+            return self.fault(f"arm: {fb.block or 'the mechanism board refuses joint commands (' + fb.nack + ')'}", t)
+        home = [float(x) for x in g["home_deg"]]
+        out.arm_servo, out.arm_speed_dps = home, float(self.cfg["arm"]["dig"]["joint_speed_dps"])
+        # the angles are the board's commands, not measured, and a restarted board reports home at once: hence the settle time
+        at_home = (fb.state not in ("", "LOCKED", "RELAXED") and fb.servo_deg and len(fb.servo_deg) == len(home)
+                   and all(abs(a - h) <= float(g["home_tol_deg"]) for a, h in zip(fb.servo_deg, home)))
+        if not at_home:
+            self._folded_t = None
+            return
+        if self._folded_t is None:
+            self._folded_t = t
+        if t - self._folded_t >= float(g.get("fold_settle_s", 2.0)):
+            self.arm_out = False
+            self._resume_step(t, "arm is folded")
+
     def _arm_run(self, task, mech, t, out):
         """Run one arm task (dig | dump | stow) on the excavation machine. Returns True when the mission may go on.
         Competition mode does not fault the mission over a failed scoop: it is logged and the mission continues (the machine already
@@ -703,6 +758,8 @@ class Mission:
         """c = navigator context. Returns a DriveCommand (before safety filtering)."""
         out = DriveCommand()
         mc = self.cfg["mission"]
+        if self.running and self._link_gen is None and mech is not None and mech.arm is not None:
+            self._link_gen = mech.arm.link_gen       # the baseline of this run, also while on manual
         if manual:
             if self.running:
                 self._to(MANUAL, "RC switch on manual (CH5 > 1500): autonomy is off, the motors are zero")
@@ -721,12 +778,16 @@ class Mission:
                 self._resume_step(t, "back from manual")
         if not self.running:
             return out
-        block = self._arm_block(mech)
+        self._link_check(mech, t)
+        block = "" if self.arm_locked and self.state == RECOVER_ARM else self._arm_block(mech)     # _fold judges the block itself
         if block:
             self._arm_task = self._mech_pending = None           # Retry begins the arm task again
             self.fault(f"arm: {block}", t)
             return out
-        self.zone.tick(c, t)                         # may end the dig leg (time limit) or accept / turn at the dig point
+        if not self.arm_locked and mech is not None and mech.arm is not None and mech.arm.fold_only:
+            out.mech_action, out.mech_seq = "ARM_FOLD_END", max(1, self.seq)      # a new run of the operator: the arm works again
+            return out                                # one cycle standing, before any arm action of this run is asked
+        self.zone.tick(c, t)                        # may end the dig leg (time limit) or accept / turn at the dig point
         if not self.running:
             return out
         st = self.state
@@ -769,6 +830,8 @@ class Mission:
             hold = next((step[k] for k in ("pause_s", "settle_s") if step.get(k) is not None), 0.5 if self.route else mc["excavate"]["settle_s"])
             if t - self.t_state >= hold:
                 self._hold_done(t, "settle time over")
+        elif st == RECOVER_ARM and self.arm_locked:
+            self._fold(mech, t, out)
         elif st == RECOVER_ARM and self.arm is not None:
             if self._arm_run("stow", mech, t, out):
                 self._resume_step(t, "arm is stowed")

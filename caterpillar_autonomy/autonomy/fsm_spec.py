@@ -377,6 +377,7 @@ def _mission_edges():
         M(ms.RECOVER, ms.GOTO, "recovery done: approach / search again with a fresh time budget", [], "", "RECOVER>GOTO"),
         M(ms.RECOVER, ENTER_STEP, "target skipped after the ladder (it comes back at the end of the plan)", [], "", "RECOVER>ENTER_STEP"),
         M(ms.RECOVER, ms.RECOVER_ARM, "recovery done during a mechanism step: raise the arm first"),
+        M("@RUNNING", ms.RECOVER_ARM, "arm board link lost during a run: fold the arm, no dig / dump for the rest of the run"),
         M("@RUNNING", ms.MANUAL, "CH5 > 1500: manual drive", [], "any", "any>MANUAL"),
         M("@ANY", ms.FAULT, "not found / no path / time-out / stall / watchdog / mechanism / exception", [], "any", "any>FAULT"),
         M("@ANY", ms.STOPPED, "Stop pressed", [], "any", "any>STOPPED"),
