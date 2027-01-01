@@ -550,7 +550,7 @@ Plan in full (goal, steps, files, success, risks per part): `docs/archive/PLAN_v
 - [ ] Consider migrating to `uv` (planned per `PROJ_STARTER.md`). — **blocked:** owner decides: move to `uv`, or stay with pip and venv for the competition?
 
 - [ ] 4 cycles within 1800 s on medium and hard (best so far: easy 4/4 in 1728 s; hard 2/4, medium 1/4) — goal paused 2026-12-14 — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)
-- [ ] Owner approval for the tilt-escape safety exception (recovery.tilt_escape) — **blocked:** owner decides: approve the tilt escape (reverse only while tilted)? It is ON by default (`recovery.tilt_stuck_s: 8.0`); 0 switches it off
+- [x] Owner approval for the tilt-escape safety exception (recovery.tilt_escape) — **done**: approved by the owner 2027-01-01 (docs/DECISIONS.md)
 
 - [ ] Zone mission (2026-12-14): Webots 4-cycle runs on easy/medium/hard with `--zones tools/zones_v7_terrain.json`; replace placeholder offsets with real ones. Implemented and unit-tested (`tests/test_zone_mission.py`). — **blocked:** needs a simulator run (PC low on RAM, 2027-01-01)
 

@@ -62,3 +62,5 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 - 2026-12-28 (owner asked for Wi-Fi): `motor_esp32_test` now applies the 300 ms host timeout it declared and never used (motors kept the last command). Command lines unchanged; `WIFI,` / `NET?` added.
 - 2026-12-28 (owner approved plan): the start position comes from tags in the same picture, and the start survey stops turning once two are in view (the start map then covers less).
 - 2026-12-28 (owner): on hardware nothing is simulated in place of a broken device.
+- 2027-01-01 (owner): tilt escape approved: `recovery.tilt_stuck_s: 8.0` stays on (reverse only, after the tilt stop has held 8 s). UNVERIFIED on sand.
+- 2027-01-01 (owner): arm board reconnect mid-run: reconnect, send the arm to fold, do not extend it again in that run. Servo arm, no homing.
