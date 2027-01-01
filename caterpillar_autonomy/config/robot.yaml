@@ -2275,7 +2275,7 @@ bots:
     camera_rear: {enabled: true, pitch_deg: 10.0, yaw_deg: 180.0}      # "slight downward tilt": CALIBRATE all of camera_rear (self-test 'Rear camera')
     vision: {tag_size_m: 0.185}
     safety: {reverse_max_sure_m: 8.0}                         # owner 2027-01-01: reverse farther than 1.5 m only on mapped good ground with a position we are sure of
-    arm: {board_actions: [DUMP]}                              # the board's DUMP only opens the gate servo (owner 2027-01-01): not an old arm pose
+    arm: {board_actions: [ARM_UP, DUMP]}                      # the board does exactly what it is told (owner 2027-01-01): ARM_UP is the fold at Start, DUMP opens the gate
     competition: {no_walls: true}
     world: {arena_file: config/arena_2026_zones.yaml}         # EDIT on the day
     memory: {dir: data_final, load_map: false}
