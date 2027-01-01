@@ -197,3 +197,5 @@ This review covers every README-named file in the repository, including the vend
 - For agents: `/AGENTS.md` (goal, scoring, limits, council: read first), `agents/COUNCIL.md` (deciding without the owner), `agents/PROJECT_DETAILS.md` and `agents/STACK_DETAILS.md` (the former long CLAUDE.md files, word for word), `DECISIONS.md` (decisions, newest first).
 - Real rover data: stack `docs/REAL_DATA_FLOOR_MAP.md` and `docs/REAL_DATA_ODOMETRY.md` (two recordings of December: camera mount, sensor noise, turn direction, camera odometry).
 - `NO_WALLS.md`: driving without using the arena walls (`competition.no_walls`): what it turns off, the proof tool, the risk, what the judges must answer.
+
+- `CALIBRATION_FINAL.md`: what is calibrated on the final bot and what is open (2027-01-02).

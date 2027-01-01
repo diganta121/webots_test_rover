@@ -68,3 +68,4 @@ C next. D waits for the owner's bench measurements. **Conditions on B:** the Saf
 - 2027-01-01 (owner): final bot: RPLIDAR A2M12; BNO086 on the Jetson I2C pins.
 - 2027-01-01 (owner): `safety.py` approved as it is; the hash in `tests/test_native.py` is updated and ignores line endings.
 - 2027-01-01 (owner): no decision-tree rewrite before the competition; NO_WALLS appendix cut at handover; LiDAR map not made slope-aware; no firmware rock stop in manual; telemetry setting unchanged; no licence, version 0.1; stay with pip.
+- 2027-01-02 (owner), final bot: the wheel encoders are not used (hand turns showed no counts; `final.features.encoders: false` in user_overrides). Position then rests on visual odometry, IMU, LiDAR matching and tags. UNVERIFIED.
