@@ -46,3 +46,4 @@ caterpillar_autonomy/data_v7/
 # pictures from the real rover show the lab and whiteboards: they stay on this computer
 caterpillar_autonomy/docs/img/real_*
 caterpillar_autonomy/data_testbot/
+caterpillar_autonomy/claude-desktop_19.39161.7_amd64.deb

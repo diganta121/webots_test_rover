@@ -1,0 +1,37 @@
+{
+ "imu.yaw_drift_deg_per_min": {
+  "value": 0.3,
+  "when": "2027-01-02 03:33:08",
+  "step": "self-test"
+ },
+ "depth.z_m": {
+  "value": 0.595,
+  "when": "2027-01-02 03:33:08",
+  "step": "self-test"
+ },
+ "camera.z_m": {
+  "value": 0.595,
+  "when": "2027-01-02 03:33:08",
+  "step": "self-test"
+ },
+ "depth.pitch_deg": {
+  "value": 5.34,
+  "when": "2027-01-02 03:33:08",
+  "step": "self-test"
+ },
+ "camera.pitch_deg": {
+  "value": 5.34,
+  "when": "2027-01-02 03:33:08",
+  "step": "self-test"
+ },
+ "lidar.mirror": {
+  "value": true,
+  "when": "2027-01-02 03:43:22",
+  "step": "self-test"
+ },
+ "lidar.yaw_deg": {
+  "value": -119.0,
+  "when": "2027-01-02 03:43:22",
+  "step": "self-test"
+ }
+}
