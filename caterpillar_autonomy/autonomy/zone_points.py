@@ -37,7 +37,8 @@ def zone_points(cfg):
 
 
 def set_zone_point(app, a):
-    """a = dict(which="dig"|"dump", x, y in the display frame (map click)) or dict(which, here=True) (where the rover is). True when saved."""
+    """a = dict(which="dig"|"dump") with x, y in the display frame (map click), or from_x, from_y typed in the Setup tab (metres right and down of the
+    start-zone corner), or here=True (where the rover is). True when saved."""
     from .app import set_path              # local import: app imports this module when the dashboard uses it
     cfg, c = app.cfg, app.core
     w, which = cfg["_world"], a.get("which")
@@ -65,7 +66,10 @@ def set_zone_point(app, a):
         dx, dy = w.i2d(x, y)
     else:
         try:
-            dx, dy = float(a["x"]), float(a["y"])
+            if "from_x" in a:
+                dx, dy = w.i2d(*corner_xy(cfg, float(a["from_x"]), float(a["from_y"])))
+            else:
+                dx, dy = float(a["x"]), float(a["y"])
         except (KeyError, TypeError, ValueError):
             return refuse("no position given")
     if not (math.isfinite(dx) and math.isfinite(dy) and 0.0 <= dx <= w.W and 0.0 <= dy <= w.H):

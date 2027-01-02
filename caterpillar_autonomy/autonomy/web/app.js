@@ -210,8 +210,14 @@ function selApply() {
 }
 // ---- excavation / dump points of the zone mission (autonomy/zone_points.py)
 function setZonePoint(a) { world({op: 'set_zone_point', ...a}).then(r => { if (!r || !r.ok) alert('The ' + a.which + ' point was not saved. The reason is in the Log tab.'); }); }
+function typeZonePoint(which) {
+  const x = $('zp_' + which + '_x').value.trim(), y = $('zp_' + which + '_y').value.trim();
+  if (x === '' || y === '') { alert('Type both x and y for the ' + which + ' point.'); return; }
+  setZonePoint({which, from_x: +x, from_y: +y});
+}
 function zoneRender() {
   const z = (W && W.zone_points) || {};
+  for (const [n, p] of Object.entries(z)) for (const k of ['x', 'y']) { const e = $('zp_' + n + '_' + k); if (e) e.placeholder = (+p['from_' + k]).toFixed(2); }   // the saved value, never over what is being typed
   $('zonePts').innerHTML = Object.keys(z).length ? Object.entries(z).map(([n, p]) => `<div>${n}: ${fmt(p.from_x)} m right, ${fmt(p.from_y)} m down from the start corner</div>`).join('') : 'no zone mission';
 }
 // ---- waypoints and routes (Setup tab; drawn on every map)

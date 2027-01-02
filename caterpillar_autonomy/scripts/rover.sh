@@ -583,6 +583,7 @@ cmd_up() {
     export CATERPILLAR_OVERRIDES="$(floor_map_overrides "$floor_map")"
   fi
   if [ "$mode" = hw ]; then
+    export CATERPILLAR_BOT="${CATERPILLAR_BOT-final}"     # the competition bot unless another is named (--bot testbot; --bot "" = the plain hardware profile)
     [ "$stale_ok" = false ] || die "--allow-stale is not allowed on the real rover: type  cd $STACK_DIR && bash scripts/rover.sh build"
     [ -f "${CATERPILLAR_CONFIG_DIR:-$STACK_DIR/config}/user_overrides.yaml" ] \
       || die "No settings file for this rover (config/user_overrides.yaml): the motors could run the wrong way round. Type:  cd $STACK_DIR && cp -n config/user_overrides.field.yaml config/user_overrides.yaml"
@@ -721,6 +722,7 @@ cmd_down() {
 # ------------------------------------------------------------------ calibrate: the steps that move the rover need the boards in one process
 cmd_calibrate() {
   local stage=6
+  export CATERPILLAR_BOT="${CATERPILLAR_BOT-final}"     # the competition bot unless another is named
   while [ $# -gt 0 ]; do
     case "$1" in
       --stage) stage="${2:-}"; shift 2 ;;

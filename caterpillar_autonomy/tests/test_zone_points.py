@@ -36,6 +36,15 @@ class ZonePointTest(IsolatedTest):
             self.assertAlmostEqual(y, 1.5, places=2)
             self.assertEqual(config(flip)["mission"]["zones"]["dig_point"], dict(x_m=p["from_x"], y_m=p["from_y"]))     # survives a restart
 
+    def test_typed_numbers_are_metres_from_the_start_corner(self):
+        for flip in (False, True):
+            app = fake_app(config(flip))
+            self.assertTrue(set_zone_point(app, dict(which="dump", from_x=1.2, from_y=4.0)))
+            p = zone_points(app.cfg)["dump"]
+            self.assertEqual((p["from_x"], p["from_y"]), (1.2, 4.0))
+            self.assertFalse(set_zone_point(app, dict(which="dump", from_x=500.0, from_y=4.0)))
+            self.assertFalse(set_zone_point(app, dict(which="dump", from_x="", from_y=4.0)))
+
     def test_where_the_bot_is(self):
         app = fake_app(config())
         self.assertTrue(set_zone_point(app, dict(which="dump", here=True)))

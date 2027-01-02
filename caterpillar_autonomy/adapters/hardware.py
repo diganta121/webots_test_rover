@@ -729,11 +729,14 @@ class Webcam:
 
     def set_exposure(self, exposure):
         """None = automatic exposure, else a manual value (DirectShow: log2 seconds, -4 = 62 ms ... -8 = 4 ms). Safe to call live."""
+        # V4L2 takes its menu numbers (3 = automatic, 1 = manual). OpenCV rounds the DirectShow values 0.75 / 0.25 to 1 / 0 there,
+        # so "automatic" locked a webcam at its last short exposure (rear camera much too dark, 2027-01-02)
+        auto, manual = (3, 1) if getattr(self, "backend", "") == "v4l2" else (0.75, 0.25)
         try:
             if exposure in (None, 0):
-                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, auto)
             else:
-                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)                  # DirectShow / V4L2: manual exposure
+                self.cap.set(self.cv2.CAP_PROP_AUTO_EXPOSURE, manual)
                 self.cap.set(self.cv2.CAP_PROP_EXPOSURE, float(exposure))
         except Exception:
             pass

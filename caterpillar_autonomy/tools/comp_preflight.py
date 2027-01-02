@@ -145,6 +145,7 @@ def calibrate_lines(path=os.path.join(ROOT, "config", "robot.yaml")):
 
 
 def main():
+    os.environ.setdefault("CATERPILLAR_BOT", "final")     # the same default as rover.sh up hw
     cfg = load_config(profile="hardware")
     fails, warns = check(cfg)
     for w in warns:

@@ -77,6 +77,7 @@ def main():
     ap.add_argument("--headless-rover", action="store_true",
                     help="the rover only senses, thinks and streams: telemetry on, dashboard off, lowest-cost stream (robot.yaml headless_rover:); draw with ground_station.py")
     a = ap.parse_args()
+    os.environ.setdefault("CATERPILLAR_BOT", "final")     # the competition bot unless another is named (CATERPILLAR_BOT= for none)
     ov = overrides_from_args(a)
     if a.headless_rover:
         ov = headless_overrides(ov)
