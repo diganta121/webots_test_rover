@@ -41,6 +41,17 @@ class ArmGuard:
     def g(self):
         return self.cfg["arm"]["guard"]
 
+    @property
+    def sensed(self):
+        """False = no current sensors (owner 2027-01-02): home and angle limits are still checked, NOTHING sees a jam or an overload."""
+        return bool(self.cfg["arm"]["current"].get("fitted", True))
+
+    def auto_confirm(self, servo):
+        """arm.guard.auto_home (owner 2027-01-02, only without current sensors): free as soon as the board reports angles, no operator click and
+        no home check. The FIRST command after a board start makes the servos jump to the board's home angles: nobody may stand at the arm."""
+        if self.g.get("auto_home", False) and not self.sensed and servo and not self.confirmed and not self.stop_why:
+            self.confirmed, self.awake, self.fold_only, self.rejoin_why = True, False, False, ""
+
     # ------------------------------------------------------------ operator
     def confirm_home(self, servo, now):
         """The operator says that the arm is at home. -> "" (accepted) or why not."""
@@ -64,7 +75,7 @@ class ArmGuard:
         """The operator has looked at the arm. -> "" (free again) or why not."""
         if self.back is not None:
             return "the arm is still backing off"
-        if not self._fresh(now):
+        if self.sensed and not self._fresh(now):
             return "still no current data from the board"
         lim = float(self.cfg["arm"]["current"]["overload_mA"])
         if self.mon.arm_mA > lim:
@@ -90,6 +101,8 @@ class ArmGuard:
 
     def _rest_why(self, now):
         s, lim = list(self.rest), float(self.g["rest_mA"])
+        if not self.sensed:
+            return ""
         if not self._fresh(now) or len(s) < 20 or s[-1][0] - s[0][0] < 0.8 * float(self.g["rest_s"]):
             return "not enough current readings from the board yet"
         left, right, total = (sum(x[k] for x in s) / len(s) for k in (1, 2, 3))
@@ -126,7 +139,7 @@ class ArmGuard:
         if self.fold_only and any(abs(a - h) > 0.11 for a, h in zip(servo, self.g["home_deg"])):     # (angles are sent with 0.1 deg)
             return "the arm board was reconnected in this run: only the folded pose is sent"
         bad = self.bad_target(servo, speed)
-        if bad or not self._fresh(now):
+        if bad or (self.sensed and not self._fresh(now)):
             self._stop(f"arm command refused: {bad}" if bad else "no fresh current data from the arm board")
             return self.stop_why
         self.estop = False
@@ -141,6 +154,12 @@ class ArmGuard:
         """Emergency stop: nothing moves any more, a back-off neither."""
         self.estop, self.back, self.active_until = True, None, -math.inf
 
+    def board_reset(self, why):
+        """The arm board restarted: its servos jump to its own home angles with the next command. Stop: the operator looks at the arm."""
+        if self.confirmed:
+            self.confirmed = self.awake = False
+            self._stop(f"the arm board restarted ({why})")
+
     def _stop(self, why):
         self.stop_why, self.back, self.hold_due = why + ASK, None, True
 
@@ -148,7 +167,7 @@ class ArmGuard:
     def poll(self, now, cur, servo, state, ovl):
         """Feed what the board sent since the last call. -> servo angles of a back-off step to send now, or None."""
         self.mon.c = self.cfg["arm"]["current"]                              # live thresholds
-        for s in cur:
+        for s in cur if self.sensed else ():
             if all(math.isfinite(v) for v in (s.left_mA, s.right_mA, s.total_mA, s.mV)):
                 self.mon.feed(s, s.t)
                 self.rest.append((s.t, self.mon.left, self.mon.right, self.mon.total))
@@ -156,6 +175,7 @@ class ArmGuard:
             self.rest.popleft()
         if servo and self.back is None and (not self.trail or max(abs(a - b) for a, b in zip(servo, self.trail[-1])) > 0.2):
             self.trail.append(list(servo))
+        self.auto_confirm(servo)
         if self.confirmed and state in NOT_ATTACHED and self.awake:
             self.confirmed = self.awake = False
             self._stop(f"the arm board restarted or let go of the servos ({state})")
@@ -165,9 +185,9 @@ class ArmGuard:
             self.ovl = True
             self._stop(f"the arm board reports an overload ({ovl}); the servos still push")
         active = self.confirmed and not self.estop and (now < self.active_until or state == "MOVING")
-        if (active or self.back is not None) and (self.back is not None or not self.stop_why) and not self._fresh(now):
+        if self.sensed and (active or self.back is not None) and (self.back is not None or not self.stop_why) and not self._fresh(now):
             self._stop("current data from the arm board lost while the arm moves")
-        if active and not self.stop_why and now >= self.quiet_until:
+        if self.sensed and active and not self.stop_why and now >= self.quiet_until:
             for ev in self.mon.update(now, False)[:1]:
                 self._stop(f"arm {ev.kind}: {ev.msg}")
                 if ev.kind in ("level", "rise") and not self.fold_only:

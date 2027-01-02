@@ -2,14 +2,16 @@
 drive commands they send back, through the MotorGate. Used by io_server.py (simulator, real rover) and by the Webots controller.
 No ROS import. See docs/ROS2_DESIGN.md.
 """
+import collections
 import dataclasses
 import threading
 import time
 
 from . import auth
+from .config import bot_name
 from .linkgate import MotorGate
-from .roslink import (ROLES, Peer, dict_to_drive, link_config, nan_to_none, pack_depth, pack_detections, pack_image, pack_imu,
-                      pack_scan)
+from .roslink import (ROLES, Peer, dict_to_drive, link_config, mech_to_dict, nan_to_none, pack_depth, pack_detections, pack_image,
+                      pack_imu, pack_scan)
 from .telemetry import pack_json
 
 
@@ -26,6 +28,10 @@ class IoServer:
         self._health, self._health_busy = None, False
         self.timing = dict(read=0.0, gate_apply=0.0, publish=0.0)    # seconds of the last cycle, for the slow-cycle log
         self._applied_nonzero = False
+        self._arm_in = collections.deque()                 # {cmd: arm} messages, done by the control loop (it also moves the arm)
+        self._arm_ops = collections.deque(maxlen=8)        # [id, why] of the last confirm_home / clear_stop, sent back in every state
+        self._halted_seq = 0                               # an action of this number that arrives after its Stop is not started
+        self._brain_silent = False
         self.counts = dict(state=0, image=0, depth=0, scan=0, imu=0, drive=0)
         token = auth.get_token(cfg.get("security"))
         # one offset for every node: source stamps + epoch_offset = ROS time. Simulators publish /clock instead (offset 0).
@@ -33,6 +39,8 @@ class IoServer:
         hello = dict(source=source, profile=profile, stage=stage, clock=clock, epoch_offset=offset, token=token, version=1)
         host = host or self.lc["host"]
         self.peers = {}
+        if source == "hw":
+            log(f"[io_server] settings of bot {bot_name(profile) or '(none: the rover)'}")        # --bot, must be the one the ROS nodes have
         for role in ROLES:
             self.peers[role] = Peer(host, self.lc["ports"][role], dict(hello, role=role), reconnect_s=self.lc["reconnect_s"],
                                     on_cmd=self._on_cmd if role == "base" else None,
@@ -61,7 +69,17 @@ class IoServer:
         if c == "drive":
             with self.lock:
                 self.counts["drive"] += 1
-                self.gate.on_drive(dict_to_drive(h), h.get("estop"), time.monotonic(), self._t_prev or 0.0)
+                d, pressed = dict_to_drive(h), bool(h.get("estop")) and not self.gate.cmd_estop
+                if d.mech_action and d.mech_seq == self._halted_seq and d.mech_action not in ("ARM_REJOIN", "ARM_FOLD_END"):
+                    d.mech_action = None
+                self.gate.on_drive(d, h.get("estop"), time.monotonic(), self._t_prev or 0.0)
+                if pressed:                                # the gate only zeroes the wheels: this also stops the arm
+                    self._safe_stop()
+        elif c == "arm":
+            if h.get("do") == "halt":
+                with self.lock:
+                    self._halted_seq = int(h.get("seq") or 0)
+            self._arm_in.append(h)
         elif c == "estop":
             with self.lock:
                 self.gate.estop_local = bool(h.get("on", True))
@@ -112,8 +130,41 @@ class IoServer:
             self.log(f"[io_server] cycle failed, motors stopped: {e!r}")
             return None
 
+    def _arm_words(self):
+        """The operator's word for the arm (Arm tab, Stop), done in the loop that also moves the arm."""
+        while self._arm_in:
+            h = self._arm_in.popleft()
+            do, mech = h.get("do"), getattr(self.io, "mech", None)
+            if do == "halt":
+                self._halt_arm(h.get("why") or "stopped by the operator")
+                continue
+            try:
+                why = mech.operator(do) if hasattr(mech, "operator") else "no 4-DOF arm board is connected to the hardware host"
+            except Exception as e:                          # noqa: BLE001  the wheels' loop goes on, the operator sees why
+                why = f"failed: {e!r}"
+            self._arm_ops.append([h.get("id") or "", why or ""])
+            self.log(f"[io_server] arm {do}: {why or 'accepted'}")
+
+    def _halt_arm(self, why):
+        mech = getattr(self.io, "mech", None)
+        if not hasattr(mech, "halt_motion"):
+            return
+        was = mech.st.state
+        mech.halt_motion(why)
+        if was == "busy" and mech.st.state != "busy":
+            self.log(f"[io_server] arm motion stopped: {why}")
+
+    def _check_brain(self, t):
+        """Recorded motions are played by this process: without a brain (no command for state_timeout_s) they must not run on."""
+        age = self.gate.age(time.monotonic(), t)
+        silent = age is not None and age > float(self.lc["state_timeout_s"])
+        if silent and not self._brain_silent:
+            self._halt_arm("no command from the brain")
+        self._brain_silent = silent
+
     def _step(self):
         t0 = time.monotonic()
+        self._arm_words()
         f = self.io.read_frame()
         t1 = time.monotonic()
         dt = min(max(f.t - self._t_prev, 1e-3), 0.5) if self._t_prev is not None else 0.02
@@ -127,6 +178,7 @@ class IoServer:
             if self._applied_nonzero and not moving:
                 self._log_zero(self.gate.status["limit"] or cmd.reason or "commanded zero")
             self._applied_nonzero = moving
+            self._check_brain(f.t)
         t2 = time.monotonic()
         self._publish(f)
         t3 = time.monotonic()
@@ -166,7 +218,6 @@ class IoServer:
         self.counts["state"] += 1
 
     def _state(self, f):
-        m = f.mech
         aux = {k: f.aux[k] for k in ("beats", "enc", "ch5", "imu_src", "cam_gravity", "cam_acc", "rear_tags", "rear_vo", "rear_jpg") if k in f.aux}
         aux["clock"] = float(f.t)                          # the clock of the times inside aux: ros_io.shift_aux moves them to ROS time
         st = dict(ch="state", t=float(f.t), seq=self.seq, manual=bool(f.manual), link_ok=bool(f.link_ok),
@@ -174,7 +225,7 @@ class IoServer:
                   imu=None if f.imu is None else pack_imu(f.imu),
                   wheels=None if f.wheels is None else [float(x) for x in f.wheels],
                   wheel_pos=None if f.wheel_pos is None else [float(x) for x in f.wheel_pos],
-                  mech=dict(state=m.state, seq=m.seq, action=m.action, result=m.result), aux=aux,
+                  mech=mech_to_dict(f.mech, self._arm_ops), aux=aux,
                   truth=None if f.truth is None else [float(x) for x in f.truth], gate=self.gate.status)
         if f.t >= self._next_health:
             self._next_health = f.t + 0.5

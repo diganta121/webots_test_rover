@@ -1,0 +1,14 @@
+# Stable names for the two ESP32 boards, so /dev/ttyUSB0 and /dev/ttyUSB1 can swap on reboot
+# without anything breaking. (The bridges also work without this: port 'auto' finds each board
+# by asking it who it is.)
+#
+# 1. Plug in ONE board and run:   udevadm info -a -n /dev/ttyUSB0 | grep -E 'serial|idVendor|idProduct'
+#    Use the ATTRS{serial} of the USB device itself (the first block, not a parent hub).
+#    Many cheap ESP32 boards share the same serial number: then use the physical USB port
+#    with KERNELS=="1-2.1" instead (find it with: udevadm info -q path -n /dev/ttyUSB0).
+# 2. Copy this file to /etc/udev/rules.d/99-rover-serial.rules and fill in the values.
+# 3. sudo udevadm control --reload-rules && sudo udevadm trigger
+# 4. ros2 launch rover_control rover.launch.py drive_port:=/dev/rover_drive mech_port:=/dev/rover_mech
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="REPLACE_WITH_DRIVE_BOARD_SERIAL", SYMLINK+="rover_drive", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ATTRS{serial}=="REPLACE_WITH_SENSOR_BOARD_SERIAL", SYMLINK+="rover_mech", MODE="0666"

@@ -425,6 +425,8 @@ class App:
                 cmd.arm_servo = None
             else:
                 self.io.apply(cmd)
+            if not self.core.mission.running:             # fault, stop, end: nothing asks the arm any more, a host-played motion would play on
+                self.halt_arm(self.core.mission.reason or "the mission is not running")
             if self.recorder is not None:
                 c = self.core
                 self.recorder.add(frame, cmd, c.ekf.x if c.ekf.initialised else None, c.nav.node(), c.mission.state)
@@ -582,10 +584,20 @@ class App:
             except Exception:
                 pass
         try:
+            self.halt_arm("control tick failed")
+        except Exception:
+            pass
+        try:
             self.core._event_once("tickfail", f"control tick failed ({self.tick_errors}x): {e!r} "
                                   f"at {traceback.format_exc().strip().splitlines()[-3].strip()[:160]}; motors zeroed", "ERROR", "core", 2.0)
         except Exception:
             pass
+
+    def halt_arm(self, why):
+        """Freeze an arm motion the host is playing (MechanismEsp32.halt_motion). Nothing when none is playing or io has no such arm."""
+        halt = getattr(getattr(self.io, "mech", None), "halt_motion", None)
+        if halt is not None:
+            halt(why)
 
     def _save_memory(self, quiet=False, wait=False):
         """wait=True (shutdown, rebuild): the 3D map file is complete before this returns; in the control tick it is written on a thread."""
@@ -671,6 +683,7 @@ class App:
             elif name == "stop":
                 c.stop()
                 c.override = None
+                self.halt_arm("stopped by the operator")
             elif name == "estop":
                 c.emergency(True)
                 self.io.emergency_stop()
@@ -845,6 +858,7 @@ class App:
     def rebuild(self, stage=None):
         """Re-create the core (new stage / features / tour / flips) while keeping the IO connections and the map."""
         with self.lock:
+            self.halt_arm("settings changed: the mission was rebuilt")   # the new mission never asked for the motion in progress
             if self.cfg["memory"]["autosave"]:
                 self._save_memory(quiet=True, wait=True)
             if stage is not None:

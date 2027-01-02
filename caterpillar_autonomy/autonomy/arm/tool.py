@@ -15,7 +15,7 @@ def describe(cfg):
     return dict(ok=True, enabled=bool(a.get("enabled")), mount=dict(a["mount"]), order=list(a["joint_order"]),
                 joints={n: {k: a["joints"][n].get(k) for k in PARAM_KEYS} for n in a["joint_order"]},
                 limits=[[j.limit_lo_deg, j.limit_hi_deg] for j in ch.joints], home=home, home_pose=ch.pose(home),
-                dig=dict(a["dig"]), dump=dict(a["dump"]), max_reach_m=ch.max_reach_m(),
+                dig=dict(a["dig"]), dump=dict(a["dump"]), max_reach_m=ch.max_reach_m(), current_fitted=bool((a.get("current") or {}).get("fitted", True)),
                 us=[[j.deg_to_us(j.limit_lo_deg), j.deg_to_us(j.limit_hi_deg)] for j in ch.joints])
 
 

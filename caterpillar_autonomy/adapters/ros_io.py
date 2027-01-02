@@ -9,10 +9,12 @@ import dataclasses
 import math
 import threading
 import time
+import uuid
 
 import numpy as np
 
-from autonomy.types import DriveCommand, MechStatus, SensorFrame
+from autonomy.roslink import dict_to_cur, dict_to_mech
+from autonomy.types import DriveCommand, SensorFrame
 
 
 def shift_aux(aux, t):
@@ -30,9 +32,58 @@ def shift_aux(aux, t):
     return out
 
 
+class RemoteArm:
+    """io.mech of the brain: the arm board hangs on the hardware host. This passes the operator's word on (/rover/arm) and reads the
+    host's answer from the state; without that answer it never says "done"."""
+    NO_JOG = "jogging the arm is not available while the rover runs under ROS: use `bash scripts/rover.sh calibrate`"
+    HALT_AGAIN_S = 0.3
+
+    def __init__(self, io, send, timeout_s=1.0):
+        self.io, self.send, self.timeout_s = io, send, float(timeout_s)
+        self.guard = self                                 # App.arm_action (jog) asks guard.block() first
+        self.unhalted = False                             # an action went out since the last halt (the host may not have reported it yet)
+        self.seq = 0                                      # its number
+        self._halt_t = -math.inf
+
+    def block(self):
+        return self.NO_JOG
+
+    def send_joints(self, servo_deg, speed_dps, now=None):
+        return False
+
+    def note_action(self, seq):
+        self.unhalted, self.seq = True, int(seq or 0)
+
+    def halt_motion(self, why):
+        """Cheap to call every tick: sent once after an action, and again only while the host still reports a busy mechanism."""
+        now = time.monotonic()
+        busy = ((self.io.state or {}).get("mech") or {}).get("state") == "busy"
+        if not self.unhalted and not (busy and now - self._halt_t >= self.HALT_AGAIN_S):
+            return
+        self.unhalted, self._halt_t = False, now
+        self.send(dict(do="halt", why=str(why), seq=self.seq))
+
+    def operator(self, action):
+        """confirm_home | clear_stop -> "" (the host did it) or why not. Waits for the answer: on_state runs on another thread."""
+        io, key = self.io, uuid.uuid4().hex
+        if io.stale():
+            return "no news from the hardware host (io_server): is it running?"
+        self.send(dict(do=action, id=key))
+        end = time.monotonic() + self.timeout_s
+        with io.cond:
+            while True:
+                for k, why in ((io.state or {}).get("mech") or {}).get("ops") or []:
+                    if k == key:
+                        return why
+                left = end - time.monotonic()
+                if left <= 0:
+                    return "no answer from the hardware host (io_server): look at the arm state, then try again"
+                io.cond.wait(left)
+
+
 class RosIO:
     def __init__(self, cfg, publish, estop_state=lambda: False, state_timeout_s=0.5, wall=time.monotonic, log=print, stream_timeouts=None,
-                 real_rover=False):
+                 real_rover=False, arm_send=None):
         self.cfg, self.publish, self.estop_state, self.log = cfg, publish, estop_state, log
         if real_rover:
             self.health_links = True       # the self-test must check the real links reported by the host, not answer "simulation"
@@ -47,6 +98,8 @@ class RosIO:
         self._state_wall = None
         self._seq = self._used_seq = 0
         self._rear_jpg = None
+        self._arm_cur = []                 # current samples of the arm not yet in a frame
+        self.mech = RemoteArm(self, arm_send) if arm_send is not None else None      # real rover: the way to the arm board
         self._imu = []                     # samples not yet in a frame
         self._imu_last = None              # (sample, wall)
         self._scan = self._image = self._depth = None
@@ -95,7 +148,10 @@ class RosIO:
     def on_state(self, t, state):
         """state: dict with manual, link_ok, estop, imu_ok, imu_yaw, wheels, wheel_pos, mech, aux, truth, imu, health (optional)."""
         with self.cond:
-            aux = shift_aux(state.get("aux") or {}, t)
+            aux = state.get("aux") or {}
+            self._arm_cur += dict_to_cur(state.get("mech"), 0.0 if aux.get("clock") is None else float(t) - float(aux["clock"]))
+            del self._arm_cur[:-500]
+            aux = shift_aux(aux, t)
             state = dict(state, aux=aux)
             if "rear_jpg" in aux:                         # travels in one state message only, and most states are never read: keep it here
                 self._rear_jpg = aux["rear_jpg"]
@@ -138,6 +194,11 @@ class RosIO:
             self.cond.wait(timeout)
             return self._seq != self._used_seq
 
+    def stale(self):
+        """No state from the hardware host for state_timeout_s."""
+        with self.cond:
+            return self._state_wall is None or self.wall() - self._state_wall > self.state_timeout_s
+
     @property
     def ready(self):
         return self.state is not None
@@ -163,8 +224,10 @@ class RosIO:
             if not stale:
                 f.wheels = None if st.get("wheels") is None else tuple(st["wheels"])
                 f.wheel_pos = None if st.get("wheel_pos") is None else tuple(st["wheel_pos"])
-            m = st.get("mech") or {}
-            f.mech = MechStatus(m.get("state", "unavailable"), int(m.get("seq", 0)), m.get("action", ""), m.get("result", ""))
+            f.mech, self._arm_cur = dict_to_mech(st.get("mech"), self._arm_cur), []
+            if stale and f.mech.arm is not None:          # old news never looks like a free arm
+                f.mech.arm.lost = True
+                f.mech.arm.block = f.mech.arm.block or "no news from the arm board: the link to the hardware host is silent"
             f.truth = None if st.get("truth") is None else tuple(st["truth"])
             f.aux = dict(st.get("aux") or {})
             if f.aux.get("cam_gravity") is not None:
@@ -206,6 +269,8 @@ class RosIO:
             f.imu = self._imu_last[0]
 
     def apply(self, cmd):
+        if self.mech is not None and cmd.mech_action:
+            self.mech.note_action(cmd.mech_seq)
         self.publish(cmd, bool(self.estop_state()))
 
     def emergency_stop(self):

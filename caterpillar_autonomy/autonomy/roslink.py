@@ -5,7 +5,7 @@ nothing is opened on the network and no firewall rule is needed. One TCP port pe
 
 Frames are those of autonomy/telemetry.py: 4-byte length, then 'J' + JSON or 'B' + header + payload.
   host -> node: {ch: hello} (first), {ch: state}, {ch: imu}, B scan, B image, B depth
-  node -> host: {cmd: drive}, {cmd: estop}
+  node -> host: {cmd: drive}, {cmd: estop}, {cmd: arm, do: confirm_home | clear_stop | halt, id, why, seq} (answered in state.mech.ops)
 All times are the SOURCE clock (simulator time, or time.monotonic() of the hardware host).
 """
 import collections
@@ -20,7 +20,7 @@ import numpy as np
 
 from . import auth
 from .telemetry import pack_bin, pack_json, read_frame
-from .types import DepthFrame, DriveCommand, ImuSample, LidarScan
+from .types import ArmFeedback, DepthFrame, DriveCommand, ImuSample, LidarScan, MechStatus
 
 ROLES = ("base", "lidar", "imu", "camera")
 DEFAULT_PORTS = dict(base=8780, lidar=8781, imu=8782, camera=8783)
@@ -163,6 +163,43 @@ def dict_to_drive(d):
                         arm_servo=d.get("arm_servo") or None, arm_speed_dps=num(d.get("arm_speed_dps")), reason=str(d.get("reason") or ""),
                         pwm_override=None if not pwm else int(num(pwm)), retrace=bool(d.get("retrace")), pivot_clear=bool(d.get("pivot_clear")),
                         pulse_duty=min(max(num(d.get("pulse_duty")), 0.0), 1.0))
+
+
+# ---------------------------------------------------------------- mechanism board: status, arm feedback, the operator's word
+ARM_WORDS = ("confirm_home", "clear_stop", "halt")
+_ARM_FIELDS = ("state", "limits_ok", "nack", "ovl", "block", "lost", "link_gen", "fold_only")
+
+
+def mech_to_dict(m, ops=()):
+    """MechStatus -> plain data. ops = [[id, why], ...]: the host's answers to the last confirm_home / clear_stop ("" = done)."""
+    d = dict(state=m.state, seq=m.seq, action=m.action, result=m.result, ops=[list(o) for o in ops], arm=None)
+    a = m.arm
+    if a is not None:
+        d["arm"] = dict({k: getattr(a, k) for k in _ARM_FIELDS}, servo_deg=None if a.servo_deg is None else [float(x) for x in a.servo_deg],
+                        cur=[[s.ts_ms, s.left_mA, s.right_mA, s.total_mA, s.mV, s.t] for s in a.cur])
+    return d
+
+
+def dict_to_mech(d, cur=()):
+    """-> MechStatus. `cur` = CurSamples to attach (dict_to_cur: collected over several states by the receiver)."""
+    d = d or {}
+    a = d.get("arm")
+    fb = None if not a else ArmFeedback(servo_deg=a.get("servo_deg"), cur=list(cur), **{k: a[k] for k in _ARM_FIELDS if k in a})
+    return MechStatus(d.get("state", "unavailable"), int(d.get("seq", 0)), d.get("action", ""), d.get("result", ""), arm=fb)
+
+
+def dict_to_cur(d, shift=0.0):
+    """The current samples of one state message, their times moved by `shift` (host clock -> ROS time)."""
+    from .arm.protocol import CurSample
+    rows = ((d or {}).get("arm") or {}).get("cur") or []
+    return [CurSample(int(r[0]), *[NAN if x is None else float(x) for x in r[1:5]], t=float(r[5]) + shift if r[5] else 0.0) for r in rows]
+
+
+def arm_word(d):
+    """A message of the brain -> the checked {cmd: arm} message for the host. ValueError for anything else."""
+    if not isinstance(d, dict) or d.get("do") not in ARM_WORDS:
+        raise ValueError(f"unknown arm message {d!r}")
+    return dict(cmd="arm", do=d["do"], id=str(d.get("id") or ""), why=str(d.get("why") or ""), seq=int(d.get("seq") or 0))
 
 
 # ---------------------------------------------------------------- 2D transforms (TF map -> odom)

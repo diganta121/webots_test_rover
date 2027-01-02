@@ -69,10 +69,18 @@ class Split:
         self.host = IoServer(rover, cfg, "hw", "hardware", 6, clock="wall", host="127.0.0.1", log=lambda m: None)
         state = self.host._state
         self.host._state = lambda f: self.__dict__.update(state=state(f)) or self.state        # what the host sends to the base node
-        self.io = RosIO(cfg, lambda c, e: self.commands.append((c, e)), state_timeout_s=60.0, log=lambda m: None, real_rover=True)
+        self.io = RosIO(cfg, lambda c, e: self.commands.append((c, e)), state_timeout_s=60.0, log=lambda m: None, real_rover=True,
+                        arm_send=self.arm)
+        self.io.mech.timeout_s = 0.3
         self.brain = types.SimpleNamespace(io=self.io, get_logger=lambda: types.SimpleNamespace(warn=pytest.fail))
         self.base = types.SimpleNamespace(offset=OFFSET, clock_source=False, pub_state=self, pub_gate=types.SimpleNamespace(publish=lambda m: None),
-                                          pub_joints=types.SimpleNamespace(publish=lambda m: None))
+                                          pub_joints=types.SimpleNamespace(publish=lambda m: None),
+                                          get_logger=lambda: types.SimpleNamespace(warn=pytest.fail),
+                                          ep=types.SimpleNamespace(send=lambda d: self.host._on_cmd(json.loads(json.dumps(d))) or True))
+        self.brain.pub_arm = types.SimpleNamespace(publish=lambda m: base_node.BaseNode._on_arm(self.base, m))
+
+    def arm(self, d):                                            # /rover/arm
+        brain_node.BrainNode._send_arm(self.brain, d)
 
     def publish(self, msg):                                      # /rover/state
         brain_node.BrainNode._on_state(self.brain, msg)
@@ -149,6 +157,28 @@ class TestCrosses:
         assert (m.state, m.seq, m.action, m.result) == ("error", 4, "ARM_UP", "REFUSED, nothing sent: x")
 
 
+    def test_arm_feedback_and_the_operators_word(self, split):
+        import threading
+        said = []
+        split.rover.mech.arm.block = "not confirmed"
+        board = types.SimpleNamespace(operator=lambda a: said.append(a) or "shoulder at 95.0", st=split.rover.mech, halt_motion=said.append)
+        split.step()
+        assert split.io.read_frame().mech.arm.block == "not confirmed"
+        mech, split.rover.mech = split.rover.mech, board                 # what the host calls; the frames keep their MechStatus
+        split.rover.read_frame = lambda f=split.rover._frame: f(t=split.rover.t, link_ok=True, imu_ok=True, mech=mech, imu_batch=[])
+        out = []
+        th = threading.Thread(target=lambda: out.append(split.io.mech.operator("confirm_home")))
+        th.start()
+        while th.is_alive():
+            split.step()
+            time.sleep(0.005)
+        assert said == ["confirm_home"] and out == ["shoulder at 95.0"]
+        split.io.mech.note_action(3)
+        split.io.mech.halt_motion("stopped by the operator")
+        split.step()
+        assert said[1:] == ["stopped by the operator"]
+
+
 class TestRefused:
     def test_the_automatic_check_says_what_to_do_instead(self):
         common.stack_dir()
@@ -177,11 +207,11 @@ class TestRefused:
             app.core.close()
             app.logger.close()
 
-    def test_arm_feedback_does_not_cross_so_a_mission_with_the_arm_refuses_to_start(self, tmp_path):
-        m, sent, answers = self.run_start(tmp_path, arm=True)
-        assert not m.running and m.state == "FAULT" and "no feedback from the arm board" in m.reason
-        assert all(c.v == 0.0 and c.w == 0.0 and not c.arm_servo and not c.mech_action for c, _ in sent)
-        for a in answers:                                                # "Arm is at home", "Clear arm stop" and a jog
+    def test_a_mission_with_a_confirmed_arm_starts(self, tmp_path):
+        """Until 2027-01-02 the arm feedback did not cross and every mission with the arm was refused here."""
+        m, _, answers = self.run_start(tmp_path, arm=True)
+        assert m.running, m.reason
+        for a in answers:                                                # a mission runs; the jog is never available under ROS
             assert not a["ok"] and a["reason"]
 
     def test_the_same_start_without_the_arm_is_accepted(self, tmp_path):

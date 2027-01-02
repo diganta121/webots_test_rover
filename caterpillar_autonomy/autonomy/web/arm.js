@@ -41,6 +41,9 @@ const ARM = (() => {
   }
   function drawCur() {
     const c = $('armCur'), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height);
+    if (D && D.current_fitted === false) {                       // the board sends zeros: they are not measurements
+      g.fillStyle = '#fa4'; g.fillText('no current sensors: nothing is measured, NO overload or jam protection', 8, 20); return;
+    }
     const H = (D && D.hist) || []; if (H.length < 2) return;
     const t0 = H[0][0], t1 = H[H.length - 1][0], mx = Math.max(500, ...H.map(r => Math.max(r[1], r[2], r[3], r[4])));
     [[1, '#4af'], [2, '#6c6'], [3, '#c66'], [4, '#ccc']].forEach(([k, col]) => { g.strokeStyle = col; g.beginPath();
@@ -50,7 +53,7 @@ const ARM = (() => {
   async function poll() {
     D = await getj('/api/arm');
     if (!D.ok) { $('armChip').textContent = D.error; return; }
-    $('armChip').textContent = (D.enabled ? 'enabled' : 'DISABLED (arm.enabled)') + (D.hardware ? ' | hardware' : ' | simulator') + (D.board_state ? ' | board ' + D.board_state : '') + (D.nack ? ' | NACK ' + D.nack : '') + (D.ovl ? ' | board OVL ' + D.ovl : '') + (D.block ? ' | STOPPED: ' + D.block : '');
+    $('armChip').textContent = (D.enabled ? 'enabled' : 'DISABLED (arm.enabled)') + (D.hardware ? ' | hardware' : ' | simulator') + (D.board_state ? ' | board ' + D.board_state : '') + (D.current_fitted === false ? ' | no current sensors' : '') + (D.nack ? ' | NACK ' + D.nack : '') + (D.ovl ? ' | board OVL ' + D.ovl : '') + (D.block ? ' | STOPPED: ' + D.block : '');
     if (D.actual) { const r = await post('/api/arm', {action: 'fk', servo: D.actual.slice(0, D.order.length)}); D.pose_actual = r; }
     $('armTask').textContent = D.task ? JSON.stringify(D.task, null, 1) : 'no excavation task (arm.enabled and stage 6 start one)';
     drawCur(); draw();

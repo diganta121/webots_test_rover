@@ -57,7 +57,57 @@ def check(cfg):
         warns.append("fewer than 2 cycles planned: 600 points need 2")
     if cfg.get("bot") == "final":
         check_final(cfg, fails, warns)
+    if arm_playback_on(cfg):
+        fails.extend(arm_playback_problems(cfg))
+        if no_current_sensors(cfg):
+            warns.append(NO_CURRENT_WARNING)
     return fails, warns + list(cfg.get("_config_warnings") or [])
+
+
+NO_CURRENT_WARNING = "the arm has NO current sensors: no overload or jam protection, keep the servo supply switch in reach"
+
+
+def arm_playback_on(cfg):
+    return bool(((cfg.get("arm") or {}).get("playback") or {}).get("enabled"))
+
+
+def no_current_sensors(cfg):
+    return not ((cfg.get("arm") or {}).get("current") or {}).get("fitted", True)
+
+
+def arm_playback_problems(cfg):
+    """Why a recorded motion or the gate would be refused (arm.playback), read with the player's own loaders. No port, nothing moves."""
+    from autonomy.arm.playback import Playback
+    pb = cfg["arm"]["playback"]
+    player, out = Playback(pb), []
+    motions = pb.get("motions") or {}
+    if not motions.get("EXCAVATE"):
+        out.append("arm: no recorded motion for EXCAVATE (arm.playback.motions)")
+    for action, names in motions.items():
+        for name in names:
+            path = os.path.join(player.dir, "motions", name)
+            if not os.path.isfile(path):
+                out.append(f"arm: motion file for {action} is missing: {os.path.relpath(path, ROOT)}")
+                continue
+            try:
+                if not player._motion([name], 0.0):
+                    out.append(f"arm: motion file for {action} has no poses: {os.path.relpath(path, ROOT)}")
+            except Exception as e:
+                out.append(f"arm: motion file for {action} cannot be read: {os.path.relpath(path, ROOT)} ({e})")
+    path = os.path.join(player.dir, pb["gate_file"])
+    why = ""
+    if not os.path.isfile(path):
+        why = "missing"
+    else:
+        try:
+            if len(player._gate([0.0] * 5)) < 2:
+                why = "incomplete (every gate time is 0)"
+        except Exception as e:
+            why = f"incomplete or unreadable ({e})"
+    if why:
+        out.append(f"arm: gate settings {os.path.relpath(path, ROOT)} {why}: DUMP is refused, no sand on the berm "
+                   "(set them on the GATE page of movis/Arm_GUI)")
+    return out
 
 
 def check_final(cfg, fails, warns):

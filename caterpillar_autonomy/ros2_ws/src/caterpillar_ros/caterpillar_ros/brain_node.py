@@ -189,7 +189,7 @@ class BrainNode(Node):
         from autonomy.app import App
         self.io = RosIO(cfg, self._publish_cmd, estop_state=self._estop, state_timeout_s=self.state_timeout, wall=self.now,
                         stream_timeouts=lc["stream_timeout_s"], log=lambda m: self.get_logger().info(m),
-                        real_rover=self.source == "hw")
+                        real_rover=self.source == "hw", arm_send=self._send_arm if self.source == "hw" else None)
         from autonomy.runinfo import start_lines
         for line in start_lines(cfg):
             self.get_logger().info(line)
@@ -219,6 +219,7 @@ class BrainNode(Node):
     # ------------------------------------------------------------------ wiring
     def _wire(self):
         self.pub_drive = self.create_publisher(DriveCommand, "/drive_cmd", RELIABLE1)
+        self.pub_arm = self.create_publisher(String, "/rover/arm", RELIABLE)
         self.pub_odom = self.create_publisher(Odometry, "/odom", RELIABLE5)
         explorer = self.nav == "explorer"             # RTAB-Map owns /map and /plan is Nav2's planner's; the core's grid and plan get their own names
         self.pub_map = self.create_publisher(OccupancyGrid, "/core/map" if explorer else "/map", MAP_QOS)
@@ -794,6 +795,11 @@ class BrainNode(Node):
     def _estop(self):
         app = getattr(self, "app", None)
         return bool(app is not None and app.core.estop)
+
+    def _send_arm(self, d):
+        """ros_io.RemoteArm -> /rover/arm -> base_node -> the hardware host, which owns the arm board."""
+        if hasattr(self, "pub_arm"):
+            self.pub_arm.publish(String(data=json.dumps(d)))
 
     def _publish_cmd(self, cmd, estop):
         """RosIO.apply / emergency_stop -> /drive_cmd. The stamp is the frame the command was made for."""

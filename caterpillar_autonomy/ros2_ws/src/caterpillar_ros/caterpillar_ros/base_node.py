@@ -1,7 +1,7 @@
 """base_node: the rover's base (port `base`). Receives the state from the hardware host, publishes it, forwards drive commands back.
 
 Publishes /clock (only when the host runs on the source clock, i.e. the simulators), /rover/state, /rover/gate, /joint_states.
-Subscribes /drive_cmd (from the brain) and offers the /rover/estop service. Stamps are the source clock + the host's epoch offset.
+Subscribes /drive_cmd and /rover/arm (confirm_home, clear_stop, halt as JSON; both from the brain) and offers the /rover/estop service. Stamps are the source clock + the host's epoch offset.
 """
 import json
 import sys
@@ -12,6 +12,7 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
 from caterpillar_interfaces.msg import DriveCommand, GateStatus, RoverState
@@ -77,6 +78,7 @@ class BaseNode(Node):
         self.pub_joints = self.create_publisher(JointState, "/joint_states", RELIABLE10)
         self.pub_clock = self.create_publisher(Clock, "/clock", RELIABLE10)
         self.create_subscription(DriveCommand, "/drive_cmd", self._on_drive, RELIABLE1)
+        self.create_subscription(String, "/rover/arm", self._on_arm, RELIABLE10)
         self.create_service(SetBool, "/rover/estop", self._on_estop)
         from autonomy.roslink import Endpoint
         from autonomy import auth
@@ -113,6 +115,16 @@ class BaseNode(Node):
         d = common.drive_dict(m, roslink_t=common.seconds(m.header.stamp))
         if not self.ep.send(d):
             self.get_logger().warn("drive command dropped: no hardware host connected", throttle_duration_sec=2.0)
+
+    def _on_arm(self, m):
+        from autonomy.roslink import arm_word
+        try:
+            d = arm_word(json.loads(m.data))
+        except (TypeError, ValueError) as e:
+            self.get_logger().warn(f"arm message ignored: {e!r}")
+            return
+        if not self.ep.send(d):
+            self.get_logger().warn(f"arm {d['do']} dropped: no hardware host connected", throttle_duration_sec=2.0)
 
     def _on_estop(self, req, resp):
         ok = self.ep.send({"cmd": "estop", "on": bool(req.data)})

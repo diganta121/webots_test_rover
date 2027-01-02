@@ -417,6 +417,17 @@ class MechanismEsp32:
         if cfg is not None:
             from autonomy.arm.guard import ArmGuard
             self.guard = ArmGuard(cfg)
+        self.player = None
+        pb = ((cfg or {}).get("arm") or {}).get("playback") or {}
+        if pb.get("enabled"):
+            from autonomy.arm.playback import Playback
+            self.player = Playback(pb)
+        self.arm_t = -math.inf                                 # host time of the last ARM line
+        self._good = None                                      # (time, angles, state) of the last plausible ARM line
+        self._odd = ""                                         # the last ARM line did not fit: a second one in a row = the board restarted
+        self._calm = -math.inf                                 # no jump check before this time
+        self._reset = ""                                       # the board restarted: for the guard, at the next frame
+        self._slew = 120.0                                     # fastest the board can move (deg/s): its MAX_SLEW_DPS until we have sent a SPEED
         self.act_base = int(time.time()) % 2000000 * 1000      # another range for every program start: the board answers a number it had without moving
         self._jrep = None                                      # sequence number of the last ARM line
         self.st = MechStatus("idle")
@@ -430,7 +441,41 @@ class MechanismEsp32:
         self._sent = (None, None, 0.0)                         # last JOINTS angles, speed, time (re-sent as a heartbeat)
         link.on_line = self._on_line
 
+    def _watch_reset(self, m, now):
+        """A restarted board says LOCKED and reports its HOME angles at once. LOCKED can be missing (it takes our next JOINTS first), and lines
+        between two frames are never seen by the guard, so this runs on every line (under arm_lock). A healthy arm must never be stopped: an
+        angle jump counts only when it is faster than the servos can go, ends at HOME, and is there in two lines in a row."""
+        if self._good is not None:
+            t, servo, state = self._good
+            if now - t > 2.0:
+                self._calm = now + 0.5                         # our reader was held up: lines are lost and the rest comes in a burst
+            jump = max(abs(a - b) for a, b in zip(m.servo_deg, servo))
+            odd = (f"the angles jumped by {jump:.0f} deg to its home" if now >= self._calm and self.guard is not None
+                   and jump > max(40.0, self._slew) * (now - t) + 10.0
+                   and max(abs(a - h) for a, h in zip(m.servo_deg, self.guard.g["home_deg"])) < 20.0 else "")
+            if m.state == "LOCKED" and state != "LOCKED":
+                self._reset = "LOCKED"
+            elif odd and not self._odd:
+                self._odd = odd                                # may be a garbled line: wait for the next one (50 ms)
+                return
+            elif odd:
+                self._reset = odd
+        self._odd, self._good = "", (now, m.servo_deg, m.state)
+
+    def _check_reset(self):
+        with self.arm_lock:
+            why, self._reset = self._reset, ""
+        if why and self.guard is not None:
+            self.guard.board_reset(why)
+            self.halt_motion(f"the arm board restarted ({why})")
+            if self.player is not None:
+                self.player.forget()
+
     def _on_line(self, s):
+        if "rst:0x" in s:                                      # the boot text of the ESP32
+            with self.arm_lock:
+                self._reset = "boot message"
+            return
         if s[:3] in ("CUR", "ARM", "OVL") or s.startswith("NACKJ"):
             from autonomy.arm.protocol import ArmReport, CurSample, JointNack, Overload, parse_line
             m = parse_line(s)
@@ -443,6 +488,8 @@ class MechanismEsp32:
                         del self.arm_cur[:-500]
                 elif isinstance(m, ArmReport):
                     self.v2, self.arm_servo, self.arm_state = True, m.servo_deg, m.state
+                    self.arm_t = time.monotonic()
+                    self._watch_reset(m, self.arm_t)
                     if m.jseq > self.jseq and m.jseq == self._jrep:
                         self.jseq = m.jseq                     # the board counts on from before a host restart (two equal lines: not a garbled one)
                     self._jrep = m.jseq
@@ -479,6 +526,8 @@ class MechanismEsp32:
             return                                             # never replay a command (review: idempotent)
         self.last_seq = seq
         why = ""
+        if self.player is not None and self.v2:
+            return self._play(action, seq)
         if self.v2:
             why = (f"the 4-DOF board would drive {action} to a pose of the old arm" if action in self.OLD_ARM_ACTIONS and action not in self.board_actions
                    else "the arm board was reconnected in this run: fold only" if self.guard is not None and self.guard.fold_only
@@ -489,7 +538,51 @@ class MechanismEsp32:
         self.st = MechStatus("busy", seq, action, "")
         self.link.write_line(f"ACTION,{self.act_base + seq},{action}")
 
+    # ---- recorded motions and the gate (arm.playback): the host plays them, the board only gets JOINTS
+    def _play(self, action, seq):
+        now = time.monotonic()
+        self._check_reset()
+        if self.player.active and action == self.st.action:
+            self.st = MechStatus("busy", seq, action, "")      # asked again under a new number: go on, never restart
+            return
+        self.halt_motion("replaced")
+        self.guard.auto_confirm(self.arm_servo)
+        why = ("the arm board was reconnected in this run: fold only" if self.guard.fold_only else self.guard.block())
+        if not why:
+            try:
+                self.player.start(action, self.arm_servo, now)
+            except ValueError as e:
+                why = str(e)
+        self.st = MechStatus("error", seq, action, f"REFUSED, nothing sent: {why}") if why else MechStatus("busy", seq, action, "")
+
+    def _play_tick(self, now):
+        if self.player is None or not self.player.active:
+            return
+        if now - self.arm_t > 1.0:
+            return self.halt_motion("no report from the arm board")
+        if self.guard.block():
+            return self.halt_motion(self.guard.block())
+        servo, state = self.player.tick(now, self.arm_servo)
+        if state not in ("busy", "done"):
+            self._hold()
+            self.st = MechStatus("error", self.st.seq, self.st.action, state)
+            return
+        self.send_joints(servo, self.player.speed, now)
+        if self.guard.block():
+            return self.halt_motion(self.guard.block())
+        if state == "done":
+            self.st = MechStatus("idle", self.st.seq, self.st.action, "DONE")
+
+    def halt_motion(self, why):
+        """Freeze a recorded motion where it is (Stop, manual, E-stop). The next action first goes back the way it came."""
+        if self.player is None or not self.player.active:
+            return
+        self.player.halt()
+        self._hold()
+        self.st = MechStatus("error", self.st.seq, self.st.action, f"ABORTED: {why}")
+
     def abort(self):
+        self.halt_motion("emergency stop")
         self.link.write_line(f"ABORT,{self.act_base + self.last_seq}")
         if self.guard is not None:
             self.guard.halt()
@@ -508,6 +601,7 @@ class MechanismEsp32:
         now = time.monotonic() if now is None else now
         servo, speed_dps = [round(float(a), 1) for a in servo_deg], float(speed_dps or 0.0)
         if self.guard is not None:
+            self._check_reset()
             why = self.guard.admit(servo, speed_dps, now)
             self._flush_hold()
             if why:
@@ -529,6 +623,7 @@ class MechanismEsp32:
         if speed_dps and speed_dps != lspeed:
             self.jseq += 1
             self.link.write_line(ap.encode_speed(self.jseq, speed_dps))
+            self._slew = speed_dps
         self.jseq += 1
         self.link.write_line(ap.encode_joints(self.jseq, servo))
         self._sent = (servo, speed_dps, now)
@@ -546,11 +641,13 @@ class MechanismEsp32:
         g = self.guard
         if g is not None:
             now = time.monotonic()
+            self._check_reset()
             back = g.poll(now, fb.cur, fb.servo_deg, fb.state, fb.ovl)
             self._flush_hold()
             if back is not None:
                 self._write_joints([round(a, 1) for a in back], float(g.g["backoff_dps"]), now)
             fb.block, fb.fold_only = g.block(), g.fold_only
+        self._play_tick(time.monotonic())
         return fb
 
     def operator(self, action):
@@ -1359,6 +1456,8 @@ class HardwareIO:
         else:
             f.link_ok = bool(self.only) and "motor" not in self.only    # part tools without a motor board: not "link lost"
         if self.mech is not None:
+            if f.manual:
+                self.mech.halt_motion("manual (CH5)")
             st = self.mech.st
             f.mech = MechStatus(st.state, st.seq, st.action, st.result, arm=self.mech.arm_feedback())
             if f.mech.arm is not None:

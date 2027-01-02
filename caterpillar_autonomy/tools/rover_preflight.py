@@ -33,6 +33,7 @@ sys.path.insert(0, ROOT)
 from autonomy.cli_overrides import add_config_args, overrides_from_args  # noqa: E402  (standard library only)
 
 OK, WARN, FAIL, INFO, SKIP = "OK", "WARN", "FAIL", "INFO", "SKIP"
+PLAYBACK_SKETCH = "movis/Rover_Esp32/ESP32_2_Servos_Only/ESP32_2_Servos_Only.ino"    # the arm board when arm.playback is on
 READ_ONLY_VERBS = ("HELLO", "IDENT?")        # the only first words a board may be sent (safety constant, not a tunable)
 MANUAL_CHECKPOINT = "Wheels lifted + physical power cut-off within reach + E-STOP and RC CH5 tested"
 REALSENSE_IMU = ("realsense", "rs", "d435i")
@@ -278,7 +279,7 @@ class Preflight:
                              f"   (read-only: the only line sent to a board is {p['identify_line']!r})")
         for fn in (self.check_python, self.check_modules, self.check_config, self.check_stage, self.check_features, self.check_camera_source,
                    self.check_calibrate, self.check_mode, self.check_token, self.check_disk, self.check_boards, self.check_mechanism_flag,
-                   self.check_realsense):
+                   self.check_arm_playback, self.check_realsense):
             self.guarded(fn)
         return self.report
 
@@ -578,7 +579,8 @@ class Preflight:
         pc, f = self.cfg["preflight"], self.feats
         flag = pc["mechanism_flag"]
         states = []
-        for rel in pc["mechanism_sketches"]:
+        playback = bool(get_path(self.cfg, "arm.playback.enabled"))
+        for rel in ([PLAYBACK_SKETCH] if playback else pc["mechanism_sketches"]):
             path = rel if os.path.isabs(rel) else os.path.join(ROOT, rel)
             try:
                 with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -592,13 +594,33 @@ class Preflight:
         if board:
             text += f"; the board reports ARM state {board}"
         needed = bool(f.get("mechanism"))
-        if board == "LOCKED" or (board is None and any(s == "false" for _, s in states)):
+        if playback:                               # this sketch reports LOCKED until its first JOINTS: normal, only the source flag counts
+            s = states[0][1]
+            if s == "true":
+                self.add("mechanism limits", OK, text)
+            elif s == "false":
+                self.add("mechanism limits", WARN if needed else INFO, text + ": the arm NACKs every JOINTS", "set the flag true and reflash")
+            else:
+                self.add("mechanism limits", FAIL, text + f" ({PLAYBACK_SKETCH})", "restore the sketch of the servos-only arm board")
+        elif board == "LOCKED" or (board is None and any(s == "false" for _, s in states)):
             self.add("mechanism limits", WARN if needed else INFO, text + ": the arm NACKs every action until the servo angles are measured and the flag is true",
                      "ARM.md: measure the servo angles, set the flag true, reflash" if needed else "")
         elif board:
             self.add("mechanism limits", OK, text)
         else:
             self.add("mechanism limits", INFO if not locked else WARN, text + " (source file only: the flashed board was not asked)")
+
+    def check_arm_playback(self):
+        if not get_path(self.cfg, "arm.playback.enabled"):
+            return
+        from tools.comp_preflight import NO_CURRENT_WARNING, arm_playback_problems, no_current_sensors
+        problems = arm_playback_problems(self.cfg)
+        for p in problems:
+            self.add("arm playback", FAIL, p, "fix it before a run with the arm")
+        if not problems:
+            self.add("arm playback", OK, "motion files and gate settings are readable (the motion itself is not checked)")
+        if no_current_sensors(self.cfg):
+            self.add("arm current", WARN, NO_CURRENT_WARNING, "test the switch before the first motion; first runs without sand and slowly")
 
     def check_realsense(self):
         cfg = self.cfg

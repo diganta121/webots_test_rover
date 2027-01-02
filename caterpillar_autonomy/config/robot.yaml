@@ -140,7 +140,7 @@ mission:
       min_cycles: 2            # these are tried as long as there is any hope; a later one only with margin_s to spare
       margin_s: 20.0
       leg_s: 0.0               # one way out or back; 0 = from the distance and approach.v_max_mps, then as measured in the run
-      arm_dig_s: 30.0          # owner 2026-12-31: one EXCAVATE = 3 scoops, 30 s (2026-12-25: 60). Before (GUESS 24): autonomy/arm run on the simulated arm with the arm.* placeholders took 24.1 s for a scoop ...
+      arm_dig_s: 30.0          # owner 2026-12-31: one EXCAVATE = 3 scoops, 30 s, NOT the recorded MOVIS motion of bots.final (one scoop, about 52 s) (2026-12-25: 60). Before (GUESS 24): autonomy/arm run on the simulated arm with the arm.* placeholders took 24.1 s for a scoop ...
       arm_dump_s: 12.0         # GUESS: ... and 11.5 s for a dump
       hold_sim: true           # simulators only: a scoop / dump takes at least this long (their arm answers after 2 - 4 s). Never on the rover
   # MISSION PROFILES: `use` names one block, which is laid over `mission:` when the mission is built (it wins over user_overrides.yaml: change the block, or use: null).
@@ -1346,7 +1346,7 @@ sim_real:                      # REALISTIC WEBOTS MODE (2026-12-25): healthy but
   cycles: 3                    # what a real-... case runs unless told otherwise (owner 2026-12-25: 3 full cycles in 600 s) ...
   limit_s: 600.0               # ... the rover's own time bank (mission.zones.limits.run_s) gets the same number
   arm:                         # standing still while the arm works, per scoop and per dump; from our own arm simulation with the speeds of `arm.dig` / `arm.dump`
-    dig_s: 30.0                # owner 2026-12-31: one EXCAVATE = 3 scoops, 30 s (= mission.zones.clock.arm_dig_s; before: 24.0 from our arm simulation)
+    dig_s: 30.0                # simulators: owner 2026-12-31, one EXCAVATE = 3 scoops, 30 s; the recorded MOVIS motion of bots.final is one scoop, about 52 s (= mission.zones.clock.arm_dig_s; before: 24.0 from our arm simulation)
     dump_s: 11.5               # GUESS: tests/test_arm.run_dig; the arm lengths there are placeholders, never timed on the rover
   mount:                       # true mount minus configured mount, front and rear camera each; size from .. to, random sign
     pitch_deg: [1.0, 2.0]      # [real] 2 deg between two days
@@ -1943,7 +1943,18 @@ arm:
     max_retries: 3                                            # per scoop; then the scoop is skipped (logged) and the mission goes on
     settle_s: 0.4                                             # wait for the current to drop before backing off
     reach_step_m: 0.03                                        # unreachable dig point: pull the reach in by this much per try
+  playback:                                                   # recorded motions + gate played by the host (autonomy/arm/playback.py). On only for bots.final
+    enabled: false
+    dir: movis/Arm_GUI
+    motions: {EXCAVATE: [full scoop 1.csv]}                   # rest, scoop, empty into the bin, rest (about 50 s). DUMP = the gate, ARM_UP = to rest_deg
+    gate_file: gate_config.json                               # written by the GATE page of Arm_GUI; missing or incomplete = DUMP is refused
+    rest_deg: [135.0, 29.3, 260.0, 191.3]                     # first and last pose of 'full scoop 1'
+    rest_s: 5.0
+    speed_dps: 60.0                                           # as in Arm_GUI; a recorded step that needs more takes longer
+    done_tol_deg: 2.0
+    reach_timeout_s: 10.0
   current:
+    fitted: true                                              # false = no current sensors: NO overload or jam protection at all
     sensors:                                                  # board order CUR,ts_ms,left_mA,right_mA,total_mA,mV ; value = (raw - offset) * scale
       left:  {offset_mA: 0.0, scale: 1.0}
       right: {offset_mA: 0.0, scale: 1.0}
@@ -2274,10 +2285,25 @@ bots:
     lidar: {kind: rplidar}                                    # RPLIDAR A2M12 (owner 2027-01-01): CALIBRATE mount
     hardware: {lidar_baud: 256000}
     imu: {source: fused, fusion: {primary: bno085}}           # RealSense IMU + BNO086 (same driver as BNO085), on the Jetson I2C pins
+    encoders: {counts_per_rev: 2800}                          # 7 x 4 x 100:1 gearbox (MOVIS calibration branch, 2027-01-01). Drive sketch: movis/Rover_Esp32/ESP32_1_Drive. UNVERIFIED here
     camera_rear: {enabled: true, pitch_deg: 10.0, yaw_deg: 180.0}      # "slight downward tilt": CALIBRATE all of camera_rear (self-test 'Rear camera')
     vision: {tag_size_m: 0.185}
     safety: {reverse_max_sure_m: 8.0}                         # owner 2027-01-01: reverse farther than 1.5 m only on mapped good ground with a position we are sure of
-    arm: {board_actions: [ARM_UP, DUMP]}                      # the board does exactly what it is told (owner 2027-01-01): ARM_UP is the fold at Start, DUMP opens the gate
+    arm:                                                      # ESP32_2_Servos_Only (movis/), no current sensors (owner 2027-01-02): the host plays the motions. UNVERIFIED
+      playback:
+        enabled: true
+        rest_deg: [154.2, 21.5, 260.0, 211.1]                 # HOME = folded (owner 2027-01-02, movis Home Position.csv): ARM_UP ends here
+        motions: {EXCAVATE: [full scoop 1.csv, Home Position.csv]}   # a dig ends folded at home
+      current: {fitted: false}                                # no overload protection: cut the servo supply if a servo jams
+      # HOME = the folded pose of movis Home Position.csv (owner 2027-01-02): yaw, shoulder, elbow, scoop, gate. Same numbers as HOME_DEG in the movis/ sketches
+      guard:
+        home_deg: [154.2, 21.5, 260.0, 211.1, 90.0]
+        auto_home: true                                       # owner 2027-01-02: no "Arm is at home" click, the jump at power-on is accepted
+      joints:                                                 # the 270 degree arm (movis/Arm_GUI/arm_config.json), not the old 180 degree one
+        yaw:      {limit_lo_deg: 45.0, limit_hi_deg: 225.0, home_deg: 154.2}
+        shoulder: {limit_lo_deg: 16.0, limit_hi_deg: 180.0, home_deg: 21.5}
+        elbow:    {limit_lo_deg: 30.0, limit_hi_deg: 260.0, home_deg: 260.0}
+        wrist:    {limit_lo_deg: 40.0, limit_hi_deg: 250.0, home_deg: 211.1}
     competition: {no_walls: true}
     world: {arena_file: config/arena_2026_zones.yaml}         # EDIT on the day
     memory: {dir: data_final, load_map: false}
@@ -2285,9 +2311,11 @@ bots:
       mode: auto
       cycles_total: 3
       profiles: {use: cac10}
-      dump: {action_timeout_s: 45.0}                          # a dump takes about 30 s
+      excavate: {action_timeout_s: 60.0}                      # ARM_UP goes back the way it came after an interrupted dig: up to about 45 s seen (fake board). The dig itself (about 54 s) has dig.timeout_s (90)
+      dump: {action_timeout_s: 90.0}                          # a dump takes about 30 s, plus up to about 45 s back after an interrupted dig
       zones:
         enabled: true
+        dig: {scoops: 1, timeout_s: 110.0}                    # owner 2027-01-02: one EXCAVATE per cycle, about 54 s; up to 93 s when it first goes back after an interruption
         excavation: {x_m: 7.45, y_m: -1.2, tol_m: 0.5}        # EDIT: metres from the START pose
         dump: {x_m: 0.2, y_m: -2.4, tol_m: 0.3}               # EDIT
         clock: {arm_dig_s: 30.0, arm_dump_s: 30.0}
